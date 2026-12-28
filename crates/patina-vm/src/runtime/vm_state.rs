@@ -282,7 +282,7 @@ pub struct VmState {
         skip,
         reason = "machine code, which names values where their descriptors hold them"
     )]
-    jit: Option<crate::jit::Jit>,
+    pub(crate) jit: Option<crate::jit::Jit>,
     /// Reusable argument buffer for `CallPrimitive` dispatch, taken out of
     /// the state (`mem::take`) for the duration of each call so re-entrant
     /// primitives see an empty buffer and simply allocate — only nested
@@ -508,7 +508,7 @@ impl VmState {
     /// Call `handler`, a primitive that takes the context, on `args`: the
     /// context made where the call is, and the argument words handed over
     /// as its values with no copy (#706).
-    pub(super) fn call_cx(
+    pub(crate) fn call_cx(
         &self,
         handler: patina_primitives::CxHandler,
         args: &[TaggedValue],
@@ -611,8 +611,12 @@ impl VmState {
         let parameter_set = registry.resolve_index("scheme.base/%parameter-set!");
         // A test's lane that asks for the tier must not pass without it.
         #[cfg(not(feature = "jit"))]
-        if let Ok(asked @ ("on" | "eager")) = std::env::var("PATINA_JIT").as_deref() {
-            panic!("PATINA_JIT={asked}: this build has no compiled tier (feature `jit`)");
+        for name in ["PATINA_JIT", "PATINA_JIT_EXIT", "PATINA_JIT_STOP"] {
+            let asked = std::env::var(name).unwrap_or_default();
+            assert!(
+                matches!(&*asked, "" | "off"),
+                "{name}={asked}: this build has no compiled tier (feature `jit`)"
+            );
         }
         let mut state = Self {
             execution: super::execution_state::ExecutionState::with_stack_cap(
@@ -646,7 +650,7 @@ impl VmState {
             shadowed_controls: 0,
             replaced_primitives: Vec::new(),
             #[cfg(feature = "jit")]
-            jit: crate::jit::Jit::new(crate::jit::Mode::from_env()),
+            jit: None,
             scratch_args: Vec::new(),
             tracer: None,
             library_registry: None,
@@ -1016,6 +1020,15 @@ impl VmState {
     #[inline]
     pub(super) fn is_primitive_shadowed(&self, index: usize) -> bool {
         has_bit(&self.shadowed_primitives, index)
+    }
+
+    /// Whether the primitive `id` is what the name still has, and the registry
+    /// what it had: `Running::enters`, for a helper of compiled code.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(crate) fn enters_primitive(&self, id: PrimitiveFnId) -> bool {
+        let index = id.0 as usize;
+        !(self.is_primitive_shadowed(index) || self.is_primitive_replaced(index))
     }
 
     /// Has a host replaced the primitive at `index`?
@@ -1418,6 +1431,35 @@ impl VmState {
         }
     }
 
+    /// Have the compiled tier, if this machine is to have one, keep `cap` bytes
+    /// of machine code at most, and no more than a 16th of the heap's limit.
+    /// Before anything is compiled.
+    #[cfg(feature = "jit")]
+    pub(crate) fn start_compiled_tier(&mut self, cap: u64) {
+        let most = cap.min(self.heap.borrow().heap_limit() as u64 / 16);
+        self.jit = crate::jit::Jit::new(crate::jit::Switches::from_env(), most as usize);
+    }
+
+    /// Have another tier, or none, from here on: what is loaded and was compiled
+    /// by the one before is interpreted, since its code goes with that.
+    #[cfg(all(test, feature = "jit"))]
+    pub(crate) fn replace_compiled_tier(&mut self, jit: Option<crate::jit::Jit>) {
+        for slot in self.code_slots.iter().flatten() {
+            // SAFETY: a slot's body, which is there while the slot names it.
+            unsafe { &*slot.body }.tier.forget();
+        }
+        self.jit = jit;
+    }
+
+    /// Let go of the machine code of a body that is about to be dropped: of its
+    /// unit, no frame is left, and nothing else names it.
+    #[cfg(feature = "jit")]
+    fn release_machine_code(&mut self, body: Option<&CodeBody>) {
+        if let (Some(jit), Some(body)) = (&mut self.jit, body) {
+            jit.release(body);
+        }
+    }
+
     /// Release each member of `unit` whose slot still holds it: take its
     /// body and its link table out of its descriptor, which is left
     /// poisoned (`Heap::release_vm_code`), and give its slot to later code.
@@ -1438,6 +1480,8 @@ impl VmState {
                 taken.is_some(),
                 "{id:?}'s descriptor gave up its body before the release, unabsorbed"
             );
+            #[cfg(feature = "jit")]
+            self.release_machine_code(taken.as_ref().and_then(|taken| taken.body.downcast_ref()));
             released.extend(taken);
             self.code_slots[id.index()] = None;
             self.free_code_ids.extend(id.next_generation());
@@ -1471,6 +1515,8 @@ impl VmState {
             let Some(slot) = held else {
                 continue;
             };
+            #[cfg(feature = "jit")]
+            self.release_machine_code(body);
             self.code_slots[id.index()] = None;
             self.free_code_ids.extend(id.next_generation());
             if let Some(unit) = self.code_units.get_mut(&slot.unit) {
@@ -3358,7 +3404,7 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
         () => {
             #[cfg(feature = "jit")]
             if TIER && run.enter_compiled() {
-                return run.outside(|state, _| compile_top(state));
+                return run.outside(|state, _| outside_compiled(state));
             }
         };
     }
@@ -3593,6 +3639,8 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
 
             Instruction::Return { val } => {
                 let result = get!(val);
+                #[cfg(feature = "jit")]
+                let address = if TIER { run.return_address() } else { 0 };
                 if !run.return_value(result) {
                     return run.outside(move |state, _| {
                         let frame = state.execution.pop_frame();
@@ -3621,6 +3669,10 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
                 // written, as after a generic call that answered at once.
                 if run.return_polls() {
                     return run.outside(|state, _| collect_if_overdue(state).map(|()| None));
+                }
+                #[cfg(feature = "jit")]
+                if address != 0 && run.go_on_compiled(address, result) {
+                    return run.outside(|state, _| outside_compiled(state));
                 }
             }
 
@@ -4097,21 +4149,28 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
     }
 }
 
-/// Compile the top frame's code (#1441), which the loop then enters again.
+/// What the compiled tier needs the whole machine for (#1441): to raise what a
+/// helper of its code failed with, or else to compile the top frame's code, which
+/// the loop then enters again.
 #[cfg(feature = "jit")]
-fn compile_top(state: &mut VmState) -> Step {
+fn outside_compiled(state: &mut VmState) -> Step {
+    match state.jit.as_mut().and_then(|jit| jit.failure.take()) {
+        Some(Ok(error)) => return Err(super::control::eval_to_vm_error(error)),
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => {}
+    }
     let frame = state.execution.top_frame().expect("no active frame");
     let code = state.code_ref(frame.desc)?;
     let heap = state.heap.borrow();
     if let Some(jit) = &mut state.jit {
-        jit.compile(&heap, code);
+        jit.compile(&heap, &state.primitive_registry, code);
     }
     Ok(None)
 }
 
 /// The most arguments a primitive's call takes from registers with nothing
 /// allocated for them.
-const INLINE_ARGS: usize = 8;
+pub(crate) const INLINE_ARGS: usize = 16;
 
 /// The values of the registers `args` of the top frame, whose window starts
 /// at `base`.
@@ -5606,7 +5665,7 @@ mod tests {
         // The poll word holds a limit as an address (#908's 7c): read here
         // as the bytes from the stack's base.
         let limits = |state: &VmState| {
-            let bytes = state.mutator.limit() - state.execution.stack_address(0);
+            let bytes = state.mutator.stack_limit() - state.execution.stack_address(0);
             (state.stack_reserve_open(), bytes)
         };
 
@@ -5679,7 +5738,8 @@ mod tests {
         state.set_stack_cap(2 << 20);
         let held = state.execution.stack_capacity();
         assert!(((2 << 20)..(4 << 20)).contains(&held), "2 MiB, to a page");
-        let limit = |state: &VmState| state.mutator.limit() - state.execution.stack_address(0);
+        let limit =
+            |state: &VmState| state.mutator.stack_limit() - state.execution.stack_address(0);
 
         state.arm_stack_cap(8 << 20);
         assert_eq!(state.stack_cap, held, "the reservation holds less");

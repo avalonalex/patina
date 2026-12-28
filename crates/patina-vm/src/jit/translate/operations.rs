@@ -1,18 +1,18 @@
-//! What compiled code does of the primitives, and how it reads a global: each
-//! for the operands that are most common, as the interpreter's own code in line
-//! is. For all others, and where the program is to see an error, the code leaves
-//! before it has changed anything, and the interpreter does the whole
-//! instruction.
+//! What compiled code does of the primitives itself: each for the operands that
+//! are most common, as the interpreter's own code in line is. For all others,
+//! and where the program is to see an error, the code leaves before it has
+//! changed anything, and the interpreter does the whole instruction.
 
 use super::body::{Kind, Translator};
 use super::*;
+use crate::jit::helpers;
 use crate::types::Reg;
 use crate::types::instruction::{TestOp, literal_operand};
 use cranelift_codegen::ir::MemFlagsData;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::types::F64;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{GC_CHECK, LinkIdx, Mutator, compiled as heap};
+use patina_core::{GC_CHECK, Mutator, compiled as heap};
 
 /// The right operand of an operation on numbers.
 #[derive(Clone, Copy)]
@@ -186,6 +186,7 @@ impl Translator<'_, '_> {
             return self.b.use_var(variable);
         }
         let boxed = self.lacks(word, heap::FLONUM_TAG, heap::FLONUM);
+        let boxed = self.or_now(boxed);
         let [own, zero, on] = [(); 3].map(|()| self.b.create_block());
         self.b.set_cold_block(zero);
         self.b.ins().brif(boxed, zero, &[], own, &[]);
@@ -241,6 +242,7 @@ impl Translator<'_, '_> {
         let out = self.b.declare_var(I64);
         self.b.def_var(out, word);
         let boxed = self.lacks(word, heap::FLONUM_TAG, heap::FLONUM);
+        let boxed = self.or_now(boxed);
         let [zero, on] = [(); 2].map(|()| self.b.create_block());
         self.b.set_cold_block(zero);
         self.b.ins().brif(boxed, zero, &[], on, &[]);
@@ -274,14 +276,14 @@ impl Translator<'_, '_> {
     }
 
     /// `dst ← (cons a b)`, in the bytes that the machine has at hand, or an exit
-    /// where there are none left. Answers whether the code goes on.
-    pub(super) fn cons(&mut self, a: Reg, b: Reg, dst: Reg) -> bool {
+    /// where there are none left.
+    pub(super) fn cons(&mut self, a: Reg, b: Reg, dst: Reg) {
+        let (car, cdr) = (self.read(a), self.read(b));
         if GC_CHECK {
-            // Core counts every object there, and gives it a stamp.
-            return self.leave();
+            let pair = self.help(helpers::cons as *const () as usize, &[car, cdr]);
+            return self.write(dst, pair, Kind::Pair);
         }
         let [next, end] = Mutator::BUFFER_OFFSETS.map(i32::from);
-        let (car, cdr) = (self.read(a), self.read(b));
         let at = self.b.ins().load(I64, trusted(), self.vm, next);
         let after = self.b.ins().iadd_imm_s(at, heap::PAIR_BYTES as i64);
         let end = self.b.ins().load(I64, trusted(), self.vm, end);
@@ -292,7 +294,6 @@ impl Translator<'_, '_> {
         self.b.ins().store(trusted(), cdr, at, heap::CDR as i32);
         let pair = self.b.ins().bor_imm_s(at, heap::PAIR as i64);
         self.write(dst, pair, Kind::Pair);
-        true
     }
 
     pub(super) fn vector_ref(&mut self, vector: Reg, index: Reg, dst: Reg) {
@@ -301,8 +302,6 @@ impl Translator<'_, '_> {
         self.write(dst, value, Kind::Any);
     }
 
-    /// The heap has no write barrier, so a store is one instruction. One that
-    /// gets a barrier needs it here.
     pub(super) fn vector_set(&mut self, vector: Reg, index: Reg, value: Reg, dst: Reg) {
         let value = self.read(value);
         let (at, offset) = self.element(vector, index);
@@ -328,32 +327,18 @@ impl Translator<'_, '_> {
         (at, heap::VECTOR_ELEMENTS as i32 - tag)
     }
 
-    // ── Globals ─────────────────────────────────────────────────────────
-
-    /// `dst ←` the global at `link`. The record that links it is there, at one
-    /// address, for as long as the unit is.
-    pub(super) fn global(&mut self, dst: Reg, link: LinkIdx) {
-        let record = self.body.links.entry(link);
-        let record = self.int(record.raw() as i64);
-        let cell = self.field(record, heap::HEADERED, heap::RECORD_CELL);
-        let value = self.field(cell, heap::HEADERED, heap::CELL_VALUE);
-        let unbound = heap::UNBOUND as i64;
-        let none = self.b.ins().icmp_imm_s(IntCC::Equal, value, unbound);
-        self.exit_if(none);
-        self.write(dst, value, Kind::Any);
-    }
-
     // ── Registers ───────────────────────────────────────────────────────
 
     /// The word of register `reg`, or an exit where it is not of `kind`.
-    fn need(&mut self, reg: Reg, kind: Kind) -> Value {
+    pub(super) fn need(&mut self, reg: Reg, kind: Kind) -> Value {
         let word = self.read(reg);
         if self.known(reg).kind != kind {
             let (mask, tag) = match kind {
                 Kind::Fixnum => (heap::FIXNUM_TAG, 0),
                 Kind::Pair => (heap::TAG, heap::PAIR),
                 Kind::Vector => (heap::TAG, heap::VECTOR),
-                Kind::Flonum | Kind::Any => unreachable!("{kind:?} is no tag"),
+                Kind::Closure => (heap::TAG, heap::CLOSURE),
+                Kind::Flonum | Kind::Cell | Kind::Any => unreachable!("{kind:?} is no tag"),
             };
             let other = self.lacks(word, mask, tag);
             self.exit_if(other);

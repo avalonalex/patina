@@ -12,6 +12,11 @@ use patina_runtime::EvalError;
 use patina_runtime::{Environment, Library, TaggedValue};
 use std::rc::Rc;
 
+/// What a machine's compiled tier is, and its counts by name
+/// ([`ApplyContext::jit_stats`]).
+#[doc(hidden)]
+pub type JitStats = (&'static str, Vec<(&'static str, u64)>);
+
 /// What a machine provides a primitive besides its context.
 ///
 /// Implemented by each backend (tree-walker, VM). It hands out no heap: a
@@ -87,6 +92,13 @@ pub trait ApplyContext {
     /// tree-walker evaluates in it by name (#853).
     fn eval_expr(&self, expr: TaggedValue, env: &Rc<Environment>)
     -> Result<TaggedValue, EvalError>;
+
+    /// What `(jit-stats)` answers: this machine's compiled tier, which the VM
+    /// alone may have (#1441). Not an interface.
+    #[doc(hidden)]
+    fn jit_stats(&self) -> JitStats {
+        ("absent", Vec::new())
+    }
 
     /// Load a Scheme library by name, from a primitive's context:
     /// `%parameterize-swap!`'s on its first use, for `(scheme base)` (#817),

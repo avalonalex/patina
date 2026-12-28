@@ -29,7 +29,8 @@ pub fn build_patina_debug(
     env.define_primitive(heap, "library?", Arity::Exact(1), library_name.clone());
     env.define_primitive(heap, "gc", Arity::Exact(0), library_name.clone());
     env.define_primitive(heap, "gc-stats", Arity::Exact(0), library_name.clone());
-    env.define_primitive(heap, "notify-idle", Arity::Exact(0), library_name);
+    env.define_primitive(heap, "notify-idle", Arity::Exact(0), library_name.clone());
+    env.define_primitive(heap, "jit-stats", Arity::Exact(0), library_name);
 
     // Return list of exported identifiers
     vec![
@@ -38,5 +39,6 @@ pub fn build_patina_debug(
         "gc".to_string(),
         "gc-stats".to_string(),
         "notify-idle".to_string(),
+        "jit-stats".to_string(),
     ]
 }

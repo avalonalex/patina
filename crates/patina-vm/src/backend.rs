@@ -157,6 +157,12 @@ pub struct VmBackend {
 }
 
 impl VmBackend {
+    /// The machine, for the tests of the compiled tier.
+    #[cfg(all(test, feature = "jit"))]
+    pub(crate) fn machine(&self) -> &RefCell<VmState> {
+        &self.state
+    }
+
     /// Why the base library, `(scheme base)`, could not be loaded when this
     /// backend was made — `lib/` not found, most often. Every program then
     /// runs in an environment with nothing in it, so the CLI says this once,
@@ -275,6 +281,8 @@ impl VmBackend {
             mode,
             config.stack_cap(),
         );
+        #[cfg(feature = "jit")]
+        state.start_compiled_tier(config.code_cap());
         // Deliberately *not* `install_primitives()` — that bound every
         // registered primitive into globals regardless of the import set
         // (`cadddr` was callable with only `(scheme base)` imported).

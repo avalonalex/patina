@@ -818,6 +818,14 @@ pub fn assert_eval_with_scheme_char(expr: &str, expected: &str) {
 
 // ─── Shared GC test suite ────────────────────────────────────────────────────
 
+/// Defines `(blocks)`, the bytes of the VM's blocks of machine code (#1441), 0
+/// where it has none; needs `(patina debug)`. They are part of `code-bytes`,
+/// `external-bytes` and `live-bytes`, in steps of 64 KiB that a few procedures
+/// decide, so a test that holds one of those to a few KB takes them off.
+#[allow(dead_code)]
+pub const BLOCKS: &str = "(define (blocks)
+     (let ((b (assq 'block-bytes (jit-stats)))) (if b (cdr b) 0)))";
+
 /// Backend-independent garbage-collection tests.
 ///
 /// `(gc)` records a request that the next safe point services, so these
@@ -1109,6 +1117,8 @@ macro_rules! gc_shared_tests {
                         (set-cdr! x x)
                         (make-cycles (- n 1)))))
                 (define (stat stats key) (cdr (assq key stats)))
+                BLOCKS
+                (define blocks-before (blocks))
                 (gc)
                 (gc)
                 (define before (gc-stats))
@@ -1121,8 +1131,10 @@ macro_rules! gc_shared_tests {
                       (- (stat after 'bytes-reclaimed) (stat before 'bytes-reclaimed))
                       (- (stat after 'live-bytes)
                          (stat before 'live-bytes)
+                         (- (blocks) blocks-before)
                          (* 2 (length before) PAIR-BYTES)))
                 "#
+            .replace("BLOCKS", BLOCKS)
             .replace("PAIR-BYTES", &PAIR_BYTES.to_string());
             let [before, ran, freed, grown] = integers($eval_gc_off, &code)[..] else {
                 panic!("expected four counts from\n{code}")
@@ -1773,6 +1785,8 @@ macro_rules! gc_shared_tests {
             "scope-sets",
         ];
 
+        use $crate::common::BLOCKS;
+
         /// The cycles run between the collection that empties the tables and
         /// the one before a reading ([`release_readings`]).
         const SETTLING: usize = 2;
@@ -1815,7 +1829,8 @@ macro_rules! gc_shared_tests {
             let program = format!(
                 r#"(import (scheme base) (patina debug))
                    {prelude}
-                   (gc-stats) (* 1.0 0.0)
+                   {BLOCKS}
+                   (gc-stats) (blocks) (* 1.0 0.0)
                    (define r (make-vector 32 0))
                    (define (keys! at)
                      (let ((s (gc-stats)))
@@ -1826,13 +1841,14 @@ macro_rules! gc_shared_tests {
                        (vector-set! r (+ at 3) (key 'binding-records))
                        (vector-set! r (+ at 4) (key 'code-units))
                        (vector-set! r (+ at 5) (key 'symbols))
-                       (vector-set! r (+ at 6) (key 'external-bytes))
-                       (vector-set! r (+ at 7) (key 'live-bytes))
+                       (vector-set! r (+ at 6) (- (key 'external-bytes) (blocks)))
+                       (vector-set! r (+ at 7) (- (key 'live-bytes) (blocks)))
                        (vector-set! r (+ at 8) (key 'bytes-allocated))
                        (vector-set! r (+ at 9) (key 'scope-sets))
                        (vector-set! r (+ at 15) (key 'collections))))
                    (define (count! at)
                      (vector-set! r (+ at 14) (cdr (assq 'collections (gc-stats)))))
+                   (count! 0) (keys! 0)
                    {first}(gc) (gc)
                    {settling}(count! 0) (gc) (gc) (keys! 0)
                    {rest}(gc) (gc)
@@ -2532,7 +2548,8 @@ macro_rules! gc_shared_tests {
         fn compiled_code_is_charged_while_a_procedure_of_it_lives() {
             let readings = integers(
                 $eval,
-                r#"(import (scheme base) (scheme eval) (patina debug))
+                &r#"(import (scheme base) (scheme eval) (patina debug))
+                   BLOCKS
                    (define env (environment '(scheme base)))
                    (define kept #f)
                    (define (calls i)
@@ -2541,7 +2558,7 @@ macro_rules! gc_shared_tests {
                    (define r (make-vector 8 0))
                    (define (read! at)
                      (gc)
-                     (vector-set! r at (cdr (assq 'code-bytes (gc-stats)))))
+                     (vector-set! r at (- (cdr (assq 'code-bytes (gc-stats))) (blocks))))
                    (define big (cons 'list (calls 200)))
                    (compile (list 'let '((x (make-vector 201 1))) big 1))
                    (read! 0)
@@ -2557,7 +2574,8 @@ macro_rules! gc_shared_tests {
                    (read! 5)
                    (set! kept #f)
                    (read! 6)
-                   (vector->list r)"#,
+                   (vector->list r)"#
+                    .replace("BLOCKS", BLOCKS),
             );
             let [none, one, again, dropped, both, inner, end, _] = readings[..] else {
                 panic!("{readings:?}")
@@ -2883,7 +2901,9 @@ macro_rules! gc_shared_tests {
                 r#"
                 (import (scheme base) (scheme eval) (scheme repl) (patina debug))
                 (define env (interaction-environment))
+                {BLOCKS}
                 (define (count key) (cdr (assq key (gc-stats))))
+                (define (external) (- (count 'external-bytes) (blocks)))
                 (define r0 #f) (define c0 #f) (define x0 #f)
                 (define r1 #f) (define c1 #f) (define x1 #f) (define x2 #f)
                 (define (batch)
@@ -2895,13 +2915,13 @@ macro_rules! gc_shared_tests {
                 (gc) (gc)
                 (set! r0 (count 'binding-records))
                 (set! c0 (count 'cells))
-                (set! x0 (count 'external-bytes))
+                (set! x0 (external))
                 (batch) (gc) (gc)
                 (set! r1 (count 'binding-records))
                 (set! c1 (count 'cells))
-                (set! x1 (count 'external-bytes))
+                (set! x1 (external))
                 (batch) (gc) (gc)
-                (set! x2 (count 'external-bytes))
+                (set! x2 (external))
                 (define unbound-0 1)
                 (list (<= (abs (- r1 r0)) 16) (<= (abs (- c1 c0)) 16)
                       (< (- x1 x0) 65536) (<= x2 x1) unbound-0)

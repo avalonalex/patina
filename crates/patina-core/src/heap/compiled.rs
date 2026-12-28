@@ -7,7 +7,7 @@
 //! tag, and in a check build less the stamp too.
 
 use super::Heap;
-use super::layouts::{BindingRecord, GlobalCell};
+use super::layouts::{BindingRecord, Closure, Code, GlobalCell, MutableCell};
 use crate::tagged_value::TaggedValue;
 use std::mem::offset_of;
 
@@ -48,6 +48,15 @@ pub const PAIR_BYTES: usize = super::PAIR_SLOT_BYTES;
 pub const VECTOR_HEADER: usize = 0;
 pub const VECTOR_LENGTH_SHIFT: u32 = 16;
 pub const VECTOR_ELEMENTS: usize = super::block_vectors::ELEMENTS;
+
+/// A closure's code, and where a code's body is, as an address.
+pub const CLOSURE_CODE: usize = offset_of!(Closure, code);
+pub const CODE_BODY: usize = offset_of!(Code, body);
+
+/// The first word of a variable's cell, which no other kind's is, and where the
+/// cell has the variable's value.
+pub const VARIABLE: u64 = super::block_objects::MUTABLE_CELL;
+pub const VARIABLE_VALUE: usize = offset_of!(MutableCell, value);
 
 pub const RECORD_CELL: usize = offset_of!(BindingRecord, cell);
 pub const CELL_VALUE: usize = offset_of!(GlobalCell, value);

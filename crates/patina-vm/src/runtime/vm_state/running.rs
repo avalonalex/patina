@@ -198,7 +198,8 @@ impl<'s> Running<'s> {
 
     /// Count an entry of the running code, whose start this is, and run it
     /// compiled, if it is, up to the instruction the interpreter goes on with
-    /// (#1441). Answers whether it is to be compiled first.
+    /// (#1441). Answers whether that needs the machine whole first
+    /// (`outside_compiled`).
     #[cfg(feature = "jit")]
     #[inline(always)]
     pub(super) fn enter_compiled(&mut self) -> bool {
@@ -206,17 +207,95 @@ impl<'s> Running<'s> {
         if entry == 0 {
             return self.code.tier.count();
         }
-        let jit = self.state.jit.as_ref().expect("who compiled it");
-        // SAFETY: `top` is current, its frame complete and at its start, and
-        // `entry` its code's. A register is a cell, lent to nothing here.
-        let pc = unsafe {
-            let (frame, closure) = (self.top.header_address(), self.top.closure());
-            jit.enter(entry, self.carrier.words(), frame, closure)
-        };
-        // An instruction of the code: the one that its translation left at.
-        debug_assert!(pc < self.code.instructions.len());
-        self.next = self.first.wrapping_add(pc);
+        if self.may_run_compiled() {
+            // SAFETY: `top` is current, its frame complete and at its start, and
+            // `entry` its code's.
+            return unsafe {
+                self.run_compiled(entry, self.top.header_address(), self.top.closure())
+            };
+        }
         false
+    }
+
+    /// Where the top frame goes on when it returns, if compiled code called it.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn return_address(&self) -> usize {
+        // SAFETY: `top` is current.
+        unsafe { self.top.return_address() }
+    }
+
+    /// Go on in compiled code at `address`, which is not 0: the
+    /// [`Self::return_address`] of the frame that has just returned `value` to
+    /// the top one. Answers as [`Self::enter_compiled`] does.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn go_on_compiled(&mut self, address: usize, value: TaggedValue) -> bool {
+        // SAFETY: `top` is current, and complete. The frame that returned was
+        // where it ends, and compiled code of its own wrote the address there,
+        // since no other writes one.
+        self.may_run_compiled()
+            && unsafe { self.run_compiled(address, self.top.end_address(), value) }
+    }
+
+    /// Whether the top frame may go on in compiled code, whose returns close no
+    /// prompt and no handler, and end no loop. They need not: the frame that a
+    /// runtime's function pushed for one is at the floor or above it, has no
+    /// return address, and so returns through the interpreter. But an abort can
+    /// leave a handler in another's stead (`ExecutionState::displace_handlers`),
+    /// which the next return from below its depth closes, whichever frame's that
+    /// is: hence no frame below the floor.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    fn may_run_compiled(&self) -> bool {
+        let header = self.top.header_address();
+        debug_assert!(header != self.floor || self.return_address() == 0);
+        header >= self.floor && !switches::collect_at_returns()
+    }
+
+    /// Run the compiled code at `entry` until it leaves, and take up the frame
+    /// that is on top by then. Answers whether it left because a helper failed:
+    /// the next instruction is then past the one that did, as where the
+    /// interpreter's own fails.
+    ///
+    /// # Safety
+    ///
+    /// `top` is current, its frame is complete, and `entry`, `frame` and `word`
+    /// go together as `Jit::enter` says.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    unsafe fn run_compiled(
+        &mut self,
+        entry: usize,
+        frame: *const ValueSlot,
+        word: TaggedValue,
+    ) -> bool {
+        (self.carrier.words()).set_machine((&raw const *self.state).cast());
+        // A value may be in the processor's registers alone, or in a helper's.
+        let _window = AssertNoGc::new(&self.state.heap);
+        let jit = self.state.jit.as_ref().expect("who compiled it");
+        // SAFETY: the caller's; and a word of the stack is a cell, lent to
+        // nothing here. The code pushes frames below the poll word alone, which
+        // is not above what the stack was granted (`Carrier::set_stack_granted`),
+        // and it leaves with a complete one on top.
+        let (left, desc) = unsafe {
+            let left = jit.enter(entry, self.carrier.words(), frame, word);
+            self.top = self.top.moved_to(left.frame);
+            (left, self.top.code_and_pc().0)
+        };
+        if desc.raw() != self.code.desc.raw() {
+            // SAFETY: a frame's code word, which the frame roots, and whose
+            // unit it keeps in use.
+            let code = unsafe { CodeRef::of_word(self.heap, desc) };
+            self.code = code.expect("a frame's code word");
+            self.first = self.code.instructions.as_ptr();
+        }
+        // An instruction of the code: the one that its translation left at.
+        debug_assert!(left.pc < self.code.instructions.len());
+        let failed = jit.failure.get().is_some();
+        jit.note_exit(&self.code.instructions[left.pc], failed);
+        self.next = self.first.wrapping_add(left.pc + usize::from(failed));
+        failed
     }
 
     /// Go on past the next instruction, which the one running stands for too.
@@ -365,26 +444,12 @@ impl<'s> Running<'s> {
     /// Both are operands of the running instruction, a `MakeClosure`.
     #[inline(always)]
     pub(super) unsafe fn make_closure(&self, code: usize, free_vars: &[Reg]) -> TaggedValue {
-        // SAFETY: one of the running code's constants, by the contract.
-        let code = unsafe { self.constant(code) };
-        // The closure holds no environment: its code reads the namespace its
-        // unit's link table was linked in, which is the maker's, since a
-        // unit's members share one table (`load_unit`).
-        debug_assert!(
-            (self.heap.vm_code_parts(code))
-                .is_some_and(|parts| std::ptr::eq(parts.links, self.links())),
-            "a closure of code that does not share its maker's link table (#836)"
-        );
-        // It can outlive the form: its unit, the maker's, escapes (#943).
-        self.code.escaped.set();
         let top = self.top;
-        // SAFETY: the descriptor its unit's load made for the member (#942),
-        // live while the running one holds it, which a check build checks;
-        // and registers of the running frame. The allocation refuses a
-        // register whose value is `DEAD_SLOT`, as `get` does.
+        // SAFETY: the caller's; and registers of the running frame. The
+        // allocation refuses one whose value is `DEAD_SLOT`, as `get` does.
         unsafe {
-            (self.heap)
-                .alloc_vm_closure_unchecked(code, free_vars.len(), |i| top.reg(free_vars[i]).get())
+            let value = |i: usize| top.reg(free_vars[i]).get();
+            (self.code).make_closure(self.heap, code, free_vars.len(), value)
         }
     }
 

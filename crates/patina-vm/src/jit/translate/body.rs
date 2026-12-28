@@ -11,18 +11,20 @@
 
 use super::operations::{Arithmetic, Operand};
 use super::*;
-use crate::compiler::liveness::Liveness;
-use crate::jit::marks;
+use crate::compiler::liveness::{Liveness, destination};
+use crate::jit::{MOST_IN_FRAGMENTS, helpers, marks};
+use crate::runtime::argument_slots;
 use crate::types::Reg;
 use crate::types::code_object::CodeBody;
-use crate::types::frame_stack::{FRAME_HEADER_BYTES, WORD_BYTES};
-use crate::types::instruction::Instruction;
+use crate::types::frame_stack::{FRAME_HEADER_BYTES, WORD_BYTES, compiled};
+use crate::types::instruction::{Instruction, PrimitiveEntry, PrimitiveFnId};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{F64, I16, I32};
 use cranelift_frontend::Variable;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{GC_CHECK, Heap, LinkTable, Mutator, StampTable, compiled as heap};
+use patina_core::{GC_CHECK, Heap, LinkIdx, LinkTable, Mutator, StampTable, compiled as heap};
 use rustc_hash::FxHashMap;
+use std::cell::Cell;
 
 /// All that the translator is given of a body. What it makes may be run while
 /// the body's descriptor is alive, since it names the constants by address.
@@ -32,36 +34,66 @@ pub(in super::super) struct Body<'a> {
     pub(in super::super) constants: &'a [TaggedValue],
     /// The table of the globals, linked.
     pub(in super::super) links: &'a LinkTable,
+    /// Whether a global is a closure of this code, as it is compiled.
+    pub(in super::super) is_itself: &'a dyn Fn(LinkIdx) -> bool,
+    /// Where [`Compiler::caller`]'s function is.
+    pub(in super::super) caller: usize,
+    /// Whether compiled code may call a primitive with so many arguments.
+    pub(in super::super) is_leaf: &'a dyn Fn(PrimitiveFnId, usize) -> bool,
     /// The heap's two zeros that are flonums, and its stamps if it has any.
     pub(in super::super) zeros: [TaggedValue; 2],
     pub(in super::super) stamps: Option<StampTable>,
+    /// What counts the tests until one is to fail, and from what
+    /// (`Switches::exit_every`).
+    pub(in super::super) exit_every: Option<(&'a Cell<u32>, u32)>,
 }
 
 impl Compiler {
-    /// The fragment that starts where `body` does. Its word is the closure that
-    /// runs, and its frame is complete.
+    /// The fragments of `body`, or `None` where that is more code than it is
+    /// worth. The first one starts where the body does: its word is the closure
+    /// that runs. Each other one starts where a call comes back to that one of
+    /// them makes: its word is the call's value, and its frame is right below
+    /// the one it is given, which has returned. That frame is complete, as is the
+    /// first one's.
     ///
     /// The body has passed `check_operands`: its operands are there, and its
     /// jumps go forward.
-    pub(in super::super) fn body(&mut self, body: &Body<'_>) -> Result<Fragment, Failure> {
-        self.function(0, Self::signature(), |b, params| {
-            let count = usize::from(body.code.num_regs);
-            Translator {
-                live: Liveness::where_reached(&body.code.instructions, body.code.num_regs),
-                registers: vec![Known::default(); count],
-                words: vec![None; count],
-                numbers: vec![None; count],
-                b,
-                body,
-                vm: params[0],
-                frame: params[1],
-                closure: params[2],
-                landings: FxHashMap::default(),
-                exits: FxHashMap::default(),
-                pc: 0,
+    pub(in super::super) fn body(
+        &mut self,
+        body: &Body<'_>,
+    ) -> Result<Option<Vec<Fragment>>, Failure> {
+        let live = Liveness::where_reached(&body.code.instructions, body.code.num_regs);
+        let count = usize::from(body.code.num_regs);
+        let (mut fragments, mut starts, mut length) = (Vec::new(), vec![0], 0);
+        let platform = self.isa.default_call_conv();
+        while let Some(&start) = starts.get(fragments.len()) {
+            fragments.push(self.function(start, Self::signature(), |b, params| {
+                let translator = Translator {
+                    fragment: b.import_signature(Self::signature()),
+                    platform,
+                    live: &live,
+                    registers: vec![Known::default(); count],
+                    words: vec![None; count],
+                    numbers: vec![None; count],
+                    b,
+                    body,
+                    vm: params[0],
+                    frame: params[1],
+                    closure: None,
+                    header: None,
+                    landings: FxHashMap::default(),
+                    exits: FxHashMap::default(),
+                    starts: &mut starts,
+                    marks: 0,
+                    pc: start,
+                };
+                length += translator.run(params[2]);
+            })?);
+            if length > MOST_IN_FRAGMENTS {
+                return Ok(None);
             }
-            .run();
-        })
+        }
+        Ok(Some(fragments))
     }
 }
 
@@ -75,6 +107,9 @@ pub(super) enum Kind {
     Flonum,
     Pair,
     Vector,
+    Closure,
+    /// A variable's cell.
+    Cell,
 }
 
 /// What is known of a register at one place in the code.
@@ -99,12 +134,19 @@ struct Landing {
 pub(super) struct Translator<'a, 'f> {
     pub(super) b: &'a mut FunctionBuilder<'f>,
     pub(super) body: &'a Body<'a>,
-    live: Liveness,
+    live: &'a Liveness,
+    /// The signature that every fragment has.
+    pub(super) fragment: ir::SigRef,
+    /// The convention that helpers have.
+    pub(super) platform: CallConv,
     /// The machine's words.
     pub(super) vm: Value,
     /// The frame's header.
-    frame: Value,
-    closure: Value,
+    pub(super) frame: Value,
+    /// The closure that runs, where the fragment was given it.
+    closure: Option<Value>,
+    /// Where a tail call of the procedure itself goes, if there may be one.
+    pub(super) header: Option<ir::Block>,
     pub(super) registers: Vec<Known>,
     /// The variables of each register that has been read or written.
     words: Vec<Option<Variable>>,
@@ -112,42 +154,52 @@ pub(super) struct Translator<'a, 'f> {
     landings: FxHashMap<usize, Landing>,
     /// The block that leaves for the interpreter at each pc that is left at.
     exits: FxHashMap<usize, ir::Block>,
+    /// Where the fragments of the body start that are named so far.
+    pub(super) starts: &'a mut Vec<usize>,
+    /// The marks of what is translated so far.
+    marks: u32,
     /// The instruction that is translated.
-    pc: usize,
+    pub(super) pc: usize,
 }
 
 /// Where register `reg` is, from the frame's header.
-fn place(reg: Reg) -> i32 {
+pub(super) fn place(reg: Reg) -> i32 {
     (FRAME_HEADER_BYTES + WORD_BYTES * usize::from(reg)) as i32
 }
 
 impl Translator<'_, '_> {
-    /// Every instruction that is reached, in order. Jumps go forward, so when
-    /// the walk comes to a pc, all the ways to it are known.
-    fn run(mut self) {
+    /// Every instruction that is reached from this one, in order. Jumps go
+    /// forward, so when the walk comes to a pc, all the ways to it are known.
+    /// Answers how many there were. `word` is the fragment's.
+    fn run(mut self, word: Value) -> usize {
+        let code = self.body.code;
+        let start = self.pc;
         self.b
             .seal_block(self.b.current_block().expect("the first"));
-        let code = self.body.code;
-        let marks = marks::of_body(code);
-        if marks != 0 {
-            let at = i32::from(Mutator::REDEFINED_OFFSET);
-            let set = self.b.ins().load(I32, trusted(), self.vm, at);
-            let set = self.b.ins().band_imm_u(set, i64::from(marks));
-            self.exit_if(set);
+        if start == 0 {
+            self.closure = Some(word);
+            if GC_CHECK {
+                // As in `fill_unwritten`.
+                let retired = self.int(TaggedValue::DEAD_SLOT.raw() as i64);
+                for reg in argument_slots(code.arity)..code.num_regs.into() {
+                    self.store(retired, place(reg as Reg));
+                }
+            }
+        } else {
+            let size = i64::from(self.size());
+            self.frame = self.b.ins().iadd_imm_s(self.frame, -size);
+            let call = destination(&code.instructions[start - 1]);
+            self.write(call.expect("a call's"), word, Kind::Any);
         }
-        let reads_closure = |instruction: &Instruction| {
-            matches!(
-                instruction,
-                Instruction::LoadClosure { .. } | Instruction::LoadSelf { .. }
-            )
-        };
-        if code.instructions.iter().any(reads_closure) {
-            // The interpreter has the error for a frame that runs no closure.
-            let none = self.lacks(self.closure, heap::TAG, heap::CLOSURE);
-            self.exit_if(none);
+        // What is to be tested here is known once all is translated.
+        let [test, on] = [(); 2].map(|()| self.b.create_block());
+        self.b.ins().jump(test, &[]);
+        self.b.switch_to_block(on);
+        if start == 0 {
+            self.open(word);
         }
-        let mut goes_on = true;
-        for (pc, instruction) in code.instructions.iter().enumerate() {
+        let (mut goes_on, mut length) = (true, 0);
+        for (pc, instruction) in code.instructions.iter().enumerate().skip(start) {
             if let Some(landing) = self.landings.remove(&pc) {
                 if goes_on {
                     self.b.ins().jump(landing.block, &[]);
@@ -160,13 +212,57 @@ impl Translator<'_, '_> {
                 continue;
             }
             self.pc = pc;
+            length += 1;
+            self.marks |= marks::of_instruction(instruction);
             goes_on = self.instruction(instruction);
         }
         assert!(!goes_on && self.landings.is_empty(), "past the code's end");
+        self.b.switch_to_block(test);
+        if self.marks != 0 {
+            self.pc = start;
+            let at = i32::from(Mutator::REDEFINED_OFFSET);
+            let set = self.b.ins().load(I32, trusted(), self.vm, at);
+            let set = self.b.ins().band_imm_u(set, i64::from(self.marks));
+            let set = self.or_now(set);
+            let exit = self.exit();
+            self.b.ins().brif(set, exit, &[], on, &[]);
+        } else {
+            self.b.ins().jump(on, &[]);
+        }
         for (pc, block) in std::mem::take(&mut self.exits) {
             self.go_to(block);
             let pc = self.int(pc as i64);
             self.b.ins().return_(&[pc, self.frame]);
+        }
+        length
+    }
+
+    /// What the first fragment does before its first instruction, given the
+    /// closure that runs.
+    fn open(&mut self, closure: Value) {
+        let code = &self.body.code;
+        let reads_closure = |instruction: &Instruction| {
+            matches!(
+                instruction,
+                Instruction::LoadClosure { .. } | Instruction::LoadSelf { .. }
+            )
+        };
+        if code.instructions.iter().any(reads_closure) {
+            // The interpreter has the error for a frame that runs no closure.
+            // A later fragment's frame has been through here.
+            let none = self.lacks(closure, heap::TAG, heap::CLOSURE);
+            self.exit_if(none);
+        }
+        if (0..code.instructions.len()).any(|pc| self.calls_itself(pc)) {
+            // Every round starts with the arguments in the processor's registers.
+            for reg in 0..argument_slots(code.arity) {
+                self.read(reg as Reg);
+            }
+            let header = self.b.create_block();
+            self.b.ins().jump(header, &[]);
+            // It is sealed at the end, when all the ways to it are known.
+            self.b.switch_to_block(header);
+            self.header = Some(header);
         }
     }
 
@@ -204,11 +300,37 @@ impl Translator<'_, '_> {
                 let Some(at) = Heap::free_variable_offset(nfree.into(), slot.into()) else {
                     return self.leave();
                 };
-                let value = self.field(self.closure, heap::CLOSURE, at);
+                let closure = self.closure();
+                let value = self.field(closure, heap::CLOSURE, at);
                 self.write(dst, value, Kind::Any);
             }
-            LoadSelf { dst } => self.write(dst, self.closure, Kind::Any),
+            LoadSelf { dst } => {
+                let closure = self.closure();
+                self.write(dst, closure, Kind::Closure);
+            }
             LoadGlobal { dst, link } => self.global(dst, link),
+            StoreGlobal { link, src } => self.set_global(link, src),
+            AllocCell { dst, src } => self.make_cell(src, dst),
+            ReadCell { dst, cell } => self.cell_ref(cell, dst),
+            WriteCell { cell, src } => self.set_cell(cell, src),
+            MakeClosure { dst, .. } => {
+                self.do_with(helpers::make_closure, instruction, dst, Kind::Closure);
+            }
+            CallPrimitive {
+                dst,
+                func_id,
+                ref args,
+                entry: PrimitiveEntry(Some(_)),
+                ..
+            }
+            | CallPrimitiveDirect {
+                dst,
+                func_id,
+                ref args,
+                entry: PrimitiveEntry(Some(_)),
+            } if (self.body.is_leaf)(func_id, args.len()) => {
+                self.do_with(helpers::call_primitive, instruction, dst, Kind::Any);
+            }
             Add { a, b, dst, .. } => {
                 self.arithmetic(Arithmetic::Add, a, Operand::Register(b), dst);
             }
@@ -224,7 +346,7 @@ impl Translator<'_, '_> {
             SubImm { a, imm, dst, .. } => {
                 self.arithmetic(Arithmetic::Sub, a, Operand::Fixnum(imm), dst);
             }
-            Cons { a, b, dst, .. } => return self.cons(a, b, dst),
+            Cons { a, b, dst, .. } => self.cons(a, b, dst),
             // The path of the one step.
             Car { src, dst, .. } => self.follow(src, 0b11, dst),
             Cdr { src, dst, .. } => self.follow(src, 0b10, dst),
@@ -276,10 +398,25 @@ impl Translator<'_, '_> {
                 self.b.ins().brif(truth, on, &[], to, &[]);
                 self.go_to(on);
             }
+            Call {
+                dst,
+                func,
+                ref args,
+            } => return self.call(func, args, dst),
+            TailCall { func, ref args } => return self.tail_call(func, args),
+            Apply { dst, .. } => return self.call_with_helper(Some(dst)),
+            TailApply { .. } => return self.call_with_helper(None),
+            Return { val } => return self.return_(val),
             Nop => {}
             _ => return self.leave(),
         }
         true
+    }
+
+    /// The closure that runs.
+    pub(super) fn closure(&mut self) -> Value {
+        let at = compiled::CLOSURE;
+        (self.closure).unwrap_or_else(|| self.b.ins().load(I64, trusted(), self.frame, at))
     }
 
     pub(super) fn int(&mut self, n: i64) -> Value {
@@ -325,8 +462,32 @@ impl Translator<'_, '_> {
     }
 
     pub(super) fn exit_if(&mut self, bad: Value) {
-        let (exit, on) = (self.exit(), self.b.create_block());
-        self.b.ins().brif(bad, exit, &[], on, &[]);
+        let bad = self.or_now(bad);
+        let exit = self.exit();
+        self.go_if(bad, exit);
+    }
+
+    /// `bad`, or whether it is this test's turn to fail
+    /// (`Switches::exit_every`).
+    pub(super) fn or_now(&mut self, bad: Value) -> Value {
+        let Some((left, every)) = self.body.exit_every else {
+            return bad;
+        };
+        let at = self.int(left.as_ptr().addr() as i64);
+        let left = self.b.ins().load(I32, trusted(), at, 0);
+        let left = self.b.ins().iadd_imm_s(left, -1);
+        let now = self.b.ins().icmp_imm_s(IntCC::Equal, left, 0);
+        let every = self.b.ins().iconst(I32, i64::from(every));
+        let left = self.b.ins().select(now, every, left);
+        self.b.ins().store(trusted(), left, at, 0);
+        let bad = self.b.ins().icmp_imm_s(IntCC::NotEqual, bad, 0);
+        self.b.ins().bor(bad, now)
+    }
+
+    /// Go to `block` if `so`.
+    pub(super) fn go_if(&mut self, so: Value, block: ir::Block) {
+        let on = self.b.create_block();
+        self.b.ins().brif(so, block, &[], on, &[]);
         self.go_to(on);
     }
 
@@ -363,7 +524,7 @@ impl Translator<'_, '_> {
     }
 
     pub(super) fn write(&mut self, reg: Reg, value: Value, kind: Kind) {
-        self.b.ins().store(trusted(), value, self.frame, place(reg));
+        self.store(value, place(reg));
         let variable = self.variable(reg);
         self.b.def_var(variable, value);
         *self.known(reg) = Known {

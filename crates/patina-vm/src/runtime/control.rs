@@ -2276,7 +2276,7 @@ fn display_word(heap: &SharedHeap, tv: TaggedValue) -> String {
 /// primitive call's hot path otherwise.
 #[cold]
 #[inline(never)]
-fn eval_to_vm_error(e: patina_primitives::EvalError) -> VmError {
+pub(super) fn eval_to_vm_error(e: patina_primitives::EvalError) -> VmError {
     let diagnostic = e.diagnostic();
     VmError::Primitive(Box::new(e.without_diagnostic().clone())).with_diagnostic(diagnostic)
 }
@@ -3185,6 +3185,12 @@ impl Reentry {
 }
 
 impl patina_primitives::ApplyContext for VmApplyContext {
+    #[cfg(feature = "jit")]
+    fn jit_stats(&self) -> patina_primitives::JitStats {
+        // SAFETY: we have exclusive access (see struct doc comment).
+        crate::jit::Jit::stats(unsafe { &*self.state }.jit.as_ref())
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "[no-driver] holds `args` until the call returns: a closure callee gets them \
@@ -3408,6 +3414,9 @@ fn run_callback(
     result
 }
 
+/// The qualified name of `values`.
+pub(crate) const VALUES: &str = "patina.internal.control/values";
+
 /// Recognized VM-intercepted control primitives.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum VmControlPrimitive {
@@ -3467,7 +3476,7 @@ pub(crate) const VM_INTERCEPTED_PRIMITIVES: &[(&str, VmControlPrimitive)] = &[
         "patina.internal.control/call-with-values",
         VmControlPrimitive::CallWithValues,
     ),
-    ("patina.internal.control/values", VmControlPrimitive::Values),
+    (VALUES, VmControlPrimitive::Values),
     ("patina.internal.control/apply", VmControlPrimitive::Apply),
     (
         "patina.internal.errors/with-exception-handler",

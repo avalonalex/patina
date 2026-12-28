@@ -33,6 +33,7 @@ on:
       - 'scheme_tests/reports/larceny_gc_stress.tsv'
       - 'scripts/run_steady_state.py'
       - 'scripts/run_soak.py'
+      - 'scripts/compiled_tier.sh'
       - 'crates/patina-tests/bench_programs/gc/steady/**'
       - '.github/workflows/nightly.yml'
 
@@ -93,13 +94,21 @@ jobs:
             # stream took 363 s on the runner, ephemeron 305 s, text 287 s
             # and char 260 s (2026-12-24).
             suite_timeout: 1500
+          # The VM again with every body compiled (#1441), held to the VM's rows.
+          - backend: vm-compiled
+            flag: ''
+            suite_timeout: 600
+            features: ',jit'
+            jit: eager
+    env:
+      PATINA_JIT: ${{ matrix.jit }}
     steps:
     - uses: actions/checkout@v4
     - name: Install Rust
       run: rustup show
     - uses: Swatinem/rust-cache@v2
     - name: Build release with the stale-reference checks
-      run: cargo build --release -p patina-repl --bin patina --features patina-core/gc-check
+      run: cargo build --release -p patina-repl --bin patina --features patina-core/gc-check${{ matrix.features }}
     # The lane refuses a binary without the checks too; this says so before
     # the fetch.
     - name: Require the checks in the binary
@@ -136,7 +145,7 @@ jobs:
         LARCENY_GC_STRESS_OUT: ${{ runner.temp }}/gc-stress-r7rs
       run: >-
         ./scripts/run_larceny_gc_stress.sh ${{ matrix.flag }}
-        ${{ inputs.update-baseline && '--update-baseline' || '' }}
+        ${{ inputs.update-baseline && !matrix.jit && '--update-baseline' || '' }}
     - name: GC stress lane, (r6rs ...) suites
       if: ${{ !cancelled() }}
       env:
@@ -145,7 +154,7 @@ jobs:
         LARCENY_GC_STRESS_OUT: ${{ runner.temp }}/gc-stress-r6rs
       run: >-
         ./scripts/run_larceny_gc_stress.sh --r6rs ${{ matrix.flag }}
-        ${{ inputs.update-baseline && '--update-baseline' || '' }}
+        ${{ inputs.update-baseline && !matrix.jit && '--update-baseline' || '' }}
     # Each suite's tally, collections, interval and seconds on the runner,
     # and the baseline, which update-baseline has rewritten. Neither quotes
     # the suite; its logs, which do, stay on the runner.
@@ -165,7 +174,7 @@ jobs:
   # readings. About 5 minutes on an M-series Mac for both backends; the
   # limit leaves the runner's 2.2x and a margin.
   steady-state:
-    name: Steady-state lane (both backends)
+    name: Steady-state lane (${{ matrix.of }})
     # A pull request in a GitHub stack runs this job only at the stack's bottom
     # (its lowest unmerged pull request) and at its top, whose diff against
     # the stack's base holds every change below it. Pushes, schedules and pull
@@ -178,15 +187,24 @@ jobs:
       || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - of: both backends
+          # Every body compiled (#1441).
+          - of: 'VM, compiled'
+            features: --features jit
+            flag: --jit eager
     steps:
     - uses: actions/checkout@v4
     - name: Install Rust
       run: rustup show
     - uses: Swatinem/rust-cache@v2
     - name: Build release
-      run: cargo build --release -p patina-repl --bin patina
+      run: cargo build --release -p patina-repl --bin patina ${{ matrix.features }}
     - name: Steady-state lane, every row
-      run: python3 scripts/run_steady_state.py
+      run: python3 scripts/run_steady_state.py ${{ matrix.flag }}
 
   # The soak (PRD/GC_PRD.md §17.4, "Soak"; #1053's 5a.13): an hour of the
   # REPL reading rounds of top-level forms, L after every major slope-tested
@@ -231,3 +249,36 @@ jobs:
         name: soak-${{ matrix.backend }}
         path: ${{ runner.temp }}/soak
         retention-days: 30
+
+  # The compiled tier's random programs and bodies (#1441), which have to answer
+  # as the interpreter's do: eight times as many as in a pull request, from seeds
+  # of the day. A failure names its seed. PATINA_RANDOM=<n>x8, with the step's
+  # <n>, runs the same again.
+  random-programs:
+    name: Random programs, compiled (${{ matrix.os }})
+    # A pull request in a GitHub stack runs this job only at the stack's bottom
+    # (its lowest unmerged pull request) and at its top, whose diff against
+    # the stack's base holds every change below it. Pushes, schedules and pull
+    # requests outside a stack run it as before. See
+    # docs/TEST_ORGANIZATION.md, "CI trigger scope".
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.stack == null
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size
+      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install Rust
+      run: rustup show
+    - uses: Swatinem/rust-cache@v2
+    - name: Random programs, from seeds of the day
+      run: |
+        export PATINA_RANDOM="$(($(date +%s) / 86400))x8"
+        echo "PATINA_RANDOM=$PATINA_RANDOM"
+        cargo test --release -p patina-vm --features jit --lib -- compiled_tests

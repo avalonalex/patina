@@ -1,7 +1,7 @@
 # Patina VM: Runtime Design
 
 **Status:** Implemented — Phase 2A complete
-**See also:** [VM_ISA.md](./VM_ISA.md), [VM_COMPILER.md](./VM_COMPILER.md), [VM_DECISIONS.md](./VM_DECISIONS.md)
+**See also:** [VM_ISA.md](./VM_ISA.md), [VM_COMPILER.md](./VM_COMPILER.md), [VM_DECISIONS.md](./VM_DECISIONS.md), [VM_JIT.md](./VM_JIT.md)
 
 ---
 
@@ -41,7 +41,7 @@ below). A frame is a header of five words followed by its window, in
 `PRD/GC_PRD.md` §11.1's layout:
 
 ```text
-fp+0   ret      0 in an interpreter's frame
+fp+0   ret      0, or where in compiled code it returns to (#1441)
 fp+8   link     distance to the caller in bytes [3–34] | nregs [35–50] | flags [51–62]
 fp+16  code     the code's descriptor (a `T_CODE` object, #942, #1055)
 fp+24  meta     pc [3–31] | return_reg [35–50]
@@ -656,10 +656,27 @@ back too (`Drop`).
 **Compiled code** (#1441, the feature `jit`, off by default). With `TIER` the
 loop is a copy of its own, which counts the entries of each body where a frame
 is at its code's start, after the poll, and has the body compiled when it is
-due (`Running::enter_compiled`, `compile_top`). Compiled code runs on the same
-frame and stores every result there at once, so it can leave at any
-instruction: it answers a pc, and the loop goes on from it. The loop without
-`TIER` has none of this. `PRD/JIT_PRD.md` §5 is the design.
+due (`Running::enter_compiled`, `outside_compiled`). Compiled code runs on the
+same frame and stores every result there at once, so it can leave at any
+instruction: it answers a pc and the frame that is on top, and the loop goes on
+from there. For what it does not do in line it calls a helper
+(`src/jit/helpers.rs`): one makes closures, one variables' cells, one calls a
+primitive, and one makes every other call that needs no poll and no part of the
+machine's state. A helper answers a value, or that the instruction is the
+interpreter's: it did nothing, or it failed, and then the loop raises its error
+past that instruction (`outside_compiled`), as after one of its own. It finds
+the machine through a word of the `Mutator`, which `run_compiled` sets.
+Compiled code calls what is compiled too by a jump, and pushes the
+frame that `Running::call` would, but for one word: the header's first, which
+is zero in every other frame, says where in compiled code the frame returns
+to. `Return` in this loop goes on there. Compiled code closes no prompt and no
+handler, so the loop enters it for no frame below its floor
+(`may_run_compiled`), and a continuation's copy of a frame has the word zero.
+Machine code goes with its body, where `release_unit` or `absorb_dead_code`
+releases the body's unit (`release_machine_code`), and has a limit, past which
+nothing more is compiled until some goes (`HeapConfig::max_code`).
+`(jit-stats)` of `(patina debug)` counts bodies, bytes and exits. The loop
+without `TIER` has none of this. [VM_JIT.md](./VM_JIT.md) describes the tier.
 
 **What each arm does itself.** Moves, constants, globals, cells, closures,
 jumps and tests; the inline primitives' fast paths; a call of any primitive

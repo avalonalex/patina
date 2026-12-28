@@ -1,7 +1,7 @@
 //! The way from Rust into compiled code: one small generated function, which
 //! has the platform's calling convention outside and a fragment's inside.
 
-use super::code_memory::CodeMemory;
+use super::code_memory::Block;
 use super::translate::Compiler;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{Mutator, ValueSlot};
@@ -10,11 +10,11 @@ use std::sync::OnceLock;
 /// What a fragment answers.
 #[repr(C)]
 #[derive(Debug)]
-pub(super) struct Left {
+pub(crate) struct Left {
     /// The pc that the interpreter goes on at.
-    pub(super) exit: u64,
+    pub(crate) pc: usize,
     /// The header of the frame that is on top now.
-    pub(super) frame: *const ValueSlot,
+    pub(crate) frame: *const ValueSlot,
 }
 
 type Enter = unsafe extern "C" fn(
@@ -24,9 +24,13 @@ type Enter = unsafe extern "C" fn(
     word: TaggedValue,
 ) -> Left;
 
-/// The entry function, which the whole process shares.
+/// The entry function and [`Compiler::caller`]'s, which the whole process
+/// shares.
 #[derive(Clone, Copy)]
-pub(super) struct Entry(Enter);
+pub(super) struct Entry {
+    enter: Enter,
+    pub(super) caller: usize,
+}
 
 impl Entry {
     /// `None` where the tier does not run: a processor or a system it is not
@@ -34,14 +38,18 @@ impl Entry {
     pub(super) fn get() -> Option<Entry> {
         static ENTRY: OnceLock<Option<Entry>> = OnceLock::new();
         *ENTRY.get_or_init(|| {
-            let function = Compiler::new()?.entry().ok()?;
-            let mut memory = CodeMemory::new(function.bytes.len())?;
-            let at = memory.add(vec![function])?[0];
+            let mut compiler = Compiler::new()?;
+            let functions = vec![compiler.entry().ok()?, compiler.caller().ok()?];
+            let bytes = functions.iter().map(|function| function.bytes.len() + 64);
+            let mut block = Block::new(bytes.sum())?;
+            let at = block.add(&functions)?;
             // It is there for the process's life.
-            std::mem::forget(memory);
+            std::mem::forget(block);
             // SAFETY: the function just made, which `Compiler::entry` gives
             // this type's signature, in the platform's convention.
-            Some(Entry(unsafe { std::mem::transmute::<usize, Enter>(at) }))
+            let enter = unsafe { std::mem::transmute::<usize, Enter>(at[0]) };
+            let caller = at[1];
+            Some(Entry { enter, caller })
         })
     }
 
@@ -61,6 +69,6 @@ impl Entry {
         word: TaggedValue,
     ) -> Left {
         // SAFETY: the caller's.
-        unsafe { (self.0)(code, vm, frame, word) }
+        unsafe { (self.enter)(code, vm, frame, word) }
     }
 }

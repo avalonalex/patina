@@ -2,12 +2,16 @@
 
 use super::tests::{code, load_in_globals};
 use super::*;
-use crate::jit::{Jit, Mode};
+use crate::jit::{Jit, Mode, Switches};
 use crate::types::code_object::Arity;
 use crate::types::frame_stack::FRAME_HEADER_BYTES;
 use patina_core::ValueSlot;
 
+mod calls;
+mod helpers;
+mod memory;
 mod operations;
+mod tools;
 
 const FREE: u16 = 3;
 const REGS: u16 = 6;
@@ -19,7 +23,7 @@ fn fixnum(n: i64) -> TaggedValue {
 /// A machine whose tier is in `mode`, or `None` where the tier does not run.
 fn machine(mode: Mode) -> Option<VmState> {
     let mut state = VmState::on_a_fresh_heap();
-    state.jit = Jit::new(mode);
+    state.jit = Jit::new(mode, 8 << 20);
     let runs =
         cfg!(any(target_arch = "aarch64", target_os = "linux")) && !patina_core::census::GC_CENSUS;
     assert_eq!(state.jit.is_some(), runs && mode != Mode::Off);
@@ -82,6 +86,18 @@ fn call(
 /// The same numbers from one seed each time.
 struct Random(u64);
 
+/// The first seed of the random tests, and how many times as many as in a pull
+/// request to try: `PATINA_RANDOM=<n>x<times>` asks for others, for the nightly
+/// lane.
+fn seeds() -> (u64, u64) {
+    let Ok(asked) = std::env::var("PATINA_RANDOM") else {
+        return (0, 1);
+    };
+    let parts = asked.split_once('x').expect("PATINA_RANDOM=<n>x<times>");
+    let number = |text: &str| text.parse::<u64>().expect("a number in PATINA_RANDOM");
+    (number(parts.0) << 24, number(parts.1))
+}
+
 impl Random {
     fn below(&mut self, n: usize) -> usize {
         self.0 = (self.0.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1_442_695_041);
@@ -135,7 +151,12 @@ fn compiled_code_answers_as_the_interpreter_does() {
     };
     let pair = (state.heap.borrow()).alloc_pair(fixnum(1), TaggedValue::NULL);
     let constants = [pair, fixnum(50), TaggedValue::FALSE, TaggedValue::TRUE];
-    for seed in 0..3_000 {
+    let (first, times) = seeds();
+    for seed in first..first + 3_000 * times {
+        if seed % 1_000 == 0 {
+            // Its memory for code is not full by then.
+            state = machine(Mode::Eager).unwrap();
+        }
         let object = Random(seed).body(&constants);
         let text = format!("seed {seed}: {:?}", object.body.instructions);
         let (closure, code) = closure_of(&mut state, object);
@@ -162,7 +183,7 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
     let Some(mut state) = machine(Mode::Eager) else {
         return;
     };
-    let object = body(
+    let mut object = body(
         vec![
             Instruction::LoadClosure { dst: 1, slot: 1 },
             Instruction::JumpUnless { cond: 0, target: 4 },
@@ -174,17 +195,21 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
         vec![],
         2,
     );
+    object.body.arity = Arity::Fixed(1);
     let (closure, code) = closure_of(&mut state, object);
-    // Not called: nothing would have written register 0.
-    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), &state.primitive_registry, code);
     let header = FRAME_HEADER_BYTES / 8;
+    // A check build marks what is no argument.
+    let rest = [fixnum(7), TaggedValue::DEAD_SLOT][usize::from(patina_core::GC_CHECK)];
     for (given, pc, holds) in [
-        (TaggedValue::TRUE, 3, [fixnum(101), fixnum(101), fixnum(7)]),
-        (TaggedValue::FALSE, 5, [fixnum(101), fixnum(7), closure]),
+        (TaggedValue::TRUE, 3, [fixnum(101), fixnum(101), rest]),
+        (TaggedValue::FALSE, 5, [fixnum(101), rest, closure]),
     ] {
         let frame: Vec<_> = (0..header + usize::from(REGS))
             .map(|_| ValueSlot::new(fixnum(7)))
             .collect();
+        // It returns to the interpreter.
+        frame[0].set(fixnum(0));
         frame[header].set(given);
         let jit = state.jit.as_ref().unwrap();
         // SAFETY: the body's code, and a frame with its registers, of which it
@@ -193,15 +218,17 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
             let entry = code.tier.entry();
             jit.enter(entry, state.mutator.words(), frame.as_ptr(), closure)
         };
-        assert_eq!(left, pc);
+        assert_eq!((left.pc, left.frame), (pc, frame.as_ptr()));
         let read = |reg: usize| frame[header + reg].get();
         assert_eq!([read(1), read(2), read(3)], holds);
-        assert_eq!((read(0), read(4)), (given, fixnum(7)));
-        assert!(frame[..header].iter().all(|word| word.get() == fixnum(7)));
+        assert_eq!((read(0), read(4)), (given, rest));
+        assert!(frame[1..header].iter().all(|word| word.get() == fixnum(7)));
     }
 }
 
-/// A body is compiled at its 2,000th entry, and one that is too long at none.
+/// A body is compiled at its 2,000th entry, the next one two entries later for
+/// each instruction of the first, and one that is too long at none. (An entry
+/// that puts a body off counts twice, since the loop makes it again.)
 #[test]
 fn a_body_is_compiled_once_it_is_due() {
     let Some(mut state) = machine(Mode::On) else {
@@ -212,16 +239,23 @@ fn a_body_is_compiled_once_it_is_due() {
         dst: 0,
         val: fixnum(1),
     };
-    let (short, short_code) =
-        closure_of(&mut state, body(vec![one.clone(), ret.clone()], vec![], 0));
-    let mut long = vec![one; 500];
-    long.push(ret);
-    let (long, long_code) = closure_of(&mut state, body(long, vec![], 0));
-    for entry in 1..=2_001 {
-        assert_eq!(call(&mut state, short, &[]).unwrap(), fixnum(1));
-        assert_eq!(call(&mut state, long, &[]).unwrap(), fixnum(1));
-        assert_eq!(short_code.tier.entry() != 0, entry >= 2_000, "{entry}");
-        assert_eq!(long_code.tier.entry(), 0);
+    let mut of = |instructions: usize| {
+        let mut code = vec![one.clone(); instructions - 1];
+        code.push(ret.clone());
+        closure_of(&mut state, body(code, vec![], 0))
+    };
+    let bodies = [
+        (of(50), 2_000),
+        (of(2), 2_099),
+        (of(2), 2_102),
+        (of(501), 0),
+    ];
+    for entry in 1..=2_110 {
+        for &((closure, code), due) in &bodies {
+            assert_eq!(call(&mut state, closure, &[]).unwrap(), fixnum(1));
+            let compiled = due != 0 && entry >= due;
+            assert_eq!(code.tier.entry() != 0, compiled, "{entry} of {due}");
+        }
     }
 }
 
@@ -287,6 +321,31 @@ fn a_read_of_a_retired_register_panics() {
     let _ = call(&mut state, closure, &[]);
 }
 
+/// So does one by a helper.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "a plain build has no fill")]
+#[should_panic(expected = "read of a retired register r4 by compiled code")]
+fn a_helpers_read_of_a_retired_register_panics() {
+    let Some(mut state) = machine(Mode::Eager) else {
+        panic!("read of a retired register r4 by compiled code, where the tier does not run");
+    };
+    let list = state.heap.borrow().alloc_pair(fixnum(1), TaggedValue::NULL);
+    let object = body(
+        vec![
+            Instruction::LoadSelf { dst: 0 },
+            Instruction::LoadConst { dst: 1, idx: 0 },
+            Instruction::TailApply {
+                func: 0,
+                args: vec![4, 1],
+            },
+        ],
+        vec![list],
+        0,
+    );
+    let (closure, _) = closure_of(&mut state, object);
+    let _ = call(&mut state, closure, &[]);
+}
+
 /// A body falls due where little is left of the native stack, which Cranelift
 /// needs up to 96 KiB of for the longest one. It gets a segment of its own.
 #[test]
@@ -313,7 +372,11 @@ fn a_body_is_compiled_where_the_native_stack_is_nearly_used_up() {
     patina_core::walk::ensure_sufficient_stack(|| ());
     assert!(patina_core::walk::has_stack_room());
     far_down(190, &mut || {
-        (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+        (state.jit.as_mut().unwrap()).compile(
+            &state.heap.borrow(),
+            &state.primitive_registry,
+            code,
+        );
     });
     assert_ne!(code.tier.entry(), 0);
 }

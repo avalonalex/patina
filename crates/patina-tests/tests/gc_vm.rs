@@ -103,7 +103,8 @@ fn dead_captures_are_collected() {
     let code = r#"
         (import (patina debug))
         (define (stat key) (cdr (assq key (gc-stats))))
-        (define (in-use) (- (stat 'bytes-allocated) (stat 'bytes-reclaimed)))
+        BLOCKS
+        (define (in-use) (- (stat 'bytes-allocated) (stat 'bytes-reclaimed) (blocks)))
         (define (churn n)
           (if (> n 0) (begin (call/cc (lambda (k) 1)) (churn (- n 1)))))
         (gc)
@@ -115,8 +116,9 @@ fn dead_captures_are_collected() {
         (list (- (stat 'collections) collections)
               (- (stat 'bytes-reclaimed) reclaimed)
               (- (in-use) before))
-        "#;
-    let [ran, freed, grown] = integers(eval_program_vm, code)[..] else {
+        "#
+    .replace("BLOCKS", common::BLOCKS);
+    let [ran, freed, grown] = integers(eval_program_vm, &code)[..] else {
         panic!("expected three counts from\n{code}")
     };
     assert!(ran >= 1, "no collection ran across the captures");

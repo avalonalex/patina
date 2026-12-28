@@ -22,8 +22,9 @@ fn empty_library(name: Vec<String>) -> Library {
 fn every_export_of_patina_debug_runs_on_both_backends() {
     common::assert_program_eval_to(
         "(import (scheme base) (patina debug))
-         (list (macro-debug-mode 'status) (library? 42) (begin (gc) 'collected) (list? (gc-stats)))",
-        "(disabled #f collected #t)",
+         (list (macro-debug-mode 'status) (library? 42) (begin (gc) 'collected) (list? (gc-stats))
+               (symbol? (cdr (assq 'tier (jit-stats)))))",
+        "(disabled #f collected #t #t)",
     );
 }
 

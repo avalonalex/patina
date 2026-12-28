@@ -128,7 +128,7 @@ once, a loop's or a local `define`'s, needs none (#1410, `docs/VM_COMPILER.md`
 ### The frame header
 
 ```text
-fp+0   ret      0 in an interpreter's frame
+fp+0   ret      0, or where in compiled code it returns to (#1441)
 fp+8   link     distance to the caller in bytes | nregs | flags
 fp+16  code     the code's descriptor, a value (#942)
 fp+24  meta     pc | return_reg

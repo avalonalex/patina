@@ -2425,7 +2425,19 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     spoken for, so the limit to put back after a post is serviced is kept
     beside them on the `Carrier` (`Carrier::set_stack_limit`), which also
     holds the cap for `(gc-stats)`'s `stack-limit`. `docs/VM_RUNTIME.md`
-    §3.2 has the machine's side.
+    §3.2 has the machine's side. Compiled code (#1441) asks no more than this
+    word before it pushes a frame, so the word is never above the end of what
+    the stack was granted either, which the stack's buffer reports
+    (`Carrier::set_stack_granted`): it holds the byte past that end, which no
+    top that the interpreter polls with reaches. The helpers that compiled
+    code calls are of §12's class `Leaf`: they allocate and never collect, so
+    a collection that they make due waits for a poll, or for the interpreter's
+    next return where it has waited too long (#1205), since then a helper
+    does nothing and compiled code leaves (`src/jit/helpers.rs`). They find
+    the machine at 0x48, the word of the running green thread to come. A
+    primitive that asks for a collection before it makes something large
+    (5e.8) has made no use of its one: the helper gives the call up
+    (`Heap::call_given_up`), and the interpreter's call of it asks again.
   - **Shared by a pinned `Rc`.** The heap, its byte account, the drivers and
     `NoGcScope`s, both machines and the VM's register stack share the heap's
     `Carrier` (`Heap::mutator`), which derefs to its `Mutator`, as they
@@ -2649,7 +2661,12 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     bodies share, its link table and its register maps, held by the link
     table, which goes at code release. Pass 5 trims a lambda's vectors before
     it is loaded: their slack was 30% of what they held after a load of
-    25 libraries;
+    25 libraries. In a build with the feature `jit`, each block of machine
+    code too (#1441, `jit/code_memory.rs`), 64 KiB as a rule, charged while
+    it is mapped: a body's machine code goes where the body does, and the
+    block with its last body, but for one that stays for the next. A test
+    that holds external or live bytes to a few KB takes the blocks off
+    (`BLOCKS` in `patina-tests`' `common`);
   - on the tree-walker each lambda's shape, its nodes and the names the CPS
     transform made for them, charged at the first closure made of it. A
     lambda inside it is charged with it, on its own account, so one whose

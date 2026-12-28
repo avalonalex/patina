@@ -537,13 +537,20 @@ fn under_stress() -> bool {
     std::env::var_os("PATINA_GC_STRESS").is_some()
 }
 
-/// The type checker's programs (#1304). To the collector the checker is one
-/// large Scheme program that runs again and again, and on the tree-walker, in
-/// a debug build under stress, its files took longer than all the others: with
-/// those of #1311 the lane reached its 25 minutes on ubuntu. So there the VM
-/// alone runs them. Without stress, in the Test Suite, both backends do.
-fn runs_on_the_vm_alone_under_stress(name: &str) -> bool {
-    name.starts_with("typed/check-")
+/// Whether the VM alone runs the file `name`, in this lane.
+///
+/// It does every file where the VM's compiled tier is asked for (#1441), since
+/// the tree-walker has none and the Test Suite runs them on it.
+///
+/// And it does the type checker's programs (#1304) under stress. To the
+/// collector the checker is one large Scheme program that runs again and
+/// again, and on the tree-walker, in a debug build under stress, its files took
+/// longer than all the others: with those of #1311 the lane reached its 25
+/// minutes on ubuntu. So there the VM alone runs them. Without stress, in the
+/// Test Suite, both backends do.
+fn on_the_vm_alone(name: &str) -> bool {
+    let compiled = std::env::var_os("PATINA_JIT").is_some_and(|asked| !asked.is_empty());
+    compiled || under_stress() && name.starts_with("typed/check-")
 }
 
 /// What is wrong with one file, which has to run at least `floor` assertions
@@ -554,7 +561,8 @@ fn problems_of(name: &str, floor: i64) -> Vec<String> {
         Ok(text) => text,
         Err(problem) => return vec![problem],
     };
-    let ran = if under_stress() && runs_on_the_vm_alone_under_stress(name) {
+    let alone = on_the_vm_alone(name);
+    let ran = if alone {
         run_on(&common::vm_interpreter(), &format!("{name} (vm)"), &text).map(|vm| (vm.clone(), vm))
     } else {
         run_on_both_backends(name, &text)
@@ -626,7 +634,7 @@ fn problems_of(name: &str, floor: i64) -> Vec<String> {
             ));
         }
     }
-    if let Err(problem) = backends_ran_the_same_rows(name, &text, &tw, &vm) {
+    if !alone && let Err(problem) = backends_ran_the_same_rows(name, &text, &tw, &vm) {
         problems.push(problem);
     }
     problems

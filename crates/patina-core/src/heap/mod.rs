@@ -117,7 +117,7 @@ pub(crate) use account::FilePortCharge;
 #[cfg(test)]
 pub(crate) use account::cps_continuation_payload;
 pub use account::{
-    ExternalAccounter, ExternalBytes, FILE_PORT_BYTES, GcThreshold, PAIR_SLOT_BYTES,
+    CodeCharge, ExternalAccounter, ExternalBytes, FILE_PORT_BYTES, GcThreshold, PAIR_SLOT_BYTES,
     descriptor_limit, descriptor_pressure_threshold,
 };
 pub use cell::{HeapCell, HeapRef};

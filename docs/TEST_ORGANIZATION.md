@@ -61,6 +61,9 @@ after a partial merge GitHub rebases the branches that remain. A skipped job
 satisfies no required check that a later policy might add: the caveat above
 holds here too.
 
+**The compiled tier's lanes** have a job of their own since 2026-12-28 (#1441), two parts on three systems. Their steps
+in the Test Suite and R7RS Compliance jobs, of 12 to 15 minutes and 2, went with it.
+
 **Lanes that were off pull requests** (2026-12-22 to 2026-12-23, #1178, undone
 at GC stage 5c's exit check, #1055). Miri, GC zeal and the macOS halves of the
 Test Suite and of GC stress ran only on the push to `main` while 5c's last
@@ -540,26 +543,36 @@ strict-provenance error (shown once, on macOS, in 5a.10's pull request).
 
 ### The compiled tier (feature `jit`, #1441)
 
-`PRD/JIT_PRD.md`'s compiled tier is merged in steps, in `crates/patina-vm/src/jit/`, behind the feature `jit`, which is
-off by default. So `cargo test --all` neither builds nor tests it, and a step of the Test Suite job does, on arm64
-macOS and x86-64 Linux:
+The VM's compiled tier ([VM_JIT.md](VM_JIT.md)) is in `crates/patina-vm/src/jit/`, behind the feature `jit`, which is
+off by default. So `cargo test --all` neither builds nor tests it. CI has a job of its own for it, **Compiled tier**, on
+x86-64 Linux, arm64 Linux and macOS, which runs a script with every body compiled at its first entry:
 
 ```bash
-PATINA_JIT=eager cargo test -p patina-vm --features jit
-PATINA_JIT=eager cargo test -p patina-tests --features patina-vm/jit --test scheme_suite
+./scripts/run_compiled_tier_tests.sh debug      # about 5 minutes on an M-series Mac
+./scripts/run_compiled_tier_tests.sh release    # about 7
 ```
 
-The R7RS Compliance job adds, on Linux, the bodies' tests in the plain release build, the one in which compiled code
-makes pairs itself:
+| Part | Build | Runs |
+|---|---|---|
+| `debug` | debug, with every check, Cranelift's verifier and its register-allocation checker among them | `patina-vm`'s tests, the suite files on the VM alone, the control-flow matrix |
+| `release` | the plain release build, where compiled code makes pairs itself | the tier's own tests; the chibi suite, and again with every seventh test of compiled code failing; the GC differential lane with a collection at every poll, and again with those exits; zeal at every entry; the steady-state lane's short rows |
+| | release with the heap's checks | the GC differential lane with a collection at every poll; zeal with a major at each |
 
-```bash
-cargo test --release -p patina-vm --features jit --lib -- compiled_tests
-```
+By night `nightly.yml` adds Larceny's suites under stress, held to the interpreter's tallies; every row of the
+steady-state lane; and the random programs below, eight times as many as in a pull request, from seeds of the day, on both
+processors (`PATINA_RANDOM=<n>x<times>`).
 
-`PATINA_JIT=eager` has every body compiled at its first entry, and a body that Cranelift fails on ends the process, so
-any suite can run on compiled code, in a build with the feature: `cargo build --release -p patina-repl --features jit`,
-then `PATINA_JIT=eager ./scripts/run_chibi_tests.sh`. A build without the feature refuses the variable, rather than pass
-a lane that compiled nothing. `off` compiles nothing, and unset, a body is compiled at its 2,000th entry.
+**Any lane's script can run on the tier,** with `PATINA_JIT=eager` and a build that has the feature: `run_chibi_tests.sh`,
+`run_gc_differential.sh`, `run_gc_zeal.sh` and `run_larceny_gc_stress.sh`. The last three source
+`scripts/compiled_tier.sh`: they then leave the tree-walker out, and fail unless a recursion's calls and returns stay in
+compiled code, so that no lane passes interpreted. A build without the feature refuses the variable too.
+`run_steady_state.py` drops every `PATINA_` variable and takes `--jit eager` instead. It takes the blocks of machine code
+off L for SS1 and holds their growth on its own, to three blocks: which block has room changes from form to form, and one
+block is most of what SS1 allows a short row.
+
+Two variables are for tests alone. `PATINA_JIT_EXIT=n` has every `n`th test of compiled code fail, so that code leaves
+where it hardly ever does. `PATINA_JIT_STOP=n` compiles `n` bodies and prints the last, to find one that is compiled
+wrongly. VM_JIT.md §9 shows how to use both.
 
 The tier's own tests are of two kinds. `jit/translate/tests.rs` runs fragments made by hand: what the entry function
 passes and answers, ten million jumps from one fragment to another, code added to a page whose code has run, memory that
@@ -567,9 +580,21 @@ is full, and a compiler that goes on after Cranelift failed or panicked. `runtim
 bodies: 3,000 random ones, whose answers must be the interpreter's; where compiled code leaves, and what the frame holds
 by then; and when a body is compiled. `compiled_tests/operations.rs` does the same for the operations: 6,000 random
 bodies over values at every edge (the ends of the fixnums, both zeros, boxed floats, the ends of vectors), a table of
-the operands each operation exits for, and a program that redefines each primitive in turn. A debug build runs Cranelift's verifier and its
-register-allocation checker on all of it. On an Intel Mac, which the tier is not for, the tests pass without running any
-code.
+the operands each operation exits for, and a program that redefines each primitive in turn. `compiled_tests/calls.rs`
+has the calls: the frames they push, word for word; 480 random programs in Scheme whose procedures call each other,
+escape, come back, raise and wind, each run interpreted, compiled, compiled with a collection at every few polls, and
+compiled with exits forced
+(2,400 in a release build); a stack that fills up at the same call; and loops that an interrupt must end.
+`compiled_tests/helpers.rs` has what goes to a helper: a table of the calls and objects that stay in compiled code and of
+those that are the interpreter's, from a record of the instructions that compiled code left at; the errors, with their
+place in the text; a host's primitives, by their class, one of which allocates under the verifier; a primitive that
+needs a collection first; and a collection that waits while a recursion returns. `compiled_tests/memory.rs` has the
+memory: machine code that goes with its unit, at a form's end and at a collection; a memory that is full, and compiles
+again once some of it goes; its charge to the heap and its limits; and what `(jit-stats)` counts.
+`compiled_tests/tools.rs` has the two variables above, and holds ten small procedures to their number of machine
+instructions: slower code would show nowhere else. Those are read on arm64 and in a plain release build. A debug build
+runs Cranelift's verifier and its register-allocation checker on all of it. On an Intel Mac, which the tier is not for,
+the tests pass without running any code.
 
 ### Scheme test files (`tests/scheme/`, driven by `scheme_suite.rs`)
 

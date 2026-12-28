@@ -309,18 +309,29 @@ impl Escaped {
 }
 
 /// What the compiled tier keeps of a body (`PRD/JIT_PRD.md` §5, #1441): where
-/// its machine code is, and how many entries it waits for that. Nothing, in a
-/// build without the feature `jit`.
+/// its machine code is, what a call from compiled code asks of it, and how many
+/// entries it waits for that. Nothing, in a build without the feature `jit`.
 #[derive(Debug, Default)]
 pub struct Tier {
     /// The machine code's address, or 0 while there is none.
     #[cfg(feature = "jit")]
     entry: std::sync::atomic::AtomicUsize,
+    /// One more than the arguments that a call from compiled code passes. It is
+    /// 0, which no call is, where the interpreter makes the call: while there is
+    /// no machine code, and for a body with a list of the rest.
+    #[cfg(feature = "jit")]
+    takes: std::sync::atomic::AtomicU32,
+    /// The bytes of its registers.
+    #[cfg(feature = "jit")]
+    window: std::sync::atomic::AtomicU32,
     /// The entry that has the body compiled, counted from the next one, which
     /// is 1. At 0 none does: a stub of the runtime's, or a body that is not to
     /// be compiled.
     #[cfg(feature = "jit")]
     wait: std::sync::atomic::AtomicU32,
+    /// The entries that it has waited for in all, once `wait` is at an end.
+    #[cfg(feature = "jit")]
+    waited: std::sync::atomic::AtomicU32,
 }
 
 /// A copy of a body is another body, which has no machine code.
@@ -337,13 +348,40 @@ impl Tier {
         self.entry.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn set_entry(&self, entry: usize) {
-        self.entry.store(entry, Ordering::Relaxed);
+    /// Where compiled code finds the entry, the arguments and the window, in
+    /// bytes from the [`CodeBody`]: 8, 4 and 4 of them.
+    pub(crate) const OFFSETS: [i32; 3] = {
+        use std::mem::offset_of;
+        let tier = offset_of!(CodeBody, tier);
+        [
+            (tier + offset_of!(Tier, entry)) as i32,
+            (tier + offset_of!(Tier, takes)) as i32,
+            (tier + offset_of!(Tier, window)) as i32,
+        ]
+    };
+
+    /// Have the `n`th entry since the body was loaded compile it. Whether that
+    /// is to come: otherwise nothing changes.
+    pub(crate) fn wait_until(&self, n: u32) -> bool {
+        let more = n.saturating_sub(self.waited.load(Ordering::Relaxed));
+        if more != 0 {
+            self.wait.store(more, Ordering::Relaxed);
+            self.waited.store(n, Ordering::Relaxed);
+        }
+        more != 0
     }
 
-    /// Have the `n`th entry from here compile the body, or none if `n` is 0.
-    pub(crate) fn wait_for(&self, n: u32) {
-        self.wait.store(n, Ordering::Relaxed);
+    /// Have no machine code, for good.
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.takes.store(0, Ordering::Relaxed);
+        self.entry.store(0, Ordering::Relaxed);
+        self.wait.store(0, Ordering::Relaxed);
+    }
+
+    /// Have the body compiled once it has waited for as many entries again.
+    pub(crate) fn wait_as_long_again(&self) {
+        self.wait_until(self.waited.load(Ordering::Relaxed).saturating_mul(2));
     }
 
     /// Count an entry. Whether it is the one that has the body compiled, which
@@ -355,6 +393,21 @@ impl Tier {
             self.wait.store(wait - 1, Ordering::Relaxed);
         }
         wait == 1
+    }
+}
+
+#[cfg(feature = "jit")]
+impl CodeBody {
+    /// The machine code of the body is at `entry`, for good.
+    pub(crate) fn set_entry(&self, entry: usize) {
+        let takes = match self.arity {
+            Arity::Fixed(count) => u32::from(count) + 1,
+            Arity::Variadic(_) => 0,
+        };
+        let window = u32::from(self.num_regs) * 8;
+        self.tier.window.store(window, Ordering::Relaxed);
+        self.tier.takes.store(takes, Ordering::Relaxed);
+        self.tier.entry.store(entry, Ordering::Relaxed);
     }
 }
 
@@ -436,6 +489,42 @@ impl CodeRef {
         let word = heap.get_vm_closure_code(closure)?;
         // SAFETY: a closure's code word.
         unsafe { Self::of_word(heap, word) }
+    }
+
+    /// A closure of the constant `code`, with `count` free variables, which
+    /// `value` answers.
+    ///
+    /// # Safety
+    ///
+    /// The operands are those of a `MakeClosure` of this code, which runs.
+    #[inline(always)]
+    pub(crate) unsafe fn make_closure(
+        self,
+        heap: &patina_core::Heap,
+        code: usize,
+        count: usize,
+        value: impl FnMut(usize) -> TaggedValue,
+    ) -> TaggedValue {
+        // SAFETY: the running code's descriptor, which its frame roots, and one
+        // of its constants, by the contract.
+        let (parts, code) = unsafe {
+            let parts = heap.vm_code_parts_unchecked(self.desc);
+            debug_assert!(code < parts.len);
+            let code = *parts.constants.add(code);
+            (parts, code)
+        };
+        // The closure holds no environment: its code reads the namespace its
+        // unit's link table was linked in, which is the maker's, since a
+        // unit's members share one table (`load_unit`).
+        debug_assert!(
+            (heap.vm_code_parts(code)).is_some_and(|made| std::ptr::eq(made.links, parts.links)),
+            "a closure of code that does not share its maker's link table (#836)"
+        );
+        // It can outlive the form: its unit, the maker's, escapes (#943).
+        self.escaped.set();
+        // SAFETY: the descriptor its unit's load made for the member (#942),
+        // live while the running one holds it, which a check build checks.
+        unsafe { heap.alloc_vm_closure_unchecked(code, count, value) }
     }
 
     /// The body's address.
