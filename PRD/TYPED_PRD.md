@@ -277,7 +277,8 @@ A chapter comes with the stage that its last example needs.
 
 **Where one can stop.** After T5 there are types for everyday Scheme, in programs and in files. That was planned with
 4,900 lines, and there were 5,201. After T6, with 6,649, there are types that mention values. T7 and T8 were
-planned as small ones, and neither needs the other. After T7 there were 7,268, and after T8 there are 8,208.
+planned as small ones, and neither needs the other. After T7 there were 7,268, after T8 8,208,
+and the repairs of B1 made it 8,417.
 
 **The lines are those of whole files,** and the files do not come apart exactly where the stages do. What was tried is
 to switch the numbers off ([D0](#d0) (b)). No other stage was built alone. As it stands, T1 needs 180 lines of
@@ -358,7 +359,10 @@ is meant, and when something that was accepted relies on it.
 changed at random, by the thousand. Every rule asked about every value of a small world. Libraries with a mistake put
 in. And days of attacks by somebody who wants to win. All of this exists for the prototype; the stage makes tools of it
 that others can run, and begins again when the parts are in their places. They are in
-[`scripts/typed/`](../scripts/typed/) now. @ROUNDSPLAN@
+[`scripts/typed/`](../scripts/typed/) now. Five rounds of attacks found about thirty
+ways past the checker, and all but one are repaired: a continuation that goes back into a definition stays a gap that
+[chapter 17](typed/TYPED_DESIGN.md#the-promise-exactly) names. The last round still found five, so nobody should say
+that there are no more.
 
 <a id="l1"></a>**L1. The library.** Type files for some of the libraries that Patina ships, the examples of the course
 in CI, and the course in `docs/`, after somebody who had not seen it has read it and done the exercises.

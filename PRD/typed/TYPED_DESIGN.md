@@ -3968,7 +3968,7 @@ program that is refused only because of this rule*.
 `gallery.txt` has sixty-one of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
 its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These are
 some, and you know most of the reasons. (These are the figures of the prototype. For the checker that is in Patina the
-list goes on in [`scripts/typed/gallery.txt`](../../scripts/typed/gallery.txt), and has @GALLERY@ entries.)
+list goes on in [`scripts/typed/gallery.txt`](../../scripts/typed/gallery.txt), and has 115 entries.)
 
 | entry | the weakened checker believes that ... | then this is accepted, and fails |
 |---|---|---|
@@ -3985,7 +3985,7 @@ away, and see that something breaks. A rule for which nothing breaks is either n
 it.
 
 But who says that no rule has been forgotten? For Patina a small program does. It looks for all the places in the
-checker where it can say no. There are @PLACES@. Then it compares them with
+checker where it can say no. There are 289. Then it compares them with
 [a list](../../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
 is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
 Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
@@ -4163,7 +4163,9 @@ What was done about it, besides three repairs?
 
 The checker that is in Patina now was written afterwards, with this chapter at hand. Each of its stages was attacked
 when it was ready. Then came one more stage, which was to add nothing at all, and only to break what was there.
-@ROUNDS@ Here are five of the holes. All of them look different, and all of them are old acquaintances.
+In five rounds, seventeen attackers who had not written it looked for programs that are accepted and fail. After each
+round came the repairs, and in the next one somebody looked at the repairs. They found about thirty ways in, and the
+fifth round still found five. Here are five of the holes. All of them look different, and all of them are old acquaintances.
 
 ```scheme
 (typed (export l same?)
@@ -5199,35 +5201,35 @@ core. If a list is in several types together and in none of them alone, they get
 pigeons sit in two holes, one in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this
 as a question about types, and they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 4,600 lines more, `typed` with its guards and all else that belongs to it 1,000, and the reader
-of files 550. In this order the files are easiest to read:
+The checker has about 4,800 lines more, `typed` with its guards and all else that belongs to it 1,100, and the reader
+of files 600. In this order the files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
 | `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
 | `complain.scm` | 88 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 432 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
-| `look.scm` | 229 | an expression, and what comes out of it | 3 |
+| `facts.scm` | 433 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
+| `look.scm` | 230 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 114 | what helps, for a complaint that does not say it itself | 19 |
 | `forms.scm` | 273 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 352 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
+| `rules.scm` | 354 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 99 | procedures, held against their type lines | 5 |
-| `calls.scm` | 256 | calls, and what `A` is at each of them | 5, 6 |
-| `texts.scm` | 336 | procedures without a type line, and loops | 5, 8 |
-| `guesses.scm` | 77 | what could stay true in every round of a loop | 8, 11 |
+| `calls.scm` | 259 | calls, and what `A` is at each of them | 5, 6 |
+| `texts.scm` | 342 | procedures without a type line, and loops | 5, 8 |
+| `guesses.scm` | 82 | what could stay true in every round of a loop | 8, 11 |
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 358 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 373 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 424 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `steady.scm` | 481 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 820 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 545 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `macros.scm`, `expand.scm` | 866 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 549 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 415 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `guards.scm` | 390 | what stands at the door of a form with `(export ...)` | 16 |
-| `imports.scm` | 243 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
-| `reader.scm`, `files.scm` | 570 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
+| `known.scm` | 440 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
+| `imports.scm` | 246 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `reader.scm`, `files.scm` | 612 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
 
@@ -5425,11 +5427,11 @@ What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
 others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Two
 are about `typed` and `use`: one form at a time, and forms that follow each other. One is about
-[files](#a-checker-for-files): 62 times a few small files and all that the checker says about them. (The files are in
+[files](#a-checker-for-files): 180 times a few small files and all that the checker says about them. (The files are in
 the test, not on the disk. The real libraries of the table above are looked at by a test in Rust,
 [`typed_check.rs`](../../crates/patina-repl/tests/typed_check.rs), with 59 wrong versions of them. Eight of these are
-accepted, and the list says for each why that is no mistake of the checker.) One is about sums alone. Sixteen are
-about the checker: about 2,100 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about 310
+accepted, and the list says for each why that is no mistake of the checker.) One is about sums alone. Eighteen are
+about the checker: about 2,200 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about 310
 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
 [chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
