@@ -55,7 +55,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
 | When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), and the trial, [J2](#j2), are done. [J3](#j3) began on 2026-12-27, in steps ([#1441]) | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | [D8](#d8), before [J4](#j4); and within [J3](#j3), before the step that needs each: item 9 of [§7.3](#73-what-it-asks-to-change), and GC decisions 20 and 25 | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | [D8](#d8), before [J4](#j4); and within [J3](#j3), before the step that needs them, GC decisions 20 and 25 | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -585,16 +585,17 @@ at its next turn, because each turn passes the procedure's entry.
 ### 5.6 Globals, primitives and redefinition
 
 - **Globals.** The record that stands for a global never moves, so its address is a constant in the code; two loads and
-  a test for "unbound" follow. GC row C would make it one load. The tier does not need that. But row C also deletes the
-  bits that the next point relies on, so the two have to be settled together ([§7.3](#73-what-it-asks-to-change), item
-  9).
+  a test for "unbound" follow. GC row C would make it one load. The tier does not need that. Row C must leave the code
+  that sets the bits of the next point ([§7.3](#73-what-it-asks-to-change), item 9).
 - **Inlined primitives.** Fifteen primitives have opcodes of their own, such as `car` and `+`. A program may redefine
-  any of them. One new word in the VM's state gets a bit for each, and one for each of the two control forms that
-  `JumpUnlessShadowed` tests, `call-with-values` and `dynamic-wind`. A bit is set for good when its name is redefined.
-  (Today each registered primitive has its bit in a vector that grows.) A fragment tests the bits it relies on once, as
-  soon as it has completed its frame's header or stored the result it was handed, because an exit passes on the frame
-  and nothing else. Once is enough: a name is only redefined by bytecodes that exit, so it cannot happen inside a
-  fragment. A body that fails the test is interpreted from then on.
+  any of them. One word among those that compiled code reads at fixed places, `redefined` at 0x5C, has a bit for each,
+  one bit for all the compositions such as `cadr`, and one for each of the two control forms that `JumpUnlessShadowed`
+  tests, `call-with-values` and `dynamic-wind`. A bit is set for good when its name is redefined. (The interpreter's own
+  bits, one for each registered primitive in a vector that grows, stay as they are.) A fragment tests the bits it relies
+  on once, as soon as it has completed its frame's header or stored the result it was handed, because an exit passes on
+  the frame and nothing else. Once is enough: a name is only redefined by bytecodes that exit, so it cannot happen
+  inside a fragment. A body that fails the test is interpreted from then on, and one whose bits are set already is never
+  compiled.
 - **Other primitives.** 281 of the 345 can neither block nor call back into the program [P]. They go through one helper,
   which first asks whether the program has redefined the name. If it has, compiled code exits at this bytecode. The
   remaining primitives always exit. Each primitive must state its class; today's classification calls all 323 with the
@@ -611,14 +612,18 @@ at its next turn, because each turn passes the procedure's entry.
   ones, because each result crosses between float and general registers twice. With the decoded number carried they run
   3.3–6.1 times as fast as boxed ones [P]. A box can carry its number too, and against that form the probe found 1.39
   times on the Mac and 1.16–1.29 on x86-64 ([§7.4](#74-what-gc-stage-6-was-to-do)) [P]. No type profile is needed, since
-  decoding a word that is not a float is harmless as long as the word is tested before the number is used.
+  decoding a word that is not a float is harmless as long as the word is tested before the number is used. Where neither
+  operand's kind is known, the code has one way for fixnums and one for floats, and what it learns there spares later
+  tests of the same registers. A fixnum beside a float exits, unless it is a literal.
 - **A float outside the encoding's range** (a zero, or a very large or small magnitude) is still a box. The probe's code
   left for the interpreter when a result was one. That is too dear for zeros, which are 13% of `fibfp`'s results
-  ([#1058]): zeros share one box for each sign, so compiled code can answer that box instead. [J2](#j2) settles how.
+  ([#1058]). Zeros share one box for each sign, so compiled code answers those two boxes, and knows them by their
+  addresses. Any other box exits.
 
 ### 5.8 Allocation and stores
 
-- **`cons` is inline** once GC 5e lets compiled code read the allocation pointer. When the buffer is full, exit.
+- **`cons` is inline.** When the buffer is full, exit. In a build with the heap's checks it always exits, because the
+  heap counts and stamps each object there.
 - **Closures and cells use helpers** at first. They live in a second buffer that compiled code cannot reach yet
   ([§7.3](#73-what-it-asks-to-change), item 6). The helper for `MakeClosure` marks the code's unit as escaped, as the
   interpreter does. Otherwise the code of a finished form could be freed under a living closure. [V2](#v2) removes many
@@ -827,8 +832,8 @@ contract stays right for a later tier.
    for row C. Whichever lands second, one bit must remain for each inlined primitive and each of the two control forms,
    set for good when the cell that holds it is given another value. Without it, a fragment would have to test one cell
    for every primitive it uses. That takes back a part of what was decided for row C (GC decision 2): the code that sets
-   the bits stays, and restoring a primitive brings back the interpreter's fast path only, not compiled code. The
-   trial's report puts this to the owner too.
+   the bits stays, and restoring a primitive brings back the interpreter's fast path only, not compiled code. **The
+   owner decided for these permanent bits on 2026-12-27** ([#1441]).
 
 One more sentence of the contract does not apply: §11.3 keeps a nested loop in the interpreter so that no body is freed
 while a fragment waits below it. Here no fragment ever waits.
@@ -866,7 +871,7 @@ while a fragment waits below it. Here no fragment ever waits.
 | [V4](#v4) | [V3](#v3) or its refusal | Profile first. It changes the primitive calls, whose arms [V3](#v3) rewrites and from which GC 5e.2 takes the heap borrows. Allocation belongs to 5e, continuation copies to 5d.6, floats to 5f.2 | – |
 | [J1](#j1) | nothing more: it ran on 2026-12-26, after GC stage 5 | It judged K6's last clause after 5f had closed | – |
 | [J2](#j2) | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) | Exact root maps; a fair baseline; inline allocation; the float encoding | row C and stages 7–9. Nor 5g by itself, but [#1052] runs 5g before 5f, partly because K6 waits for the spike. |
-| [J3](#j3) | a passed trial, [D4](#d4), GC decisions 20 and 25, the owner's word on item 9 of [§7.3](#73-what-it-asks-to-change) | Code memory; fixed attributes; the test for redefined primitives | row C, stages 7–9 |
+| [J3](#j3) | a passed trial, [D4](#d4), GC decisions 20 and 25 | Code memory; fixed attributes; the test for redefined primitives | row C, stages 7–9 |
 
 **Later GC stages.** Stage 7 (generations) finds stores in helpers, and its mark in the stack needs the rule of
 [§7.3](#73-what-it-asks-to-change), item 3. Stage 8 (moving) needs the tier to load constants that can move from the
@@ -933,7 +938,7 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 |---|---|---|---|---|
 | <a id="j1"></a>**J1** | **The probe. Done 2026-12-26 ([#1397]), [JK1](#jk1) passed.** As planned: outside the repository, in one week; its x86-64 half on an unmerged branch. The C model's kernels, with the costs added that [§10](#10-kill-criteria-and-risks) says it leaves out, built through Cranelift 0.135 and 0.138 on both processors: `fib` and `tak`, each also with the entry one load away (for K7) and with Cranelift's ordinary calls and returns over the same frames (for K11); the loop; 64 return places; and floats in the three forms of [§5.7](#57-arithmetic-and-floats). And the time and memory it takes to compile the suite's hot bodies, which a throwaway script turns from `patina --dump` listings into Cranelift's form: right in size and shape only, because that code never runs. What [JK1](#jk1) reads comes first. On x86-64, a hosted machine, the C model runs beside it and the two are compared by time | 1 | [JK1](#jk1) | [D4](#d4), first half; [D2](#d2) |
 | <a id="j2"></a>**J2** | **The trial. Done 2026-12-27 ([#1432]), passed.** On a branch that is not merged. In order: the cost of entering and leaving; all 26 inline opcodes and the four helpers; captures that write zero return addresses; the suite, on arm64 and x86-64. It compares windows filled or not, and each result stored at once or at calls | 3–4 | [D2](#d2), on both processors ([D7](#d7)), read from the build that [J3](#j3) would merge: every result stored at once, windows as [D5](#d5) decides, compiled on the program's own thread; [JK3](#jk3), [JK4](#jk4). **Read: 3.44** on arm64 and 3.25 and 3.01 on x86-64; without the call kernels 3.11, 2.92 and 2.68. Runs of 0.1 s: 2.40 and 1.69 | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) |
-| <a id="j3"></a>**J3** | **The tier, merged and off by default,** behind the feature, in the steps [#1441] lists: code memory, helpers with checked classes, switches, statistics, test lanes, a document for readers | 8–12 | Eager lanes green, with the steady-state rows `eval-lambda` and `eval-redefine` among them; code bytes charged to the heap and shown in `(gc-stats)`; a host's `Leaf` primitive that allocates, called from compiled code, leaves the heap verifier clean; still at [D2](#d2)'s numbers; [JK5](#jk5), [JK6](#jk6) | a passed trial, [D4](#d4), GC decisions 20 and 25, the owner's word on item 9 of [§7.3](#73-what-it-asks-to-change) |
+| <a id="j3"></a>**J3** | **The tier, merged and off by default,** behind the feature, in the steps [#1441] lists: code memory, helpers with checked classes, switches, statistics, test lanes, a document for readers | 8–12 | Eager lanes green, with the steady-state rows `eval-lambda` and `eval-redefine` among them; code bytes charged to the heap and shown in `(gc-stats)`; a host's `Leaf` primitive that allocates, called from compiled code, leaves the heap verifier clean; still at [D2](#d2)'s numbers; [JK5](#jk5), [JK6](#jk6) | a passed trial, [D4](#d4), GC decisions 20 and 25 |
 | <a id="j4"></a>**J4** | **On by default.** A compile thread. Tuning on x86-64 | 3–6 | 30 clean nights, counted from the day the compile thread is in; still at [D2](#d2)'s numbers; no program over 3% slower than interpreted | [D8](#d8) |
 | <a id="j5"></a>**J5** | **Later, each with its own decision:** inlining and loops without calls, in the bytecode compiler, so both tiers gain; an inline barrier. One-load globals come with GC row C, which was decided on 2026-10-01 and waits only for GC decision 3 | not priced | – | measurements from [J4](#j4) |
 
@@ -946,7 +951,8 @@ began with, checked root maps, the benchmark set, and no new dependency.
 **Where it stands.** The trial, [J2](#j2), passed on 2026-12-27; [its report](https://github.com/avalonalex/patina/issues/1432#issuecomment-8137101501)
 has every reading, what is weak and what did not run. [J3](#j3) began that day on the owner's word ([#1441]), in steps
 that each leave every program right. Where the trial found a better way than [§5](#5-design-of-the-compiled-tier) says,
-the step that builds it changes the text there.
+the step that builds it changes the text there. With its fourth step, compiled code does arithmetic, tests, pairs,
+vectors and globals. Calls are next.
 
 ## 10. Kill criteria and risks
 

@@ -241,11 +241,17 @@ jobs:
     # lane runs these two files in a check build, which fills them. Here
     # retired_registers pins what a plain build reads in a register its
     # activation never wrote, before a collection and after one, and ephemerons holds that what a tail call
-    # leaves in its window does not outlive a collection. Last in the job:
-    # the tests' own features rebuild the VM.
+    # leaves in its window does not outlive a collection. Last in the job,
+    # with the next: the tests' own features rebuild the VM.
     - name: Unfilled windows in the plain release build
       if: ${{ !cancelled() }}
       run: cargo test --release -p patina-tests --test retired_registers --test ephemerons
+    # And the compiled tier's bodies (#1441). In a check build, which every
+    # other lane of the tier is, compiled code leaves each `cons` to the
+    # interpreter, so its own is only run here.
+    - name: The compiled tier in the plain release build
+      if: ${{ !cancelled() }}
+      run: cargo test --release -p patina-vm --features jit --lib -- compiled_tests
 
   # The two GC lanes (#10, docs/GC_DESIGN.md §11): the chibi suite must
   # be byte-identical with GC off, under stress, and under the adaptive mode,

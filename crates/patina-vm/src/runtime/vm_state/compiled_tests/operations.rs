@@ -556,3 +556,26 @@ fn a_freed_object_is_the_interpreters() {
         assert_eq!(enter(&state, code, &args).0, leaves_at);
     }
 }
+
+/// Compiled code makes pairs until the buffer that it takes them from is full,
+/// and then leaves for the interpreter, which gets another.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "a check build's pairs are the interpreter's"
+)]
+fn a_full_buffer_is_the_interpreters() {
+    let Some(mut state) = machine_with_primitives() else {
+        return;
+    };
+    let cons = operation(&state, "cons", [0, 1, 2], 5);
+    let code = compile_one(&mut state, cons);
+    let args = [fixnum(1); REGS as usize];
+    for _ in 0..3 {
+        state.heap.borrow().alloc_pair(args[0], args[0]);
+        let made = (0..10_000).take_while(|_| enter(&state, code, &args).0 == 1);
+        // A buffer is of one block at the most, of 32 KiB.
+        let made = made.count();
+        assert!(made <= 2_048 || GC_CHECK, "{made}");
+    }
+}
