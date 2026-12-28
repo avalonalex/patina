@@ -102,8 +102,10 @@ SUBSET=crates/patina-tests/tests/scheme/control
 EXCLUDE=tail-recursion.scm
 MARK="gc-zeal-lane collections:"
 
+# What a check build alone takes: `PROT_NONE` on wholly free runs (5b.1).
+PROTECT=()
 case "$("$BIN" --version)" in
-    *"(gc-check)") ;;
+    *"(gc-check)") PROTECT=(PATINA_GC_PROTECT_FREE=1) ;;
     *) echo "warning: $BIN is not a check build: a retired register read by mistake"
        echo "         reads as a legal value there instead of panicking." ;;
 esac
@@ -291,7 +293,7 @@ for backend_flag in "${LANE_BACKENDS[@]}"; do
         (cd "$run" && PATINA_GC=0 "$BIN" $backend_flag "$base.scm") \
             > "$run/off.txt" 2>&1 || rc_off=$?
         start=$SECONDS
-        (cd "$run" && PATINA_GC_ZEAL="$MODE" PATINA_GC_PROTECT_FREE=1 "$BIN" $backend_flag "$base.scm") \
+        (cd "$run" && env PATINA_GC_ZEAL="$MODE" "${PROTECT[@]+"${PROTECT[@]}"}" "$BIN" $backend_flag "$base.scm") \
             > "$run/zeal.txt" 2>&1 || rc_zeal=$?
         took=$((SECONDS - start))
 
@@ -335,7 +337,7 @@ for backend_flag in "${LANE_BACKENDS[@]}"; do
     write_lent_load "$run"
     rc_off=0 rc_zeal=0
     (cd "$run" && PATINA_GC=0 "$BIN" $backend_flag -A . lent-load.scm) > "$run/off.txt" 2>&1 || rc_off=$?
-    (cd "$run" && PATINA_GC_ZEAL="$MODE" PATINA_GC_PROTECT_FREE=1 "$BIN" $backend_flag -A . lent-load.scm) > "$run/zeal.txt" 2>&1 || rc_zeal=$?
+    (cd "$run" && env PATINA_GC_ZEAL="$MODE" "${PROTECT[@]+"${PROTECT[@]}"}" "$BIN" $backend_flag -A . lent-load.scm) > "$run/zeal.txt" 2>&1 || rc_zeal=$?
     label="$name lent-load"
     ok=1
     for lane in off zeal; do
