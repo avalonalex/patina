@@ -1,0 +1,56 @@
+# How well a hosted x86-64 machine measures the interpreter (D7 of PRD/JIT_PRD.md, #1207). This branch is never merged.
+name: x86 timing
+on:
+  push:
+    branches: [x86-timing-probe]
+permissions:
+  contents: read
+env:
+  LARCENY_COMMIT: fef550c7d3923deb7a5a1ccd5a628e54cf231c75
+  WORK: /tmp/work
+  R7RS: /tmp/larceny/test/Benchmarking/R7RS
+jobs:
+  builds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+        - { name: old, rev: a17d9aab }
+        - { name: v3, rev: d93e2101 }
+        - { name: now, rev: 4df22186 }
+    steps:
+    - uses: actions/checkout@v4
+      with: { fetch-depth: 0 }
+    - run: git checkout -q ${{ matrix.rev }} && cargo build --release -p patina-repl --bin patina && mkdir -p out/target/release && cp target/release/patina out/target/release/ && cp -r lib Cargo.toml out/
+    - uses: actions/upload-artifact@v4
+      with: { name: "bin-${{ matrix.name }}", path: out }
+  measure:
+    needs: builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [time-1, time-2, time-3, count]
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with: { path: /tmp/bins, pattern: "bin-*" }
+    - name: Programs
+      run: |
+        git init -q /tmp/larceny && cd /tmp/larceny && git remote add origin https://github.com/larcenists/larceny.git
+        git sparse-checkout set test/Benchmarking/R7RS && git fetch -q --depth 1 --filter=blob:none origin "$LARCENY_COMMIT" && git checkout -q FETCH_HEAD
+        chmod +x /tmp/bins/*/target/release/patina && cp -r /tmp/bins/bin-now /tmp/bins/bin-same && ls /tmp/bins && lscpu | grep -E 'Model name|^CPU\(s\)|L2|L3'
+        (perf stat -e cycles,instructions true || echo "no perf") 2>&1 | tail -8
+    - name: Time
+      if: startsWith(matrix.what, 'time')
+      run: P=/target/release/patina; B=/tmp/bins/bin; python3 -B x86/bench.py time 8 /tmp/out.json old=$B-old$P v3=$B-v3$P same=$B-same$P now=$B-now$P
+    - name: Count instructions
+      if: matrix.what == 'count'
+      run: |
+        sudo apt-get update -q && sudo apt-get install -yq valgrind >/dev/null && valgrind --version
+        P=/target/release/patina; B=/tmp/bins/bin; python3 -B x86/bench.py count /tmp/out.json v3=$B-v3$P now=$B-now$P
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with: { name: "out-${{ matrix.what }}", path: /tmp/out.json }
