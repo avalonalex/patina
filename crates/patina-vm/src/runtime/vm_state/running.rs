@@ -206,17 +206,81 @@ impl<'s> Running<'s> {
         if entry == 0 {
             return self.code.tier.count();
         }
-        let jit = self.state.jit.as_ref().expect("who compiled it");
-        // SAFETY: `top` is current, its frame complete and at its start, and
-        // `entry` its code's. A register is a cell, lent to nothing here.
-        let pc = unsafe {
-            let (frame, closure) = (self.top.header_address(), self.top.closure());
-            jit.enter(entry, self.carrier.words(), frame, closure)
-        };
-        // An instruction of the code: the one that its translation left at.
-        debug_assert!(pc < self.code.instructions.len());
-        self.next = self.first.wrapping_add(pc);
+        if self.may_run_compiled() {
+            // SAFETY: `top` is current, its frame complete and at its start, and
+            // `entry` its code's.
+            unsafe { self.run_compiled(entry, self.top.header_address(), self.top.closure()) };
+        }
         false
+    }
+
+    /// Where the top frame goes on when it returns, if compiled code called it.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn return_address(&self) -> usize {
+        // SAFETY: `top` is current.
+        unsafe { self.top.return_address() }
+    }
+
+    /// Go on in compiled code at `address`, which is not 0: the
+    /// [`Self::return_address`] of the frame that has just returned `value` to
+    /// the top one.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn go_on_compiled(&mut self, address: usize, value: TaggedValue) {
+        if self.may_run_compiled() {
+            // SAFETY: `top` is current, and complete. The frame that returned
+            // was where it ends, and compiled code of its own wrote the address
+            // there, since no other writes one.
+            unsafe { self.run_compiled(address, self.top.end_address(), value) };
+        }
+    }
+
+    /// Whether the top frame may go on in compiled code, whose returns close no
+    /// prompt and no handler, and end no loop. They need not: the frame that a
+    /// runtime's function pushed for one is at the floor or above it, has no
+    /// return address, and so returns through the interpreter. But an abort can
+    /// leave a handler in another's stead (`ExecutionState::displace_handlers`),
+    /// which the next return from below its depth closes, whichever frame's that
+    /// is: hence no frame below the floor.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    fn may_run_compiled(&self) -> bool {
+        let header = self.top.header_address();
+        debug_assert!(header != self.floor || self.return_address() == 0);
+        header >= self.floor && !switches::collect_at_returns()
+    }
+
+    /// Run the compiled code at `entry` until it leaves, and take up the frame
+    /// that is on top by then.
+    ///
+    /// # Safety
+    ///
+    /// `top` is current, its frame is complete, and `entry`, `frame` and `word`
+    /// go together as `Jit::enter` says.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    unsafe fn run_compiled(&mut self, entry: usize, frame: *const ValueSlot, word: TaggedValue) {
+        let jit = self.state.jit.as_ref().expect("who compiled it");
+        // SAFETY: the caller's; and a word of the stack is a cell, lent to
+        // nothing here. The code pushes frames below the poll word alone, which
+        // is not above what the stack was granted (`Carrier::set_stack_granted`),
+        // and it leaves with a complete one on top.
+        let (left, desc) = unsafe {
+            let left = jit.enter(entry, self.carrier.words(), frame, word);
+            self.top = self.top.moved_to(left.frame);
+            (left, self.top.code_and_pc().0)
+        };
+        if desc.raw() != self.code.desc.raw() {
+            // SAFETY: a frame's code word, which the frame roots, and whose
+            // unit it keeps in use.
+            let code = unsafe { CodeRef::of_word(self.heap, desc) };
+            self.code = code.expect("a frame's code word");
+            self.first = self.code.instructions.as_ptr();
+        }
+        // An instruction of the code: the one that its translation left at.
+        debug_assert!(left.pc < self.code.instructions.len());
+        self.next = self.first.wrapping_add(left.pc);
     }
 
     /// Go on past the next instruction, which the one running stands for too.

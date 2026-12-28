@@ -284,7 +284,7 @@ fn fill_unwritten(words: &[ValueSlot], from: usize, to: usize) {
 /// list after them, which `store_args_in_window` writes. A check build fills
 /// the window from here up.
 #[inline(always)]
-pub(super) fn argument_slots(arity: Arity) -> usize {
+pub(crate) fn argument_slots(arity: Arity) -> usize {
     match arity {
         Arity::Fixed(n) => n as usize,
         Arity::Variadic(n) => n as usize + 1,

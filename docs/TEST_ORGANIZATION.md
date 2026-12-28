@@ -567,9 +567,12 @@ is full, and a compiler that goes on after Cranelift failed or panicked. `runtim
 bodies: 3,000 random ones, whose answers must be the interpreter's; where compiled code leaves, and what the frame holds
 by then; and when a body is compiled. `compiled_tests/operations.rs` does the same for the operations: 6,000 random
 bodies over values at every edge (the ends of the fixnums, both zeros, boxed floats, the ends of vectors), a table of
-the operands each operation exits for, and a program that redefines each primitive in turn. A debug build runs Cranelift's verifier and its
-register-allocation checker on all of it. On an Intel Mac, which the tier is not for, the tests pass without running any
-code.
+the operands each operation exits for, and a program that redefines each primitive in turn. `compiled_tests/calls.rs`
+has the calls: the frames they push, word for word; 480 random programs in Scheme whose procedures call each other,
+escape, come back, raise and wind, each run interpreted, compiled, and compiled with a collection at every few polls
+(2,400 in a release build); a stack that fills up at the same call; and loops that an interrupt must end. A debug build
+runs Cranelift's verifier and its register-allocation checker on all of it. On an Intel Mac, which the tier is not for,
+the tests pass without running any code.
 
 ### Scheme test files (`tests/scheme/`, driven by `scheme_suite.rs`)
 

@@ -3593,6 +3593,8 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
 
             Instruction::Return { val } => {
                 let result = get!(val);
+                #[cfg(feature = "jit")]
+                let address = if TIER { run.return_address() } else { 0 };
                 if !run.return_value(result) {
                     return run.outside(move |state, _| {
                         let frame = state.execution.pop_frame();
@@ -3621,6 +3623,10 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
                 // written, as after a generic call that answered at once.
                 if run.return_polls() {
                     return run.outside(|state, _| collect_if_overdue(state).map(|()| None));
+                }
+                #[cfg(feature = "jit")]
+                if address != 0 {
+                    run.go_on_compiled(address, result);
                 }
             }
 
@@ -5606,7 +5612,7 @@ mod tests {
         // The poll word holds a limit as an address (#908's 7c): read here
         // as the bytes from the stack's base.
         let limits = |state: &VmState| {
-            let bytes = state.mutator.limit() - state.execution.stack_address(0);
+            let bytes = state.mutator.stack_limit() - state.execution.stack_address(0);
             (state.stack_reserve_open(), bytes)
         };
 
@@ -5679,7 +5685,8 @@ mod tests {
         state.set_stack_cap(2 << 20);
         let held = state.execution.stack_capacity();
         assert!(((2 << 20)..(4 << 20)).contains(&held), "2 MiB, to a page");
-        let limit = |state: &VmState| state.mutator.limit() - state.execution.stack_address(0);
+        let limit =
+            |state: &VmState| state.mutator.stack_limit() - state.execution.stack_address(0);
 
         state.arm_stack_cap(8 << 20);
         assert_eq!(state.stack_cap, held, "the reservation holds less");

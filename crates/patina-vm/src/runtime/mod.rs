@@ -11,5 +11,7 @@ mod execution_state;
 pub mod vm_state;
 
 pub(crate) use execution_state::Registers;
+#[cfg(feature = "jit")]
+pub(crate) use execution_state::argument_slots;
 
 pub use vm_state::{LoadedUnit, VmState, execute};

@@ -47,7 +47,7 @@ fn a_fragment_answers_its_exit_and_its_frame() {
     let at = memory.add(vec![code]).unwrap();
     let frame = [ValueSlot::new(fixnum(1))];
     let left = run(at[0], &frame, fixnum(2));
-    assert_eq!(left.exit, exit as u64);
+    assert_eq!(left.pc, exit as usize);
     assert_eq!(left.frame, frame.as_ptr());
 }
 
@@ -70,7 +70,7 @@ fn a_fragment_reads_and_writes_the_frame_and_the_word() {
     let frame = [1, 2, 3].map(|n| ValueSlot::new(fixnum(n)));
     let left = run(at[0], &frame, fixnum(9));
     assert_eq!(frame.each_ref().map(ValueSlot::get), [9, 1, 3].map(fixnum));
-    assert_eq!(left.exit, fixnum(9).raw());
+    assert_eq!(left.pc, fixnum(9).raw() as usize);
     assert_eq!(left.frame, &frame[1] as *const ValueSlot);
 }
 
@@ -88,9 +88,9 @@ fn fragments_go_on_to_each_other_by_jumps() {
             b.ins().brif(over, done, &[], on, &[]);
             b.switch_to_block(on);
             let left = b.ins().iadd_imm_s(params[2], -8);
-            let other = Compiler::address_of(b, other);
-            let tail = b.import_signature(Compiler::signature());
-            (b.ins()).return_call_indirect(tail, other, &[params[0], params[1], left]);
+            let signature = b.import_signature(Compiler::signature());
+            let other = Compiler::address_of(b, signature, other);
+            (b.ins()).return_call_indirect(signature, other, &[params[0], params[1], left]);
             b.switch_to_block(done);
             let exit = b.ins().iconst(I64, start as i64);
             b.ins().return_(&[exit, params[1]]);
@@ -102,8 +102,8 @@ fn fragments_go_on_to_each_other_by_jumps() {
     let mut memory = CodeMemory::new(1).unwrap();
     let at = memory.add(fragments).unwrap();
     let frame = [ValueSlot::new(fixnum(0))];
-    assert_eq!(run(at[0], &frame, fixnum(10_000_000)).exit, 3);
-    assert_eq!(run(at[0], &frame, fixnum(9_999_999)).exit, 8);
+    assert_eq!(run(at[0], &frame, fixnum(10_000_000)).pc, 3);
+    assert_eq!(run(at[0], &frame, fixnum(9_999_999)).pc, 8);
 }
 
 /// Code is added to the page that holds what runs already, and past it, and all
@@ -128,12 +128,12 @@ fn memory_takes_code_until_it_is_full() {
         };
         assert!(memory.used() >= used + 100 && at[0] % 8 == 0);
         places.push(at[0]);
-        assert_eq!(run(places[0], &frame, fixnum(0)).exit, 0);
-        assert_eq!(run(at[0], &frame, fixnum(0)).exit, n as u64);
+        assert_eq!(run(places[0], &frame, fixnum(0)).pc, 0);
+        assert_eq!(run(at[0], &frame, fixnum(0)).pc, n);
     }
     assert!((PAGE / 128..=PAGE / 100).contains(&places.len()));
     for (n, &at) in places.iter().enumerate() {
-        assert_eq!(run(at, &frame, fixnum(0)).exit, n as u64);
+        assert_eq!(run(at, &frame, fixnum(0)).pc, n);
     }
 }
 
@@ -153,10 +153,10 @@ fn a_refusal_half_way_leaves_what_is_there_running() {
     large.bytes.resize(PAGE, 0);
     assert!(memory.add(vec![large]).is_none());
     assert_eq!(memory.used(), used);
-    assert_eq!(run(first, &frame, fixnum(0)).exit, 1);
+    assert_eq!(run(first, &frame, fixnum(0)).pc, 1);
     let next = memory.add(vec![exits(&mut compiler, 0, 3)]).unwrap()[0];
-    assert_eq!(run(next, &frame, fixnum(0)).exit, 3);
-    assert_eq!(run(first, &frame, fixnum(0)).exit, 1);
+    assert_eq!(run(next, &frame, fixnum(0)).pc, 3);
+    assert_eq!(run(first, &frame, fixnum(0)).pc, 1);
 }
 
 /// A fragment that names one which is not there is not added.
@@ -195,5 +195,5 @@ fn a_failure_leaves_a_compiler_that_works() {
     let mut memory = CodeMemory::new(1).unwrap();
     let at = memory.add(vec![code]).unwrap();
     let frame = [ValueSlot::new(fixnum(0))];
-    assert_eq!(run(at[0], &frame, fixnum(0)).exit, 4);
+    assert_eq!(run(at[0], &frame, fixnum(0)).pc, 4);
 }

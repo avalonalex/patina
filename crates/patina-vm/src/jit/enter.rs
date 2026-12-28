@@ -10,11 +10,11 @@ use std::sync::OnceLock;
 /// What a fragment answers.
 #[repr(C)]
 #[derive(Debug)]
-pub(super) struct Left {
+pub(crate) struct Left {
     /// The pc that the interpreter goes on at.
-    pub(super) exit: u64,
+    pub(crate) pc: usize,
     /// The header of the frame that is on top now.
-    pub(super) frame: *const ValueSlot,
+    pub(crate) frame: *const ValueSlot,
 }
 
 type Enter = unsafe extern "C" fn(

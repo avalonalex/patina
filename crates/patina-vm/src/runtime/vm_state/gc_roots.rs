@@ -56,6 +56,8 @@
 use patina_core::heap::Heap;
 use patina_core::{CoreModel, DynSlotVisitor, GC_CHECK, RootPass, RootProvider, Trace};
 
+#[cfg(feature = "jit")]
+use crate::types::frame_stack::compiled::forget_return;
 use crate::types::frame_stack::{Buffer, Frames};
 use crate::types::{CallFrame, CodeBody, CodeRef, FrameStack, Reg};
 use patina_core::{TaggedValue, ValueSlot};
@@ -274,7 +276,12 @@ pub(in crate::runtime) fn retire_snapshot(
         words,
         Frames::of_copy(words, base),
         |desc| resolve_escaping(heap, desc),
-        |_scanned| {},
+        |_scanned| {
+            #[cfg(feature = "jit")]
+            if let Scanned::Frame(frame) = _scanned {
+                forget_return(words, frame.register_base);
+            }
+        },
     );
 }
 

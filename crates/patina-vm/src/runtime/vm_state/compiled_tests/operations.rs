@@ -337,6 +337,8 @@ fn enter(state: &VmState, code: CodeRef, args: &[TaggedValue]) -> (usize, Tagged
     let frame: Vec<_> = (0..header + usize::from(REGS))
         .map(|at| ValueSlot::new(at.checked_sub(header).map_or(fixnum(7), |reg| args[reg])))
         .collect();
+    // It returns to the interpreter.
+    frame[0].set(fixnum(0));
     let jit = state.jit.as_ref().unwrap();
     assert_ne!(code.tier.entry(), 0);
     // SAFETY: the body's code, with a frame that has all its registers, and it
@@ -345,7 +347,7 @@ fn enter(state: &VmState, code: CodeRef, args: &[TaggedValue]) -> (usize, Tagged
         let entry = code.tier.entry();
         jit.enter(entry, state.mutator.words(), frame.as_ptr(), fixnum(0))
     };
-    (left, frame[header + 5].get())
+    (left.pc, frame[header + 5].get())
 }
 
 /// `operation` alone, on registers 0 to 2, compiled.

@@ -4,8 +4,9 @@
 //! program may give any of their names another value. Each has a bit in one word
 //! of the machine's, set for good when that happens, and so have the two control
 //! forms that the bytecode has instructions for. A fragment tests the bits of
-//! all it does once, where it starts: no instruction that it runs itself can
-//! redefine anything. With one of them set, the interpreter runs the body.
+//! all it does once, where it starts, which is a procedure's start or where a
+//! call comes back: no other instruction that it runs itself can redefine
+//! anything. With one of them set, the interpreter runs the body.
 //!
 //! That one of these primitives has its old value again changes nothing here,
 //! as the owner decided on 2026-12-27 (#1441).
@@ -59,7 +60,7 @@ pub(crate) fn of_body(body: &CodeBody) -> u32 {
 }
 
 /// The mark that `instruction` relies on, or none.
-fn of_instruction(instruction: &Instruction) -> u32 {
+pub(super) fn of_instruction(instruction: &Instruction) -> u32 {
     use Instruction::*;
     of(match *instruction {
         Add { .. } | AddImm { .. } => InlineOp::Add,

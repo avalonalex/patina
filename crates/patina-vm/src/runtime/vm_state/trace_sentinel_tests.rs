@@ -1567,19 +1567,18 @@ fn a_tail_call_where_an_escape_lands_keeps_the_landing_units_link_table() {
         };
         // `.id()` at the binding: a shadowed `LoadedUnit` would keep its window
         // open through the run.
-        let w = super::tests::load_in_globals(
-            &mut state,
-            assembled(
-                vec![Instruction::TailCall {
-                    func: 0,
-                    args: Vec::new(),
-                }],
-                Vec::new(),
-            ),
+        let mut w = assembled(
+            vec![Instruction::TailCall {
+                func: 0,
+                args: Vec::new(),
+            }],
             Vec::new(),
-        )
-        .into_parts()
-        .0;
+        );
+        // The register that `k` is put in is written before the code starts.
+        w.body.arity = Arity::Fixed(1);
+        let w = super::tests::load_in_globals(&mut state, w, Vec::new())
+            .into_parts()
+            .0;
         let w = state.code_ref(w).expect("loaded");
         let base = state
             .execution
