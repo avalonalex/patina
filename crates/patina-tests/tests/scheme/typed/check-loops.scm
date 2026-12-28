@@ -610,4 +610,11 @@
   (test-equal '() (watched '((let loop ((i 0)) 5))))
   (test-equal '() (watched '((define (f x) x) (f 1))))
   (test-equal '() (printed '((do ((i 0 (+ i 1))) ((= i 5) i))))))
+;; An argument that makes a procedure and never gives it: the checker stumbled over that (#1314).
+(test-group "the argument never comes"
+  (good (define (h g) (if #f (h g) 0))
+        (guard (e (#t "caught")) (h (begin (raise "a") (lambda (x) x)))) "caught")
+  (good (define (h n g) (if (< n 1) 0 (h (- n 1) (begin (raise "a") (lambda (x) x)))))
+        (guard (e (#t 5)) (h 3 (lambda (x) x))) 5)
+  (good (guard (e (#t 5)) (let h ((n 3) (g (begin (raise "a") (lambda (x) x)))) (if (< n 1) 0 (h (- n 1) g)))) 5))
 (test-end "typed-check-loops")

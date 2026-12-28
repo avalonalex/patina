@@ -4232,7 +4232,8 @@ These places were found by running many thousand calls on all of them:
 | Patina | `(expt 2 (expt 2 32))`, and all larger exponents | [`+inf.0`](https://github.com/avalonalex/patina/issues/1393), and that is no `Natural`. Gauche raises an error from 2³¹ on |
 | Gauche | `(quotient (expt 2 70) 0)`, and the others that divide a large number by zero | 0 on Apple's processors. On Intel's it is stopped, and nobody can catch that. The other systems raise an error |
 | Gauche | a `guard` without a clause that fits, after `(raise 5)`, inside of a handler that returns | the value of the handler becomes the value of the `guard`, and can be of any type. The other systems say that a handler has returned |
-| Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2, because the first and the last `lambda` do nothing |
+| Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2. It is so if the last `lambda` only gives a constant, whatever the first one does, and what comes out can be of any type |
+| Gauche | a continuation that was taken in a clause of a `guard`, and is called when the `guard` has finished | "attempt to return from a ghost continuation" |
 | Gauche | code that is never reached | wrong numbers of arguments in it are a mistake, as in `(if #t 5 (cons 5))`, and `(let () (define a b) (define b a) a)` too. With `(let () (define x ((lambda (t) x) x)) x)` its compiler does not come to an end |
 | chibi | `floor-remainder` of numbers near 2 to the power of 62 | can be negative: `(floor-remainder -4611686018427387904 536870911)`. `modulo` is right |
 | chibi | `(let loop ((loop 1)) loop)` | the loop and not 1. The other systems take the variable |
