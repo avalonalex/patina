@@ -31,6 +31,8 @@ use crate::runtime::execution_state::{argument_slots, fill_value};
 use crate::types::code_object::Arity;
 use crate::types::frame_stack::Top;
 use crate::types::instruction::PrimitiveFnId;
+#[cfg(feature = "jit")]
+use patina_core::{CODE_COUNT, CODE_ENTRY};
 use patina_core::{ValueSlot, VmCodeParts};
 use patina_primitives::CxHandler;
 use std::mem::{ManuallyDrop, MaybeUninit};
@@ -557,6 +559,104 @@ impl<'s> Running<'s> {
         assert!(pc < self.code.instructions.len());
         self.next = self.first.wrapping_add(pc);
         true
+    }
+
+    /// Whether the machine was taken with its top frame at its code's start.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn at_start(&self) -> bool {
+        self.next == self.first
+    }
+
+    /// Count an entry of the running code, at its start: its address if it is
+    /// to run compiled or to be compiled (#1432).
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn compiled_entry(&self) -> Option<u64> {
+        // SAFETY: the top frame's descriptor, which the frame roots.
+        unsafe {
+            let count = self.heap.vm_code_tier(self.code.desc, CODE_COUNT);
+            match count.get() {
+                0 => Some(self.heap.vm_code_tier(self.code.desc, CODE_ENTRY).get()),
+                left => {
+                    count.set(left - 1);
+                    None
+                }
+            }
+        }
+    }
+
+    /// Whether `entry` is compiled code's.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn is_compiled(&self, entry: u64) -> bool {
+        !self.state.jit.is_stub(entry)
+    }
+
+    /// The closure word of the top frame.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn top_closure(&self) -> TaggedValue {
+        // SAFETY: `top` is current.
+        unsafe { self.top.closure() }
+    }
+
+    /// The top frame's header, where a call's code finds it.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn top_frame(&self) -> *const ValueSlot {
+        self.top.header_address()
+    }
+
+    /// The header of the frame that just returned to the top one.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn returned_frame(&self) -> *const ValueSlot {
+        self.top.end_address()
+    }
+
+    /// Where the top frame's return goes in compiled code, or 0.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn compiled_return(&self) -> u64 {
+        // SAFETY: `top` is current.
+        unsafe { self.top.compiled_return() }
+    }
+
+    /// Run the compiled code at `entry`, which is the top frame's or goes on
+    /// from it, with `word` and the header `frame` that it is entered with;
+    /// and take up the frame it leaves on top, at the pc it names.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn run_compiled(
+        &mut self,
+        entry: u64,
+        word: TaggedValue,
+        frame: *const ValueSlot,
+    ) -> crate::jit::Exit {
+        let words = self.carrier.words();
+        words.set_machine((&raw mut *self.state).cast());
+        // SAFETY: `entry` is the top frame's code's, or what its callee's
+        // header held to return to, and `frame` goes with it; every frame is
+        // complete; and only this holds the machine, which it does not touch.
+        let left = unsafe { self.state.jit.enter(entry, words, frame, word) };
+        // SAFETY: compiled code answers a complete frame's header, whose window
+        // ends the stack, and a pc of its code; and it writes no word past the
+        // room granted, to which the poll word is held.
+        unsafe {
+            self.top = self.top.landed(left.frame);
+            let (desc, _) = self.top.code_and_pc();
+            if desc.raw() != self.code.desc.raw() {
+                let code = CodeRef::of_word(self.heap, desc);
+                self.code = code.expect("a frame's code word");
+                self.first = self.code.instructions.as_ptr();
+            }
+            self.next = self.first.wrapping_add(left.pc());
+        }
+        if self.state.jit.counts_exits() {
+            self.state.jit.count_exit(self.code, left.pc());
+        }
+        left.why()
     }
 
     /// Run `code` from its start, in the top frame, which is its.

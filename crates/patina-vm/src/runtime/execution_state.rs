@@ -236,7 +236,7 @@ const FILL: TaggedValue = if GC_CHECK {
 /// macOS, which cost a tail call into a window of 16 registers some 55
 /// instructions, and every push the same; measured 2026-11-22 (#714).
 #[inline(always)]
-pub(super) fn fill_value() -> TaggedValue {
+pub(crate) fn fill_value() -> TaggedValue {
     std::hint::black_box(FILL)
 }
 
@@ -281,7 +281,7 @@ fn fill_reused(words: &[ValueSlot], from: usize, to: usize) {
 /// list after them, which `store_args_in_window` writes. A reused window is
 /// filled from here up, in a check build.
 #[inline(always)]
-pub(super) fn argument_slots(arity: Arity) -> usize {
+pub(crate) fn argument_slots(arity: Arity) -> usize {
     match arity {
         Arity::Fixed(n) => n as usize,
         Arity::Variadic(n) => n as usize + 1,

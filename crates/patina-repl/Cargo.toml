@@ -29,6 +29,11 @@ tempfile = "3"
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
+[features]
+# The compiled tier's trial (#1432).
+jit = ["patina-vm/jit"]
+jit-nofill = ["patina-vm/jit-nofill"]
+
 [[bin]]
 name = "patina"
 path = "src/main.rs"

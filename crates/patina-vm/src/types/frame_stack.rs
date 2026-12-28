@@ -86,6 +86,8 @@ pub(crate) const WORD_BYTES: usize = std::mem::size_of::<TaggedValue>();
 pub(crate) const FRAME_HEADER_BYTES: usize = HEADER_WORDS * WORD_BYTES;
 
 // A header word's place below its frame's first register.
+// The compiled return address (#1432): 0 where the interpreter made the call.
+const RET: usize = 5;
 const LINK: usize = 4;
 const CODE: usize = 3;
 const META: usize = 2;
@@ -345,6 +347,7 @@ impl Reserved {
             self.committed = self.granted;
             self.publish();
         }
+        self.publish_grant();
         true
     }
 
@@ -374,12 +377,20 @@ impl Reserved {
             }
         }
         self.granted = self.len.next_multiple_of(GRANT_WORDS).min(capacity);
+        self.publish_grant();
     }
 
     /// Publish the committed end where `(gc-stats)` reads it.
     fn publish(&self) {
         if let Some(account) = &self.account {
             account.set_stack_committed(self.committed * WORD_BYTES);
+        }
+    }
+
+    /// Hold the poll word to the granted end, for compiled code (#1432).
+    fn publish_grant(&self) {
+        if let Some(account) = &self.account {
+            account.set_stack_granted(self.first() as usize + self.granted * WORD_BYTES);
         }
     }
 
@@ -465,6 +476,14 @@ pub(crate) fn make_bottom_frame(copy: &[ValueSlot]) {
     if let Some(link) = copy.get(HEADER_WORDS - LINK) {
         link.set(link_word(HEADER_WORDS, link_num_regs(link.get())));
     }
+}
+
+/// Zero the compiled return address of the frame whose registers start at word
+/// `base` of `copy`, a continuation's copy of frames (#1432).
+#[cfg(feature = "jit")]
+#[inline(always)]
+pub(crate) fn forget_compiled_return(copy: &[ValueSlot], base: usize) {
+    copy[base - RET].set(TaggedValue::fixnum(0));
 }
 
 /// Whether the outermost frame in `copy`, a continuation's copy of a whole
@@ -588,6 +607,7 @@ impl LiveStack {
         let mut stack = Self::reserved(cap, floor);
         stack.words.account = Some(account);
         stack.words.publish();
+        stack.words.publish_grant();
         stack
     }
 
@@ -730,6 +750,35 @@ impl Top {
         // word of the reservation is readable before anything is written there:
         // it is a fresh page's zero, or what an earlier frame left.
         unsafe { &*self.regs.sub(field) }
+    }
+
+    /// The top whose frame's header starts at `header`, where compiled code
+    /// left the stack (#1432), with this one's granted room.
+    ///
+    /// # Safety
+    ///
+    /// A frame's header is there, complete, and its window ends the stack.
+    #[inline(always)]
+    pub(crate) unsafe fn landed(self, header: *const ValueSlot) -> Top {
+        let regs = header.wrapping_add(HEADER_WORDS);
+        // SAFETY: the caller's: a word of the header.
+        let link = unsafe { &*regs.sub(LINK) }.get();
+        Top {
+            regs,
+            end: regs.wrapping_add(link_num_regs(link) as usize),
+            granted: self.granted,
+        }
+    }
+
+    /// The compiled return address in the frame's header, or 0 (#1432).
+    ///
+    /// # Safety
+    ///
+    /// The top is current.
+    #[inline(always)]
+    pub(crate) unsafe fn compiled_return(self) -> u64 {
+        // SAFETY: the caller's.
+        unsafe { self.header(RET) }.get().raw()
     }
 
     /// The closure the frame runs.
@@ -1308,6 +1357,8 @@ impl<B: Buffer> FrameStack<B> {
     pub(crate) fn set_top_return_reg(&mut self, return_reg: Reg) {
         let meta = self.header(self.base, META);
         meta.set(meta_word(meta_pc(meta.get()), return_reg));
+        // Compiled code returns into the register it was compiled for (#1432).
+        self.header(self.base, RET).set(TaggedValue::fixnum(0));
     }
 
     // ── Cutting, copying and appending ──────────────────────────────────
@@ -1427,6 +1478,7 @@ impl<B: Buffer> FrameStack<B> {
         }
         let meta = self.header(base, META);
         meta.set(meta_word(meta_pc(meta.get()), return_reg));
+        self.header(base, RET).set(TaggedValue::fixnum(0));
     }
 
     /// Drop every frame.

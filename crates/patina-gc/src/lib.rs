@@ -124,7 +124,7 @@ pub use host::{GENERATION_BITS, Generation, HostId};
 pub use layout::{LayoutPromise, LayoutTable, ObjectModel, Tag};
 pub use mark_region::{EmbedderSteps, EpilogueStep, MarkRegion, MarkStats};
 pub use meta::MetaByte;
-pub use mutator::{Mutator, event};
+pub use mutator::{Mutator, MutatorOffsets, event};
 pub use pin::{PinTable, PinToken};
 pub use reservation::Reservation;
 pub use roots::{RootSet, RootToken, Roots};

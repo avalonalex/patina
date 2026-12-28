@@ -66,6 +66,13 @@ pub(super) const META: usize = std::mem::offset_of!(Code, meta);
 const UNIT: usize = std::mem::offset_of!(Code, unit);
 const STORE: usize = std::mem::offset_of!(Code, store);
 const TAIL: usize = size_of::<Code>();
+/// The compiled tier's words (#1432), which only the VM and its compiled code
+/// write: the address a call jumps to; what a caller checks and needs, the
+/// arguments the code takes in the low half and its frame's bytes in the high
+/// one; and the entries left until the code is compiled.
+pub const CODE_ENTRY: usize = std::mem::offset_of!(Code, entry);
+pub const CODE_SHAPE: usize = std::mem::offset_of!(Code, shape);
+pub const CODE_COUNT: usize = std::mem::offset_of!(Code, count);
 
 /// The layout the table holds for [`Code`].
 const LAYOUT: &KindLayout = &Code::LAYOUT;
@@ -75,7 +82,7 @@ const LAYOUT: &KindLayout = &Code::LAYOUT;
 const _: () = {
     // The header is the first of the table's fields.
     let fields = LAYOUT.fields;
-    assert!(fields.len() == 7 && fields[0].offset == 0);
+    assert!(fields.len() == 10 && fields[0].offset == 0);
     assert!(fields[1].offset as usize == BODY && fields[2].offset as usize == LINKS);
     assert!(fields[3].offset as usize == CONSTANTS && fields[4].offset as usize == META);
     assert!(fields[5].offset as usize == UNIT && fields[6].offset as usize == STORE);
@@ -447,6 +454,9 @@ impl Heap {
             words.byte_add(META).write(meta);
             words.byte_add(UNIT).write(unit);
             words.byte_add(STORE).write(entry.id.to_word().raw());
+            words.byte_add(CODE_ENTRY).write(0);
+            words.byte_add(CODE_SHAPE).write(0);
+            words.byte_add(CODE_COUNT).write(u64::MAX);
             let tail_words = words.byte_add(TAIL);
             for (i, constant) in tail.iter().enumerate() {
                 tail_words.add(i).write(constant.raw());
@@ -508,6 +518,26 @@ impl Heap {
         };
         // SAFETY: as above; and it names its entry, so its parts are held.
         unsafe { Self::parts_of(start) }
+    }
+
+    /// The compiled tier's word at `offset` of the descriptor `desc`, one of
+    /// [`CODE_ENTRY`], [`CODE_SHAPE`] and [`CODE_COUNT`].
+    ///
+    /// # Safety
+    /// As [`Self::vm_code_parts_unchecked`]'s.
+    #[inline(always)]
+    pub unsafe fn vm_code_tier(&self, desc: TaggedValue, offset: usize) -> &std::cell::Cell<u64> {
+        debug_assert!((CODE_ENTRY..TAIL).contains(&offset));
+        let address = Address::of_word(desc.to_word()).get();
+        // SAFETY: the caller's: a live descriptor of the reservation, whose
+        // raw word this is. Only this and compiled code, on the same thread,
+        // reach it, so a cell is what it is.
+        unsafe {
+            let start = self
+                .reservation_base
+                .with_addr(std::num::NonZeroUsize::new_unchecked(address));
+            start.byte_add(offset).cast::<std::cell::Cell<u64>>().as_ref()
+        }
     }
 
     /// The unit a code descriptor was made with, the number the VM gives its

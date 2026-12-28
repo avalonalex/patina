@@ -76,6 +76,7 @@
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering, fence};
 
 use crate::cells::{Bool, I32, Ptr, U8, U32};
+use std::cell::Cell;
 use crate::space::sos::BumpBuffer;
 
 /// The events a poll services, one bit each (`PRD/GC_PRD.md` §12). Today
@@ -162,6 +163,7 @@ pub struct Mutator {
     /// stop-the-world protocol under N carriers.
     safepoint_state: AtomicU8,
     /// 0x48. The running green thread (9).
+    /// Until then the machine whose compiled code runs (#1432), for its helpers.
     thread: Ptr<()>,
     /// 0x50. The carrier's record in its collector (Q-N2 (b) on #1053):
     /// what Rust alone reads of its allocation state, and later the heap's
@@ -177,12 +179,23 @@ pub struct Mutator {
     /// 0x60. Reserved (C1): rule 4's standalone-fence variant, if stage 6
     /// chooses it (§18.2).
     fenced_ap: usize,
-    /// 0x68. Reserved (C10): deferred code-memory reuse under N carriers.
-    quiesce_epoch: u64,
+    /// 0x68. Bits of the primitives the program has rebound, which compiled
+    /// code tests (#1432); reserved for the quiescence epoch before (C10).
+    redefined: Cell<u64>,
     /// 0x70. Reserved (C10): the stop-the-world handshake under N carriers.
     handshake: AtomicU32,
     /// 0x74–0x7F. The embedder's words (D8 (b)): Rust's alone.
     embedder: EmbedderWords,
+}
+
+/// Where compiled code finds the [`Mutator`]'s words ([`Mutator::JIT_OFFSETS`]).
+#[derive(Debug, Clone, Copy)]
+pub struct MutatorOffsets {
+    pub ap: i32,
+    pub ap_end: i32,
+    pub limit: i32,
+    pub machine: i32,
+    pub redefined: i32,
 }
 
 /// The words the embedder keeps in its [`Mutator`] for its balance
@@ -267,7 +280,7 @@ const _: () = {
     assert!(offset_of!(Mutator, record) == 0x50);
     assert!(offset_of!(Mutator, status) == 0x58);
     assert!(offset_of!(Mutator, fenced_ap) == 0x60);
-    assert!(offset_of!(Mutator, quiesce_epoch) == 0x68);
+    assert!(offset_of!(Mutator, redefined) == 0x68);
     assert!(offset_of!(Mutator, handshake) == 0x70);
     assert!(offset_of!(Mutator, embedder) == 0x74);
     assert!(offset_of!(Mutator, embedder.no_gc_depth) == 0x74);
@@ -313,7 +326,7 @@ impl Mutator {
             record: std::ptr::null(),
             status: U32::default(),
             fenced_ap: 0,
-            quiesce_epoch: 0,
+            redefined: Cell::new(0),
             handshake: AtomicU32::new(0),
             embedder: EmbedderWords {
                 no_gc_depth: U32::default(),
@@ -342,6 +355,34 @@ impl Mutator {
     #[inline]
     pub(crate) fn set_record(&mut self, record: *const ()) {
         self.record = record;
+    }
+
+    /// The byte offsets of the words that compiled code reads and writes
+    /// (#1432): the allocation buffer's next byte and its end, the poll word,
+    /// the machine, and the rebound primitives' bits.
+    pub const JIT_OFFSETS: MutatorOffsets = MutatorOffsets {
+        ap: 0,
+        ap_end: 8,
+        limit: std::mem::offset_of!(Mutator, reg_limit) as i32,
+        machine: std::mem::offset_of!(Mutator, thread) as i32,
+        redefined: std::mem::offset_of!(Mutator, redefined) as i32,
+    };
+
+    /// The machine whose compiled code runs.
+    #[inline]
+    pub fn set_machine(&self, machine: *mut ()) {
+        self.thread.set(machine);
+    }
+
+    /// What [`Self::set_machine`] was last given.
+    #[inline]
+    pub fn machine(&self) -> *mut () {
+        self.thread.get()
+    }
+
+    /// Add `bits` to the rebound primitives'.
+    pub fn redefine(&self, bits: u64) {
+        self.redefined.set(self.redefined.get() | bits);
     }
 
     /// Whether a poll has work: `reg_limit` reads zero, so something is

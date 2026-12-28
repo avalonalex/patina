@@ -15,6 +15,12 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 rustc-hash = { workspace = true }
 
+# The compiled tier's trial (#1432), on its branch alone.
+cranelift-codegen = { version = "=0.135.12", optional = true }
+cranelift-frontend = { version = "=0.135.12", optional = true }
+cranelift-native = { version = "=0.135.12", optional = true }
+libc = { version = "0.2", optional = true }
+
 [dev-dependencies]
 patina-interpreter = { path = "../patina-interpreter" }
 # The weak continuation table tests drive the collector directly, through
@@ -22,6 +28,10 @@ patina-interpreter = { path = "../patina-interpreter" }
 patina-core = { path = "../patina-core", features = ["test-support"] }
 
 [features]
+# The compiled tier (#1432), and with no fill of the registers a call does not
+# write (D5 of `PRD/JIT_PRD.md`), in compiled code and the interpreter alike.
+jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:libc"]
+jit-nofill = ["jit"]
 # Compile `test_support`, the switches the check builds' positive controls
 # drive: the wrong-map switch of the `DEAD_SLOT` controls (#625,
 # crates/patina-tests/tests/retired_registers.rs), the one that skips the

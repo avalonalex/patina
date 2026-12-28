@@ -85,6 +85,10 @@ patina_gc::declare_layouts! {
             meta: fixnum,
             unit: raw(u64),
             store: host,
+            // The compiled tier's (#1432): see `heap/block_code.rs`.
+            entry: raw(u64),
+            shape: raw(u64),
+            count: raw(u64),
         },
         tail: values
     }

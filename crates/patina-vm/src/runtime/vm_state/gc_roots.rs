@@ -274,7 +274,14 @@ pub(in crate::runtime) fn retire_snapshot(
         words,
         Frames::of_copy(words, base),
         |desc| resolve_escaping(heap, desc),
-        |_scanned| {},
+        |_scanned| {
+            // The copy returns through the interpreter (#1432): its frames may
+            // come back above others than those they were called by.
+            #[cfg(feature = "jit")]
+            if let Scanned::Frame(frame) = _scanned {
+                crate::types::frame_stack::forget_compiled_return(words, frame.register_base);
+            }
+        },
     );
 }
 

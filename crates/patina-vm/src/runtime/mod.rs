@@ -8,6 +8,8 @@
 
 pub(crate) mod control;
 mod execution_state;
+#[cfg(feature = "jit")]
+pub(crate) use execution_state::{argument_slots, fill_value};
 pub mod vm_state;
 
 pub(crate) use execution_state::Registers;

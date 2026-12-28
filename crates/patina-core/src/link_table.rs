@@ -426,9 +426,10 @@ impl LinkTable {
         to.0.store(heap, value, Site::EnvSetSlot);
     }
 
-    /// Operand `k`'s entry: a record's word once linked, else `UNBOUND`.
-    #[cfg(test)]
-    pub(crate) fn entry(&self, k: LinkIdx) -> TaggedValue {
+    /// Operand `k`'s entry: a record's word once linked, else `UNBOUND`. The
+    /// word does not change once the table is linked, so compiled code may
+    /// hold it (#1432).
+    pub fn entry(&self, k: LinkIdx) -> TaggedValue {
         self.entries[k as usize].get()
     }
 }

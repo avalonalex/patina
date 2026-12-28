@@ -60,6 +60,12 @@ pub(super) enum HeapNumber<'h> {
 }
 
 impl Heap {
+    /// The words of the two zeros, `0.0` and `-0.0`, which every flonum zero of
+    /// this heap is: for compiled code (#1432).
+    pub fn flonum_zeros(&self) -> [TaggedValue; 2] {
+        [self.alloc_real(0.0), self.alloc_real(-0.0)]
+    }
+
     /// The flonum `f`: the word itself where it has one
     /// ([`TaggedValue::immediate_flonum`]), the heap's one box of it
     /// ([`SHARED_FLONUMS`]), or a box of its own.

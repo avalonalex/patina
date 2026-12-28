@@ -149,15 +149,16 @@ pub use heap::gc::{
     GcDriver, GcMode, GcSlotVisitor, GcStats, NoGcScope, RootPass, RootProvider, RootSet,
     RootToken, SlotVisitor,
 };
+pub use heap::block_code::{CODE_COUNT, CODE_ENTRY, CODE_SHAPE};
 pub use heap::{
-    CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, HeapRef, SharedHeap, SpineEnd, TreeWalks,
+    COUNTS_OBJECTS, CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, HeapRef, SharedHeap, SpineEnd, TreeWalks,
     VmCodeParts, WeakHeap, WeakRoots,
     attrs::{AllocAttrs, BarrierCall, BarrierKind, GcAttrs, PollKind, Publication, WatermarkKind},
     config::HeapConfig,
     handles::{Owned, OwnedEnvironment},
     interrupt::InterruptHandle,
     limit::{HeapFull, Room, Stretch},
-    mutator::{Carrier, Mutator, event},
+    mutator::{Carrier, Mutator, MutatorOffsets, event},
     new_shared_heap, new_shared_heap_with,
     table::HeapTable,
     trace::{Trace, TraceThroughRc},

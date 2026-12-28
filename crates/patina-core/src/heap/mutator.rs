@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use patina_gc::mutator::EmbedderWords;
-pub use patina_gc::mutator::{Mutator, event};
+pub use patina_gc::mutator::{Mutator, MutatorOffsets, event};
 
 use super::interrupt::{InterruptCell, InterruptHandle};
 
@@ -112,6 +112,10 @@ pub struct Carrier {
     /// What the poll word holds while nothing is posted: the stack's limit,
     /// as the address the stack's top has there. The owner's alone.
     stack_limit: Cell<usize>,
+    /// The address of the end of the room the machine's stack was granted
+    /// (#1432): the poll word is held to it too, so that compiled code, which
+    /// asks only the poll word, writes no word past it.
+    stack_granted: Cell<usize>,
     /// The stack's cap in bytes, for `(gc-stats)`'s `stack-limit`: what the
     /// machine was built with, or the size of its stack's reservation where
     /// the system gave less, and 0 where it has none, as the tree-walker
@@ -155,6 +159,7 @@ impl Carrier {
             interrupt: Arc::new(InterruptCell::new()),
             _pin: std::marker::PhantomPinned,
             stack_limit: Cell::new(Mutator::NO_LIMIT),
+            stack_granted: Cell::new(Mutator::NO_LIMIT),
             stack_cap: Cell::new(0),
             stack_committed: Cell::new(0),
         }
@@ -184,7 +189,25 @@ impl Carrier {
     /// when it arms the soft limit again.
     pub fn set_stack_limit(&self, limit: usize) {
         self.stack_limit.set(limit);
-        self.mutator.set_limit(limit);
+        self.mutator.set_limit(self.poll_word());
+    }
+
+    /// The end of the room the stack was granted moved to `end`.
+    pub fn set_stack_granted(&self, end: usize) {
+        self.stack_granted.set(end);
+        self.mutator.set_limit(self.poll_word());
+    }
+
+    /// What the poll word holds while nothing is posted.
+    #[inline]
+    fn poll_word(&self) -> usize {
+        self.stack_limit.get().min(self.stack_granted.get())
+    }
+
+    /// The words that compiled code reads (#1432): [`Mutator::JIT_OFFSETS`]
+    /// from this address.
+    pub fn words(&self) -> &Mutator {
+        &self.mutator
     }
 
     /// The stack's limit as last set, whatever is posted:
@@ -247,13 +270,13 @@ impl Carrier {
     /// collection stays posted.
     #[cold]
     pub fn take_signal(&self) -> bool {
-        self.mutator.take_signal_restoring(self.stack_limit.get())
+        self.mutator.take_signal_restoring(self.poll_word())
     }
 
     /// A collection ran: take its posts, and put the poll word back to the
     /// stack limit unless something else is still posted.
     pub(crate) fn collected(&self) {
-        self.mutator.collected_restoring(self.stack_limit.get());
+        self.mutator.collected_restoring(self.poll_word());
     }
 
     /// A major is over, and its sweep the polls' from here (5e.5, #1057;
@@ -265,7 +288,7 @@ impl Carrier {
     /// The last major's sweep is through: take its post, and put the poll
     /// word back to the stack limit unless something else is still posted.
     pub(crate) fn swept(&self) {
-        self.mutator.swept_restoring(self.stack_limit.get());
+        self.mutator.swept_restoring(self.poll_word());
     }
 
     /// Core's handle on the words its `Mutator` keeps for the protocol

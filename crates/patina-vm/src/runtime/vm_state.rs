@@ -276,6 +276,10 @@ pub struct VmState {
     /// (`PrimitiveEntry`), so every site of one asks the registry.
     #[trace(skip, reason = "a bitset over registry indices")]
     replaced_primitives: Vec<u64>,
+    /// The compiled tier (#1432).
+    #[cfg(feature = "jit")]
+    #[trace(skip, reason = "compiled code, whose bodies' descriptors hold its values")]
+    pub(crate) jit: crate::jit::Jit,
     /// Reusable argument buffer for `CallPrimitive` dispatch, taken out of
     /// the state (`mem::take`) for the duration of each call so re-entrant
     /// primitives see an empty buffer and simply allocate — only nested
@@ -501,7 +505,7 @@ impl VmState {
     /// Call `handler`, a primitive that takes the context, on `args`: the
     /// context made where the call is, and the argument words handed over
     /// as its values with no copy (#706).
-    pub(super) fn call_cx(
+    pub(crate) fn call_cx(
         &self,
         handler: patina_primitives::CxHandler,
         args: &[TaggedValue],
@@ -633,6 +637,8 @@ impl VmState {
             shadowed_primitives: Vec::new(),
             shadowed_controls: 0,
             replaced_primitives: Vec::new(),
+            #[cfg(feature = "jit")]
+            jit: crate::jit::Jit::new(),
             scratch_args: Vec::new(),
             tracer: None,
             library_registry: None,
@@ -977,12 +983,16 @@ impl VmState {
     /// overwritten; `CallPrimitive` sites for it deoptimize from now on.
     fn mark_shadowed_primitive(&mut self, index: usize) {
         set_bit(&mut self.shadowed_primitives, index);
+        #[cfg(feature = "jit")]
+        (self.mutator.words()).redefine(crate::jit::primitive_bit(index));
     }
 
     /// Record that a binding of `form`'s procedure was given another value;
     /// its sites call their operator from now on.
     fn mark_shadowed_control(&mut self, form: ControlForm) {
         self.shadowed_controls |= form.bit();
+        #[cfg(feature = "jit")]
+        (self.mutator.words()).redefine(crate::jit::control_bit(form.bit()));
     }
 
     /// Has a binding of `form`'s procedure been given another value?
@@ -1000,6 +1010,46 @@ impl VmState {
     /// Has a host replaced the primitive at `index`?
     fn is_primitive_replaced(&self, index: usize) -> bool {
         has_bit(&self.replaced_primitives, index)
+    }
+
+    /// Whether a site may call the primitive at `index` by its entry, asked
+    /// by compiled code's helper.
+    #[cfg(feature = "jit")]
+    pub(crate) fn enters_primitive(&self, index: usize) -> bool {
+        !(self.is_primitive_shadowed(index) || self.is_primitive_replaced(index))
+    }
+
+    /// The heap, for a helper that allocates (#1432).
+    #[cfg(feature = "jit")]
+    pub(crate) fn reach_heap(&self) -> &Heap {
+        // SAFETY: a helper of compiled code runs between two safe points, and
+        // drops the reference before it answers.
+        unsafe { self.heap.reach() }
+    }
+
+    /// `Running::make_closure`, for compiled code: a closure of constant
+    /// `code` of the descriptor `desc`, with `count` free variables, each what
+    /// `value` answers.
+    ///
+    /// # Safety
+    /// `desc` is the code of the top frame, `code` and `count` operands of a
+    /// `MakeClosure` of its, and `value` reads its registers.
+    #[cfg(feature = "jit")]
+    pub(crate) unsafe fn make_closure(
+        &self,
+        desc: TaggedValue,
+        code: usize,
+        count: usize,
+        value: impl FnMut(usize) -> TaggedValue,
+    ) -> TaggedValue {
+        let heap = self.reach_heap();
+        // SAFETY: the caller's, as in `Running::make_closure`.
+        unsafe {
+            let maker = CodeRef::of_word(heap, desc).expect("a frame's code word");
+            let constants = heap.vm_code_parts_unchecked(desc).constants;
+            maker.escaped.set();
+            heap.alloc_vm_closure_unchecked(*constants.add(code), count, value)
+        }
     }
 
     /// Install all registered primitives into the global environment,
@@ -1085,6 +1135,11 @@ impl VmState {
                 .expect("a descriptor just made owns its entry");
             (desc, parts.body.cast::<CodeBody>())
         };
+        #[cfg(feature = "jit")]
+        {
+            let code = self.code_ref(desc).expect("a descriptor just made");
+            self.jit.note_loaded(self.reach_heap(), code);
+        }
         self.code_slots[id.index()] = Some(CodeSlot {
             id,
             desc,
@@ -3317,6 +3372,41 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             }
         }};
     }
+    /// Run the compiled code at `$entry` with `$word`, and what it calls, until
+    /// the interpreter is to go on (#1432).
+    #[cfg(feature = "jit")]
+    macro_rules! run_compiled {
+        ($entry:expr, $word:expr, $frame:ident) => {{
+            let mut left = run.run_compiled($entry, $word, run.$frame());
+            loop {
+                match left {
+                    crate::jit::Exit::GoOn => break,
+                    crate::jit::Exit::Uncompiled => match run.compiled_entry() {
+                        None => break,
+                        Some(entry) if run.is_compiled(entry) => {
+                            let closure = run.top_closure();
+                            left = run.run_compiled(entry, closure, run.top_frame());
+                        }
+                        Some(_) => return run.outside(|state, _| compile_top(state)),
+                    },
+                    crate::jit::Exit::Raise => return run.outside(raise_compiled),
+                }
+            }
+        }};
+    }
+    /// The top frame is at its code's start: count the entry, and run the
+    /// compiled code if there is any.
+    macro_rules! start_callee {
+        () => {
+            #[cfg(feature = "jit")]
+            if !TRACED && let Some(entry) = run.compiled_entry() {
+                if !run.is_compiled(entry) {
+                    return run.outside(|state, _| compile_top(state));
+                }
+                run_compiled!(entry, run.top_closure(), top_frame);
+            }
+        };
+    }
     /// The callee's frame is complete, and at its entry: the poll that every
     /// loop of the program passes (§12, #700).
     macro_rules! enter_callee {
@@ -3324,7 +3414,12 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             if run.entry_polls() {
                 return run.outside(|state, _| poll_slow(state).map(|()| None));
             }
+            start_callee!();
         };
+    }
+    #[cfg(feature = "jit")]
+    if run.at_start() {
+        start_callee!();
     }
 
     loop {
@@ -3541,6 +3636,8 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
 
             Instruction::Return { val } => {
                 let result = get!(val);
+                #[cfg(feature = "jit")]
+                let back = run.compiled_return();
                 if !run.return_value(result) {
                     return run.outside(move |state, _| {
                         let frame = state.execution.pop_frame();
@@ -3569,6 +3666,10 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                 // written, as after a generic call that answered at once.
                 if run.return_polls() {
                     return run.outside(|state, _| collect_if_overdue(state).map(|()| None));
+                }
+                #[cfg(feature = "jit")]
+                if !TRACED && back != 0 {
+                    run_compiled!(back, result, returned_frame);
                 }
             }
 
@@ -4043,6 +4144,30 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             return run.outside(|_, _| Ok(None));
         }
     }
+}
+
+/// Compile the top frame's code, which is at its start (#1432).
+#[cfg(feature = "jit")]
+fn compile_top(state: &mut VmState) -> Step {
+    let frame = state.execution.top_frame().expect("no active frame");
+    let (desc, closure) = (frame.desc, frame.closure);
+    let code = state.code_ref(desc)?;
+    // SAFETY: compiling allocates nothing and reaches no safe point.
+    let heap = unsafe { state.heap.reach() };
+    state.jit.compile(heap, code, closure);
+    Ok(None)
+}
+
+/// Raise the error a helper of compiled code left, the top frame past the
+/// instruction that called it.
+#[cfg(feature = "jit")]
+fn raise_compiled(state: &mut VmState, base: usize) -> Step {
+    let error = state.jit.failed.borrow_mut().take();
+    let error = error.expect("compiled code came back with an error");
+    let frame = state.execution.top_frame().expect("no active frame");
+    let code = state.code_ref(frame.desc)?;
+    let dst = destination(&code.instructions[frame.pc - 1]).expect("a primitive's call has one");
+    cx_call_failed(state, base, dst, error)
 }
 
 /// The most arguments a primitive's call takes from registers with nothing

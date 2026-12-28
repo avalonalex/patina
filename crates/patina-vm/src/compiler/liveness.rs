@@ -34,7 +34,7 @@ use crate::types::code_object::{Arity, CodeBody};
 use crate::types::instruction::{Instruction, Right};
 
 /// The registers live at each pc of a body.
-pub(super) struct Liveness {
+pub(crate) struct Liveness {
     /// Words per pc, at least one.
     width: usize,
     /// `width` words for each pc, the one past the end included. Register
@@ -45,7 +45,7 @@ pub(super) struct Liveness {
 impl Liveness {
     /// The liveness of `instructions`, a body of `num_regs` registers whose
     /// jumps are patched and which nothing rewrites afterwards.
-    pub(super) fn of(instructions: &[Instruction], num_regs: u16) -> Self {
+    pub(crate) fn of(instructions: &[Instruction], num_regs: u16) -> Self {
         let width = usize::from(num_regs).div_ceil(64).max(1);
         let mut words = vec![0; width * (instructions.len() + 1)];
         for (pc, instruction) in instructions.iter().enumerate().rev() {
@@ -84,7 +84,7 @@ impl Liveness {
     }
 
     /// Each pc's row, the pc past the end last.
-    pub(super) fn rows(&self) -> impl Iterator<Item = &[u64]> {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &[u64]> {
         self.words.chunks_exact(self.width)
     }
 
