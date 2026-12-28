@@ -22,7 +22,8 @@
 (define (blame who t v) (error (words "typed: " who " has to be " (type-in-words t) ", and it is") v))
 (define (sealed v env who)              ; nobody knows what this procedure takes
   (if (not (procedure? v)) v
-      (lambda xs (error (words "typed: " who " is a procedure without a type here, and so nobody can call it")))))
+      (lambda xs (error (words "typed: " who " is a procedure, and no type line says what it takes, so nobody can call it")))))
+(define (inside who) (if (and (pair? who) (equal? "something in " (car who))) who (list "something in " who)))
 
 ;; in?: does the value come in, or does it go out?  What a guard needs of the program it gets from
 ;; these: (test-of id) is the test of a record type, (reader-of id i) reads its field i, and
@@ -56,7 +57,9 @@
        (let* ((a (part (second t))) (d (part (third t))))
          (cons (lambda (v env) (and (pair? v) ((car a) (car v) env) ((car d) (cdr v) env)))
                (and (or (cdr a) (cdr d))
-                    (lambda (v env who) (cons (pass a (car v) env who) (pass d (cdr v) env who)))))))
+                    (lambda (v env who)
+                      (let ((x (pass a (car v) env (inside who))) (y (pass d (cdr v) env (inside who))))
+                        (if (and (eq? x (car v)) (eq? y (cdr v))) v (cons x y))))))))
       ((vec)
        (if (carries? (second t))
            (refuse t "a vector cannot be shared and have its elements wrapped")
@@ -72,8 +75,11 @@
        (if (list-type? t)
            (let ((a (part (third t))))
              (cons (lambda (v env) (and (list? v) (every? (lambda (v) ((car a) v env)) v)))
-                   (and (cdr a) (lambda (v env who) (map (lambda (v) (pass a v env who)) v)))))
-           (once (or (not in?) (carries? t)) (lambda () (part (unfold t))))))
+                   (and (cdr a)
+                        (lambda (v env who)
+                          (let ((new (map (lambda (v) (pass a v env (inside who))) v)))
+                            (if (every? (lambda (p) (eq? (car p) (cdr p))) (map cons v new)) v new))))))
+           (once (if in? (carries? t) (carries? t #t)) (lambda () (part (unfold t))))))
       ((rec) (record-guard t in? once))
       ((such)
        (set! bound (cons (second t) bound))
@@ -84,12 +90,12 @@
          (for-each (lambda (f) (look-at-variables f in?)) arrows)
          (cons (lambda (v env) (procedure? v)) (wrapper arrows in?))))
       ((procedure) (cons (lambda (v env) (procedure? v)) (and (not in?) sealed)))
-      ((param) (refuse t "one can give a parameter object other values, and no guard sees that"))
+      ((param) (refuse t "one can give a parameter object other values, and no guard sees that:" "let a procedure read it"))
       ((own)
        (cond ((and (promise-type? t) (or (null? (cddr t)) (member (third t) (list 'any unknown))))
               (test promise?))
              ((and (not in?) (not (carries? t))) nothing-to-do)
-             ((promise-type? t) (refuse t "nobody can see what a promise will give"))
+             ((promise-type? t) (refuse t "nobody can see what a promise will give: take a procedure without arguments"))
              (else (refuse t "there is no test for it"))))
       (else (let ((p (assq t atom-tests)))
               (cond (p (test (cdr p)))
@@ -108,9 +114,21 @@
     (if (unclear? ts) (refuse t "one cannot see which of these types a procedure has")
         (let ((gs (map-in-order (lambda (t) (go t in?)) ts)))
           (define (the-one v env) (any? (lambda (g) (and ((car g) v env) g)) gs))
+          ;; v has been looked at already.  So if only one can be it, that is it: to look at all of a
+          ;; tree again for each of its parts takes too long.
+          (define (known v env)
+            (let ((left (filter (lambda (p) (can-be? (car p) v)) (map cons ts gs))))
+              (cond ((null? left) nothing-to-do) ((null? (cdr left)) (cdar left)) (else (the-one v env)))))
           (cons (lambda (v env) (and (the-one v env) #t))
                 (and (any? cdr gs)
-                     (lambda (v env who) (pass (or (the-one v env) nothing-to-do) v env who)))))))
+                     (lambda (v env who) (pass (or (known v env) nothing-to-do) v env who)))))))
+  (define (can-be? t v)                 ; as far as one sees at once
+    (case (tag t)
+      ((num sym) (eqv? v (second t)))
+      ((pair) (and (pair? v) (can-be? (second t) (car v))))
+      ((vec) (vector? v))
+      ((fn both procedure) (procedure? v))
+      (else (let ((p (assq t atom-tests))) (or (not p) ((cdr p) v))))))
   ;; That the fields of a record fit was seen to when it was made.  But with parameters there are
   ;; records of the same type that do not fit this one.
   (define (record-guard t in? once)
@@ -118,7 +136,9 @@
       (define (field type as-written i)
         (define reader (reader-of id i))
         (cond ((equal? type as-written) nothing-to-do)          ; it does not depend on the parameters
-              ((carries? type) (refuse t "a record cannot be shared and have its fields wrapped"))
+              ((carries? type)
+               (refuse t "a record cannot be shared and have its fields wrapped:"
+                       "write a type without variables for the procedures in it"))
               ((not reader) (refuse t "a macro has made what reads its fields"))
               (else (let ((g (go type in?))) (cons (lambda (v env) ((car g) (reader v) env)) #f)))))
       (cond ((not is?) (refuse t "I see no test for this record"))
@@ -145,7 +165,8 @@
                   (any? (lambda (t) (and (pair? t) (can-change? t))) (cdr t)))))
        (cond (in? (refuse f "nobody can see that a procedure works for every type"))
              ((and (any? can-change? inputs) (or (fn-rest f) (pair? (cdr (filter has? inputs)))))
-              (refuse f "nobody can see that these arguments go together"))))
+              (refuse f "nobody can see that these arguments go together, since one can be changed:"
+                      "write a type without variables, or give back a new record"))))
      (fn-vars f)))
   ;; A clause is what has to be done for one type of a procedure: (type guards rest results together
   ;; test).  results are ((type . guard) ...), one for each value.  together is there if several
@@ -154,13 +175,16 @@
     (define (other-way t) (go t (not in?)))
     (define manys (filter (lambda (m) (tagged? m 'many)) (parts (fn-result f))))
     (define (with-guard t) (cons t (go t in?)))
-    (define test (fn-test f))
+    (define test                        ; what a type variable is, nobody knows but the outside
+      (and in? (fn-test f)
+           (list (first (fn-test f))
+                 (join* (filter (lambda (m) (not (tagged? m 'var))) (kinds-in (second (fn-test f))))))))
     (set! bound (append (fn-names f) bound))
     (if (and (pair? manys)
              (not (and (= (length manys) (length (parts (fn-result f))))
                        (every? (lambda (m) (= (length m) (length (car manys)))) manys))))
         (refuse f "it does not always give the same number of values"))
-    (if (and in? test (any? carries? test))
+    (if (and test (or (any? carries? test) (pair? (type-variables (second test)))))
         (refuse f "nobody can see whether this test is right"))
     (let* ((guards (map-in-order other-way (fn-params f))) (rest (and (fn-rest f) (other-way (fn-rest f)))))
       (list f guards rest
@@ -169,7 +193,7 @@
                                            (else (apply map join-all (map cdr manys)))))
             (and in? (pair? manys) (pair? (cdr manys))
                  (map-in-order (lambda (m) (map-in-order (lambda (t) (go t in?)) (cdr m))) manys))
-            (and in? test (map-in-order (lambda (t) (go t #t)) test)))))
+            (and test (map-in-order (lambda (t) (go t #t)) test)))))
   (define (join-all . ts) (join* ts))
   (define (wrapper arrows in?)          ; for a procedure that has all these types
     (define clauses (map-in-order (lambda (f) (clause-for f in?)) arrows))
@@ -182,13 +206,16 @@
               ((null? xs) #f)
               (else (and ((caar gs) (car xs) env)
                          (next (cdr ids) (cdr gs) (cdr xs) (cons (cons (car ids) (car xs)) env)))))))
+    (define (takes? c n)
+      (let ((k (length (second c)))) (if (third c) (<= k n) (= k n))))
     (define (call c f xs env who)
       (define (argument g t x env i)
         (let ((who (list "argument " (number->string i) " of " who)))
           (if (not (or in? ((car g) x env))) (blame who t x))
           (pass g x env who)))
       (define (number-is-wrong)
-        (error (words "typed: " who (if in? " gets" " wants") " another number of arguments than") xs))
+        (error (words "typed: " who " has the type " (type-in-words (car c))
+                      ", and gets another number of arguments:") xs))
       (let next ((ids (numbers-of c)) (ts (fn-params (car c))) (gs (second c)) (rest xs) (env env)
                  (out '()) (i 1))
         (cond ((and (pair? gs) (pair? rest))
@@ -236,7 +263,12 @@
       (if (null? (cdr clauses)) (lambda xs (call (car clauses) f xs env who))
           (lambda xs
             (let ((c (any? (lambda (c) (and (fits? c xs env) c)) clauses)))
-              (cond ((not c) (error (words "typed: " who " does not take these arguments:") xs))
+              (cond ((not c)
+                     (let ((cs (filter (lambda (c) (takes? c (length xs))) clauses)))
+                       (if (and (pair? cs) (null? (cdr cs)))
+                           (call (car cs) f xs env who)     ; and that one finds what is wrong
+                           (error (words "typed: " who " has the type " (type-in-words (cons 'both arrows))
+                                         ", and nothing in it fits these arguments:") xs))))
                     (in? (apply (as-all-of clauses) xs))
                     (else (call c f xs env who))))))))
   ;; Conditions.  Each is read once, when the guard is made, and becomes a procedure that gets env.
@@ -274,10 +306,10 @@
 (define part-readers
   (list (cons 'car car) (cons 'cdr cdr) (cons 'length length) (cons 'vector-length vector-length)
         (cons 'string-length string-length) (cons 'bytevector-length bytevector-length)))
-(define (carries? t)                    ; can there be a procedure in it, that has a type?
-  (define seen '())
+(define (carries? t . out?)             ; can there be a procedure in it, that has a type?
+  (define seen '())                     ; and if it goes out, also one without a type
   (let next ((t t))
-    (cond ((no-parts? t) #f)
+    (cond ((no-parts? t) (and (pair? out?) (memq t '(any void procedure)) #t))
           ((memq (car t) '(fn both param)) #t)
           ((and (eq? (car t) 'use) (not (list-type? t)))
            (and (not (member t seen))

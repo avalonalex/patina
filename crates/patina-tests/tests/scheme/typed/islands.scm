@@ -127,7 +127,8 @@
   (says ("in (two:half 1)" "   I do not know two:half - it is no variable here"
          "   if it comes from a library, say what it takes and gives: (believe two:half (-> ...))")
     (two:half 1))
-  (says ("in (use nothing-like-this)" "   nothing-like-this has no value here")
+  (says ("in (use nothing-like-this)" "   nothing-like-this has no value here"
+         "   if it is a type: where it is defined, it has to be exported, too")
     (use nothing-like-this) 1)
   (says ("in (use if)" "   if has no value here") (use if) 1))
 

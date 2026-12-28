@@ -5,7 +5,7 @@
 ;; (gives value e)              e has this value.
 ;; (blames message thing e)     e is an error with this message, and it shows this thing.
 ;; (says (line ...) form ...)   is a typed form that is refused, before it runs, with these words.
-(import (scheme base) (scheme write) (scheme eval) (scheme case-lambda) (scheme lazy) (srfi 64)
+(import (scheme base) (scheme cxr) (scheme write) (scheme eval) (scheme case-lambda) (scheme lazy) (srfi 64)
         (patina typed))
 
 (define-syntax gives
@@ -14,6 +14,12 @@
   (syntax-rules ()
     ((_ message thing e) (test-equal (as-text 'e) (list 'error message (list thing)) (try (lambda () e))))))
 (define (as-text x) (let ((out (open-output-string))) (write x out) (get-output-string out)))
+;; a procedure that went out as Any
+(define-syntax blames-nobody-can-call
+  (syntax-rules ()
+    ((_ e) (test-equal (as-text 'e) "nobody can call it"
+             (let ((message (cadr (try (lambda () (e))))))
+               (string-copy message (- (string-length message) 18)))))))
 (define (try thunk)
   (guard (e ((error-object? e) (list 'error (error-object-message e) (error-object-irritants e))))
     (thunk)))
@@ -68,8 +74,8 @@
   (gives 3 (add 1 2))
   (blames "typed: argument 2 of add has to be Integer, and it is" "2" (add 1 "2"))
   (blames "typed: argument 1 of add has to be Integer, and it is" 1/2 (add 1/2 "2"))
-  (blames "typed: add wants another number of arguments than" '(1) (add 1))
-  (blames "typed: add wants another number of arguments than" '(1 2 3) (add 1 2 3))
+  (blames "typed: add has the type (-> Integer Integer Integer), and gets another number of arguments:" '(1) (add 1))
+  (blames "typed: add has the type (-> Integer Integer Integer), and gets another number of arguments:" '(1 2 3) (add 1 2 3))
   (gives 3 (shout '("a") '(#f "b")))
   (blames "typed: argument 2 of shout has to be (Listof (U String #f)), and it is" '(#t "b")
     (shout '("a") '(#t "b")))
@@ -82,7 +88,7 @@
   (blames "typed: argument 3 of push-all has to be Integer, and it is" 'b (push-all '() 1 'b 3))
   (blames "typed: argument 1 of push-all has to be (Stack Integer), and it is" '(1 . 2)
     (push-all '(1 . 2) 1))
-  (blames "typed: push-all wants another number of arguments than" '() (push-all))
+  (blames "typed: push-all has the type (-> (Stack Integer) Integer * (Stack Integer)), and gets another number of arguments:" '() (push-all))
   (gives 3 (average '(1 2 6)))
   (blames "typed: argument 1 of average has to be (Pairof Real (Listof Real)), and it is" '()
     (average '()))
@@ -90,7 +96,7 @@
   (blames "typed: argument 1 of up-to has to be (n : Integer where (: limit Integer) (<= n limit)), and it is" 11 (up-to 11)))
 
 (test-group "a procedure is looked at when it is called"
-  (typed (export twice tabulate compose keep run-twice)
+  (typed (export twice tabulate compose keep choose run-twice)
     (: twice (-> (-> Integer Integer) (-> Integer Integer)))
     (define (twice f) (lambda (x) (f (f x))))
     (: tabulate (-> (-> Integer Integer) Natural (Listof Integer)))
@@ -100,6 +106,9 @@
     (: keep (All (A) (-> (-> A Boolean) (Listof A) (Listof A))))
     (define (keep ok? l)
       (cond ((null? l) '()) ((ok? (car l)) (cons (car l) (keep ok? (cdr l)))) (else (keep ok? (cdr l)))))
+    (: choose (All (A B) (-> (-> A Boolean : B) (Listof A) (Listof B))))
+    (define (choose ok? l)
+      (cond ((null? l) '()) ((ok? (car l)) (cons (car l) (choose ok? (cdr l)))) (else (choose ok? (cdr l)))))
     (: run-twice (-> (-> Void) Integer))
     (define (run-twice f) (f) (f) 5))
   (gives 18 ((twice (lambda (n) (* n 3))) 2))
@@ -115,6 +124,8 @@
   (gives '(1 3) (keep odd? '(1 2 3)))
   (blames "typed: the result of argument 1 of keep has to be Boolean, and it is" 5
     (keep (lambda (x) 5) '(1 2 3)))
+  (gives '("a") (choose string? '(1 "a")))
+  (gives '(2) (choose even? '(1 2 3)))  ; B is what this test says yes to
   (gives 5 (run-twice (lambda () 'anything)))
   (gives 5 (run-twice (lambda () (values)))))
 
@@ -139,8 +150,8 @@
     "a" (strings-of (lambda (x) #f) '(1 "a")))
   (gives 3 (smallest 3))
   (gives 3 (smallest 4 3))
-  (blames "typed: smallest does not take these arguments:" '(a) (smallest 'a))
-  (blames "typed: smallest does not take these arguments:" '() (smallest))
+  (blames "typed: argument 1 of smallest has to be Integer, and it is" 'a (smallest 'a))
+  (blames "typed: smallest has the type (case-> (-> Integer Integer) (-> Integer Integer Integer)), and nothing in it fits these arguments:" '() (smallest))
   (gives "x" (second-of (lambda (n) (values n "x"))))
   (blames "typed: the result of argument 1 of second-of has to be String, and it is" 1
     (second-of (lambda (n) (values n n))))
@@ -236,11 +247,11 @@
     (define (helper) 1)
     (: hidden (-> Integer)) (define (hidden) (helper)))
   (gives 2 ((car steps) 1))
-  (blames "typed: argument 1 of steps has to be Integer, and it is" "1" ((car steps) "1"))
+  (blames "typed: argument 1 of something in steps has to be Integer, and it is" "1" ((car steps) "1"))
   (gives 5 start)
   (gives '#(1 2 3) table)
   (test-assert (procedure? (any-of)))
-  (gives '(error "typed: the result of any-of is a procedure without a type here, and so nobody can call it" ())
+  (gives '(error "typed: the result of any-of is a procedure, and no type line says what it takes, so nobody can call it" ())
     ((any-of) '(1)))
   (gives #t (eq? car (same car)))
   (gives 3 (force ready))
@@ -265,6 +276,32 @@
   ;; outside nobody looks at the new one, and it calls the one behind the guard
   (gives #f (equal? (try (lambda () (next "a"))) (try (lambda () (inner-next "a"))))))
 
+;; What has to stay the same object, does.
+(test-group "only what has a procedure in it is another one afterwards"
+  (typed (export left through sum-of add-1)
+    (define-type Tree (U #f (List Tree Integer Tree)))
+    (: left (-> Tree Tree)) (define (left t) (if t (car t) #f))
+    (: through (-> (Listof Any) (Listof Any))) (define (through l) l)
+    (define-type Exp (U Integer (List 'add Exp Exp) (List 'call (-> Integer Integer) Any)))
+    (: sum-of (-> Exp Integer))
+    (define (sum-of e) (cond ((integer? e) e) ((eq? 'add (car e)) (+ (sum-of (cadr e)) (sum-of (caddr e))))
+                             (else ((cadr e) 1))))
+    (: up (-> Integer Integer)) (define (up n) (+ n 1))
+    (: add-1 (-> Any Exp))
+    (define (add-1 what) (list 'add 1 (list 'call up what))))
+  (let ((leaf (list #f 1 #f)) (l (list 1 "2")))
+    (gives #t (eq? leaf (left (list leaf 2 #f))))
+    (gives #t (eq? l (through l))))
+  (gives '(1 "2") (cdr (through (list car 1 "2"))))
+  (blames-nobody-can-call (car (through (list car 1))))
+  (blames-nobody-can-call (list-ref (list-ref (add-1 car) 2) 2))
+  (gives 3 (sum-of (add-1 5)))
+  (gives 12 (sum-of (list 'add 5 (list 'call (lambda (n) (* 7 n)) 'x))))
+  (blames "typed: the result of something in argument 1 of sum-of has to be Integer, and it is" "x"
+    (sum-of (list 'add 5 (list 'call (lambda (n) "x") 'x))))
+  (blames "typed: argument 1 of something in the result of add-1 has to be Integer, and it is" 'a
+    ((cadr (list-ref (add-1 5) 2)) 'a)))
+
 (test-group "types that have no guard"
   (no-guard-for (Vectorof (-> Integer Integer)) "(Vectorof (-> Integer Integer))"
     "a vector cannot be shared and have its elements wrapped")
@@ -272,9 +309,9 @@
     "nobody can see that a procedure works for every type")
   (no-guard-for (U (-> Integer Integer) (-> String Integer)) "(U (-> Integer Integer) (-> String Integer))"
     "one cannot see which of these types a procedure has")
-  (no-guard-for (Promiseof Integer) "(Promiseof Integer)" "nobody can see what a promise will give")
+  (no-guard-for (Promiseof Integer) "(Promiseof Integer)" "nobody can see what a promise will give: take a procedure without arguments")
   (no-guard-for (Parameterof Integer) "(Parameterof Integer)"
-    "one can give a parameter object other values, and no guard sees that")
+    "one can give a parameter object other values, and no guard sees that: let a procedure read it")
   (no-guard-for Record "Record" "there is no test for it")
   (no-guard-for (Listof (Vectorof (-> Integer))) "(Vectorof (-> Integer))"
     "a vector cannot be shared and have its elements wrapped")
@@ -282,13 +319,23 @@
     "a vector cannot be shared and have its elements wrapped")
   (test-equal "a parameter object that goes out"
     (no-guard "p" "(Parameterof Integer)"
-              "one can give a parameter object other values, and no guard sees that")
+              "one can give a parameter object other values, and no guard sees that: let a procedure read it")
     (run '((export p) (: p (Parameterof Integer)) (define p (make-parameter 5)))))
   (test-equal "a record that takes the other argument"
-    (no-guard "put!" "(All (A) (-> (box A) A Void))" "nobody can see that these arguments go together")
+    (no-guard "put!" "(All (A) (-> (box A) A Void))" "nobody can see that these arguments go together, since one can be changed: write a type without variables, or give back a new record")
     (run '((export make-box put!)
            (: make-box (All (A) (-> A (box A))))
            (define-record-type box (make-box it) box? (it box-it put!)))))
+  (test-equal "a record with procedures in it"
+    (no-guard "f" "(box (-> Integer))"
+              "a record cannot be shared and have its fields wrapped: write a type without variables for the procedures in it")
+    (run '((export f)
+           (: make-box (All (A) (-> A (box A))))
+           (define-record-type box (make-box it) box? (it box-it))
+           (: f (-> (box (-> Integer)) Integer)) (define (f b) 1))))
+  (test-equal "a test that says what a type variable is not"
+    (no-guard "f" "(-> Any Boolean : (Pairof A Integer))" "nobody can see whether this test is right")
+    (run '((export f) (: f (All (A) (-> (-> Any Boolean : (Pairof A Integer)) Integer))) (define (f x) 1))))
   (test-equal "a type variable beside a procedure type"
     (no-guard "f" "(U (-> Integer) A)" "one cannot see which of these types a procedure has")
     (run '((export f) (: f (All (A) (-> (U (-> Integer) A) Integer))) (define (f x) 1))))
