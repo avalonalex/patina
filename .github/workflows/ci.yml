@@ -63,7 +63,7 @@ jobs:
     # above does not build it. Here on both processors it is for: arm64 on the
     # Mac, x86-64 on Linux.
     - name: The compiled tier (feature `jit`)
-      run: cargo test -p patina-vm --lib --features jit -- jit::
+      run: 'cargo test -p patina-vm --lib --features jit -- jit::'
 
     # The compile-time refusals, as `compile_fail` doctests beside examples
     # that compile, which `--lib --tests` above does not build:
