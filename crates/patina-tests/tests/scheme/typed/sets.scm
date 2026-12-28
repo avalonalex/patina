@@ -13,7 +13,7 @@
 ;; PRD/typed/TYPED_DESIGN.md, and nothing of it comes from the library.  procedures.scm
 ;; does the same for what one has to call to know what it is.
 
-(import (scheme base) (scheme complex) (scheme cxr) (scheme write)
+(import (scheme base) (scheme complex) (scheme cxr) (scheme eval) (scheme write)
         (patina typed types) (srfi 64) (srfi 151))
 
 (test-begin "typed sets")
@@ -25,7 +25,7 @@
 
 (define-record-type point (make-point x y) point? (x point-x) (y point-y))
 (define-record-type slot (make-slot content) slot? (content slot-content set-slot-content!))
-(define world
+(define (world-with make-point make-slot)
   (append
     '(0 1 2 -1 255 256 1/2 0.5 #t #f a b c "tea" #\a ()
       (0) (1) (1 2) (0 1 2) (1/2) (0.5) (a) (a b) (#f) ("tea") (()) (() ()) (1 a)
@@ -36,6 +36,7 @@
           (make-slot 1) (make-slot 1/2) (make-slot 'a) (list (make-slot 1)) (cons (make-slot 'a) 1)
           car (eof-object) (bytevector 1 2)
           (guard (e (#t e)) (error "an error object")))))
+(define world (world-with make-point make-slot))
 
 ;; ---- What the types mean
 
@@ -197,5 +198,42 @@
     (cond ((null? ts) '())
           ((left-exactly? (car ts)) (cons (car ts) (next (cdr ts))))
           (else (next (cdr ts))))))
+
+;; ---- Guards
+
+;; `(typed (export ask) ...)` looks at what comes in, see guards.scm.  Here ask takes one of the types
+;; above, and gets every value of the world, one after the other.  (Records of this world are records
+;; of the typed form, which makes them too.)
+(define checked (environment '(scheme base) '(patina typed)))
+(define (guarded-with t)                ; (ask make-point make-slot), or #f if the form is refused
+  (guard (e (#t #f))
+    (parameterize ((current-error-port (open-output-string)))
+      (eval `(let ()
+               (typed (export ask make-point make-slot)
+                 ,@definitions
+                 (: make-point (-> Any Any point))
+                 (define-record-type point (make-point x y) point? (x point-x) (y point-y))
+                 (: make-slot (All (A) (-> A (slot A))))
+                 (define-record-type slot (make-slot content) slot?
+                   (content slot-content set-slot-content!))
+                 (: ask (-> ,t Boolean))
+                 (define (ask x) #t))
+               (list ask make-point make-slot))
+            checked))))
+(define (let-in t)                      ; the values that the guard lets through, one bit for each
+  (let ((all (guarded-with t)))
+    (and all
+         (let next ((vs (apply world-with (cdr all))) (bit 1) (set 0))
+           (if (null? vs) set
+               (next (cdr vs) (* 2 bit) (if (guard (e (#t #f)) ((car all) (car vs))) (+ set bit) set)))))))
+(define (mentions-any-slot? t)          ; slot without a type is for `parse`: no program can write it
+  (or (eq? t 'slot)
+      (and (pair? t) (not (eq? (car t) 'slot)) (or (mentions-any-slot? (car t)) (mentions-any-slot? (cdr t))))))
+(for-each
+ (lambda (t)
+   (if (not (or (mentions-any-slot? t) (eq? t 'Record)))
+       (test-equal (string-append "guard " (text t)) (values-in t) (let-in t))))
+ (map car types))
+(test-equal "there is no test for any record at all" #f (guarded-with 'Record))
 
 (test-end)

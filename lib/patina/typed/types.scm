@@ -149,6 +149,7 @@
   (let* ((d (definition (second t)))
          (as (if (null? (cddr t)) (map (lambda (v) unknown) (first d)) (cddr t))))
     (map (lambda (f) (substitute (map cons (first d) as) f)) (second d))))
+(define (fields-as-written name) (second (definition name)))     ; with its variables
 (define (record-changes name) (third (definition name)))
 
 ;;; The parts of a type are what it is a union of.  Its members are the parts of its parts, when all

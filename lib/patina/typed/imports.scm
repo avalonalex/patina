@@ -40,7 +40,7 @@
 (define (standard-library name)         ; or #f
   (let* ((typed? (member name '((patina typed) (patina typed notation))))
          (rows (filter (lambda (row) (equal? (car row) (if typed? '(patina typed) name))) libraries))
-         (names (append (if typed? '(typed use) '()) (append-map cdr rows))))
+         (names (append (if typed? '(typed use export) '()) (append-map cdr rows))))
     (and (pair? rows)
          (make-library name (map (lambda (x) (cons x x)) names)
                        (not (equal? name '(scheme r5rs)))       ; of that one the rows have a part
@@ -123,9 +123,9 @@
    (lambda (x)
      (cond ((assq x found) => cdr)
            ((assq x hidden-here) => cdr)
-           ((or (standard-name? x) (memq x '(typed use)))
+           ((or (standard-name? x) (memq x '(typed use export)))
             (let ((new (hidden-name x)))
-              (if (memq x '(typed use))
+              (if (memq x '(typed use export))
                   (set! not-known
                         (cons (list new "it is a word of (patina typed), and that is not imported here")
                               not-known)))
@@ -141,7 +141,8 @@
           (fold with-thing start
                 ;; an A of another library would be in the way of (All (A) ...)
                 (filter (lambda (t) (not (or (assq (car t) found) (standard-name? (car t))
-                                             (memq (car t) letters))))
+                                             (assq (car t) standard-types) (memq (car t) letters)
+                                             (eq? 'behind (fourth t)))))
                         (map as-written types)))
           (all-things libraries))))
 (define (all-things libraries)
@@ -170,13 +171,15 @@
                                            (lambda ()
                                              (see-imports! found imported (letters-in (append lines forms)))))))
                  (if sc (for-each (lambda (b)
-                                    (let ((d (its-definition b sc)))
+                                    (let ((d (and (not (assq (car b) guarded-in-files)) (its-definition b sc))))
                                       (cond ((not (and d (item-expression (definition-item d))
                                                        (or ((kind? 'procedure) (definition-item d))
                                                            (tagged? (or (definition-line d) 'any) 'fn 'both)))))
                                             ((definition-line d) (set! with (+ with 1)))
                                             (else (set! without (+ without 1))))))
                                   (frame-names program-frame)))
+                 (if (and sc (null? complaints) (pair? guarded-in-files))
+                     (look-at-guards! (things-of sc '() forms) sc))
                  (if (and sc (null? complaints))
                      (set! new (part-as-library name exports sc found imported forms lines)))))
              forms)))
@@ -184,6 +187,12 @@
     (k (and (= n 0) new) n with without
        (if (and (= n 0) new) (length (filter nobody-knows? (map cdr (library-exports new)))) 0)
        (reverse only-believed))))
+;; The guards are made when the program runs, and that is refused if there is none for a type.  And
+;; then `typed` does not see what a macro defines.
+(define (look-at-guards! things sc)
+  (exported things sc (records-of sc) guarded-in-files
+            (map list (map car (filter (lambda (b) (not (fourth b))) (frame-names program-frame))))
+            (map (lambda (b) (cons (without-number (car b)) car)) (scope-names sc))))
 (define (its-definition b sc) (and (symbol? (second b)) (defined-in-program (second b) sc)))
 
 ;; After this the names of the part mean the same for ever: its macros still look for them here.
@@ -203,7 +212,9 @@
              (nothing "it gets other values, and only its own library sees when: a procedure there can"
                       "give its value"))
             ((unsaid? k) (nothing "in its library it has no type line"))
-            (else (list (list (second o) (thing-type k) (thing-rule k) (eq? 'type (thing-kind k))))))))
+            (else (list (list (second o) (thing-type k) (thing-rule k)
+                              (and (eq? 'type (thing-kind k))
+                                   (if (eq? (first o) (second o)) 'behind #t))))))))  ; see `prepare-behind`
   (define things (append-map known-thing own))
   (define (export e form)               ; x, or (rename x name)
     (let* ((x (if (pair? e) (second e) e)) (o (assq x own)))

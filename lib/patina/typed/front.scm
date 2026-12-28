@@ -39,6 +39,9 @@
   (define new (map-in-order (lambda (i)
          (let ((d (and ((kind? 'belief) i) (any? (lambda (j) (and (defines? i j) j)) items))))
            (cond ((not d) i)
+                 ((assq (car (item-names i)) guarded-in-files)
+                  (parameterize ((place (item-form i)))
+                    (wrong "a typed form exports this, so it needs its type line there")))
                  ((not ((kind? 'procedure) d))
                   (parameterize ((place (item-form i)))
                     (wrong "this is defined here, and it is no procedure: give it a type line")))
@@ -98,7 +101,7 @@
 (define (once-each cs)                  ; a clause of a case-lambda can be read for several types,
                                         ; and a procedure without a type line at several calls
   (define (same? a b)
-    (and (eq? (complaint-place a) (complaint-place b))
+    (and (eq? (as-it-was (complaint-place a)) (as-it-was (complaint-place b)))
          (or (and (pair? (complaint-calls a)) (pair? (complaint-calls b)))
              (equal? (complaint-lines a) (complaint-lines b)))))
   (if (null? cs) '()

@@ -63,9 +63,9 @@
                        (list "it is not the one of" (code library)
                              "here: that is not imported, or something hides it")))
                  (else (list "a macro has written this form, and" (code y) "stands for two things in it"))))
-          ((eq? y 'use) "(use ...) comes first in a typed form, and only once")
+          ((memq y '(use export))
+           (list (code (list y '...)) "comes first in a typed form, and only once"))
           ((eq? y 'typed) "a typed form cannot stand in another one")
-          ((eq? y 'export) "guards, (typed (export ...) ...), are not there yet (#1312)")
           ((known-as? 'value 'assigned 'belief 'type)
            (list "to use what another typed form defines, begin this one with" (code (list 'use y))))
           ((known-as? 'macro) "a macro is known only in the typed form that defines it")
@@ -82,7 +82,7 @@
 ;;; can give a procedure another name.  So what a form uses is found by its value: it is the thing
 ;;; that a typed form has defined with this very value.
 (define-record-type thing
-  (make-thing name kind type rule new? late? thunk text value relied?) thing?
+  (make-thing name kind type rule new? late? thunk text value relied? door) thing?
   (name thing-name)
   (kind thing-kind)                     ; `value`; `assigned`, a variable that gets other values;
                                         ; `belief`, that is about other code; `type` or `macro`
@@ -97,7 +97,10 @@
   (text thing-text)                     ; the form that defines or uses it
   (value thing-value set-thing-value!)  ; (value), or () until that is known; or #f, if this is only
                                         ; another variable for a thing, see `use-of`
-  (relied? thing-relied?))              ; does its own form mention it?  For others, see `use-of`
+  (relied? thing-relied?)               ; does its own form mention it?  For others, see `use-of`
+  (door thing-door set-thing-door!))    ; of what a form exports: (guard), a procedure that makes the
+                                        ; guarded value, or (guard behind guarded).  (#f) if another
+                                        ; form uses it, and #f if there is no guard
 (define known '())
 ;; The forms that have been accepted and have not come to their end: (text uses names things), where
 ;; uses says how many times it is running, and names are those that mean something of standard Scheme
@@ -106,13 +109,16 @@
 (define relied-on '())                  ; the names of standard Scheme that checked code has used
 
 ;;; Is this program right, at this place?  Then it runs now, and `remember!` comes later, with what
-;;; this gives.  used and defined: ((name . thunk) ...), and home is for `libraries`.
-(define (accepted text names used defined home)
+;;; this gives.  used, defined and exports: ((name . thunk) ...), and home is for `libraries`.
+;;; exports is #f if others see all that is defined; if not, then defined has thunks only for what
+;;; the form believes.
+(define (accepted text names used defined exports home)
   (define things '())                   ; what it defines
   (define uses '())                     ; and what it uses of others
   (define standard '())
   (define replaced '())                 ; names of standard Scheme that it defines
-  (set! libraries home)
+  (define records '())                  ; see `records-of`
+  (set! libraries home) (set! runs-in-a-body? (and exports #t))
   (parameterize ((current-output-port (current-error-port)))
     (let ((fine?
            (listen
@@ -123,7 +129,11 @@
                                                  (fold with-used start found)))))
                 (if (and sc (null? complaints))
                     (begin
-                      (set! things (things-of sc defined text))
+                      (set! records (records-of sc))
+                      (set! things (things-of sc (or exports defined) text))
+                      (if exports       ; what it believes is about the outside
+                          (set! things (append (exported things sc records exports defined used)
+                                               (filter belief? (things-of sc defined text)))))
                       (set! uses (apply append (map (lambda (u f)
                                                        (use-of (car f) (cdr f) (cdr u) text))
                                                      used found)))
@@ -136,7 +146,7 @@
                       (for-each (lambda (r) (may-be-used! (append uses things) standard r text))
                                 running)))))
             text)))
-      (set! libraries '())
+      (set! libraries '()) (set! runs-in-a-body? #f)
       (and fine?
            (let ((old (assq text running)))
              ;; if this form has run before, as one in a procedure can, then that is forgotten
@@ -146,7 +156,8 @@
                    (append (filter (lambda (x) (not (memq x relied-on))) standard) relied-on))
              (set! running (cons (list text (+ 1 (if old (second old) 0)) replaced things)
                                  (filter (lambda (r) (not (eq? r old))) running)))
-             things)))))
+             (set! records-known (filter (lambda (r) (not (eq? text (car r)))) records-known))
+             (list things text records))))))
 (define (defined? x) (assq x (frame-names program-frame)))
 (define (standard-here? x) (and (symbol? x) (standard-name? (outside x)) #t))
 (define (with-used f sc)                ; f: (name . thing)
@@ -162,11 +173,11 @@
 ;; What this program defines or believes.  sc: what is known in it
 (define (things-of sc defined text)
   (map-in-order
-   (lambda (b)                          ; (name meaning number made?), see expand.scm
+   (lambda (b)                          ; (name meaning number made), see expand.scm
      (let* ((x (car b)) (m (second b)) (e (if (macro? m) '(macro) (lookup m sc)))
             (thunk (cond ((and (symbol? x) (assq x defined)) => cdr) (else #f))))
        (define (thing kind type rule new? late? relied?)
-         (make-thing (spelled x) kind type rule new? late? thunk text '() relied?))
+         (make-thing (spelled x) kind type rule new? late? thunk text '() relied? #f))
        (define (new kind type relied?) (thing kind type #f #f #f relied?))
        (case (car e)
          ((macro) (new 'macro #f #f))
@@ -189,12 +200,14 @@
    (frame-names program-frame)))
 ;; Now the form has run, and what it has defined has its value.  If it was left by an error, it never
 ;; gets here.
-(define (remember! things names)
+(define (remember! this-run names)      ; this-run: from `accepted`
+  (define things (first this-run))
+  (if (not (any? thing-door things)) (remember-records! this-run names))
   (for-each (lambda (k)
               (let ((n (assq (thing-name k) names)))
-                (if (and n (thing-thunk k))
-                    (begin (set-thing-thunk! k (cdr n))
-                           (set-thing-value! k (values-now (cdr n)))))))
+                (cond ((and n (thing-thunk k))
+                       (set-thing-thunk! k (cdr n)) (set-thing-value! k (values-now (cdr n))))
+                      ((and (belief? k) (thing-thunk k)) (set-thing-value! k (values-now (thing-thunk k)))))))
             things)
   ;; The macro sees no definition that another macro writes.  If one is the last thing in the form,
   ;; then it comes after this, and what it runs can have others checked.  So this form has no end.
@@ -224,7 +237,8 @@
              (or (called-x? k) (not (simple? (car now)))))))
     (define (called-x? k) (eq? x (thing-name k)))
     (parameterize ((place (list 'use x)))
-      (if (null? now) (wrong (list (code x) "has no value here")))
+      (if (null? now) (wrong (list (code x) "has no value here")
+                             (if (cdr u) "if it is a type: where it is defined, it has to be exported, too" #f)))
       (let* ((ks (filter has-this-value? known))
              (checked (filter (lambda (k) (not (belief? k))) ks)))
         (cond ((any? (lambda (k) (and (assigned? k) (called-x? k))) ks)
@@ -323,12 +337,16 @@
     (apply complain lines)))
 (define (no-new-one! k new)
   (complain-about new
-                  (if (read-by-its-form? k)
-                      (list "code that was checked before relies on what this did, and not only on its"
-                            "type, because it had no type line")
-                      (list "code that was checked before relies on what this was:"
-                            (code (list ': (thing-name new) (show (thing-type k))))
-                            (if (assigned? k) "and it is assigned" "and it is never assigned")))
+                  (cond ((read-by-its-form? k)
+                         (list "code that was checked before relies on what this did, and not only on its"
+                               "type, because it had no type line"))
+                        ((thing-door k)
+                         (list "code that was checked before has the procedure behind the guard of this one,"
+                               "and would not see another"))
+                        (else
+                         (list "code that was checked before relies on what this was:"
+                               (code (list ': (thing-name new) (show (thing-type k))))
+                               (if (assigned? k) "and it is assigned" "and it is never assigned"))))
                   (if (thing-thunk new) "give the new one another name"
                       (list "or that was another variable with this name: where macros are at work"
                             "I cannot see that, so give the new one another name"))))
@@ -346,4 +364,89 @@
 ;; have different values.  So it is a thing of its own.  (Types are gone when a program runs.)
 (define (use-of x k thunk text)
   (if (eq? 'type (thing-kind k)) '()
-      (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (thing-new? k) #f thunk text #f #t))))
+      ;; if there is a guard, then this form has what is behind it, and sees no new one
+      (let ((guard? (and (thing-door k) (thing-new? k))))
+        (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (and (not guard?) (thing-new? k))
+                          #f thunk text #f #t (and guard? '(#f)))))))
+
+;;; (export x ...).  Guards are made when the form is checked, so that what has none is refused before
+;;; anything runs.  But some ask for a value that is there only later: the test of a record type,
+;;; what reads a field, or a variable that a condition mentions.
+(define records-known '())              ; ((text key . procedure) ...), of all forms that have run
+(define (records-of sc)                 ; ((key . name) ...): the key is (id) for the test of a record
+  (append-map                           ; type, and (id . number) for what reads a field
+   (lambda (i)
+     (let* ((f (item-form i)) (id (second (third (lookup (second f) sc)))) (fields (fields-of f)))
+       (map (lambda (key x) (cons key (name-of x)))
+            (cons (list id) (map (lambda (n) (cons id n)) (numbers-below (length fields))))
+            (cons (list-ref f 3) (map second fields)))))
+   (once-each-item
+    (append-map (lambda (b) (let ((d (and (symbol? (second b)) (defined-in-program (second b) sc))))
+                              (if (and d ((kind? 'record) (definition-item d))) (list (definition-item d)) '())))
+                (frame-names program-frame)))))
+(define (once-each-item l)
+  (fold (lambda (i out) (if (memq i out) out (cons i out))) '() l))
+(define (name-of meaning)               ; the name in the program, or #f if a macro has made it
+  (any? (lambda (b) (and (eq? meaning (second b)) (symbol? (car b)) (car b))) (frame-names program-frame)))
+(define (remember-records! this-run names)
+  (for-each (lambda (r)
+              (let ((n (assq (cdr r) names)))
+                (if n (set! records-known (cons (cons (second this-run) (cons (car r) ((cdr n)))) records-known)))))
+            (third this-run)))
+(define (exported things sc records exports defined used)
+  (define now #f)                       ; the values, when the form has run: ((name . thunk) ...)
+  (define (later x)                     ; what x is then
+    (let ((thunk #f)) (lambda () (if (not thunk) (set! thunk (cdr (assq x now)))) (thunk))))
+  (define (record-part key)             ; this procedure, or #f
+    (cond ((assoc key records)
+           => (lambda (r) (and (assq (cdr r) defined) (let ((f (later (cdr r)))) (lambda (v) ((f) v))))))
+          ((pair? finders) car)         ; in a file: where it comes from is not looked at
+          (else (any? (lambda (r) (and (equal? key (second r)) (cddr r))) records-known))))
+  (define (value-of o)                  ; a thunk for what a variable holds, or #f
+    (let* ((b (any? (lambda (b) (and (memq (second b) '(variable object))
+                                     (or (eqv? o (object-of (cdr b)))
+                                         (and (eq? 'variable (second b))
+                                              (eqv? o (variable-in-types (third b)))))
+                                     b))
+                    (scope-names sc)))
+           (x (and b (or (name-of (car b)) (without-number (car b))))))
+      (cond ((not b) #f) ((name-of (car b)) (and (assq x defined) (later x)))
+            ((assq x used) => cdr) (else #f))))
+  (define (one x)
+    (let ((k (any? (lambda (k) (and (eq? (if (pair? finders) (third (assq x exports)) x) (thing-name k)) k))
+                   things))
+          (place-of-it (if (pair? finders) (second (assq x exports)) (list 'export x))))
+      (define (no . lines) (parameterize ((place place-of-it)) (complain lines)) '())
+      (cond ((or (not k) (belief? k)) (no (code x) "is not defined here"))
+            ((eq? 'macro (thing-kind k)) (no "a macro is known only in the typed form that defines it"))
+            ((assigned? k)
+             (no (code x) "gets other values, and the outside would never see them: export a"
+                 "procedure that gives its value"))
+            ((unsaid? k) (no "this is exported, so it" needs-a-line (code (list ': x '(-> ...)))))
+            (else
+             (let ((g (if (eq? 'type (thing-kind k)) (cons #t #f)
+                          (guard-for (thing-type k) #f (lambda (id) (record-part (list id)))
+                                     (lambda (id i) (record-part (cons id i))) value-of
+                                     (lambda (t why)
+                                       (parameterize ((place place-of-it))
+                                         (complain (list (code (show t)) "cannot pass the border:") why)))))))
+               (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (thing-new? k)
+                                 (and first-that-runs #t)  ; the names come after all that runs
+                                 (thing-thunk k) (thing-text k) '() #f
+                                 (list (lambda (names v) (set! now names) (pass g v '() x))))))))))
+  (if (twice? (map car exports))
+      (parameterize ((place (cons 'export (map car exports)))) (complain "one name is exported twice")))
+  (append-map one (map car exports)))
+;; In the body, when the form has run: values are those of the exported names, and names is for all.
+(define (guarded this-run values-of-them names)
+  (remember-records! this-run names)
+  (map (lambda (k v)
+         (let ((new ((car (thing-door k)) names v)))
+           (set-thing-door! k (list (car (thing-door k)) v new))
+           new))
+       (filter thing-door (first this-run)) values-of-them))
+(define (behind v)                      ; what is behind this guard, or v
+  (let ((k (and (procedure? v)
+                (any? (lambda (k) (let ((d (thing-door k))) (and d (pair? (cdr d)) (eq? v (third d)) k))) known))))
+    (if k (second (thing-door k)) v)))
+(define (guarded? . vs) (any? (lambda (v) (not (eq? v (behind v)))) vs))

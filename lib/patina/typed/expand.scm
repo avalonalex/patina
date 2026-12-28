@@ -12,8 +12,8 @@
 (define-record-type frame
   (new-frame number names asked now last outside) frame?
   (number frame-number)                 ; see `names-made`
-  (names frame-names set-frame-names!)  ; ((name meaning number made?) ...); has a macro made this
-                                        ; definition?
+  (names frame-names set-frame-names!)  ; ((name meaning number made) ...); made: the uses of macros
+                                        ; that have made this definition, or #f
   (asked frame-asked set-frame-asked!)  ; the names that somebody has asked for, and that were not
                                         ; there yet; or #f, if no more names will come
   (now frame-now set-frame-now!)        ; the number of the form that we are in
@@ -76,7 +76,7 @@
 (define (define! x m env)
   (let* ((f (car env)) (global? (and (null? (cdr env)) (symbol? x)))
          (new (or m (if global? (outside x) (own-name x)))))
-    (if (memq x believed-here)
+    (if (and (memq x believed-here) (assq x (frame-names f)))
         (begin (set! believed-here (filter (lambda (y) (not (eq? x y))) believed-here))
                (set-frame-names! f (filter (lambda (b) (not (eq? x (car b)))) (frame-names f)))))
     (if (assq x (frame-names f)) (wrong (list (code x) "is defined twice")))
@@ -92,7 +92,7 @@
         (wrong (list (code x) "is used before this, and there it is something else")))
     (if (and global? (not m)) (ask! x f))
     (set! hidden (filter (lambda (h) (not (eq? h new))) hidden))
-    (set-frame-names! f (cons (list x new forms-seen (pair? (uses))) (frame-names f)))))
+    (set-frame-names! f (cons (list x new forms-seen (and (pair? (uses)) (uses))) (frame-names f)))))
 ;; A file of types can believe something of a procedure that the library itself defines, further down.
 (define believed-here '())
 (define (mixed-up? xs)                  ; are two of these names written alike, but not the same?
@@ -124,6 +124,7 @@
 (define (noted form new)
   (if (or (pair? (uses)) (pair? places)) (set! origins (cons (cons new (cons form (uses))) origins)))
   new)
+(define (as-it-was new) (let ((o (assq new origins))) (if o (second o) new)))
 
 ;;; (expand e env) is the expression e without macros.
 (define (expand e env)
@@ -142,6 +143,8 @@
                    ((in-its-place m e env)
                     => (lambda (new)
                          (if (eq? m 'include) (wrong no-value-in-chibi))
+                         (if (list? (car new))
+                             (wrong "a typed form with (export ...) defines something, and has no value"))
                          (if (null? (cdr new)) (wrong "there is nothing in this, and so no value"))
                          (noted e (cons 'begin (each (cdr new) env)))))
                    ((and m (assq m expanders))
@@ -341,7 +344,7 @@
 ;; mention variables.  bound: the names that mean something in this type alone.
 (define (as-type t env) (type-with '() t env))
 (define (as-type-for letters t env)     ; in t, or a list of types, these letters stand for some type
-  (let ((l (as-data letters))) (type-with (if (list? l) l '()) t env)))
+  (let ((l (as-data letters))) (no-types! l env) (type-with (if (list? l) l '()) t env)))
 (define (type-with bound t env)
   (define (part t) (type-with bound t env))
   (define (each f t) (if (pair? t) (cons (f (car t)) (each f (cdr t))) (if (null? t) t (f t))))
@@ -362,6 +365,7 @@
         ((and (pair? t) (eq? 'All (spelled (car t))) (pair? (cdr t)))
          (own-letters! (second t) (cddr t))
          (let ((l (as-data (second t))))
+           (no-types! l env)
            (cons 'All (cons l (each (lambda (t) (type-with (if (list? l) (append l bound) bound) t env))
                                     (cddr t))))))
         ((item? t)
@@ -373,7 +377,7 @@
         ((and (pair? t) (eq? '-> (spelled (car t)))) (cons '-> (procedure (cdr t) bound)))
         ((pair? t) (each part t))
         ((and (identifier? t) (memq (spelled t) bound)) (spelled t))
-        ((made-for-all t env)
+        ((or (made-for-all t env) (made-behind t env))
          => (lambda (b)
               (if (macro? (second b)) (wrong (list (code t) "is a macro, and not a type")))
               (second b)))
@@ -388,6 +392,20 @@
         ((and (symbol? t) (not (memq t '(* :))))
          (let ((m (outside t))) (if (standard-name? m) t m)))
         (else (as-data t))))
+(define (made-behind t env)             ; by a form that exports something, see `prepare-behind`
+  (and (symbol? t)
+       (any? (lambda (f)
+               (let ((b (assq t (frame-names f))))
+                 (and b (or (memq (second b) types-behind)
+                            (and (eq? 'behind (frame-outside f)) (not (memq t words-in-types))))
+                      b)))
+             env)))
+(define (no-types! letters env)         ; of these, see `with-variables`
+  (for-each (lambda (x)
+              (let ((b (made-behind x env)))
+                (if (and b (memq (second b) types-behind))
+                    (wrong (list "this is a type already, so the variable needs another name:" (code x))))))
+            (if (list? letters) letters '())))
 (define words-in-types '(U List Values -> case-> All * : / where))
 (define (own-letters! letters t)        ; the A of a template is not the A that somebody gives it
   (for-each (lambda (x)
@@ -409,10 +427,11 @@
     (if (not (eq? 'expression (frame-last f))) (wrong "a body ends with an expression"))
     (set-frame-asked! f #f)
     (map-in-order (lambda (thunk) (thunk)) thunks)))
+(define runs-in-a-body? #f)              ; does this program, because it exports something?
 (define (prepare form env)
   (define here (if (pair? form) form (place)))  ; only lists have a place in a file
   (set! forms-seen (+ forms-seen 1))
-  (let ((f (car env)) (n forms-seen) (from (uses)) (in-body? (pair? (cdr env))))
+  (let ((f (car env)) (n forms-seen) (from (uses)) (in-body? (and (pair? (cdr env)) (not (behind? env)))))
     (define (later thunk)
       (lambda () (set-frame-now! f n) (parameterize ((place here) (uses from)) (thunk))))
     (set-frame-now! f n)
@@ -423,24 +442,87 @@
               ((hidden-word? m) (unknown! m))
               ((or (in-its-place m form env) (and (eq? m 'begin) (list? form) form))
                => (lambda (new)
-                    (if (and (null? (cdr new)) (frame-last f)) (set-frame-last! f 'nothing))
-                    (let ((thunks (map-in-order (lambda (form) (prepare form env)) (cdr new))))
-                      (if (and in-body? (eq? m 'include) (eq? 'expression (frame-last f)))
-                          (wrong no-value-in-chibi))
-                      (later (lambda ()
-                               (noted form (cons 'begin (map-in-order (lambda (thunk) (thunk))
-                                                                      thunks))))))))
+                    (if (list? (car new)) (prepare-behind (car new) (cdr new) form env later)
+                        (begin
+                          (if (and (null? (cdr new)) (frame-last f)) (set-frame-last! f 'nothing))
+                          (let ((thunks (map-in-order (lambda (form) (prepare form env)) (cdr new))))
+                            (if (and in-body? (eq? m 'include) (eq? 'expression (frame-last f)))
+                                (wrong no-value-in-chibi))
+                            (later (lambda ()
+                                     (noted form (cons 'begin (map-in-order (lambda (thunk) (thunk)) thunks))))))))))
               ((and m (assq m definers))
                => (lambda (l)
                     (well-formed! m form)
                     (if (and in-body? (memq m '(define-type define-record-type believe)))
                         (wrong "this stands at the top of a program, and not in a body"))
-                    (if (and in-body? (frame-last f))
-                        (wrong (list "in a body the definitions come first: put this and what comes"
-                                     "after it into (let () ...)")))
+                    (if (and (or in-body? runs-in-a-body? (behind? env)) (frame-last f))
+                        (wrong (if in-body?
+                                   (list "in a body the definitions come first: put this and what comes"
+                                         "after it into (let () ...)")
+                                   (list "with (export ...) all of this stands in a body, and there the"
+                                         "definitions come first: put the expressions behind them"))))
                     (let ((thunk ((second l) (cdr form) env)))
                       (later (lambda () (noted form (thunk)))))))
               (else (set-frame-last! f 'expression) (later (lambda () (expand form env)))))))))
+;; In a file: (typed (export name ...) form ...).  The forms stand in a body, so they have a frame of
+;; their own, and others get the names when the form has come to its end: then there is a
+;; (define name name) for each, and the first is another variable than the second.
+(define guarded-in-files '())           ; ((name form its variable in the body) ...)
+(define (behind? env) (eq? 'behind (frame-outside (car env))))
+(define (prepare-behind exports forms form env later)
+  (define f (car env))
+  (define inner (new-frame names-made '() '() (frame-now f) #f 'behind))
+  (define (say-that-it-is-hidden! x)
+    (if (not (assq x not-known))
+        (set! not-known (cons (list x "the typed form that defines it does not export it") not-known))))
+  (if (pair? (cdr env))
+      (wrong "a typed form with (export ...) stands at the top of a file, not in a body"))
+  (if (not (every? identifier? exports)) (wrong "only names can be exported"))
+  (different! exports)
+  (let* ((n (frame-now f))
+         (thunks (map-in-order (lambda (form) (prepare form (cons inner env))) forms))
+         (mine (map (lambda (x)
+                      (let ((b (assq x (frame-names inner))))
+                        (cond ((or (not b) (memq (second b) believed-behind))
+                               (wrong (list (code x) "is not defined here")))
+                              ((macro? (second b))
+                               (wrong "a macro is known only in the typed form that defines it")))
+                        (define! x (and (memq (second b) types-behind) (second b)) env)
+                        (list x form (second b))))
+                    exports)))
+    ;; it is about the outside, so if that is this file, then there is nothing to believe
+    (for-each (lambda (b)
+                (if (memq (second b) believed-behind)
+                    (let ((line (list (code (car b)) "is defined twice")) (o (assq (car b) (frame-names f))))
+                      (if (and o (not (memq (second o) believed-behind)))
+                          (wrong line)
+                          (reserve! (car b) line)))))
+              (frame-names inner))
+    (for-each (lambda (b)
+                (if (symbol? (second b))    ; made: has a macro done it that stands in this form?
+                    (let ((made (not (eq? (or (fourth b) '()) (uses)))))
+                      (set-frame-names! f (cons (list (second b) (second b) (third b) made) (frame-names f)))))
+                (if (and (symbol? (car b)) (not (memq (car b) exports))) (say-that-it-is-hidden! (car b))))
+              (frame-names inner))
+    (set! guarded-in-files (append mine guarded-in-files))
+    (later
+     (lambda ()
+       (let* ((new (map-in-order (lambda (thunk) (thunk)) thunks))
+              (lines (lines-in new)))
+         (define (others-get l)
+           (let ((x (as-variable (car l) env)) (inside (third l)))
+             (if (eq? x inside) '()
+                 (append (map (lambda (line) (noted (as-it-was line) (cons ': (cons x (cddr line)))))
+                              (filter (lambda (line) (eq? inside (second line))) lines))
+                         (list (noted form (list 'define x inside)))))))
+         (noted form (cons 'begin (append new (append-map others-get mine)))))))))
+(define (lines-in forms)                ; the type lines
+  (append-map (lambda (form)
+                (cond ((not (pair? form)) '()) ((eq? 'begin (car form)) (lines-in (cdr form)))
+                      ((eq? ': (car form)) (list form)) (else '())))
+              forms))
+(define types-behind '())               ; what names in such a form mean: those of types,
+(define believed-behind '())            ; and those of which it only believes something
 ;; What comes after the word, again.  Each of these defines its names, and gives a thunk.
 (define definers
   (list
@@ -466,12 +548,14 @@
              (if (or (standard-name? x) (memq (outside x) unchecked))   ; this can be imported
                  (set! reserved (filter (lambda (r) (not (eq? x (car r)))) reserved)))
              (define! x (and (assq (spelled x) standard-procedures) (own-name x)) env)
+             (set! believed-behind (cons (just-defined x env) believed-behind))
              (if (and (null? (uses)) (alias? (car (place)))) (set! believed-here (cons x believed-here)))
              (lambda () (list 'believe (as-variable x env) (as-type (second l) env))))))
    (list 'define-type
          (lambda (l env)
            (let* ((head (first l)) (x (if (pair? head) (car head) head)))
              (define! x #f env)
+             (set! types-behind (cons (just-defined x env) types-behind))
              (if (pair? head) (own-letters! (cdr head) (cdr l)))
              (lambda ()
                (let ((x (as-variable x env)))
@@ -486,6 +570,7 @@
                  (wrong "a macro makes two fields here that have one name: chibi mixes them up"))
              (define-all! (append (list (first l) (car maker) (third l)) (append-map cdr fields))
                           env)
+             (set! types-behind (cons (just-defined (first l) env) types-behind))
              (lambda ()
                (append (list 'define-record-type (as-variable (first l) env)
                              (cons (as-variable (car maker) env) (as-data (cdr maker)))
@@ -517,18 +602,21 @@
   (and (memq m unchecked) (not (memq m known-by-others))
        (not (memq m (map second (frame-names program-frame))))))
 ;; In a file there are words for which other forms have to be found: ((include find) ...), see
-;; imports.scm.  Such a form is a (begin form ...), and find gets what comes after the word, and a
-;; procedure that says whether something there means `use`.
+;; imports.scm.  Such a form is a (begin form ...), or ((name ...) form ...) if others see only these
+;; names, and find gets what comes after the word, and a
+;; procedure that says what a word there means, `use` or `export` or something else.
 (define finders '())
 (define no-value-in-chibi
   '("in chibi an include has no value: in a body, or where a value is wanted, only definitions can"
     "come from it"))
 (define (in-its-place m e env)
   (let ((l (and m (assq m finders))))
-    (and l (begin (well-formed! m e) (cons 'begin ((second l) (cdr e) (lambda (x) (means? x 'use env))))))))
+    (and l (begin (well-formed! m e) (let ((new ((second l) (cdr e) (lambda (x word) (means? x word env)))))
+                         (if (and (pair? new) (procedure? (car new))) (cdr new) (cons 'begin new)))))))
+(define (just-defined x env) (second (assq x (frame-names (car env)))))
 (define (define-all! xs env) (for-each (lambda (x) (define! x #f env)) xs))
 (define (for-name x env thunk)          ; complaints begin with the name, if x is known everywhere
-  (if (pair? (cdr env)) thunk
+  (if (and (pair? (cdr env)) (not (behind? env))) thunk
       (lambda ()
         (parameterize ((whose (cons (car (whose)) (as-variable x env)))) (thunk)))))
 (define (macro-from e env)              ; e: what comes after the name of a macro
@@ -568,7 +656,8 @@
 ;;; what.  see! finds out what is there before it begins.
 (define (expand-program forms see!)
   (set! forms-seen 0) (set! names-made names-of-others) (set! macro-steps-of-all 0) (set! origins '())
-  (set! reserved '()) (set! hidden '()) (set! only-believed '())
+  (set! reserved '()) (set! hidden '()) (set! only-believed '()) (set! guarded-in-files '())
+  (set! types-behind '()) (set! believed-behind '())
   (set! believed-here '())
   (set! called '()) (set! empty '()) (set! first-that-runs #f)
   (set! program-frame (make-frame '() '() 0 #f)) (set-outside! (lambda (x) x))

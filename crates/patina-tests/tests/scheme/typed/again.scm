@@ -292,7 +292,8 @@
   (still-in-patina () (cddr '(1 2)))
   (cond-expand
    (chibi #f)
-   (else (says ("in (use brand-new)" "   brand-new has no value here") (use brand-new) 1)))
+   (else (says ("in (use brand-new)" "   brand-new has no value here"
+         "   if it is a type: where it is defined, it has to be exported, too") (use brand-new) 1)))
   (says ("in (+ 1 \"a\")" "   \"a\" has to be Number")
     (: v-now (-> Natural)) (define (v-now) 5) (define-type Size String) (+ 1 "a"))
   (still 1 (typed (use v-now) (v-now)))
@@ -689,5 +690,50 @@
                            (: name (-> Integer)) (define (name) (helper))))))
       (with-helper from-macro)
       (typed (use from-macro) (from-macro)))))
+
+(test-group "a guard: what uses it has the procedure behind it"
+  (fine (export doubled) (: doubled (-> Integer Integer)) (define (doubled n) (* 2 n)))
+  (gives 8 (typed (use doubled) (: four-times (-> Integer Integer))
+                  (define (four-times n) (doubled (doubled n))) (four-times 2)))
+  (says ("in (define doubled)"
+         "   code that was checked before has the procedure behind the guard of this one, and would not see another"
+         "   give the new one another name")
+    (: doubled (-> Integer Integer)) (define (doubled n) (+ n n)))
+  (says ("in (define doubled)"
+         "   code that was checked before has the procedure behind the guard of this one, and would not see another"
+         "   give the new one another name")
+    (export doubled) (: doubled (-> Integer Integer)) (define (doubled n) (+ n n)))
+  ;; nothing has used this one, and what the form has besides it is nobody's business
+  (fine (export tripled) (: helper (-> Integer Integer)) (define (helper n) (* 3 n))
+        (: tripled (-> Integer Integer)) (define (tripled n) (helper n)))
+  (fine (export tripled) (: helper (-> String String)) (define (helper s) s)
+        (: tripled (-> String String)) (define (tripled s) (helper (string-append s s s))))
+  (gives "aaa" (tripled "a"))
+  (gives "typed: argument 1 of tripled has to be String, and it is" (tripled 1)))
+
+(test-group "what is exported comes after all that runs"
+  (fine (: number-now (-> Integer)) (define (number-now) 1) (: asks-it (-> Integer)) (define (asks-it) (number-now)))
+  (says ("in (define number-now)"
+         "   code that was checked before uses this, and this form does something before it defines it again: define it first")
+    (use asks-it) (export number-now y)
+    (: number-now (-> Integer)) (define (number-now) 2) (define y (asks-it)))
+  (fine (export number-now) (: number-now (-> Integer)) (define (number-now) 2) (define y (list 1 2)))
+  (gives 2 (asks-it)))
+
+(test-group "a form that exports remembers what it believes"
+  (gives #t (begin (define (hoped x) x) (define hoped-limit 5) #t))
+  (fine (export hopes) (believe hoped (-> Integer Integer)) (: hopes (-> Integer)) (define (hopes) (+ 1 (hoped 1))))
+  (says ("in (define hoped)"
+         "   code that was checked before relies on what this was: (: hoped (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: hoped (-> Integer String)) (define (hoped x) "a"))
+  (still 2 (typed (use hopes) (hopes)))
+  (fine (export below) (believe hoped-limit Integer)
+        (: below (-> (i : Integer where (< i hoped-limit)) Integer)) (define (below i) i))
+  (says ("in (define hoped-limit)"
+         "   code that was checked before relies on what this was: (: hoped-limit Integer) and it is never assigned"
+         "   give the new one another name")
+    (export hoped-limit) (define hoped-limit "a"))
+  (still 1 (below 1)))
 
 (test-end "typed-again")

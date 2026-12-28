@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-27, repository `main` at `d93e2101` |
-| Status | **Begun.** The stages up to [T6](#t6) are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes; and [`check.scm`](../scripts/typed/check.scm) checks files. The owner looked back after T5 and decided [D2](#d2): one more stage, T6, and then the size is looked at again. That is next. For the other stages there is a design, and a prototype that runs |
+| Status | **Begun.** The stages up to [T7](#t7) are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes; `(typed (export f) ...)` looks at what other code gives to `f`; and [`check.scm`](../scripts/typed/check.scm) checks files. All decisions are made. The last one was [D4](#d4), on 2026-12-27, and on that day the owner lifted the limit on the size, too. Next is [T8](#t8), on the owner's word. For the other stages there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -29,7 +29,7 @@ design.
 | Does it work? | Yes. The prototype runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) after five type lines, names for four types and one `assert`, and of ten mistakes put into that program it finds nine. Code from four existing libraries is accepted as it is: the inner procedures of a heap sort and of an insertion sort, a list library, a vector editor and a bit vector, 300 lines with 29 type lines in files beside them. In other libraries that Patina ships it found five mistakes that no test had noticed: three in SRFI 128 ([#1290](https://github.com/avalonalex/patina/issues/1290)), one behind SRFI 146 ([#1291](https://github.com/avalonalex/patina/issues/1291)) and one in SRFI 101, which does no harm on Patina. On seven harder pieces of code it refused between 4 and 38 percent of the definitions. Most of these are right, and to find out why they were refused was most of the work | chapters 17, 19, 20, [README](study/typed/README.md#on-code-that-exists) |
 | What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](typed/TYPED_DESIGN.md#c-what-is-left-out) |
 | What does it cost? | Nothing once the program runs. But a program with `(typed ...)` in it is checked at each start: 0.4 seconds to load the checker, and one to four seconds for 120 to 170 lines of code, on the virtual machine. The tree-walker takes about ten times as long. The kernel of `(patina proof)`, 850 lines, takes half a minute. If the file checker looks at a program instead, the program itself pays nothing. And there are 6,750 lines of Scheme that somebody has to look after. That was the first decision | chapter 21, [D0](#d0) |
-| What is there to decide? | Decided are how much of it is built, which programs get types, how far the types go, what happens in doubt, where the library lives, and how one writes a type. Open is what is promised at the border with other code, and whether T7 and T8 fit into the size | [§3](#decisions) |
+| What is there to decide? | Nothing at the moment. Decided are how much of it is built, which programs get types, how far the types go, what happens in doubt, what is promised at the border with other code, where the library lives, and how one writes a type | [§3](#decisions) |
 
 ## 2. Goals and limits
 
@@ -81,15 +81,16 @@ Only what is hard to change later. Everything else is decided in [chapter
 To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
 On 2026-12-25 the owner decided [D0](#d0), [D1](#d1), [D3](#d3), [D5](#d5) and [D6](#d6), each as it was recommended.
-That is all that the stages up to [T5](#t5) need. [D2](#d2) was decided at the look back after T5, on 2026-12-27.
+That is all that the stages up to [T5](#t5) need. [D2](#d2) was decided at the look back after T5, on 2026-12-27, and
+[D4](#d4) on the same day, before T7.
 
 | # | Question | Recommended or decided | Needed by |
 |---|---|---|---|
 | [D0](#d0) | How much of it? | Decided: all stages, one at a time, and a look back after [T5](#t5) | [T0](#t0) |
 | [D1](#d1) | Which programs get types? | Decided: Scheme programs as they are | [T0](#t0) |
-| [D2](#d2) | How far do the types go? | Decided: conditions about values. First only [T6](#t6), and then the size is looked at again | [T6](#t6) |
+| [D2](#d2) | How far do the types go? | Decided: conditions about values | [T6](#t6) |
 | [D3](#d3) | What happens in doubt? | Decided: the program is refused, and one writes a test | [T1](#t1) |
-| [D4](#d4) | What is promised where other code begins? | Nothing, except where one asks for a guard | [T7](#t7) |
+| [D4](#d4) | What is promised where other code begins? | Decided: nothing, except where one asks for a guard | [T7](#t7) |
 | [D5](#d5) | Where does it live, and under what name? | Decided: `(patina typed)`, bundled, marked as an experiment | [T0](#t0) |
 | [D6](#d6) | How does one write a type? | Decided: as a set with a name, and conditions as Scheme tests | [T0](#t0) |
 
@@ -104,9 +105,7 @@ error that comes late, or a wrong answer. It never costs more, because the machi
 
 - **(a) All stages up to [L1](#l1), one at a time.** From T3 on, each brings something that is useful without the next.
   *For:* only at the end is there what the course is about: types that mention values, and reasons. *Against:* it is the
-  most to read, and to keep right. While others attacked the prototype, it grew from 4,700 lines to 6,750. That is 250
-  below the limit of [rule 8](#5-rules-for-every-stage), and if it gets there, guards (T7) or computed types (T8) go
-  first.
+  most to read, and to keep right. While others attacked the prototype, it grew from 4,700 lines to 6,750.
 - **(b) Up to [T5](#t5):** types for everyday Scheme, in programs and in files, without numbers, 4,900 lines. *For:*
   what most languages offer that have types, messages that are easy to read, and no type lines for loops. It has been
   tried, by switching the numbers off in the prototype. Of 316 right test programs without a condition in their types it
@@ -164,11 +163,11 @@ it ([P1](#p1)): that would be thousands of type lines for other people's code, s
   What computing and searching do not find, somebody has to prove, and that takes hours where an `assert` takes a
   minute. And with programs that may run for ever, an endless loop would prove anything.
 
-**Decided 2026-12-27: (a),** at the look back of [D0](#d0). But not at once for all that is left. [T6](#t6), the numbers,
-is built, and then somebody looks at the size again before [T7](#t7) or [T8](#t8) begins.
+**Decided 2026-12-27: (a),** at the look back of [D0](#d0). First only [T6](#t6), the numbers, because of the size. When
+that was built, the owner looked at the size again, on the same day. The limit was lifted, and [T7](#t7) could begin.
 
 **What was on the table.** There were 5,201 lines, where 4,900 had been planned. With the lines planned for T6 to T8 it
-would be about 7,040, and [rule 8](#5-rules-for-every-stage) says 7,000. So something has to become shorter, or leave.
+would be about 7,040, and [rule 8](#5-rules-for-every-stage) said 7,000 then.
 Of the 68 ordinary programs with 95 type lines, 54 are accepted, and 61 if the lines say `Integer` where they said
 `Natural`. The other numbers are in [#1310](https://github.com/avalonalex/patina/issues/1310).
 
@@ -214,14 +213,14 @@ argument.
   *For:* no call gets much slower. *Against:* what lies inside can still be wrong. So typed code would have to look
   again at each `car`, which means that the checker puts tests into the program, and [D3](#d3) (a) is against that.
 
-**Recommended: (a),** and the manual shows the form with `export` wherever untyped code is the caller. A plain `typed`
-leaves its names open: what runs is what one wrote, so anybody can define or assign them.
+**Decided 2026-12-27: (a),** as it was recommended. The manual shows the form with `export` wherever untyped code is the
+caller. A plain `typed` leaves its names open: what runs is what one wrote, so anybody can define or assign them.
 
 The weak place of a guard is a vector, because it can be changed. The guard looks at it when it crosses. Afterwards the
 outside can write something else into it, or hand it in a second time as a vector of something else. There are three
 answers. One can say so and leave it, as now. One can hand in a copy, but then a procedure that is to fill the caller's
 vector fills the copy. Or one can remember as what each vector has crossed, which needs a table that does not keep its
-keys alive, and R7RS has none. Recommended: say so.
+keys alive, and R7RS has none. Decided with it: say so.
 
 <a id="d5"></a>**D5. Where does it live, and under what name?**
 
@@ -269,7 +268,7 @@ is built, there is also what it has in `lib/`.
 | [T4](#t4), built | Loops, and procedures without a type line | 420, built with 410 | T3 | 5, 8 | [#1309](https://github.com/avalonalex/patina/issues/1309); [#1409](https://github.com/avalonalex/patina/pull/1409) |
 | [T5](#t5), built | Files and libraries. Then the look back: [D2](#d2) | 400, built with 920 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310); [#1417](https://github.com/avalonalex/patina/pull/1417) |
 | [T6](#t6), built | Numbers: conditions in types | 1,310, built with 1,448 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311); [#1429](https://github.com/avalonalex/patina/pull/1429) |
-| [T7](#t7) | Guards at the border | 290 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312) |
+| [T7](#t7), built | Guards at the border | 290, built with 619 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312); [#1440](https://github.com/avalonalex/patina/pull/1440) |
 | [T8](#t8) | Your own tests in types, computed types, lemmas | 250 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313) |
 | [B1](#b1) | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314) |
 | [L1](#l1) | Types for some of the libraries that Patina ships; the course moves to `docs/` | tests | B1 | 14, 20, 21 | [#1315](https://github.com/avalonalex/patina/issues/1315) |
@@ -278,7 +277,7 @@ A chapter comes with the stage that its last example needs.
 
 **Where one can stop.** After T5 there are types for everyday Scheme, in programs and in files. That was planned with
 4,900 lines, and there were 5,201. After T6, with 6,649, there are types that mention values. T7 and T8 are
-small, and neither needs the other. With the lines planned for both it would be 7,189.
+small, and neither needs the other. After T7 there are 7,268.
 
 **The lines are those of whole files,** and the files do not come apart exactly where the stages do. What was tried is
 to switch the numbers off ([D0](#d0) (b)). No other stage was built alone. As it stands, T1 needs 180 lines of
@@ -344,7 +343,10 @@ programmer's 156 small programs were tried on it: 126 were accepted as they were
 had a mistake.
 
 <a id="t7"></a>**T7. Guards.** What comes in through an exported procedure is looked at, and an error says who is to
-blame.
+blame. It is in `lib/` since 2026-12-27, and became twice as long as planned. A form with `export` also hides what it
+does not export, so the checker has to know which names are seen where, at a prompt and in files. What a guard cannot
+look at is refused when the form is checked. What it does not notice is in chapter 16: above all, a vector or a record
+that both sides can change.
 
 <a id="t8"></a>**T8. Beyond adding up.** `sorted?` in a type. A type for `format` that depends on the string. And a
 theorem of `(patina proof)` that the checker uses as a fact.
@@ -398,8 +400,9 @@ Until then a program says with `believe` what it uses of them.
 6. **Code and chapter change together.** A script runs every example of the text and looks up every excerpt.
 7. **The runtime believes nothing.** No test in the virtual machine is left out because a program was accepted. A JIT
    may take a type line as a hint that it checks itself.
-8. **It does not grow beyond 7,000 lines.** The prototype has 6,750, and what is in `lib/` after T6 has 6,649. What
-   makes it longer replaces something, or becomes a library of its own.
+8. **Each stage says how long it has become** ([§4](#stages)), and somebody looks for what can be shorter. There was a
+   limit of 7,000 lines. The owner lifted it on 2026-12-27: every line has to be kept right, but the number is not what
+   counts.
 9. **Somebody who has not written it tries to break each stage** before it lands, and reads the code to see where. In T0
    that found three serious mistakes which the tests and hundreds of thousands of random questions had not found. In the
    first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some
@@ -470,7 +473,6 @@ and chibi and Gauche put in a replacement character.
 | somebody finds an accepted program that fails | rule 1. The machine still tests for itself. So the error comes late, or the answer is wrong, and nobody reads somebody else's memory |
 | such programs are found again and again | then the promise is not true. The words in the README get weaker, or [K1](#k1) is taken up |
 | right programs are refused too often | see what the type files of L1 needed. If they are full of `believe`, the owner decides again |
-| the checker grows past 7,000 lines | something leaves. The first candidates are guards and computed types |
 | nobody but its author can keep it right | that is what the size means. [Chapter 20](typed/TYPED_DESIGN.md#20-how-it-is-built-and-how-it-is-tested) and the tools of B1 are there for whoever comes next, and [D0](#d0) (b) is the way back |
 | loading takes too long for small scripts | check files instead ([T5](#t5)): then a program does not import the checker at all |
 | readers do not get through the course | the text is the product, so it is mended before the library grows |

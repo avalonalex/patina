@@ -13,6 +13,8 @@
 ;; defined, in this program or in a library, it has to name: (typed (use size) (size "abc")).  And of
 ;; other code one says what to expect: (believe name type).
 ;;
+;; A typed form that begins with (export name ...) guards what the outside gives to these.
+;;
 ;; `(patina typed notation)` has the same words and no checker.  `(patina typed check)` is the
 ;; checker alone, for programs that are data.
 ;;
@@ -21,5 +23,5 @@
 (define-library (patina typed)
   (import (scheme base) (scheme case-lambda) (scheme lazy)
           (patina typed words) (patina typed standard) (patina typed check))
-  (export typed use : define-type believe ann trust assert check-forms watch-loops!)
+  (export typed use export : define-type believe ann trust assert check-forms watch-loops!)
   (include "typed/islands.scm"))

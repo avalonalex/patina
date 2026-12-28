@@ -73,12 +73,7 @@
     (typed (+ 1 2)))
   (says ("in (use total)" "   I do not know use"
          "   (use ...) comes first in a typed form, and only once")
-    (define x 1) (use total) x)
-  (cond-expand
-   (gauche)                             ; there export is a word of Gauche, and this is no body
-   (else (says ("in (export f)" "   I do not know export"
-                "   guards, (typed (export ...) ...), are not there yet (#1312)")
-           (export f) (+ 1 2)))))
+    (define x 1) (use total) x))
 
 (test-group "use: other typed forms, under any name, from any library"
   (good (use total make-item) (total (list (make-item "tea" 3) (make-item "cake" 5))) 8)
@@ -132,7 +127,8 @@
   (says ("in (two:half 1)" "   I do not know two:half - it is no variable here"
          "   if it comes from a library, say what it takes and gives: (believe two:half (-> ...))")
     (two:half 1))
-  (says ("in (use nothing-like-this)" "   nothing-like-this has no value here")
+  (says ("in (use nothing-like-this)" "   nothing-like-this has no value here"
+         "   if it is a type: where it is defined, it has to be exported, too")
     (use nothing-like-this) 1)
   (says ("in (use if)" "   if has no value here") (use if) 1))
 

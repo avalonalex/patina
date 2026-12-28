@@ -8,7 +8,7 @@
   (dynamic-wind
    (lambda () (set! said '())
            (splice! (list (list 'include included) (list 'cond-expand chosen)
-                          (list 'typed without-use))))
+                          (list 'typed what-is-typed))))
    (lambda ()
      (let next ((files files) (fine? #t))
        (if (null? files) fine?
@@ -141,9 +141,27 @@
                               "not agree in which of the two they look then")))
              (contents (string-append beside name)))))
      names)))
-;; What stands in (typed (use x ...) form ...).  In a file everybody knows where x comes from.
-(define (without-use forms use?)
-  (if (and (pair? forms) (pair? (car forms)) (use? (caar forms))) (cdr forms) forms))
+;; What stands in (typed (use x ...) form ...).  In a file everybody knows where x comes from.  With
+;; (export x ...) others see only these, and a procedure in front says so.
+(define (what-is-typed forms means?)
+  (define (word? w form) (and (pair? form) (means? (car form) w)))
+  (define (first-is? w forms) (and (pair? forms) (word? w (car forms))))
+  (define (typed-in form)
+    (cond ((not (pair? form)) #f) ((eq? 'quote (car form)) #f)
+          ((and (eq? 'typed (car form)) (word? 'typed form)) form)  ; to ask for every name says too much
+          (else (or (typed-in (car form)) (typed-in (cdr form))))))
+  (let* ((used? (first-is? 'use forms)) (rest (if used? (cdr forms) forms)))
+    (cond ((and used? (let twice? ((l (cdar forms)))
+                        (and (pair? l) (or (memq (car l) (cdr l)) (twice? (cdr l))))))
+           (wrong (list "one name stands here twice:" (code (car forms)))))
+          ((typed-in rest)
+           => (lambda (form)
+                (wrong (list "a typed form cannot stand in another one:" (code form)))))
+          ((not (first-is? 'export rest)) rest)
+          ((not (list? (car rest))) (wrong "I want (export name ...)"))
+          (else
+           (cons car (cons (cdar rest)
+                           (if (and (not used?) (first-is? 'use (cdr rest))) (cddr rest) (cdr rest))))))))
 ;; And of (cond-expand clause ...): the first one that this system would take.
 (define (chosen clauses use?)
   (define (has-library? name)
