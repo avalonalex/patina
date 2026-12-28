@@ -81,7 +81,8 @@ Only what is hard to change later. Everything else is decided in [chapter
 To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
 On 2026-12-25 the owner decided [D0](#d0), [D1](#d1), [D3](#d3), [D5](#d5) and [D6](#d6), each as it was recommended.
-That is all that the stages up to [T5](#t5) need. [D2](#d2) was decided at the look back after T5, on 2026-12-27, and [D4](#d4) on the same day, with T7.
+That is all that the stages up to [T5](#t5) need. [D2](#d2) was decided at the look back after T5, on 2026-12-27, and
+[D4](#d4) on the same day, before T7.
 
 | # | Question | Recommended or decided | Needed by |
 |---|---|---|---|
@@ -212,8 +213,8 @@ argument.
   *For:* no call gets much slower. *Against:* what lies inside can still be wrong. So typed code would have to look
   again at each `car`, which means that the checker puts tests into the program, and [D3](#d3) (a) is against that.
 
-**Decided 2026-12-27: (a),** as it was recommended. The manual shows the form with `export` wherever untyped code is the caller. A plain `typed`
-leaves its names open: what runs is what one wrote, so anybody can define or assign them.
+**Decided 2026-12-27: (a),** as it was recommended. The manual shows the form with `export` wherever untyped code is the
+caller. A plain `typed` leaves its names open: what runs is what one wrote, so anybody can define or assign them.
 
 The weak place of a guard is a vector, because it can be changed. The guard looks at it when it crosses. Afterwards the
 outside can write something else into it, or hand it in a second time as a vector of something else. There are three
@@ -396,8 +397,9 @@ Until then a program says with `believe` what it uses of them.
 6. **Code and chapter change together.** A script runs every example of the text and looks up every excerpt.
 7. **The runtime believes nothing.** No test in the virtual machine is left out because a program was accepted. A JIT
    may take a type line as a hint that it checks itself.
-8. **Each stage says how long it has become** ([§4](#stages)), and somebody looks for what can be shorter. There was a limit
-   of 7,000 lines. The owner lifted it on 2026-12-27: every line has to be kept right, but the number is not what counts.
+8. **Each stage says how long it has become** ([§4](#stages)), and somebody looks for what can be shorter. There was a
+   limit of 7,000 lines. The owner lifted it on 2026-12-27: every line has to be kept right, but the number is not what
+   counts.
 9. **Somebody who has not written it tries to break each stage** before it lands, and reads the code to see where. In T0
    that found three serious mistakes which the tests and hundreds of thousands of random questions had not found. In the
    first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some

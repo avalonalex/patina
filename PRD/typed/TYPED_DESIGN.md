@@ -3437,8 +3437,9 @@ in (use limit)
 In a plain `(typed ...)` the second `limit` would have been the one that `clip` sees, and `(clip 12)` an error.
 
 The second is that in a body the definitions come first and the expressions behind them. Standard Scheme wants it so,
-and the checker says it if they do not. And a variable that is assigned with `set!` cannot be exported: the outside
-would get the value that it has at this moment, and never the next one. Export a procedure that gives its value.
+and the checker says it if they do not. The names come out when the whole form has come to its end, and until then
+nobody outside has them. So a variable that is assigned with `set!` cannot be exported: the outside would get the value
+that it has at this moment, and never the next one. Export a procedure that gives its value.
 
 The third is about other typed code. It has been checked, so it needs no guard. When it says `use`, it gets the
 procedure *behind* the guard:
@@ -3459,9 +3460,10 @@ error: typed: argument 1 of total has to be (Listof Integer), and it is (1 "2" 6
 ```
 
 `mean` calls `total`, and nobody walks through the list to look for strings. The checker did it, once, with the text.
-So the guard is not a part of the procedure. It stands at the door to a place where nobody has looked. The price is
-that a procedure with a guard cannot be defined again once typed code uses it: what uses it has the old one from behind
-the door in its hands, and would never see a new one.
+So the guard is not a part of the procedure. It stands at the door to a place where nobody has looked. (All that the
+second form *defines* has what is behind the door. An expression that only runs, once and at once, goes through the
+guard like everybody else.) The price is that a procedure with a guard cannot be defined again once typed code uses it:
+what uses it has the old one from behind the door in its hands, and would never see a new one.
 
 Types stay behind the door, too, those of `define-type` and of records. If others are to write them in their own type
 lines, then they have to be exported like everything else: `(typed (export total Prices) ...)` here, and
@@ -3470,7 +3472,7 @@ lines, then they have to be exported like everything else: `(typed (export total
 In a file that is checked with [`check-files`](#a-checker-for-files) everybody inside of it is typed code, and the
 checker holds the rest of the file to the type lines. The guards are still made when the program runs, for whoever
 imports it without having been checked. What `(typed (export ...) ...)` does not export, the rest of the file does not
-see.
+see, and two such forms can each have a `limit` for themselves.
 
 ### The other way round
 
@@ -4997,8 +4999,8 @@ core. If a list is in several types together and in none of them alone, they get
 pigeons sit in two holes, one in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this
 as a question about types, and they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 4,000 lines more, `typed` with all that belongs to it 500, and the reader of files 550. In this
-order the files are easiest to read:
+The checker has about 4,000 lines more, `typed` with its guards and all else that belongs to it 1,000, and the reader
+of files 550. In this order the files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
@@ -5016,12 +5018,13 @@ order the files are easiest to read:
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 347 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `macros.scm`, `expand.scm` | 725 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `macros.scm`, `expand.scm` | 795 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 535 | how each form is written; what standard Scheme has; `check-forms` | 19 |
-| `islands.scm`, `standard.scm` | 235 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 289 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `imports.scm` | 208 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
-| `reader.scm`, `files.scm` | 551 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
+| `islands.scm`, `standard.scm` | 264 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
+| `known.scm` | 380 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `guards.scm` | 368 | what stands at the door of a form with `(export ...)` | 16 |
+| `imports.scm` | 214 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `reader.scm`, `files.scm` | 568 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
 
