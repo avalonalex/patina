@@ -41,7 +41,15 @@
 
 mod common;
 
+use std::sync::{PoisonError, RwLock};
+
 use common::{BOTH_BACKENDS, patina_command, run_with_deadline_status};
+
+/// Read while a program is started, written while a pipe is made: a program
+/// started between a pipe's making and its being marked close-on-exec inherits
+/// its reading end (macOS has no `pipe2`), and then the pipe has a reader
+/// after ours is dropped (#1456).
+static STARTING: RwLock<()> = RwLock::new(());
 
 /// Opens `out.txt` and writes `hello` to it, leaving the port open.
 const OPEN: &str = "(import (scheme base) (scheme file) (scheme process-context))\n\
@@ -68,7 +76,10 @@ fn run(backend: &[&str], flags: &[&str], program: &str, source: Source) -> (Stri
         }
         Source::Stdin => Some(program),
     };
-    let (_, stderr, status) = run_with_deadline_status(dir.path(), &args, input);
+    let (_, stderr, status) = {
+        let _starting = STARTING.read().unwrap_or_else(PoisonError::into_inner);
+        run_with_deadline_status(dir.path(), &args, input)
+    };
     let code = status
         .code()
         .unwrap_or_else(|| panic!("killed by a signal: {status}\n{stderr}"));
@@ -198,7 +209,10 @@ fn emergency_exit_keeps_it_too() {
 /// gone, so writing it out fails with a broken pipe.
 #[test]
 fn output_that_cannot_be_written_at_the_end_is_reported() {
-    let (reader, writer) = std::io::pipe().unwrap();
+    let (reader, writer) = {
+        let _alone = STARTING.write().unwrap_or_else(PoisonError::into_inner);
+        std::io::pipe().unwrap()
+    };
     drop(reader);
     for backend in BOTH_BACKENDS {
         for (ending, tail, status) in [
