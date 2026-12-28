@@ -234,13 +234,24 @@ pub fn resolve_primitive_calls(
         let Some(proc) = heap.borrow().get_procedure(val) else {
             continue;
         };
+        // A site that takes a fast path stands on the binding from now on.
+        let rely = || match link {
+            Some(operand) => operand.link.rely(&heap.borrow()),
+            None => {
+                if let Some(slot) = view.local_slot(&name) {
+                    view.rely_on(&heap.borrow(), slot);
+                }
+            }
+        };
         if let Some(form) = control_form(&proc) {
+            rely();
             map.control.insert(key, form);
             continue;
         }
         let Some((index, canonical)) = primitive_entry(&proc, registry) else {
             continue;
         };
+        rely();
         map.by_name.insert(
             key,
             ResolvedPrimitive {

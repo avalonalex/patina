@@ -4567,7 +4567,9 @@ pub(crate) fn define_global(
     value: TaggedValue,
 ) {
     let view = NamespaceView::of(env);
-    if let Some(slot) = view.local_slot(&name) {
+    if let Some(slot) = view.local_slot(&name)
+        && view.may_be_relied_on(&state.heap.borrow(), &name)
+    {
         // Read first: the mark takes `state` mutably.
         let old = view.slot_value(&state.heap, slot);
         mark_if_shadowing_primitive_value(state, old, value);
@@ -4622,7 +4624,8 @@ pub(crate) fn import_export(
     export: &str,
 ) {
     let view = NamespaceView::of(env);
-    let old = view.get(&state.heap, &name);
+    let relied = view.may_be_relied_on(&state.heap.borrow(), &name);
+    let old = relied.then(|| view.get(&state.heap, &name)).flatten();
     library.import_into(&state.heap, env, name.as_str(), export);
     mark_if_import_rebound(state, view, &name, old);
 }

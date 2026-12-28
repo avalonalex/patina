@@ -200,6 +200,15 @@ impl Heap {
         unsafe { TaggedValue::from_word(flags.load()) }
     }
 
+    /// Write the flags of a record, a fixnum.
+    #[inline]
+    #[track_caller]
+    pub(crate) fn set_record_flags(&self, record: TaggedValue, flags: TaggedValue) {
+        debug_assert!(flags.is_fixnum());
+        self.record_word(record, BINDING_RECORD, "binding record", FLAGS)
+            .store(flags.to_word());
+    }
+
     /// Store `value` into a binding cell (#834, `binding_record.rs`): the
     /// funnel's checks, then the census at `site` with the cell as holder.
     /// Every store into a cell names its site: a cell is allocated old and

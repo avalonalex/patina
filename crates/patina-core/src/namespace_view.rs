@@ -129,6 +129,21 @@ impl<'e> NamespaceView<'e> {
         self.env.slot_value(heap, slot)
     }
 
+    /// Note that code compiled here calls the primitive slot `slot` names
+    /// without reading it.
+    pub fn rely_on(self, heap: &Heap, slot: u32) {
+        self.env.slot_record(slot).rely(heap);
+    }
+
+    /// Whether a definition or an import of `name` here may take a primitive
+    /// from code compiled before. A name with no slot here has none: no such
+    /// code stands on a name read through a parent.
+    pub fn may_be_relied_on(self, heap: &Heap, name: &str) -> bool {
+        (self.env.local_slot(name)).is_some_and(|slot| {
+            (self.env.slot_record(slot)).may_be_relied_on(heap, self.env.env_id())
+        })
+    }
+
     /// [`slot_value`](Self::slot_value) with the heap already borrowed
     /// ([`Environment::slot_value_in`]).
     #[inline(always)]

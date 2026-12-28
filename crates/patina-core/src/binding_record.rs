@@ -98,6 +98,12 @@ pub(crate) const PLACEHOLDER: i64 = 1;
 /// goes by name; never in a slot or a store, never adopted.
 pub(crate) const BY_NAME: i64 = 2;
 
+/// A record's flag: set on a record of a namespace's own once code is compiled
+/// that calls the primitive the record names without reading it
+/// ([`Record::rely`]). A definition or an import that points such a record
+/// elsewhere takes the primitive from that code.
+pub(crate) const RELIED_ON: i64 = 4;
+
 /// A location: its value and its owner, the fixnum
 /// `env_id << 4` for the namespace whose cell it is, or 0 for a free cell
 /// (an export with no binding behind it, a declaration's location).
@@ -228,7 +234,26 @@ impl Record {
     /// #836): no flag, and no parent it reads through.
     #[inline]
     pub(crate) fn is_own(self, heap: &Heap) -> bool {
-        heap.record_flags(self.0) == TaggedValue::fixnum(0) && self.parent_record(heap).is_none()
+        let flags = heap.record_flags(self.0);
+        (flags == TaggedValue::fixnum(0) || flags == TaggedValue::fixnum(RELIED_ON))
+            && self.parent_record(heap).is_none()
+    }
+
+    /// Note that compiled code calls the primitive this record names now
+    /// without reading it.
+    pub(crate) fn rely(self, heap: &Heap) {
+        if self.is_own(heap) {
+            heap.set_record_flags(self.0, TaggedValue::fixnum(RELIED_ON));
+        }
+    }
+
+    /// Whether giving the name of this record of namespace `env_id`'s own
+    /// another value may take a primitive from code compiled before: some
+    /// relies on the record, or the value is written into the cell, which a
+    /// record elsewhere may name too.
+    pub(crate) fn may_be_relied_on(self, heap: &Heap, env_id: u64) -> bool {
+        heap.record_flags(self.0) == TaggedValue::fixnum(RELIED_ON)
+            || self.cell(heap).owned_by(heap, env_id)
     }
 
     /// The record a namespace's slot or scoped entry holds as `word`.
@@ -388,6 +413,12 @@ impl BindingLink {
     #[inline(always)]
     pub(crate) fn record(self) -> Record {
         self.0
+    }
+
+    /// Note that compiled code calls the primitive this binding holds without
+    /// reading it.
+    pub fn rely(self, heap: &Heap) {
+        self.0.rely(heap);
     }
 
     /// The record's identity, less a check build's stamp
