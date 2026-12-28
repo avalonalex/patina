@@ -5058,18 +5058,18 @@ of files 550. In this order the files are easiest to read:
 | `lambdas.scm` | 99 | procedures, held against their type lines | 5 |
 | `calls.scm` | 256 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 336 | procedures without a type line, and loops | 5, 8 |
-| `guesses.scm` | 74 | what could stay true in every round of a loop | 8, 11 |
+| `guesses.scm` | 77 | what could stay true in every round of a loop | 8, 11 |
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 358 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 418 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `steady.scm` | 424 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 820 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 545 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 415 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `guards.scm` | 382 | what stands at the door of a form with `(export ...)` | 16 |
+| `guards.scm` | 390 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 243 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 570 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 

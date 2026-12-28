@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-27, repository `main` at `d93e2101` |
-| Status | **Begun.** The stages up to [T7](#t7) are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes; `(typed (export f) ...)` looks at what other code gives to `f`; and [`check.scm`](../scripts/typed/check.scm) checks files. All decisions are made. The last one was [D4](#d4), on 2026-12-27, and on that day the owner lifted the limit on the size, too. Next is [T8](#t8), on the owner's word. For the other stages there is a design, and a prototype that runs |
+| Status | **Begun.** The stages up to [T8](#t8) are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes, and with tests of its own; a type can be computed at each call, and a theorem of `(patina proof)` can be a fact for the checker; `(typed (export f) ...)` looks at what other code gives to `f`; and [`check.scm`](../scripts/typed/check.scm) checks files. All decisions are made. The last one was [D4](#d4), on 2026-12-27, and on that day the owner lifted the limit on the size, too. Next is [B1](#b1), on the owner's word. For the other stages there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -269,15 +269,15 @@ is built, there is also what it has in `lib/`.
 | [T5](#t5), built | Files and libraries. Then the look back: [D2](#d2) | 400, built with 920 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310); [#1417](https://github.com/avalonalex/patina/pull/1417) |
 | [T6](#t6), built | Numbers: conditions in types | 1,310, built with 1,448 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311); [#1429](https://github.com/avalonalex/patina/pull/1429) |
 | [T7](#t7), built | Guards at the border | 290, built with 619 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312); [#1440](https://github.com/avalonalex/patina/pull/1440) |
-| [T8](#t8) | Your own tests in types, computed types, lemmas | 250 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313) |
+| [T8](#t8), built | Your own tests in types, computed types, lemmas | 250, built with 940 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313) |
 | [B1](#b1) | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314) |
 | [L1](#l1) | Types for some of the libraries that Patina ships; the course moves to `docs/` | tests | B1 | 14, 20, 21 | [#1315](https://github.com/avalonalex/patina/issues/1315) |
 
 A chapter comes with the stage that its last example needs.
 
 **Where one can stop.** After T5 there are types for everyday Scheme, in programs and in files. That was planned with
-4,900 lines, and there were 5,201. After T6, with 6,649, there are types that mention values. T7 and T8 are
-small, and neither needs the other. After T7 there are 7,268.
+4,900 lines, and there were 5,201. After T6, with 6,649, there are types that mention values. T7 and T8 were
+planned as small ones, and neither needs the other. After T7 there were 7,268, and after T8 there are 8,208.
 
 **The lines are those of whole files,** and the files do not come apart exactly where the stages do. What was tried is
 to switch the numbers off ([D0](#d0) (b)). No other stage was built alone. As it stands, T1 needs 180 lines of
@@ -349,7 +349,10 @@ look at is refused when the form is checked. What it does not notice is in chapt
 that both sides can change.
 
 <a id="t8"></a>**T8. Beyond adding up.** `sorted?` in a type. A type for `format` that depends on the string. And a
-theorem of `(patina proof)` that the checker uses as a fact.
+theorem of `(patina proof)` that the checker uses as a fact. It is in `lib/` since 2026-12-27, and became almost four times
+as long as planned. The prototype has one table of names for all programs. Here each form has its own, a test can come
+from another form or another file, and one may define it again. So many of the lines are about the question which test
+is meant, and when something that was accepted relies on it.
 
 <a id="b1"></a>**B1. Try to break it.** Checkers with one rule weakened, each with a program that gets through. Programs
 changed at random, by the thousand. Every rule asked about every value of a small world. Libraries with a mistake put
