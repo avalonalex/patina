@@ -493,8 +493,10 @@
     ;; it is about the outside, so if that is this file, then there is nothing to believe
     (for-each (lambda (b)
                 (if (memq (second b) believed-behind)
-                    (let ((line (list (code (car b)) "is defined twice")))
-                      (if (assq (car b) (frame-names f)) (wrong line) (reserve! (car b) line)))))
+                    (let ((line (list (code (car b)) "is defined twice")) (o (assq (car b) (frame-names f))))
+                      (if (and o (not (memq (second o) believed-behind)))
+                          (wrong line)
+                          (reserve! (car b) line)))))
               (frame-names inner))
     (for-each (lambda (b)
                 (if (symbol? (second b))    ; made: has a macro done it that stands in this form?

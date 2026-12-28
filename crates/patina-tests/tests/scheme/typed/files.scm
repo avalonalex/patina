@@ -1418,6 +1418,16 @@
      "main.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    main.scm:2:19: (believe h String)")
+  (accepted "two forms believe the same of something outside" ("main.scm")
+     (("lu.sld" "(define-library (lu) (export h) (import (scheme base)) (begin (define (h x) x)))")
+      ("main.scm" "(import (scheme base) (lu) (patina typed))"
+       "(typed (believe h (-> Integer Integer)) (define t (h 1)))"
+       "(typed (export f) (believe h (-> Integer Integer)) (: f (-> Integer Integer)) (define (f x) (h x)))"))
+     "main.scm: accepted; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.scm:2:8: (believe h (-> Integer Integer))"
+     "    main.scm:3:19: (believe h (-> Integer Integer))"
+     "    the library (lu)")
   (refused "a private variable has the name of a type" ("main.scm")
      (("main.scm"
        "(import (scheme base) (scheme write) (patina typed))"

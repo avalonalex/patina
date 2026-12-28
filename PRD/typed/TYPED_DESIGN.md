@@ -5025,11 +5025,11 @@ of files 550. In this order the files are easiest to read:
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 348 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `macros.scm`, `expand.scm` | 807 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `macros.scm`, `expand.scm` | 809 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 538 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 268 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 382 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `guards.scm` | 342 | what stands at the door of a form with `(export ...)` | 16 |
+| `guards.scm` | 362 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 217 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 568 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 

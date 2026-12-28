@@ -355,6 +355,9 @@
   (test-equal "a procedure without a type that goes out in a vector"
     (no-guard "table" "(Vectorof Procedure)" "a vector cannot be shared and have its elements wrapped")
     (run '((export table) (: table (Vectorof Procedure)) (define table (vector car)))))
+  (test-equal "a procedure of which nothing is known, in a promise"
+    (no-guard "later" "(Promiseof Procedure)" "nobody can see what a promise will give: take a procedure without arguments")
+    (run '((export later) (: later (Listof (Promiseof Procedure))) (define later (list (delay car))))))
   (test-equal "a type variable beside a procedure type"
     (no-guard "f" "(U (-> Integer) A)" "one cannot see which of these types a procedure has")
     (run '((export f) (: f (All (A) (-> (U (-> Integer) A) Integer))) (define (f x) 1))))
@@ -529,5 +532,34 @@
   (gives 1 (let () (typed (export x) (define d (string-length "abc")) (: cnt Integer) (define cnt 0)
                           (: x (-> (y : Integer where (< y d)) Integer)) (define (x y) y) (set! cnt 1))
              (x 1))))
+
+(test-group "types of a union with the same large parts"
+  ;; without notes each of these takes twice as long for each level, and they have forty
+  (gives '(41 4) (let ()
+    (typed (export size deep)
+      (define-type Sum (U '+ '-)) (define-type Prod (U '* '/))
+      (define-type E (U Integer (List E Sum E) (List E Prod E)))
+      (: deep (-> Natural E)) (define (deep n) (if (= n 0) 1 (list (deep (- n 1)) '* 2)))
+      (: size (-> E Integer))
+      (define (size e) (if (pair? e) (+ (size (car e)) (size (car (cddr e)))) 1)))
+    (list (size (deep 40)) (size '((1 + 2) * (3 / 4))))))
+  (gives '(40 "row") (let ()
+    (typed (export row)
+      (define-type Row (U Null (Pairof (Listof Integer) Row) (Pairof (Listof String) Row)))
+      (: row (-> Row Integer)) (define (row r) (length r)))
+    (define (empties n x) (if (= n 0) x (cons '() (empties (- n 1) x))))
+    (list (row (empties 40 '())) (let ((e (try (lambda () (row (empties 40 'x)))))) (if (eq? 'error (car e)) "row" e)))))
+  (gives 1 (let ()
+    (typed (export look deep)
+      (define-type L (U Integer (List (Listof L) 'a) (List (Listof L) 'b)))
+      (: deep (-> Natural L)) (define (deep n) (if (= n 0) 1 (list (list (deep (- n 1))) 'b)))
+      (: look (-> L Integer)) (define (look l) 1))
+    (look (deep 40))))
+  (gives 1 (let ()
+    (typed (export look deep)
+      (define-type N (U Null (t : (Pairof N Integer) where (< (cdr t) 0)) (u : (Pairof N Integer) where (<= 0 (cdr u)))))
+      (: deep (-> Natural N)) (define (deep n) (if (= n 0) '() (cons (deep (- n 1)) 5)))
+      (: look (-> N Integer)) (define (look l) 1))
+    (look (deep 40)))))
 
 (test-end "typed-guards")

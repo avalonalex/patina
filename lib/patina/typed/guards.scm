@@ -22,7 +22,8 @@
 (define (blame who t v) (error (words "typed: " who " has to be " (type-in-words t) ", and it is") v))
 (define (sealed v env who)              ; nobody knows what this procedure takes
   (if (not (procedure? v)) v
-      (lambda xs (error (words "typed: " who " is a procedure, and no type line says what it takes, so nobody can call it")))))
+      (lambda xs
+        (error (words "typed: " who " is a procedure, and no type line says what it takes, so nobody can call it")))))
 (define (inside who) (if (and (pair? who) (equal? "something in " (car who))) who (list "something in " who)))
 
 ;; in?: does the value come in, or does it go out?  What a guard needs of the program it gets from
@@ -40,6 +41,22 @@
   (define (nothing-else t in?)
     (if in? (refuse t "there is no test for it")
         (test (lambda (v) (not (or (pair? v) (procedure? v) (any? (lambda (p) ((cdr p) v)) atom-tests)))))))
+  ;; The types of a union are tried one after the other, and they can have the same parts: in
+  ;; (U (List E 'a) (List E 'b)) both want to know whether the car is an E.  If each looked for itself,
+  ;; a tree would take twice as long for each level.  So a union puts (seen (guard value answer) ...)
+  ;; in front of env, and the guards of all that can be large note there what they have found.
+  (define (seen? env) (and (pair? env) (eq? 'seen (caar env))))
+  (define guards '())                   ; (in? . type) for each of these
+  (define (noted t in? look)
+    (define new (cons in? t))
+    (define guard (cond ((member new guards) => car) (else (set! guards (cons new guards)) new)))
+    (lambda (v env)
+      (if (not (seen? env)) (look v env)
+          (let ((old (any? (lambda (x) (and (eq? guard (first x)) (eqv? v (second x)) x)) (cdar env))))
+            (if old (third old)
+                (let ((answer (look v (cdr env))))
+                  (set-cdr! (car env) (cons (list guard v answer) (cdar env)))
+                  answer))))))
   (define (go t in?)
     (define (part t) (go t in?))
     (define (once wrap? make)
@@ -48,7 +65,7 @@
             ((or (> (length open) 200) (large? t)) (refuse whole-type "it has too many different parts"))
             (else
              (let* ((whole #f)
-                    (g (cons (lambda (v env) ((car whole) v env))
+                    (g (cons (noted t in? (lambda (v env) ((car whole) v env)))
                              (and wrap? (lambda (v env who) (pass whole v env who))))))
                (set! open (cons (cons key g) open))
                (set! whole (make))
@@ -69,17 +86,18 @@
        (if (secret? (second t) in?)
            (refuse t "a vector cannot be shared and have its elements wrapped")
            (let ((a (part (second t))))
-             (cons (lambda (v env)
-                     (and (vector? v)
-                          (let next ((i 0))
-                            (or (= i (vector-length v))
-                                (and ((car a) (vector-ref v i) env) (next (+ i 1)))))))
+             (cons (noted t in?
+                          (lambda (v env)
+                            (and (vector? v)
+                                 (let next ((i 0))
+                                   (or (= i (vector-length v))
+                                       (and ((car a) (vector-ref v i) env) (next (+ i 1))))))))
                    #f))))
       ((or) (union-guard t in?))
       ((use)
        (if (list-type? t)
            (let ((a (part (third t))))
-             (cons (lambda (v env) (and (list? v) (every? (lambda (v) ((car a) v env)) v)))
+             (cons (noted t in? (lambda (v env) (and (list? v) (every? (lambda (v) ((car a) v env)) v))))
                    (and (cdr a)
                         (lambda (v env who)
                           (let ((new (map (lambda (v) (pass a v env (inside who))) v)))
@@ -104,7 +122,8 @@
       ((own)
        (cond ((and (promise-type? t) (or (null? (cddr t)) (member (third t) (list 'any unknown))))
               (test promise?))
-             ((and (not in?) (not (carries? t))) (if (promise-type? t) (test promise?) nothing-to-do))
+             ((and (not in?) (not (if (promise-type? t) (secret? (third t) in?) (carries? t))))
+              (if (promise-type? t) (test promise?) nothing-to-do))
              ((promise-type? t) (refuse t "nobody can see what a promise will give: take a procedure without arguments"))
              (else (refuse t "there is no test for it"))))
       (else (let ((p (assq t atom-tests)))
@@ -120,7 +139,9 @@
           ;; To look at all of a tree for each type of it, and again for each of its parts, takes too
           ;; long.  So first comes what one sees at once.  And `known` is for what has been looked at.
           (define (possible v) (map cdr (filter (lambda (p) (can-be? (car p) v)) (map cons ts gs))))
-          (define (first-of gs v env) (any? (lambda (g) (and ((car g) v env) g)) gs))
+          (define (first-of gs v env)
+            (let ((env (if (or (seen? env) (null? gs) (null? (cdr gs))) env (cons (list 'seen) env))))
+              (any? (lambda (g) (and ((car g) v env) g)) gs)))
           (define (the-one v env) (first-of (possible v) v env))
           (define (known v env)
             (let ((left (possible v)))
@@ -343,7 +364,10 @@
   (somewhere? (lambda (t) (or (tagged? t 'fn 'both 'param) 'inside)) t))
 (define (secret? t in?)                 ; or one that has none, and goes out?  Then nobody may call it
   (or (carries? t)
-      (and (not in?) (somewhere? (lambda (t) (cond ((tagged? t 'procedure) #t) ((tagged? t 'rec 'own 'vec) #f) (else 'inside))) t))))
+      (and (not in?)
+           (somewhere? (lambda (t)
+                         (cond ((tagged? t 'procedure) #t) ((tagged? t 'rec 'own 'vec) #f) (else 'inside)))
+                       t))))
 (define (wrapped? t in?)                ; is it another object behind the border?
   (if in? (carries? t)
       (somewhere? (lambda (t) (cond ((tagged? t 'fn 'both 'any 'void 'procedure) #t)
