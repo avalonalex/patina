@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-23, repository `main` at `a8469135`. Line numbers quoted from other files are that revision's |
-| Status | **[V1](#v1), the interpreter's quick wins, is done: 1.39 times as fast (2026-12-26, [#1403]). The probe [J1](#j1) passed on the same day ([#1397]). [V2](#v2), the bytecode compiler, is done: 1.24 times as fast again (2026-12-27, [#1410]). [V3](#v3), the dispatch loop, is done: 1.53 times as fast again (2026-12-27, [#1422]). [V4](#v4), the runtime operations, is done, and with it the interpreter: 1.12 times as fast again, about 3 times in all (2026-12-27, [#1425]). The trial, [J2](#j2), passed (2026-12-27, [#1432]). [J3](#j3), the tier itself, is in the VM behind a feature that is off, 3.1 times as fast as the interpreter (2026-12-28, [#1441]).** Floats stay in the value word (the owner's ruling of that day on [K6](#74-what-gc-stage-6-was-to-do)). Of the decisions in [§2](#2-owner-decisions), only [D8](#d8) is still open. The study's prototypes, the probe and the trial's branch are throwaway |
+| Status | **[V1](#v1), the interpreter's quick wins, is done: 1.39 times as fast (2026-12-26, [#1403]). The probe [J1](#j1) passed on the same day ([#1397]). [V2](#v2), the bytecode compiler, is done: 1.24 times as fast again (2026-12-27, [#1410]). [V3](#v3), the dispatch loop, is done: 1.53 times as fast again (2026-12-27, [#1422]). [V4](#v4), the runtime operations, is done, and with it the interpreter: 1.12 times as fast again, about 3 times in all (2026-12-27, [#1425]). The trial, [J2](#j2), passed (2026-12-27, [#1432]). [J3](#j3), the tier itself, is in the VM behind a feature that is off, 3.1 times as fast as the interpreter (2026-12-28, [#1441]).** Floats stay in the value word (the owner's ruling of that day on [K6](#74-what-gc-stage-6-was-to-do)). The tier stays off by default for now ([D8](#d8), the owner's of 2026-12-28), so [J4](#j4) has not started. All decisions in [§2](#2-owner-decisions) are taken. The study's prototypes, the probe and the trial's branch are throwaway |
 | When | After stage 5 of the garbage-collector redesign ([#647]), which closed on 2026-12-26. Each stage starts on the owner's word. [V1](#v1)'s two bug fixes went ahead of that ([#1215]) |
 | Takes over from | [`VM_OPTIMIZATION_ROADMAP.md`](VM_OPTIMIZATION_ROADMAP.md): its §10 (JIT) and §2 (flat encoding), and the parts of §4 and §5 that [V2](#v2) names |
 | Builds on | [`GC_PRD.md`](GC_PRD.md) §11.2, §13, §14 and stage 6, the collector's contract with compiled code. [§7](#7-fit-with-the-gc-plan) says what this plan uses, what it leaves out and what it asks to change |
@@ -53,9 +53,9 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | How would the JIT work? | The interpreter counts how often each procedure is entered. A hot one is cut into pieces that end at calls, and Cranelift turns each piece, bytecode by bytecode, into machine code. That code works on the VM's own frames and jumps from procedure to procedure, so the native stack does not grow. It tests everything it relies on; when a test fails, it hands over to the interpreter at that bytecode | [§5](#5-design-of-the-compiled-tier) |
 | Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours, though only 6–12 in our probe. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
-| When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), and the trial, [J2](#j2), are done, and so is [J3](#j3), the tier behind a feature that is off (2026-12-28, [#1441]). [J4](#j4), on by default, waits for [D8](#d8) | [§9](#9-stages) |
+| When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), and the trial, [J2](#j2), are done, and so is [J3](#j3), the tier behind a feature that is off (2026-12-28, [#1441]). [J4](#j4), on by default, is not started: the tier stays off for now ([D8](#d8)) | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | [D8](#d8), before [J4](#j4). GC decisions 20 and 25, which [J3](#j3) needed, were taken on 2026-12-28 | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | Nothing now. [D8](#d8), the last, was taken on 2026-12-28, as were GC decisions 20 and 25, which [J3](#j3) needed. [J4](#j4) starts on the owner's word | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -97,8 +97,8 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 ## 2. Owner decisions
 
 **How to decide.** Write "Decided YYYY-MM-DD" and the option chosen in place of the recommendation. A decision still
-proposed when the stage that needs it starts blocks that stage's issue. [D8](#d8) is still
-**proposed**; the others are decided.
+proposed when the stage that needs it starts blocks that stage's issue. All ten are
+decided.
 
 | # | Question | Recommended | Needed by |
 |---|---|---|---|
@@ -109,7 +109,7 @@ proposed when the stage that needs it starts blocks that stage's issue. [D8](#d8
 | [D5](#d5) | May release builds stop filling new windows? | **Decided 2026-12-27:** yes, and each collection clears the unused part of the stack | [J2](#j2) |
 | [D6](#d6) | What becomes of GC stage 6? | **Decided 2026-12-26:** the probe and the trial replace it, and freeze nothing | GC 5f's closing |
 | [D7](#d7) | May the tier ship for arm64 alone? | **Decided 2026-12-27:** no, the trial must pass on x86-64 Linux too. A miss there alone comes back to the owner | [J2](#j2) |
-| [D8](#d8) | Is the JIT on by default? | In the `patina` command, after 30 clean nights | [J4](#j4) |
+| [D8](#d8) | Is the JIT on by default? | **Decided 2026-12-28:** no, on the state of the code that day. It can be asked again | [J4](#j4) |
 | [D9](#d9) | Does the GC plan wait for [V2](#v2)? | **Decided 2026-12-24:** no, [V2](#v2) follows GC stage 5 | GC 5e.4 |
 | [D10](#d10) | When may [V1](#v1)'s speed-ups merge? | **Decided 2026-12-24:** after GC stage 5's exit | GC 5e.4 |
 
@@ -266,6 +266,10 @@ there too ([`measurements.md`](study/jit/measurements.md#11-the-interpreter-on-x
   users would find it first.
 
 **Recommended: (b).**
+
+**Decided 2026-12-28: off by default, on the state of the code that day.** The tier stays behind the feature `jit`, which
+is off, as [J3](#j3) merged it. This is not (a): the question can be asked again, and [J4](#j4) says what would come
+before a change.
 
 <a id="d9"></a>**D9. Does the GC plan wait for [V2](#v2)?** [V2](#v2) changes how the bytecode compiler assigns
 registers, and with that how often programs collect. Tests pin those counts. They are set twice either way: [V2](#v2)'s
@@ -1018,7 +1022,8 @@ the step that builds it changes the text there. With its fourth step, compiled c
 vectors and globals; with its fifth, calls between compiled procedures; with its sixth, helpers for closures, assigned
 variables, primitives and every other call. With its seventh, machine code goes with the code it was made from, has a
 limit and counts in the heap, and `(jit-stats)` reports it. Its eighth step added the test lanes of [§8](#8-testing) and
-[`docs/VM_JIT.md`](../docs/VM_JIT.md). That was the last: what comes next is [D8](#d8), the owner's.
+[`docs/VM_JIT.md`](../docs/VM_JIT.md). That was the last. The owner decided on [D8](#d8) that day:
+the tier stays off by default for now.
 
 **What [J4](#j4) starts from: short runs on x86-64.** In runs of 0.1 s the tier makes the suite 1.75 times as fast there, but
 three programs are slower than interpreted: `maze` by 7%, `dynamic` by 6% and `compiler` by 5% (the medians of 15 rounds
