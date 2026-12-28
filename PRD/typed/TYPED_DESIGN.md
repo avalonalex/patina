@@ -3542,14 +3542,17 @@ in (use size)
 ```
 
 `(use size)` does not look for the name. It takes the *value* that the name has at this place, and looks for the typed
-form that has defined this very object. So `how-long` is known, although no type line mentions it, and the new `size`
-is not. The same holds between libraries: **`import` brings the value, and `use` brings its type.** What another typed
-form believes can be used in this way too. So the type lines for a library that has none can stand in one place. (Two
-things cannot be found by their value alone. A number, a symbol, a character, `#t`, `#f` or `'()` can stand in many
-places, so there the name has to be the same too. And a variable that is assigned somewhere has another value
-tomorrow. `use` refuses it, and also what has the same value *now* and another name, since an `import` with `rename`
-can give the variable that other name. For numbers and the like it does not, since a counter that is 0 would then
-stand in the way of every constant that is 0.)
+form that has defined this very object. So `how-long` is known, although no type line mentions it, and the new `size` is
+not. The same holds between libraries: **`import` brings the value, and `use` brings its type.** What another typed form
+believes can be used in this way too. So the type lines for a library that has none can stand in one place. (It is
+always about something outside of the form. If the checker for files finds the definition in the same file, it says that
+this is defined twice, since then there is nothing to believe.)
+
+(Two things cannot be found by their value alone. A number, a symbol, a character, `#t`, `#f` or `'()` can stand in many
+places, so there the name has to be the same too. And a variable that is assigned somewhere has another value tomorrow.
+`use` refuses it, and also what has the same value *now* and another name, since an `import` with `rename` can give the
+variable that other name. For numbers and the like it does not, since a counter that is 0 would then stand in the way of
+every constant that is 0.)
 
 Can a later form define `how-long` again? The code that was checked with the old one would call the new one. So this is
 looked at before the form runs, and it is refused, unless both are procedures, and the new one has the same type, or a
@@ -5020,14 +5023,14 @@ of files 550. In this order the files are easiest to read:
 | `texts.scm` | 336 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 70 | what could stay true in every round of a loop | 8, 11 |
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 347 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 348 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `macros.scm`, `expand.scm` | 795 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 535 | how each form is written; what standard Scheme has; `check-forms` | 19 |
-| `islands.scm`, `standard.scm` | 264 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 380 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `guards.scm` | 368 | what stands at the door of a form with `(export ...)` | 16 |
-| `imports.scm` | 214 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `macros.scm`, `expand.scm` | 807 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 538 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `islands.scm`, `standard.scm` | 268 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
+| `known.scm` | 382 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `guards.scm` | 342 | what stands at the door of a form with `(export ...)` | 16 |
+| `imports.scm` | 217 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 568 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
@@ -5094,13 +5097,12 @@ beginning of `definitions.scm` has the whole rule.
 ```scheme lib/patina/typed/islands.scm
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
-    ((_ (x ...) exports form ...)
-     (or (accepted '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
-                   (values-named form ...) (exports-named exports) standard-names)
-         (error "typed: this program is refused, and was not run")))))
+    ((_ (x ...) #f form ...)
+     (look-first '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
+                 (values-named value-named form ...) #f))
 ```
 
-`accepted` is a procedure, and it is the checker. It cannot see the program. So the macro hands it everything that it
+`look-first` is a procedure, and it calls the checker. It cannot see the program. So the macro hands it everything that it
 has to know, and for that it writes the same forms down three times:
 
 * `'(form ...)` is quoted. That is data, lists and symbols, and this is what the checker reads.
@@ -5109,7 +5111,7 @@ has to know, and for that it writes the same forms down three times:
   example, that `string-length` is the standard one, and that `size` is none of them. This is asked when the program is
   read. By the time it runs, somebody can have defined a `string-length`. So the checker gets a test as well, and
   compares the two procedures at that moment.
-* `(values-named form ...)` finds the names that the forms define. For each one it makes a pair,
+* `(values-named value-named form ...)` finds the names that the forms define. For each one it makes a pair,
   `(cons 'size (lambda () size))`. The checker cannot ask a symbol for its value. But it can call this procedure, now or
   later, and gets what the variable holds then. This is how `use` finds things by their values, and `(value-named x x)`
   makes such a pair for each name that is used.
@@ -5118,26 +5120,26 @@ If the answer is yes, the forms stand there a fourth time, as they are, and run.
 is a macro too, and it stands for nothing. What runs is what would run without `typed`, and that is what it means that
 types are **erased**. No type is there any more when the program runs, and nobody looks at one.
 
-After the last definition there is one more step, `(remember! this-run ...)`. It calls the procedures again, and the
-checker remembers the values. If an error leaves the form before that, what it has defined stays unknown. `this-run` is
-what `accepted` has returned. The same form can be running twice at one time, in a procedure that calls itself, and
+After the last definition there is one more step, `(remember! run ...)`. It calls the procedures again, and the
+checker remembers the values. If an error leaves the form before that, what it has defined stays unknown. `run` is
+what the checker has returned. The same form can be running twice at one time, in a procedure that calls itself, and
 without it the values of one run went to the types of the other. As long as a form has not come to this step, no other
 one may rely on something that it is going to change.
 
 Two things make it longer than it looks here. `(lambda () if)` is an error, so there is a list of all words that are no
 variables. And a definition may not stand everywhere. If the forms define something, then in some systems the check in
-front of them has to be a definition as well. So it is `(define-values (this-run) (checked ...))`, and since a macro
-has brought in the name `this-run`, nobody else can see it.
+front of them has to be a definition as well. So it is `(define-values (typed:run) (checked ...))`, and since a macro
+has brought in the name `typed:run`, nobody else can see it.
 
 With `(export name ...)` the forms go into a body, and what comes out of it is guarded:
 
 ```scheme lib/patina/typed/islands.scm
-       (define-values (this-run) (checked used (name ...) form ...))
-       (define-values (those)
+       (define-values (typed:run) (checked used (name ...) form ...))
+       (define-values (typed:values)
          (let ()
            (with-behind used form) ...
-           (guarded this-run (list name ...) (values-named form ...))))
-       (define-in-turn those name ...)
+           (guarded typed:run (in-a-list name ...) (values-named value-named form ...))))
+       (define-in-turn typed:values name ...)
 ```
 
 `guarded` returns the values of the names, in their wrappers, and `define-in-turn` gives each name the next one of them.
@@ -5146,6 +5148,10 @@ all other names in the body as well. A condition can mention a variable that nob
 read it. And the test of a record type may be a secret of the body, but the guard needs it. The checker has said which
 types can be guarded before anything runs. For that it makes each guard once with nothing in it, and looks whether one
 of the types refuses.
+
+`in-a-list` does what `list` does. But the forms can define a `list` of their own. By the rules of Scheme that changes
+nothing here, since this word is the macro's. Patina takes the two for one if they stand in one body
+([#771](https://github.com/avalonalex/patina/issues/771)), and so the `list` of the macro is kept somewhere else.
 
 `with-behind` is there for names that come through `use`. If a guard is found under one of them, the definitions of the
 form stand in a `let` that gives the name to the procedure behind it.
