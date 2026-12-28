@@ -194,10 +194,17 @@
 ;; get to that code, and from there to the new procedure.  So this one needs all that is in it by then.
 (define called-by-others? (lambda (x) #f))      ; see `accepted`
 (define (others-can-call! b items i)
+  (define (called-now! j x)
+    (define late (and (not (definition-line (definition-of x b)))       ; without a line it is not looked at
+                      (any? (lambda (k) (and (>= (item-number k) (item-number i)) k)) (needed-by j items))))
+    (if late (parameterize ((place (item-form j)) (whose (whose-item j)))
+               (complain (list (code (item-form i)) "can get here, and then" (list-of-names (item-names late))
+                               "has no value yet"))))
+    (called! (definition-of x b)))
   (if (and (block-top? b) (not (quiet? (item-expression i) (block-scope b))))
       (for-each (lambda (j)
                   (if ((kind? 'procedure 'value 'values) j)
-                      (for-each (lambda (x) (if (called-by-others? x) (called! (definition-of x b)))) (item-names j))))
+                      (for-each (lambda (x) (if (called-by-others? x) (called-now! j x))) (item-names j))))
                 (first-ones items (- (length items) (length (memq i items)))))))
 ;; The number of the first item of the program that can call something of others, or #f.
 (define first-that-runs #f)

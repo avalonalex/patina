@@ -372,7 +372,9 @@
       (for-each (lambda (new)
                   (if (and (not (belief? new))
                            (or (and (memq (thing-name new) standard) (memq (thing-name new) (third form)))
-                               (any? (lambda (k) (relies-on? k new)) uses)))
+                               ;; and also if it is as good, but not there yet: it can need more
+                               (any? (lambda (k) (or (relies-on? k new) (and (thing-late? new) (in-use? k new))))
+                                     uses)))
                       (not-while-it-runs! new)))
                 (list-ref form 3))))
 (define (complain-about new . lines)
