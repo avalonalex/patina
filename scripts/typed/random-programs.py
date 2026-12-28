@@ -1145,6 +1145,17 @@ class Search:
         return through
 
 KEPT = 2        # so many programs are kept for each complaint and each program of the tests that they come from
+MOST = {'program': 6000, 'session': 400}        # and so many in all
+def rare_ones_first(kept):
+    """(complaint, number, kind, text) for each: first one for every complaint, then a second one, and so on."""
+    rounds = collections.Counter()
+    def turn(k):
+        says = k[0].rpartition(' in ')[0]
+        rounds[says] += 1
+        return rounds[says]
+    kept = sorted(((turn(k), k) for k in kept), key=lambda t: t[0])
+    return [k for kind, most in MOST.items() for k in [k for _, k in kept if k[2] == kind][:most]]
+
 def what_it_says(words):
     """A complaint without what is special in this program: the texts of the library that are in it."""
     global texts_of_the_library
@@ -1219,7 +1230,7 @@ def main():
         except KeyboardInterrupt: interrupted = True
         finally: stop_all()
     if options.keep:
-        kept = [(says, *l) for says, ls in sorted(search.kept.items()) for l in ls]
+        kept = rare_ones_first([(says, *l) for says, ls in sorted(search.kept.items()) for l in ls])
         options.keep.write_text(json.dumps(kept))
         print('%d programs were kept, %d kinds' % (len(kept), len(search.kept)))
     # What fails comes first, and small programs come before large ones.
