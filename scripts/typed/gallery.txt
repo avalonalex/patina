@@ -12,9 +12,9 @@ in inside.scm
 # a-variable-that-is-assigned
 What a test said of a variable stays true, although the variable is assigned somewhere.
 in look.scm
--          (cond ((variable-holds v) => value)
--                ((variable-object v) => (lambda (o) (value-of o sc)))
-+          (cond ((variable-object v) => (lambda (o) (value-of o sc)))
+- (cond ((variable-holds v) => value)
+-       ((variable-text v)
++ (cond ((variable-text v)
 ((ann (lambda (y)
         (let ((x y)) (if (string? x) (begin (set! x 5) (string-length x)) 0)))
       (-> Any Integer))
@@ -23,12 +23,8 @@ in look.scm
 # a-list-that-can-change
 A pair can be changed, and what a test said of its car stays true.
 in rules.scm
--   (rule 2 2
--     (lambda (es rs sc)
--       (wrong
-+   (rule 2 2
-+     (lambda (es rs sc)
-+       (value 'void) #;(wrong
+- (wrong (list "here a pair never changes, because
++ (value 'void) #;(wrong (list "here a pair never changes, because
 ((ann (lambda (l) (if (string? (car l)) (begin (set-car! l 5) (string-length (car l))) 0))
       (-> (Pairof Any Any) Integer))
  (list "abc"))
@@ -36,9 +32,10 @@ in rules.scm
 # integer?
 What integer? says yes to is an exact integer.
 in table.scm
--     '((integer?) (-> Any Boolean : (U Integer Float) / Integer))
-+     '((integer?) (-> Any Boolean : Integer))
-((ann (lambda (x) (if (integer? x) (vector-ref (vector 1 2 3) x) 0)) (-> Any Integer)) 1.0)
+- '((integer?) (-> Any Boolean : (U Integer Float) / Integer))
++ '((integer?) (-> Any Boolean : Integer))
+((ann (lambda (x) (if (and (integer? x) (<= 0 x 2)) (vector-ref (vector 1 2 3) x) 0)) (-> Any Integer))
+ 1.0)
 
 # rational?
 What rational? says no to is no real number.
@@ -59,9 +56,12 @@ in rules.scm
 
 # let-values-is-not-let*-values
 A name of a let-values is known in the next binding.
+in expand.scm
+- (list 'let-values (lambda (l env) (expand-together l env)))
++ (list 'let-values (lambda (l env) (expand-one-by-one l env)))
 in table.scm
--           (list 'let-values look-at-let-values) (list 'let*-values look-at-let*-values)
-+           (list 'let-values look-at-let*-values) (list 'let*-values look-at-let*-values)
+- (list 'let-values look-at-let-values)
++ (list 'let-values look-at-let*-values)
 ((ann (lambda (a) (let-values (((a) "x") ((b) (string-length a))) b)) (-> Integer Integer)) 5)
 
 # a-guess-is-enough
@@ -106,16 +106,17 @@ in inside.scm
 # what-it-holds-later
 A variable is looked at with what it holds until then, and not with what it will hold.
 in cells.scm
--             (set-variable-holds! v (grown v (variable-holds v) (type-now r sc)))
--             (once-more v)))
-+             (set-variable-holds! v (grown v (variable-holds v) (type-now r sc)))))
-(let ((x 1)) (let ((f (lambda () (+ x 1)))) (set! x "a") (f)))
+- (set-variable-holds! v (grown (variable-age v) (variable-holds v) (type-now r sc)))
+- (once-more v)))
++ (set-variable-holds! v (grown (variable-age v) (variable-holds v) (type-now r sc)))))
+(let ((x 1))
+  (let ((f (ann (lambda () (+ x 1)) (-> Integer)))) (set! x 2) (set! x "a") (f)))
 
 # one-of-two-is-the-first
 What is known after one of two branches is what the first one says.
 in forms.scm
--   (define (one-or-other part) (disj (short (conj when-a (part a))) (short (conj when-b (part b)))))
-+   (define (one-or-other part) (short (conj when-a (part a))))
+- (disj (case-of when-a a) (case-of when-b b)))
++ (case-of when-a a))
 ((ann (lambda (x) (let ((name? (if (string? x) #t (symbol? x)))) (if name? (string-length x) 0)))
       (-> Any Integer))
  'abc)
@@ -186,11 +187,12 @@ in calls.scm
   (guard (e (#t 0))
     (list (begin (set! x "a") (lambda () 5)) (raise 1) (begin (set! x "a") (lambda () 5))))
   (+ x 1))
+
 # a-field-that-can-change
 What a test said of a field stays true, although the field has a modifier.
 in records.scm
--             (step (vector id (number-of field fields) (pair? (cddr field)))))
-+             (step (vector id (number-of field fields) #f)))
+- (pair? (cddr field)) (second field)))
++ #f (second field)))
 (: make-box (-> (U Integer String) box))
 (define-record-type box (make-box it) box? (it box-it set-box-it!))
 (: f (-> box Integer))
@@ -305,9 +307,713 @@ in cells.scm
 # the-first-line-is-enough
 A procedure with a type line is never looked at.
 in definitions.scm
--       (if (definition-line d) (look-later-at! d) (look-now-at! d))))
-+       (if (definition-line d) #t (look-now-at! d))))
+- (if (and (definition-line d) (eq? 'waiting (definition-state d)))
++ (if #f
 (: f (-> Integer Integer))
 (define (f n) (string-length n))
 (f 5)
 
+# the-first-round
+A loop does in every round what it does in the first: its variables have the types that they start with.
+in texts.scm
+- (if (not (good? r t sc)) (change! (larger-type round t (type-now r sc))))
++ #t
+(let loop ((x 1) (n 0)) (if (< n 1) (loop "a" (+ n 1)) (+ x 1)))
+
+# the-first-guess
+What is guessed about the variables of a loop holds in every round, because it holds in the first.
+in texts.scm
+- (facts (still-true (round-facts round) places sc))
++ (facts (round-facts round))
+(: last-zero (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Integer))
+(define (last-zero v)
+  (let loop ((i (- (vector-length v) 1)))
+    (if (= 0 (vector-ref v i)) i (loop (- i 1)))))
+(last-zero (vector 1 2 3))
+
+# a-test-that-changes-its-mind
+A test that a program defines gives the same answer each time, although it looks at a vector.
+in steady.scm
+- (else (or (memq f always-ends) (memq f can-fail)))))
++ (else #t)))
+(: ready? (-> (Vectorof Boolean) Boolean))
+(define (ready? v) (and (< 0 (vector-length v)) (vector-ref v 0)))
+(: use-it (-> (v : (Vectorof Boolean) where (ready? v)) Integer))
+(define (use-it v) (if (ready? v) 1 (car v)))
+(: v (Vectorof Boolean))
+(define v (vector #t))
+(if (ready? v) (begin (vector-set! v 0 #f) (use-it v)) 0)
+
+# not-a-number
+Of two numbers, one is less than the other, or they are equal, or it is the other way round.
+in rules.scm
+- (define (sum? r) (and (result-object r) (fits? (result-type r) 'int)))
++ (define (sum? r) (result-object r))
+(: where-is (-> Integer Real Symbol))
+(define (where-is i x) (cond ((< i x) 'below) ((<= x i) 'here-or-above) (else (car i))))
+(where-is 7 +nan.0)
+
+# one-too-many
+The last index of a vector is its length.
+in table.scm
+- '(case-> (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) A))
++ '(case-> (All (A) (-> (v : (Vectorof A)) (i : Natural where (<= i (vector-length v))) A))
+(: sum (-> (Vectorof Integer) Integer))
+(define (sum v)
+  (let loop ((i 0) (s 0)) (if (<= i (vector-length v)) (loop (+ i 1) (+ s (vector-ref v i))) s)))
+(sum (vector 1 2 3))
+
+# two-names-that-look-the-same
+A name in the template of a macro is the name that the program uses.
+in macros.scm
+- (let ((a (make-alias x (macro-env m) names-made)))
++ (let ((a x))
+(define-syntax add-one (syntax-rules () ((_ e) (let ((x 1)) (+ x e)))))
+(define (f x) (add-one x))
+(f "a")
+
+# what-was-true-of-another
+What a procedure gives can be described with values that were inside of it, and they are the same at the next call.
+in types.scm
+- (define (forgotten limit t larger?)
++ (define (forgotten limit t larger?) t)
++ (define (forgotten-as-it-was limit t larger?)
+(: size (-> Natural Natural))
+(define (size i) (if (< 1 i) 3 1))
+(define (new i)
+  (let ((n (size i)))
+    (if (< i 2) (make-vector n 0)
+        (ann (lambda (v) (if (< 1 n) (vector-ref v 1) 0))
+             (-> (v : (Vectorof Integer) where (= (vector-length v) n)) Integer)))))
+(define l (map new '(1 5)))
+(for-each (lambda (a) (for-each (lambda (b) (if (and (vector? a) (procedure? b)) (b a) 0)) l)) l)
+
+# found-by-its-name
+A typed form takes what another typed form has defined by its name, although something else has got this name since.
+in known.scm
+- (and (pair? old) (same-value? (car now) (car old))
+-      (or (called-x? k) (not (simple? (car now)))))))
++ (and (pair? old) (called-x? k))))
+(import (scheme base) (patina typed))
+(typed (: size (-> String Integer)) (define (size s) (string-length s)))
+(define (size s) "three")
+(typed (use size) (+ 1 (size "abc")))
+
+# every-car-is-the-standard-one
+A name of standard Scheme means what the standard says, whatever the program has made of it.
+in known.scm
+- (define (hide! x) (let ((new (hidden-name x))) (put! x new) new))
++ (define (hide! x) (put! x x) x)
+(import (scheme base) (patina typed))
+(define (vector-length v) "three")
+(typed (+ 1 (vector-length (vector 1 2 3))))
+
+# a-type-from-another-place
+The names in a type that is computed mean what they mean where the procedure is called.
+in computed.scm
+- (parse (there (lambda () (as-type new frames))) (append more names))
++ (parse (as-type new (list program-frame)) (scope-names sc))
+(import (scheme base) (patina typed))
+(define (size x) (if (string? x) (string-length x) 0))
+(type-rule! 'size-type (lambda (arguments) '(-> Any Count)))
+(typed (define-type Count Integer) (believe size (-> Any Count) by size-type))
+(typed (use size) (define-type Count String) (string-append (size "abc") "!"))
+
+# a-lemma-that-says-more
+In a lemma < is as good as <=, and the kernel is asked for less than the lemma says.
+in lemmas.scm
+- ((<) (compare less))
++ ((<) (compare at-most))
+(import (scheme base) (patina proof) (patina typed) (patina typed proof))
+(theorem (same_or_more (n : Nat)) (exists ((k : Nat)) (= (+ n k) n))
+  (by (exists 0) (rfl)))
+(typed
+  (define-lemma small (-> (n : Natural) (y : Void where (< n n))) by same_or_more)
+  (: f (-> (v : (Vectorof Integer)) Natural))
+  (define (f v) (small 1) (car 5))
+  (f (vector 1)))
+
+# a-literal-is-a-literal
+A macro looks for a word by the way it is written, and not by what it means.
+in expand.scm
+- (else (eq? a b)))))
++ (else (eq? (spelled p) (spelled x))))))
+(define-syntax pick (syntax-rules (else) ((_ (else a)) a) ((_ (b a)) (if b a "no"))))
+(+ 1 (let ((else #f)) (pick (else 1))))
+
+# a-line-for-a-loop-variable
+The type line of a loop variable holds, and nobody asks whether the calls inside keep to it.
+in texts.scm
+- (held-to (with-objects-in-type places t) e g sc))
++ #t)
+(let loop ((x 1) (n 0)) (: x Integer) (if (< n 1) (loop "a" (+ n 1)) (+ x 1)))
+
+# the-same-in-every-round
+A loop variable is always what it starts with, although the loop hands something else on.
+in guesses.scm
+- (define (handed-on? x t c)
++ (define (handed-on? x t c) #t)
++ (define (handed-on-as-it-is? x t c)
+in texts.scm
+- (and r (equal? (result-object r) (cdr (assv id places))) r))
++ r)
+(: f (-> (Vectorof Integer) Integer))
+(define (f v)
+  (let loop ((w v) (i 0))
+    (if (< i (vector-length v)) (begin (vector-ref w i) (loop (vector) (+ i 1))) 0)))
+(f (vector 1 2))
+
+# a-product-is-never-negative
+What one gets by multiplying is at least 0, as for a square.
+in arithmetic.scm
+- (append (if (equal? (second x) (third x))
+-             (list (cons (multiply (just (second x)) (just (second x))) (list 'square (second x)))) '())
++ (append (list (cons (multiply (just (second x)) (just (third x))) (list 'square (second x) (third x))))
+in arithmetic.scm
+- ((square) (multiply (just (second p)) (just (second p))))
++ ((square) (multiply (just (second p)) (just (third p))))
+(: at (-> (v : (Vectorof Integer)) (a : Integer) (b : Integer where (< (* a b) (vector-length v))) Integer))
+(define (at v a b) (vector-ref v (* a b)))
+(at (vector 1 2) -1 1)
+
+# what-is-left-is-not-negative
+What is left of a division is not negative, also if the number that is divided is.
+in rules.scm
+- (if (or (eq? name 'floor-quotient) (prove (list 'ge a) sc))
++ (if #t
+(: round-and-round (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Integer Integer))
+(define (round-and-round v i)
+  (let ((n (vector-length v))) (vector-ref v (- i (* n (quotient i n))))))
+(round-and-round (vector 1 2 3) -1)
+
+# what-is-left-is-smaller
+What is left of a division is smaller than the number that one divides by, also if that one is negative.
+in rules.scm
+- (prove (less (fixed 0) b) sc)))
++ #t))
+(: pick (-> (v : (Vectorof Integer)) (n : Integer where (not (= 0 n)) (<= n (vector-length v)))
+            Natural Integer))
+(define (pick v n i) (vector-ref v (- i (* n (quotient i n)))))
+(pick (vector 1) -5 3)
+
+# as-many-as-it-takes
+A list that is handed to a procedure with apply has as many elements as the procedure takes.
+in rules.scm
+- (filter fn-rest (case (tag m) ((fn) (list m)) ((both) (cdr m)) (else '())))
++ (list (make-fn (fn-vars m) '() 'any (fn-result m) #f))
+(: add (-> Integer Integer Integer))
+(define (add a b) (+ a b))
+(: f (-> (Listof Integer) Integer))
+(define (f l) (if (and (pair? l) (pair? (cdr l))) (apply add l) 0))
+(f '(1 2 3))
+
+# a-later-form
+A typed form can give a standard name another value, although an earlier one was checked with it.
+in known.scm
+- (cond ((belief? new))
+-       ((and (memq (thing-name new) relied-on) (standard-until-now? (thing-name new)))
++ (cond ((belief? new))
++       (#f
+(import (scheme base) (patina typed))
+(typed
+  (: head (-> (Listof Integer) Integer))
+  (define (head l) (if (pair? l) (car l) 0)))
+(typed (define (car l) "s"))
+(typed (use head) (+ 1 (head '(1 2))))
+
+# an-axiom-is-a-proof
+A lemma can rest on a theorem that somebody only believes.
+in proof.sld
+- (cond ((null? l) #t)
++ (cond (#t #t)
+(import (scheme base) (patina proof) (patina typed) (patina typed proof))
+(axiom (zero_only (a : Nat)) (= a 0))
+(typed
+  (define-lemma small (-> (a : Natural) (p : Void where (= a 0))) by zero_only)
+  (: at (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Natural Integer))
+  (define (at v i) (small i) (vector-ref v i))
+  (at (vector 1) 5))
+
+# a-no-that-says-too-much
+If file-error? says no, then its argument is no error object.
+in table.scm
+- '((file-error? read-error?) (-> Any Boolean : Error / Nothing))
++ '((file-error? read-error?) (-> Any Boolean : Error))
+(: f (-> (U Error String) Integer))
+(define (f x) (if (file-error? x) 0 (string-length x)))
+(guard (e ((error-object? e) (f e))) (error "a"))
+
+# the-value-of-today
+What a variable of another typed form holds now, it holds for ever.
+in known.scm
+- (cond ((any? (lambda (k) (and (assigned? k) (called-x? k))) ks)
++ (cond (#f
+in known.scm
+- ((any? (lambda (k) (and (assigned? k) k)) ks)
++ (#f
+(import (scheme base) (patina typed))
+(typed
+  (: numbers (U (Listof Integer) String))
+  (define numbers (list 1))
+  (: change! (-> Void))
+  (define (change!) (set! numbers "none")))
+(typed (use numbers change!) (if (pair? numbers) (begin (change!) (car numbers)) 0))
+
+# good-for-every-type
+A guard can let a procedure in that is said to work for every type.
+in guards.scm
+- (if (pair? (fn-vars f)) (refuse f "nobody can see that a procedure works for every type"))
++ #t
+(import (scheme base) (patina typed))
+(typed (export use-it)
+  (: use-it (-> (All (A) (-> A A)) Integer))
+  (define (use-it f) (string-length (f "abc"))))
+(use-it (lambda (x) 5))
+
+# one-line-of-several
+If a procedure from outside has several types, it is enough that a call keeps to one of them.
+in guards.scm
+- (in? (apply (as-all-of clauses) xs))
++ (in? (call c f xs env who))
+(import (scheme base) (patina typed))
+(typed (export use-both)
+  (: at (-> (-> Natural Natural) (Vectorof Integer) Integer))
+  (define (at f v) (let ((i (f 0))) (if (< i (vector-length v)) (vector-ref v i) 0)))
+  (: use-both (-> (case-> (-> Real Real) (-> Natural Natural)) Integer))
+  (define (use-both f) (at f (vector 1 2))))
+(use-both (lambda (x) 1/2))
+
+# solved-and-not-asked-again
+What the type variables of a procedure stand for is found once, and nobody looks whether that is right.
+in inside.scm
+- (else (sub-of-procedures (solved a s2) b '())))))
++ (else s2))))
+(: pick (All (B) (-> (-> Any Boolean : B) B Integer)))
+(define (pick b? y) (if (b? y) 1 (car '())))
+(: use-it (-> (-> (-> Any Boolean : Integer) String Integer) Integer))
+(define (use-it f) (f exact-integer? "abc"))
+(use-it pick)
+
+# what-somebody-else-put-in
+Of a record nobody knows what is in it, and a procedure in it takes anything.
+in types.scm
+- (define (given t) (blurred lost? t (not larger?)))
++ (define (given t) (blurred lost? t larger?))
+(: make-p (All (A) (-> (-> A Integer) (p A))))
+(define-record-type p (make-p f) p? (f p-f))
+(: go (-> Any Integer))
+(define (go x) (if (p? x) ((p-f x) "abc") 0))
+(go (make-p (ann (lambda (n) (+ n 1)) (-> Integer Integer))))
+
+# what-a-macro-defines
+What a macro defines again changes nothing for the code that was checked before.
+in known.scm
+- (or (not thunk) (not (thing-thunk k))
++ (or
+(import (scheme base) (patina typed))
+(typed
+  (: add-one (-> Integer Integer))
+  (define (add-one n) (+ n 1))
+  (: add-two (-> Integer Integer))
+  (define (add-two n) (add-one (add-one n))))
+(typed
+  (define-syntax def (syntax-rules () ((_ x e) (define x e))))
+  (def add-one (lambda (n) "no")))
+(typed (use add-two) (+ 1 (add-two 1)))
+
+# one-element-is-not-all
+A question about a type that contains itself is answered with yes when it comes back, although it was asked about the first element and comes back about another one.
+in inside.scm
+- (cond ((or (in? asked '()) (in? asked s)) s)
++ (cond ((or (in? asked '()) (in? asked s) (any? (lambda (q) (equal? b (cadr q))) asked)) s)
+(define-type Positives (U Null (Pairof (x : Integer where (< 0 x)) Positives)))
+(: inverses (-> Positives (Listof Rational)))
+(define (inverses l) (if (null? l) '() (cons (/ 1 (car l)) (inverses (cdr l)))))
+(: f (-> (Listof Integer) (Listof Rational)))
+(define (f l) (if (and (pair? l) (< 0 (car l))) (inverses l) '()))
+(f '(1 0))
+
+# only-a-yes-has-a-meaning
+A test says something of its argument when it says no, and nobody looks whether that is so.
+in lambdas.scm
+- (if (assume (list 'is o b) no-scope)
++ (if #f
+(: small? (-> Any Boolean : Integer))
+(define (small? x) (and (exact-integer? x) (< x 3)))
+(: f (-> (U Integer String) Integer))
+(define (f x) (if (small? x) x (string-length x)))
+(f 5)
+
+# a-yes-that-is-believed
+A test says something of its argument when it says yes, and nobody looks whether that is so.
+in lambdas.scm
+- (if (not sure?)
++ (if #f
+in lambdas.scm
+- (then (if (and sure? (not never-else?)) a t)))
++ (then a))
+(: int? (-> Any Boolean : Integer))
+(define (int? x) (not (string? x)))
+(: f (-> Any Integer))
+(define (f x) (if (int? x) (+ x 1) 0))
+(f 'a)
+
+# so-many-arguments
+Nobody counts the arguments of a call.
+in calls.scm
+- (params (parameters-for f (length args)))
++ (params (or (parameters-for f (length args)) (fn-params f)))
+(: f (-> Integer Integer Integer))
+(define (f x y) (+ x 1))
+(f 1)
+
+# a-macro-that-assigns
+A variable that only a macro assigns counts as one that is never assigned.
+in look.scm
+- (cond ((variable-holds v) => value)
++ (cond ((and (variable-holds v) (not (variable-object v))) (value (variable-holds v)))
+(define-syntax put! (syntax-rules () ((_ x v) (set! x v))))
+(: f (-> (U String Integer) Integer))
+(define (f x) (if (string? x) (begin (put! x 5) (string-length x)) 0))
+(f "abc")
+
+# a-modifier-that-takes-too-much
+A field keeps its condition, but the modifier does not ask for it.
+in records.scm
+- (map (lambda (modifier) (list (procedure (list self t) 'void) #f)) (cddr field))
++ (map (lambda (modifier) (list (procedure (list self (plain t)) 'void) #f)) (cddr field))
+(: make-part (-> (n : Integer where (< 0 n)) part))
+(define-record-type part (make-part n) part? (n part-n set-part-n!))
+(: f (-> part Integer))
+(define (f p) (set-part-n! p 0) (quotient 10 (part-n p)))
+(f (make-part 1))
+
+# a-product-is-not-smaller
+A product is at least as large as each of its factors.
+in rules.scm
+- ((and (fits? 'nat (result-type r)) (prove (list 'ge s) sc)) (named-sum 'nat s r))
++ ((and (eq? f product) (every? (lambda (s) (prove (list 'ge s) sc)) ss))
++  (also (apply conj (map (lambda (x) (at-most x s)) ss)) (named-sum 'nat s r)))
+(: corner (-> Natural Natural Integer))
+(define (corner w h) (let ((v (make-vector (* w h) 0))) (if (< 0 w) (vector-ref v 0) 0)))
+(corner 1 0)
+
+# a-factor-below-0
+A fact can be multiplied by any number, also by one that is negative.
+in arithmetic.scm
+- (define (positive? k) (and (exact-integer? k) (< 0 k)))
++ (define (positive? k) (exact-integer? k))
+in arithmetic.scm
+- (lows (those >)) (highs (those <)))
++ (lows (those (lambda (a b) (not (= a b))))) (highs (those (lambda (a b) (not (= a b))))))
+(: f (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Natural Integer))
+(define (f v i) (vector-ref v i))
+(f (vector 1 2) 2)
+
+# back-into-an-expression
+A continuation can be given anything.
+in rules.scm
+- (let ((escape (make-fn '() (if (tagged? want 'many) (cdr want) (list want)) #f none #f)))
++ (let ((escape (make-fn '() (list 'any) #f none #f)))
+(: f (-> Integer))
+(define (f) (call/cc (lambda (k) (k "a"))))
+(+ 1 (f))
+
+# a-continuation-of-nothing-known
+What a continuation may be given need not be said.
+in rules.scm
+- (if (not want)
+-     (wrong (list "nobody has said what this can give, and so not what its continuation may be"
+-                  "given: say it with (ann (call/cc ...) type)")))
+- (let ((escape (make-fn '() (if (tagged? want 'many) (cdr want) (list want)) #f none #f)))
+-   (also (result-after (look (second e) sc (make-fn '() (list escape) #f want #f)))
+-     (value want))))
++ (let* ((escape (make-fn '() (list 'any) #f none #f))
++        (r (look (second e) sc (make-fn '() (list escape) #f (or want 'any) #f))))
++     (value (or want (fn-result (result-type r))))))
+(+ 1 (call/cc (lambda (k) (if (string? (k "a")) 1 2))))
+
+# what-a-field-does-not-hold
+A record of integers is a record of numbers, although its field can be written to.
+in types.scm
+- (define (record-changes name) (third (definition name)))
++ (define (record-changes name) (map (lambda (x) #f) (third (definition name))))
+(: make-b (All (A) (-> A (b A))))
+(define-record-type b (make-b x) b? (x b-x set-b-x!))
+(: f (-> (b Real) Void))
+(define (f r) (set-b-x! r 1/2))
+(: r (b Integer))
+(define r (make-b 1))
+(f r)
+(even? (b-x r))
+
+# one-value-is-not-one-name
+Two variables that have the same value are the same, also for the literal of a macro.
+in macros.scm
+- (cond ((memq p (macro-literals m)) (and (identifier? f) (literal? p m f env) '()))
++ (cond ((memq p (macro-literals m)) (and (identifier? f) '()))
+(define (f to from)
+  (define-syntax m (syntax-rules (to) ((_ to) 1) ((_ x) (car '()))))
+  (m from))
+(f 1 1)
+
+# what-it-holds-first
+The first value of a variable is not held against its type line.
+in definitions.scm
+- (r (with-object x (cond ((not line) r) ((good? r line sc) (as-a line r))
++ (r (with-object x (cond ((not line) r) (#t (value line))
+(: a Integer)
+(: b String)
+(define-values (a b) (values 1 2))
+(string-length b)
+
+# not-always-so-many
+An expression that gives two values or three gives two.
+in forms.scm
+- (if (not (every? (lambda (row) (= (length row) (length (car rows)))) rows))
+-     (wrong (list (code e) "does not always give the same number of values")))
+- (map (lambda (o ts) (make-result (join* ts) yes yes yes o))
+-      (if (tagged? o 'values) (cdr o) (list o))
+-      (apply map list rows))))
++ (map (lambda (t) (make-result t yes yes yes #f)) (car rows))))
+(: f (-> Integer Integer))
+(define (f x) (let-values (((a b) (if (< 0 x) (values 1 2) (values 1 2 3)))) (+ a b)))
+(f 0)
+
+# a-parameter-that-is-none
+In a parameterize there can be something that is no parameter.
+in forms.scm
+- (if (not (or (null? ps) (and (null? (cdr ps)) (tagged? (car ps) 'param))))
++ (if #f
+in forms.scm
+- (if (null? ps) #f (second (car ps)))
++ (if (or (null? ps) (not (tagged? (car ps) 'param))) #f (second (car ps)))
+(define (p) 5)
+(parameterize ((p 1)) (p))
+
+# two-beliefs
+What two typed forms believe of one procedure need not be the same, and one of them is right.
+in known.scm
+- ((every? (lambda (k) (and (equal? (show (thing-type k)) (show (thing-type (car ks))))
+-                         (same-computing? (thing-rule k) (thing-rule (car ks))))) ks)
++ (#t
+(import (scheme base) (patina typed))
+(define (f x) x)
+(typed (believe f (-> Any Any)))
+(typed (believe f (-> Any Integer)))
+(typed (use f) (+ 1 (f "a")))
+
+# what-it-did-before
+A procedure without a type line can be another one later, although typed forms have read what it does.
+in known.scm
+- (if (and (thing-new? k) (not (was-read? k)))
+-     (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k)
++ (if #t
++     (and #t
+(import (scheme base) (patina typed))
+(typed
+  (define (it) 5)
+  (: add-one (-> Integer))
+  (define (add-one) (+ 1 (it))))
+(typed (: it (-> Any)) (define (it) "no"))
+(typed (use add-one) (add-one))
+
+# what-is-computed-can-change
+A procedure whose type is computed can be another one later, although the rule has said more of the first.
+in known.scm
+- (or (not (assq (thing-rule k) computed-rules))
++ (or #t (not (assq (thing-rule k) computed-rules))
+(import (scheme base) (patina typed))
+(define (f x) 5)
+(type-rule! 'number (lambda (arguments) '(-> Any Integer)))
+(typed (believe f (-> Any Any) by number))
+(typed (use f) (: g (-> Integer)) (define (g) (+ 1 (f 1))))
+(typed (: f (-> Any Any)) (define (f x) "no"))
+(typed (use g) (g))
+
+# a-type-of-its-own
+The type that a rule computes can have a name that means something else there.
+in computed.scm
+- (if (not (equal? (type-named (meaning-of-type x) names) (type-named x standard-types)))
++ (if #f
+(import (scheme base) (patina typed))
+(define (f x) "abc")
+(type-rule! 'text (lambda (arguments) '(-> Any String)))
+(typed (define-type String Integer) (believe f (-> Any Any) by text) (+ 1 (f 1)))
+
+# somebody-elses-type
+A guard lets something in that is said to be of a type of which nobody has a test.
+in guards.scm
+- (else (refuse t "there is no test for it"))))
++ (else (test (lambda (v) #t)))))
+(import (scheme base) (scheme eval) (patina typed))
+(typed (export run) (: run (-> Environment Any)) (define (run e) (eval '(+ 1 1) e)))
+(run 5)
+
+# a-vector-of-procedures
+A guard lets a vector in with procedures of which nobody knows what they give.
+in guards.scm
+- (if (secret? (second t) in?)
++ (if #f
+(import (scheme base) (patina typed))
+(typed (export run)
+  (: run (-> (Vectorof (-> Integer)) Integer))
+  (define (run v) (if (< 0 (vector-length v)) (+ 1 ((vector-ref v 0))) 0)))
+(run (vector (lambda () "a")))
+
+# a-parameter-that-crosses
+A parameter object can go over the border, and the outside gives it another value.
+in guards.scm
+- ((param) (refuse t "one can give a parameter object other values, and no guard sees that:" "let a procedure read it"))
++ ((param) nothing-to-do)
+(import (scheme base) (patina typed))
+(typed (export p f)
+  (: p (Parameterof Integer))
+  (define p (make-parameter 1))
+  (: f (-> Integer))
+  (define (f) (+ 1 (p))))
+(parameterize ((p "a")) (f))
+
+# a-promise-that-comes-in
+A promise can come in, and nobody knows what it will give.
+in guards.scm
+- ((promise-type? t) (refuse t "nobody can see what a promise will give: take a procedure without arguments"))
++ ((promise-type? t) (test promise?))
+(import (scheme base) (scheme lazy) (patina typed))
+(typed (export run) (: run (-> (Promiseof Integer) Integer)) (define (run p) (+ 1 (force p))))
+(run (delay "a"))
+
+# one-procedure-or-another
+What goes out is one of two procedures, and the guard takes it for the first.
+in guards.scm
+- (if (unclear? ts (lambda (t u) (and (or (wrapped? t in?) (wrapped? u in?))
+-                                     (wrapped? (meet (as-seen t) (as-seen u)) in?))))
++ (if #f
+(import (scheme base) (patina typed))
+(typed (export g)
+  (: size (-> String Integer))
+  (define (size s) (string-length s))
+  (: g (U (-> Integer Integer) (-> String Integer)))
+  (define g size))
+(g 5)
+
+# which-type-a-call-goes-by
+A procedure goes out that has two types, and a call from outside can go by the wrong one.
+in guards.scm
+- (if (unclear? arrows (lambda (f g) (and (both-take? f g) (not (same-for-both? f g in?)))))
++ (if #f
+(import (scheme base) (patina typed))
+(typed (export g)
+  (: g (-> (case-> (-> (-> Integer) Integer) (-> (-> String) Integer)) Integer))
+  (define (g f) (f (ann (lambda () "a") (-> String)))))
+(g (lambda (f) (+ 1 (f))))
+
+# a-record-with-a-procedure-inside
+A guard looks at a record, and not at the procedures in it.
+in guards.scm
+- ((secret? type in?)
+-  (refuse t "a record cannot be shared and have its fields wrapped:"
+-          "write a type without variables for the procedures in it"))
++ ((secret? type in?) nothing-to-do)
+(import (scheme base) (patina typed))
+(typed (export make-b use-it)
+  (: make-b (All (A) (-> A (b A))))
+  (define-record-type b (make-b x) b? (x b-x))
+  (: use-it (-> (b (-> Integer)) Integer))
+  (define (use-it r) (+ 1 ((b-x r)))))
+(use-it (make-b 5))
+
+# a-test-from-outside
+A test comes in that says something about procedures, and nobody can see whether it is right.
+in guards.scm
+- (cond ((and test (any? carries? test)) (refuse f "nobody can see whether this test is right"))
++ (cond ((and test (any? carries? test)) f)
+(import (scheme base) (patina typed))
+(typed (export run)
+  (: run (-> (-> Any Boolean : (-> Integer)) Integer))
+  (define (run t) (let ((f (ann (lambda () "a") (-> Any)))) (if (t f) (+ 1 (f)) 0))))
+(run (lambda (x) #t))
+
+# nobody-can-call-it
+A procedure of which nobody knows what it takes goes out, and anybody can call it.
+in guards.scm
+- ((any void) (cons always (and (not in?) sealed)))
++ ((any void) (cons always #f))
+(import (scheme base) (patina typed))
+(typed (export g)
+  (: add-one (-> Integer Integer))
+  (define (add-one n) (+ n 1))
+  (: g Any)
+  (define g add-one))
+(g "a")
+
+# an-argument-from-outside
+What the outside gives to a procedure is not looked at.
+in guards.scm
+- (if (not (or in? ((car g) x env))) (blame who t x))
++ #t
+(import (scheme base) (patina typed))
+(typed (export f) (: f (-> Integer Integer)) (define (f n) (+ n 1)))
+(f "a")
+
+# what-a-procedure-from-outside-gives
+What a procedure from outside gives is not looked at.
+in guards.scm
+- (for-each (lambda (r v) (if (not ((cadr r) v env)) (blame who (car r) v))) results vs)
++ #t
+(import (scheme base) (patina typed))
+(typed (export f) (: f (-> (-> Integer) Integer)) (define (f g) (+ 1 (g))))
+(f (lambda () "a"))
+
+# believed-and-assigned
+A procedure that nobody looks at can give other values to a variable.
+in front.scm
+- (cond ((assigned-in (item-expression d))
++ (cond (#f
+== b.types
+(: n Integer)
+(believe f (-> Void))
+== b.scm
+(import (scheme base))
+(define n 1)
+(define (f) (set! n "a"))
+(f)
+(+ n 1)
+
+# believed-and-too-early
+A procedure that nobody looks at can need something that has no value yet.
+in front.scm
+- (if (and runs? (memq (car l) needed))
++ (if #f
+== b.types
+(believe f (-> Integer))
+== b.scm
+(import (scheme base) (scheme write))
+(define (f) (+ n 1))
+(display (f))
+(define n 1)
+
+# rounded-too-far
+When a fact is divided, its constant is rounded to the number below, also if nothing is left.
+in arithmetic.scm
+- (cons (floor-quotient (constant-of s) d)
++ (cons (- (floor-quotient (constant-of s) d) 1)
+(: f (-> (v : (Vectorof Integer) where (< 4 (vector-length v)))
+         (i : Natural where (<= (* 2 i) (* 2 (vector-length v)))) Integer))
+(define (f v i) (vector-ref v i))
+(f (vector 1 2 3 4 5) 5)
+
+# a-test-that-never-ends
+The meaning of a test is used, although the test may never end. This one says yes exactly when it says no, and from that everything follows. Nobody runs the test, as it only stands in a condition.
+in steady.scm
+- (not (tagged? (source-type s) 'fn)) (not (ends? s))
++ (not (tagged? (source-type s) 'fn))
+(: liar? (-> Integer Boolean))
+(define (liar? x) (not (other? x)))
+(: other? (-> Integer Boolean))
+(define (other? x) (liar? x))
+(: not-so (-> (x : Integer where (liar? x)) (r : Integer where (not (liar? x)))))
+(define (not-so x) 1)
+(: f (-> (x : Integer where (or (liar? x) (not (liar? x)))) Integer))
+(define (f x) (not-so x) (car x))
+(f 1)
