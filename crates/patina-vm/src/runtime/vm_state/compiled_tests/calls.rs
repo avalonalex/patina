@@ -381,37 +381,30 @@ fn compiled_code_sees_what_its_callees_redefine() {
 }
 
 /// A handler that an abort left in another one's place (#922) is closed by the
-/// next return from below, of a frame that compiled code called and that goes
-/// on in compiled code: so that one returns through the interpreter.
+/// next return to a place below its own, of whatever frame: so no such return
+/// is compiled code's.
 #[test]
 fn a_return_that_closes_a_displaced_handler_is_the_interpreters() {
     let program = "
         (import (scheme base))
         (define tag (make-continuation-prompt-tag 'p))
-        (define (ends v) (cons v 1))
-        (define (prompts now)
-          (ends (if now
-                    (call-with-continuation-prompt
-                      (lambda ()
-                        (with-exception-handler (lambda (e) (raise 'again))
-                                                (lambda () (raise 'first))))
-                      tag
-                      (lambda (v) v))
-                    'nothing)))
-        (define (calls now) (let ((v (prompts now))) (cons v (raise-continuable 'probe))))
+        (define (returns v) v)
         (define (aborts e)
-          (if (eq? e 'probe)
-              'inner
-              (with-exception-handler (lambda (e) 'displaced)
-                                      (lambda () (abort-current-continuation tag e)))))
-        (define (run now)
-          (with-exception-handler (lambda (e) 'outer)
-            (lambda () (with-exception-handler aborts (lambda () (calls now))))))
-        (list (run #f) (run #t))";
+          (with-exception-handler (lambda (e) 'displaced)
+                                  (lambda () (cons 1 (abort-current-continuation tag e)))))
+        (define (prompts)
+          (call-with-continuation-prompt
+            (lambda ()
+              (with-exception-handler (lambda (e) (raise 'again))
+                                      (lambda () (raise 'first))))
+            tag
+            (lambda (v) (let ((w (returns v))) (cons w (raise-continuable 'probe))))))
+        (list (returns 1)
+              (with-exception-handler (lambda (e) 'outer)
+                (lambda () (with-exception-handler aborts prompts))))";
     for mode in [Mode::Off, Mode::Eager] {
         if let Some(interpreter) = interpreter(VmBackend::new(), mode) {
-            let answer = "(((nothing . 1) . inner) ((again . 1) . outer))";
-            assert_eq!(evaluate(&interpreter, program), answer);
+            assert_eq!(evaluate(&interpreter, program), "(1 (again . outer))");
         }
     }
 }
