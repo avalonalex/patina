@@ -631,7 +631,7 @@
                 (: f (-> (-> Any Boolean : (q : (Pairof Any Any) where (: (car q) (Vectorof Integer))) / Nothing) Integer))
                 (define (f look) 1)))))
   ;; who has one can write anything into it (#1478)
-  (no-guard-for (-> Any Boolean : (Vectorof Any)) "(-> Any Boolean : (Vectorof Any))" 
+  (no-guard-for (-> Any Boolean : (Vectorof Any)) "(-> Any Boolean : (Vectorof Any))"
     "this test can only see what is in it now, and somebody can write into it later")
   (no-guard-for (-> (x : Any) (b : Boolean where (: x (Vectorof Any)))) "(Vectorof Any)"
     "a condition can only see what is in it now, and somebody can write into it later")

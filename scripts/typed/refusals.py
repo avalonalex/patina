@@ -26,7 +26,7 @@ def places():
         def look(n, above):
             if n[2] is None: return
             h = head(n)
-            if h == 'define' and len(n[2]) > 1 and head(n[2][1]) in REFUSING: 
+            if h == 'define' and len(n[2]) > 1 and head(n[2][1]) in REFUSING:
                 for part in n[2][2:]: look(part, above + [n])
                 return
             if h in REFUSING and not (above and head(above[-1]) in ('let', 'let*') ) and not in_bindings(n, above):
