@@ -2425,7 +2425,11 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     spoken for, so the limit to put back after a post is serviced is kept
     beside them on the `Carrier` (`Carrier::set_stack_limit`), which also
     holds the cap for `(gc-stats)`'s `stack-limit`. `docs/VM_RUNTIME.md`
-    §3.2 has the machine's side.
+    §3.2 has the machine's side. Compiled code (#1441) asks no more than this
+    word before it pushes a frame, so the word is never above the end of what
+    the stack was granted either, which the stack's buffer reports
+    (`Carrier::set_stack_granted`): it holds the byte past that end, which no
+    top that the interpreter polls with reaches.
   - **Shared by a pinned `Rc`.** The heap, its byte account, the drivers and
     `NoGcScope`s, both machines and the VM's register stack share the heap's
     `Carrier` (`Heap::mutator`), which derefs to its `Mutator`, as they

@@ -185,10 +185,10 @@ impl Carrier {
 
     /// Set the stack's limit, as the address its top has there: what the
     /// poll word holds from now on while nothing is posted and the stack was
-    /// granted as much, and what a frame entry compares the top's address with. The machine's alone to
-    /// call: at its construction, when it raises `&stack-exhausted` (the
-    /// limit becomes the cap, so that the handler has the reserve), and
-    /// when it arms the soft limit again.
+    /// granted as much, and what a frame entry compares the top's address
+    /// with. The machine's alone to call: at its construction, when it raises
+    /// `&stack-exhausted` (the limit becomes the cap, so that the handler has
+    /// the reserve), and when it arms the soft limit again.
     pub fn set_stack_limit(&self, limit: usize) {
         self.stack_limit.set(limit);
         self.mutator.set_limit(self.quiet_limit());

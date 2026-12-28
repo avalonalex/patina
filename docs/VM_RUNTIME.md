@@ -41,7 +41,7 @@ below). A frame is a header of five words followed by its window, in
 `PRD/GC_PRD.md` §11.1's layout:
 
 ```text
-fp+0   ret      0 in an interpreter's frame
+fp+0   ret      0, or where in compiled code it returns to (#1441)
 fp+8   link     distance to the caller in bytes [3–34] | nregs [35–50] | flags [51–62]
 fp+16  code     the code's descriptor (a `T_CODE` object, #942, #1055)
 fp+24  meta     pc [3–31] | return_reg [35–50]
@@ -658,8 +658,14 @@ loop is a copy of its own, which counts the entries of each body where a frame
 is at its code's start, after the poll, and has the body compiled when it is
 due (`Running::enter_compiled`, `compile_top`). Compiled code runs on the same
 frame and stores every result there at once, so it can leave at any
-instruction: it answers a pc, and the loop goes on from it. The loop without
-`TIER` has none of this. `PRD/JIT_PRD.md` §5 is the design.
+instruction: it answers a pc and the frame that is on top, and the loop goes on
+from there. Compiled code calls what is compiled too by a jump, and pushes the
+frame that `Running::call` would, but for one word: the header's first, which
+is zero in every other frame, says where in compiled code the frame returns
+to. `Return` in this loop goes on there. Compiled code closes no prompt and no
+handler, so the loop enters it for no frame below its floor
+(`may_run_compiled`), and a continuation's copy of a frame has the word zero.
+The loop without `TIER` has none of this. `PRD/JIT_PRD.md` §5 is the design.
 
 **What each arm does itself.** Moves, constants, globals, cells, closures,
 jumps and tests; the inline primitives' fast paths; a call of any primitive

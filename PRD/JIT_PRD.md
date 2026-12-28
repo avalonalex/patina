@@ -527,13 +527,14 @@ can grow one opcode at a time and every program runs from the first day.
   program counter. In the C model this costs 1.6 cycles a call in `fib` and 2.8 in `tak`.
 - **Nothing else is kept across a call, a poll or an exit.** A collector that moves objects (GC stage 8) needs nothing
   more from the tier.
-- **A body gains two words:** `entry`, the address to jump to, and the count of [§5.9](#59-when-to-compile). They are in
-  the VM's `CodeBody`, not in the heap's descriptor as the trial had them: so the heap's layout stays, and a build
-  without the feature is what it was ([#1441], step 3). A call then reads one word more to find them, which step 5
-  measures. A call also needs `shape`, the argument count and the frame's size. An uncompiled body's `entry` is a stub
-  that finishes the header and exits, so no caller has to test for it. Some descriptors hold a count that no call
-  matches, so every call to them exits: those of procedures with rest arguments, whose list the interpreter builds, and,
-  once GC 5f gives all procedures one tag, those of primitives, parameters and continuations, which have no bytecode.
+- **A body gains three words:** `entry`, the address to jump to; the count of [§5.9](#59-when-to-compile); and
+  `takes` with `window`, the number of arguments a call must pass and the bytes of the registers. They are in the VM's
+  `CodeBody`, not in the heap's descriptor as the trial had them: so the heap's layout stays, and a build without the
+  feature is what it was ([#1441], step 3). A call then reads one word more to find them, which costs WORDCOST (step 5).
+- **No call matches the `takes` of a body that has no compiled code,** so the test of the argument count also tells
+  whether there is any, and the interpreter makes the call and counts the entry. The stub that this plan had for it is
+  not needed. The same goes for procedures with rest arguments, whose list the interpreter builds. Primitives,
+  parameters and continuations have tags of their own.
 
 ### 5.4 Calls, returns and tail calls
 
@@ -541,26 +542,34 @@ can grow one opcode at a time and every program runs from the first day.
   frame with the stack limit. If any test fails, exit at this bytecode. Nothing has been written yet, so the interpreter
   simply makes the call. Otherwise read the arguments first, because the register that will take the result may hold one
   of them. Put a harmless value there, because the map at the next bytecode names it already. Then store the program
-  counter to resume at, write the new frame's return address, distance, result register and arguments, and jump to
-  `entry`. The code there, a first fragment or the stub, writes the frame's code, closure and register count.
+  counter to resume at, write the new frame's five words and its arguments, and jump to `entry`. The caller has all five
+  at hand; the trial's callee wrote three of them. So a frame is complete at every jump, whoever pushed it.
 - **The limit is also the poll.** An event such as a pending collection sets the limit to zero. The call then exits, the
   interpreter polls or collects, and enters the callee's compiled code itself. This matters for testing: under a
   collector that has the next collection pending at every poll, compiled code still runs, but only each body's first
   fragment. Every call exits, so the interpreter pushes every frame with a zero return address, and every return comes
   back to it. The later fragments meet collections only in the stress lanes, which leave some polls quiet.
+- **The limit is never above what the stack was granted,** which grows in steps ([§7.3](#73-what-it-asks-to-change),
+  item 4). The word holds the lower of the stack's limit and one byte past the granted end. The interpreter, whose top
+  never passes that end, so sees no poll in it; a compiled call that would pass it exits, and the interpreter's push gets
+  the stack more.
 - **Return.** Load the frame's return address. If it is zero, exit, and the interpreter's `Return` does the rest.
   Otherwise jump there with the value. The fragment that receives it subtracts its own frame's size to get back to its
-  frame.
-- **Tail call.** Make the same tests, read all the arguments, write them over the current frame, and jump to `entry`.
-  The code there writes the frame's code, closure and register count, as after a call. The rest of the header stays.
+  frame. When the interpreter returns from a frame that compiled code pushed, it goes on in the caller's fragment too.
+- **Tail call.** Make the same tests, read all the arguments, write them over the current frame with the code, closure
+  and register count, and jump to `entry`. The rest of the header stays, and with it where the frame returns to.
 
 **Only a compiled call writes a nonzero return address.** Every frame that Rust pushes has zero there today [S]. Those
 are the frames whose return has more to do than jump: end a nested loop, close a prompt, or drop an exception handler.
-So all of them return through the interpreter, and compiled returns need no test for these duties. A continuation must
-hold zero in every frame it copies, as the GC plan requires. Today a capture copies the word as it stands, so the store
-has to be added to the pass that clears a copy's dead registers, in GC 5d.6 or in [J2](#j2). Those frames must go on
-holding zero once they are resumed ([§7.3](#73-what-it-asks-to-change)). Marking such frames instead would take eight
-rules ([`source.md`](study/jit/checks/source.md), D4).
+So all of them return through the interpreter, and compiled returns need no test for these duties. A continuation
+holds zero in every frame it copies, as the GC plan requires: the pass that clears a copy's dead registers writes it
+(step 5). Those frames must go on holding zero once they are resumed ([§7.3](#73-what-it-asks-to-change)). Marking such
+frames instead would take eight rules ([`source.md`](study/jit/checks/source.md), D4).
+
+**One duty is not the frame's own.** An abort can leave an exception handler in the place of another one ([#922]), and
+the next return from below its depth closes it, whichever frame returns. The interpreter's loop knows the topmost depth
+with a duty, its *floor*, and enters compiled code for no frame below that. Every frame that compiled code pushes is then
+above the floor, and stays there until the interpreter returns to its caller.
 
 **Returns do not poll, but a posted collection must not wait for ever.** While a deep recursion returns, nothing calls,
 so nothing is collected ([#1205]). GC 5e gives the interpreter's `Return` a bound ([§7.3](#73-what-it-asks-to-change),
@@ -581,6 +590,11 @@ call to it can be seen to reach the frame's own code. In the body's first fragme
 back: 2.7 cycles a turn in the C model, against 4.8 when the procedure is still read from its box and tested. From a
 later fragment it is a tail call. The bytecode needs no backward jump for this. A running loop gets into compiled code
 at its next turn, because each turn passes the procedure's entry.
+
+The translator takes a tail call for such a one if the callee was read by `LoadSelf`, or from a global that holds a
+closure of the same body when it is compiled. The second kind is compared with the running closure at every turn, and
+exits if it is another. The arguments stay in the processor's registers from turn to turn, as words: a number is decoded
+anew at each turn.
 
 ### 5.6 Globals, primitives and redefinition
 
@@ -635,8 +649,8 @@ at its next turn, because each turn passes the procedure's entry.
 ### 5.9 When to compile
 
 - **Each body counts its entries down** from 3,000 for each bytecode it has (`fib`: 39,000), at about three instructions
-  a call. At zero it is compiled and entered at once. An arrival at the stub of an uncompiled body counts as an entry
-  too, so a procedure that only compiled code calls is compiled as well. In the simulation no program then runs more
+  a call. At zero it is compiled and entered at once. Compiled code leaves the call of an uncompiled body to the
+  interpreter, which counts it, so a procedure that only compiled code calls is compiled as well. In the simulation no program then runs more
   than 2% slower than interpreted, even in a run of 0.03 s [I]. While the JIT is switched off nothing is counted.
 - **Compiling runs on the program's own thread at first:** 5 ms of a 1 s run in the median program and 41 ms at most
   [I]. [J4](#j4) moves it to a second thread, which allows a threshold of 1,000 entries.
@@ -647,7 +661,7 @@ at its next turn, because each turn passes the procedure's entry.
 - **A body that keeps failing its tests goes back.** Its compiled code goes on counting entries, at about three
   instructions a call, and each failed type test is counted where it exits. So is each global that reads as unbound, as
   every name does that a host's environment takes from its parent. If more than one entry in ten ends at either, its
-  `entry` becomes the stub again, for good. The code stays, because nothing in it has become wrong.
+  `entry` and `takes` are taken back, for good. The code stays, because nothing in it has become wrong.
 
 ### 5.10 Exits, errors and continuations
 
@@ -1030,6 +1044,7 @@ source is listed in the study's records.
 [#700]: https://github.com/avalonalex/patina/issues/700
 [#714]: https://github.com/avalonalex/patina/issues/714
 [#782]: https://github.com/avalonalex/patina/issues/782
+[#922]: https://github.com/avalonalex/patina/issues/922
 [#1052]: https://github.com/avalonalex/patina/issues/1052
 [#1058]: https://github.com/avalonalex/patina/issues/1058
 [#1200]: https://github.com/avalonalex/patina/issues/1200

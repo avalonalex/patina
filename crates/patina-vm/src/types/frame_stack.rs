@@ -16,11 +16,11 @@
 //! fp+40  r0 … rₙ₋₁
 //! ```
 //!
-//! **Every word is a value.** `ret`, `link` and `meta` are fixnums, and
-//! `code` is a reference to the code's descriptor (a `T_CODE` object, #1055,
-//! #942), which keeps the code's constants and its unit's link table traced
-//! while the frame, or a captured copy of it, lives. So a copy of the buffer
-//! can be traced word by word, with no knowledge of frames.
+//! **Every word is a value.** `ret`, a multiple of eight, `link` and `meta`
+//! are fixnums, and `code` is a reference to the code's descriptor (a `T_CODE`
+//! object, #1055, #942), which keeps the code's constants and its unit's link
+//! table traced while the frame, or a captured copy of it, lives. So a copy of
+//! the buffer can be traced word by word, with no knowledge of frames.
 //!
 //! **`link` is a distance,** so a run of frames can be copied to another
 //! place in a buffer, or into a buffer of its own, and still be walked: a
@@ -1413,8 +1413,16 @@ impl<B: Buffer> FrameStack<B> {
 
     /// Set the register of its caller that the top frame returns into.
     pub(crate) fn set_top_return_reg(&mut self, return_reg: Reg) {
-        let meta = self.header(self.base, META);
+        self.set_return_reg_of(self.base, return_reg);
+    }
+
+    /// [`Self::set_top_return_reg`], of the frame whose registers start at
+    /// `base`. It returns through the interpreter: compiled code that it was
+    /// called from goes by the register that the call named.
+    fn set_return_reg_of(&mut self, base: usize, return_reg: Reg) {
+        let meta = self.header(base, META);
         meta.set(meta_word(meta_pc(meta.get()), return_reg));
+        self.header(base, RETURN).set(TaggedValue::fixnum(0));
     }
 
     // ── Cutting, copying and appending ──────────────────────────────────
@@ -1528,12 +1536,7 @@ impl<B: Buffer> FrameStack<B> {
     /// Set the register of its caller that the outermost of the frames
     /// [`Self::append`] put at byte offset `bytes` returns into.
     pub(crate) fn set_return_reg_at(&mut self, bytes: usize, return_reg: Reg) {
-        let base = bytes / WORD_BYTES + HEADER_WORDS;
-        if base == self.base {
-            return self.set_top_return_reg(return_reg);
-        }
-        let meta = self.header(base, META);
-        meta.set(meta_word(meta_pc(meta.get()), return_reg));
+        self.set_return_reg_of(bytes / WORD_BYTES + HEADER_WORDS, return_reg);
     }
 
     /// Drop every frame.
@@ -2287,12 +2290,16 @@ mod tests {
 
     /// The stack is granted room in steps, and what it was granted is what
     /// it holds committed: the figure `(gc-stats)` reads, published on the
-    /// carrier where it moves.
+    /// carrier where it moves. The poll word goes with it, so that compiled
+    /// code calls nothing whose frame would end above that.
     #[test]
     fn the_stack_is_granted_room_in_steps_and_publishes_what_it_holds() {
         let carrier = Carrier::new();
         let mut stack = LiveStack::reserved_on(8 * MIB, MIB, Pin::clone(&carrier));
         assert_eq!((stack.committed_bytes(), carrier.stack_committed()), (0, 0));
+        let base = stack.words.first().addr();
+        let polled = || carrier.limit() - base;
+        assert_eq!(polled(), 1);
         let f = code(1, WIDE);
         fill_to(&mut stack, &f, 1);
         assert_eq!(stack.committed_bytes(), STEP, "the first frame: one step");
@@ -2301,6 +2308,11 @@ mod tests {
         fill_to(&mut stack, &f, STEP + 1);
         assert_eq!(stack.committed_bytes(), 2 * STEP, "past it: the next");
         assert_eq!(carrier.stack_committed(), 2 * STEP);
+        assert_eq!(polled(), 2 * STEP + 1);
+        carrier.set_stack_limit(base + STEP);
+        assert_eq!(polled(), STEP, "the stack's own limit is below");
+        carrier.set_stack_limit(base + 7 * MIB);
+        assert_eq!(polled(), 2 * STEP + 1);
         // An append and an arrival are granted room as a push is.
         let captured = stack.copy();
         stack.append(&captured).unwrap();
@@ -2309,6 +2321,7 @@ mod tests {
             (stack.committed_bytes(), carrier.stack_committed()),
             (held, held)
         );
+        assert_eq!(polled(), held + 1);
         stack.assert_frames_tile();
         // The last step ends at the reservation's end, and nothing is
         // granted past it.
@@ -2353,6 +2366,7 @@ mod tests {
             (stack.committed_bytes(), carrier.stack_committed()),
             (kept, kept)
         );
+        assert_eq!(carrier.limit() - stack.words.first().addr(), kept + 1);
         assert_eq!(first_word_past_the_top(&stack, deep), None);
         assert_ne!(word_near(&stack, MIB), 0, "and not from under the top");
         assert_eq!(shape(&stack), frames);

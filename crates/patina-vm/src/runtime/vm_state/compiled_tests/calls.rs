@@ -124,7 +124,10 @@ fn calls_push_and_leave_the_interpreters_frames() {
         let read = |reg: usize| stack[size + header + reg].get();
         assert_eq!([read(0), read(1)], [fixnum(2), fixnum(1)]);
         assert_eq!(stack[header + 1].get(), TaggedValue::UNSPECIFIED);
+        // It returns to compiled code, but not in a continuation's copy.
         assert_ne!(stack[size].get(), fixnum(0));
+        gc_roots::retire_snapshot(&stack, size + header, None, &state.heap.borrow());
+        assert_eq!(stack[size].get(), fixnum(0));
     }
 }
 
@@ -155,13 +158,14 @@ impl Random {
     /// `a` and `b`, in which calls of every kind meet.
     fn expression(&mut self, depth: usize) -> String {
         const LEAVES: [&str; 10] = ["n", "a", "b", "a", "b", "1", "'()", "g", "2.5", "(first a)"];
-        const FORMS: [&str; 34] = [
+        const FORMS: [&str; 35] = [
             "(p0 (- n 1) _ _)",
             "(p1 (- n 1) _ _)",
             "(p2 (- n 1) _ _)",
             "(p0 (- n 1) a _)",
             "(p1 (- n 1) _ b)",
             "(rest (- n 1) _ _)",
+            "(rest (- n 1) _)",
             "(q 3 _ _)",
             "(q 5 _ _)",
             "(q (- n 1) _ _)",
@@ -283,11 +287,11 @@ fn compiled_programs_answer_as_the_interpreters_do() {
 #[test]
 fn a_recursion_fills_the_stack_as_the_interpreters_does() {
     let program = "
-        (define depth 0)
-        (define (down n) (set! depth n) (+ 1 (down (+ n 1))))
+        (define depth (vector 0))
+        (define (down n) (vector-set! depth 0 n) (+ 1 (down (+ n 1))))
         (define (count n) (if (= n 0) 0 (+ 1 (count (- n 1)))))
         (define (fill)
-          (call/cc (lambda (k) (with-exception-handler (lambda (e) (k depth)) (lambda () (down 0))))))
+          (call/cc (lambda (k) (with-exception-handler (lambda (e) (k (vector-ref depth 0))) (lambda () (down 0))))))
         (list (fill) (fill) (count 30000) (fill))";
     let answers = [Mode::Off, Mode::Eager].map(|mode| {
         let mut config = HeapConfig::new();
@@ -300,6 +304,31 @@ fn a_recursion_fills_the_stack_as_the_interpreters_does() {
     };
     assert!(off.contains(" 30000 "), "{off}");
     assert_eq!(eager.unwrap_or_else(|| off.clone()), off);
+}
+
+/// A call and a turn of a loop are polls that count, one each, in a build that
+/// counts them: so the collections come at the same ones.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "a plain build counts none of them")]
+fn compiled_polls_count_as_the_interpreters_do() {
+    let program = "
+        (import (patina debug))
+        (define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+        (define (loop n) (if (= n 0) 0 (loop (- n 1))))
+        (define (even n) (if (= n 0) #t (odd (- n 1))))
+        (define (odd n) (if (= n 0) #f (even (- n 1))))
+        (define (collections) (cdr (assq 'collections (gc-stats))))
+        (define before (collections))
+        (fib 12) (loop 3000) (even 3000)
+        (- (collections) before)";
+    let counts = [Mode::Off, Mode::Eager].map(|mode| {
+        let backend = VmBackend::with_gc_mode(GcMode::Stress(97));
+        interpreter(backend, mode).map(|interpreter| evaluate(&interpreter, program))
+    });
+    if let [Some(off), Some(eager)] = counts {
+        assert_eq!(eager, off);
+        assert!(off.parse::<usize>().unwrap() > 60, "{off}");
+    }
 }
 
 /// Loops of compiled code that call nothing else end at an interrupt: in one
@@ -332,8 +361,9 @@ fn an_interrupt_ends_a_compiled_loop() {
 #[test]
 fn compiled_code_sees_what_its_callees_redefine() {
     let program = "
-        (define (twice p) (let ((a (car p))) (change) (list a (car p))))
-        (define (change) (set! car cdr))
+        (define (twice p) (let ((a (car p))) (change #t) (cons a (car p))))
+        (define (change now) (if now (set! car cdr)))
+        (change #f) ; compiled code calls what is compiled already
         (define (loop n sum) (if (= n 7) (set! loop other)) (if (= n 0) sum (loop (- n 1) (+ sum n))))
         (define (other n sum) (list 'other n sum))
         (define first-loop loop)
@@ -342,9 +372,45 @@ fn compiled_code_sees_what_its_callees_redefine() {
           (call/cc (lambda (k) (with-exception-handler (lambda (e) (k 'raised)) thunk))))
         (list (twice '(1 . 2)) (loop 10 0) (first-loop 6 0) (loop 1 2)
               (try (lambda () (wrong 1))) (wrong 0))";
-    let answer = "((1 2) (other 6 34) (other 5 6) (other 1 2) raised end)";
+    let answer = "((1 . 2) (other 6 34) (other 5 6) (other 1 2) raised end)";
     for mode in [Mode::Off, Mode::Eager] {
         if let Some(interpreter) = interpreter(VmBackend::new(), mode) {
+            assert_eq!(evaluate(&interpreter, program), answer);
+        }
+    }
+}
+
+/// A handler that an abort left in another one's place (#922) is closed by the
+/// next return from below, of a frame that compiled code called and that goes
+/// on in compiled code: so that one returns through the interpreter.
+#[test]
+fn a_return_that_closes_a_displaced_handler_is_the_interpreters() {
+    let program = "
+        (import (scheme base))
+        (define tag (make-continuation-prompt-tag 'p))
+        (define (ends v) (cons v 1))
+        (define (prompts now)
+          (ends (if now
+                    (call-with-continuation-prompt
+                      (lambda ()
+                        (with-exception-handler (lambda (e) (raise 'again))
+                                                (lambda () (raise 'first))))
+                      tag
+                      (lambda (v) v))
+                    'nothing)))
+        (define (calls now) (let ((v (prompts now))) (cons v (raise-continuable 'probe))))
+        (define (aborts e)
+          (if (eq? e 'probe)
+              'inner
+              (with-exception-handler (lambda (e) 'displaced)
+                                      (lambda () (abort-current-continuation tag e)))))
+        (define (run now)
+          (with-exception-handler (lambda (e) 'outer)
+            (lambda () (with-exception-handler aborts (lambda () (calls now))))))
+        (list (run #f) (run #t))";
+    for mode in [Mode::Off, Mode::Eager] {
+        if let Some(interpreter) = interpreter(VmBackend::new(), mode) {
+            let answer = "(((nothing . 1) . inner) ((again . 1) . outer))";
             assert_eq!(evaluate(&interpreter, program), answer);
         }
     }
