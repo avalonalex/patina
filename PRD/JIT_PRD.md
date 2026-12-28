@@ -55,7 +55,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
 | When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), and the trial, [J2](#j2), are done. [J3](#j3) began on 2026-12-27, in steps ([#1441]) | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | [D8](#d8), before [J4](#j4); and within [J3](#j3), before the step that needs them, GC decision 25 (decision 20 was taken on 2026-12-28) | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | [D8](#d8), before [J4](#j4). GC decisions 20 and 25, which [J3](#j3) needed, were taken on 2026-12-28 | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
