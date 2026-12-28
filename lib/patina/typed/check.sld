@@ -27,7 +27,7 @@
   (import (scheme base) (scheme write) (scheme char) (only (scheme inexact) finite? infinite? nan?)
           (only (scheme lazy) promise?) (patina typed core)
           (only (patina typed arithmetic) fixed just constant-of terms-of combine multiply))
-  (export check-forms expand-forms standard-type watch-loops! type-rule! statement-of set-prover!
+  (export check-forms expand-forms standard-type watch-loops! type-rule! no-rule-runs! statement-of set-prover!
           accepted remember! guarded guarded? behind    ; for the macro `typed`, in (patina typed)
           all-names                     ; for a test, of the names that `typed` finds
           ;; the rest is for `(patina typed files)`

@@ -122,8 +122,16 @@
 (gives "a type of the caller with parameters" 1
   (use same) (define-type (Tree A) (U #f (Pairof A (Tree A))))
   (: f (-> (Tree Integer) (Tree Integer))) (define (f x) (same x)) (car (or (f '(1 . #f)) '(0))))
+(define (without-numbers t)             ; what the caller calls n is shown as |n 7|, so that the answer
+  (cond ((pair? t) (cons (without-numbers (car t)) (without-numbers (cdr t))))  ; can have another n
+        ((symbol? t)
+         (let next ((l (string->list (symbol->string t))) (new '()))
+           (if (or (null? l) (char=? #\space (car l))) (string->symbol (list->string (reverse new)))
+               (next (cdr l) (cons (car l) new)))))
+        (else t)))
 (define-syntax shows
-  (syntax-rules () ((_ type form ...) (test-equal 'type (begin (typed (use same) form ...) shown)))))
+  (syntax-rules ()
+    ((_ type form ...) (test-equal 'type (begin (typed (use same) form ...) (without-numbers shown))))))
 (shows (Vectorof Integer) (: f (-> (Vectorof Integer) Any)) (define (f v) (same v)) (f (vector 1)))
 (shows (List 'a "b" Fraction #t '() Char) (same '(a "b" 1/2 #t () #\a)))
 (shows (n : Integer where (<= 0 n) (<= n 5)) (: f (-> (n : Integer where (<= 0 n 5)) Any)) (define (f n) (same n)) (f 1))
@@ -217,5 +225,70 @@
 (typed (believe new (-> Any Any) by new-type))
 (type-rule! 'new-type (lambda (types) '(-> Any String)))
 (gives "a rule stays what it was where `believe` stood" 2 (use new) (+ 1 (new 1)))
+
+
+;;; Names that the caller and the answer both have.
+(define (first-of a b) a)
+(type-rule! 'all-type (lambda (types) `(All (A) (-> Any A ,(car types)))))
+(typed (believe first-of (-> Any Any Any) by all-type))
+(says "an A in the answer, and one of the caller"
+  ("h: in (+ 1 (first-of a n))" "   (first-of a n) is A and has to be Number")
+  (use first-of) (: h (All (A) (-> A Integer Integer))) (define (h a n) (+ 1 (first-of a n))) (h "s" 1))
+(gives "a record of the caller with this name" 3
+  (use first-of) (define-record-type A (make-a b) a? (b a-b)) (: make-a (-> Integer A))
+  (a-b (first-of (make-a 3) 1)))
+(define (first-of-numbers a b) a)
+(type-rule! 'number-type (lambda (types) `(-> (n : Integer) ,(cadr types) (r : Integer where (= r n)))))
+(typed (believe first-of-numbers (-> Integer Any Integer) by number-type))
+(says "an n in the answer, and one of the caller"
+  ("f: in (vector-ref (vector 5 6) (first-of-numbers 100 n))"
+   "   I cannot see that (< (first-of-numbers 100 n) (vector-length (vector 5 6)))"
+   "   it is not so if (= (vector-length (vector 5 6)) 2) and (= (first-of-numbers 100 n) 100)")
+  (use first-of-numbers)
+  (: f (-> (n : Integer where (<= 0 n 1)) Integer))
+  (define (f n) (vector-ref (vector 5 6) (first-of-numbers 100 n))))
+(gives "and what the answer says of its own n" 6
+  (use first-of-numbers)
+  (: f (-> (n : Integer where (<= 0 n 1)) Integer))
+  (define (f n) (vector-ref (vector 5 6) (first-of-numbers 1 n))) (f 0))
+(define (itself x) x)
+(typed (believe itself (-> Any Any) by same-type))
+(gives "a condition about a field, which nobody else knows" 5
+  (use itself) (: make-rod (-> Integer rod)) (define-record-type rod (make-rod n) rod? (n rod-length))
+  (: f (-> (p : rod where (< 2 (rod-length p))) Any)) (define (f p) (rod-length (itself p)))
+  (define r (make-rod 5)) (if (< 2 (rod-length r)) (f r) 0))
+(define (again x) x)
+(let () (typed (define (vector-length v) 1) (believe again (-> Any Any) by same-type)) #t)
+(gives "beside `believe` vector-length is another procedure" 2
+  (use again) (vector-length (again (vector 1 2))))
+
+;;; What a rule does besides.
+(type-rule! 'checks (lambda (types) (check-forms '((car 5))) '(-> Any Any)))
+(type-rule! 'runs (lambda (types) (typed (define (z x) x) (z 1)) '(-> Any Any)))
+(type-rule! 'fails (lambda (types) (error "I do not know this:" types)))
+(type-rule! 'raises (lambda (types) (raise 'no)))
+(define (id x) x)
+(says "it asks the checker, and what was wrong before is not forgotten"
+  ("in (car 5)" "   5 has to be (Pairof Any Any)" "in (id 1)" "   the type rule checks ends with an error for (1)"
+   "   typed: a type rule cannot use the checker, since that waits for its answer")
+  (believe id (-> Any Any) by checks) (car 5) (id 1))
+(says "it runs a typed form"
+  ("in (id 1)" "   the type rule runs ends with an error for (1)"
+   "   typed: a type rule cannot use the checker, since that waits for its answer")
+  (believe id (-> Any Any) by runs) (id 1))
+(says "it ends with an error"
+  ("in (id 1)" "   the type rule fails ends with an error for (1)" "   I do not know this: (1)")
+  (believe id (-> Any Any) by fails) (id 1))
+(says "or with something else"
+  ("in (id 1)" "   the type rule raises ends with an error for (1)" "   no")
+  (believe id (-> Any Any) by raises) (id 1))
+(define buffer (string #\~ #\?))
+(define (pattern n) (if (= n 1) "~d" "~a"))
+(type-rule! 'pattern-type
+  (lambda (types) (string-set! buffer 1 (if (eqv? 1 (car types)) #\d #\a)) `(-> Integer ,buffer)))
+(says "it writes into a string that it has answered with"
+  ("in (format d \"x\")" "   \"x\" has to be Integer")
+  (use format) (believe pattern (-> Integer String) by pattern-type)
+  (define d (pattern 1)) (define a (pattern 2)) (format d "x"))
 
 (test-end)

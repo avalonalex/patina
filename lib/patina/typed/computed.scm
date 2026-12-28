@@ -9,13 +9,17 @@
 ;;; Most mistakes are possible with names, because three places are involved.  In the answer a name
 ;;; means what it means where `believe` stands, whoever calls f.  And what compute was shown is still
 ;;; the same type in the answer.  So a type of the caller is shown under its name only if that means
-;;; nothing else there; if it does, it gets a name with a number.
+;;; the same there.  If not, it gets a name with a number, which nobody else has.  So do the letters of
+;;; an All and the x in (x : Integer where ...): the answer can have such names too.
 (define type-rules '())                 ; ((name . compute) ...)
 (define (type-rule! name compute)
   (if (not (and (symbol? name) (procedure? compute)))
       (error "typed: I want a symbol and a procedure, as in (type-rule! 'name procedure)" name compute))
   (set! type-rules (cons (cons name compute) (filter (lambda (r) (not (eq? name (car r)))) type-rules))))
 
+(define a-rule-runs? #f)                ; the checker cannot do two things at a time
+(define (no-rule-runs!)
+  (if a-rule-runs? (error "typed: a type rule cannot use the checker, since that waits for its answer")))
 (define computed-here '())              ; ((variable form rule . env) ...), of this program
 (define (to-compute! x form rule env)   ; from the definer of `believe`
   (if (not (assq rule type-rules))
@@ -51,8 +55,9 @@
   (define frames
     (map (lambda (f)
            (define outside (frame-outside f))
-           (new-frame names-made (frame-names f) #f forms-seen #f
-                      ;; the answer is no text of that program, so < is always that of standard Scheme
+           ;; the answer is no text of that program, so < is always that of standard Scheme
+           (new-frame names-made (filter (lambda (n) (not (standard-name? (first n)))) (frame-names f))
+                      #f forms-seen #f
                       (if (procedure? outside) (lambda (x) (if (standard-name? x) x (outside x))) outside)))
          env))
   (define behind types-behind)
@@ -70,7 +75,7 @@
                  "so nobody knows which of the two a type rule means: call it something else"))))
   (for-each (lambda (l) (check! (first l))) standard-types)
   (lambda (args sc compute)             ; the type for this call, or #f
-    (define shown '())                  ; (((kind number) . name) ...), of types of the caller
+    (define shown '())                  ; (((kind number) . name) ...), of types and values of the caller
     (define more '())                   ; and what these names, and others, mean in the answer
     (define (add! x n type) (set! more (cons (list (meaning-of-type x) 'type n type) more)) x)
     (define (type-behind known n)       ; the kind and the number that such a name stands for
@@ -78,24 +83,24 @@
         (cond ((procedure? t)
                (and (= n (first known)) (type-behind (list n (apply t (make-list n 'any))) n)))
               ((pair? t) (first-ones t (min 2 (length t)))) (else t))))
-    (define (name-of t)                 ; for the types that a program defines, and for type variables
+    (define (name-of t free)            ; for a type that a program defines, a type variable, or a value
       (let* ((head (list (car t) (second t))) (x (without-number (spelling (second t))))
-             (n (if (tagged? t 'var) 0 (length (cddr t)))) (m (meaning-of-type x))
-             (known (or (type-named m more) (type-named m names))))
+             (here? (or (tagged? t 'here) (and (tagged? t 'var) (not (memv (second t) free)))))
+             (head (if here? (list 'here (second t)) head)) (n (if (tagged? t 'var) 0 (length (cddr t))))
+             (known (and (not here?) (type-named (meaning-of-type x) names))))
         (cond ((assoc head shown) => cdr)
               ((and known (memv n (list 0 (first known))) (equal? head (type-behind known n))) x)
-              (else (let ((x (if known (own-name x) x)))
-                      (add! x n head) (set! shown (cons (cons head x) shown)) x)))))
+              (else (let ((x (own-name x)))
+                      (if (not here?) (add! x n head)) (set! shown (cons (cons head x) shown)) x)))))
     (define (show-argument a)
       (let ((r (argument-result a)) (e (argument-expression a)))
         (cond (r (let* ((t (blurred of-this-place? (type-now r sc) #t)) (free (type-variables t)))
-                   (parameterize ((naming (lambda (t) (if (or (not (tagged? t 'var)) (memv (second t) free))
-                                                          (name-of t) (spelling (second t))))))
+                   (parameterize ((naming (lambda (t) (name-of t free))))
                      (as-copy (show t)))))
               ((or (symbol? e) (form-of? e 'lambda 'case-lambda)) 'Procedure)
               (else 'Any))))
     (define (without-strings t)
-      (cond ((string? t) (add! (own-name 'text) 0 (list 'text t)))
+      (cond ((string? t) (add! (own-name 'text) 0 (list 'text (string-copy t))))
             ((and (pair? t) (not (eq? 'quote (car t))))
              (cons (without-strings (car t)) (without-strings (cdr t))))
             (else t)))
@@ -116,21 +121,26 @@
                  (no "and that is not the type of a procedure")))))))
 (define (as-copy t)                     ; nobody can change a constant of the program then
   (cond ((pair? t) (cons (as-copy (car t)) (as-copy (cdr t)))) ((string? t) (string-copy t)) (else t)))
-;; Has this type a condition about other values, or about a test that the caller has defined?  At
-;; another place nobody knows them.
+;; Has this type a condition about other values, about a test that the caller has defined, or about a
+;; field?  At another place nobody knows them.
 (define (of-this-place? t)
   (define (asks? t)
     (and (pair? t) (not (memq (car t) '(sym text)))
-         (or (and (eq? 'ask (car t)) (pair? (cdr t)) (integer? (second t))) (asks? (car t)) (asks? (cdr t)))))
+         (or (and (eq? 'ask (car t)) (pair? (cdr t)) (integer? (second t))) (vector? (car t))
+             (asks? (car t)) (asks? (cdr t)))))
   (or (any? integer? (objects-in t)) (asks? t)))
 (define (answer-of rule compute types)
   (let ((x (call-with-current-continuation
             (lambda (out)
-              (with-exception-handler (lambda (x) (out (vector x))) (lambda () (list (compute types))))))))
+              (with-exception-handler (lambda (x) (out (vector x))) 
+                (lambda ()
+                  (dynamic-wind (lambda () (set! a-rule-runs? #t))
+                                (lambda () (list (compute types)))
+                                (lambda () (set! a-rule-runs? #f)))))))))
     (if (vector? x)
         (let ((x (vector-ref x 0)))
           (apply wrong (list "the type rule" (code rule) "ends with an error for" (code types))
                  (if (error-object? x)
-                     (list (cons (error-object-message x) (map code (error-object-irritants x))))
+                     (list (cons (message-of x) (map code (error-object-irritants x))))
                      (list (list (code x)))))))
     (car x)))

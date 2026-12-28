@@ -5,6 +5,7 @@
 (define (check-file file . type-files) (apply check-files file type-files))
 (define (check-files . files)
   (define (types? file) (equal? ".types" (end-of file 6)))
+  (no-rule-runs!)
   (dynamic-wind
    (lambda () (set! said '())
            (splice! (list (list 'include included) (list 'cond-expand chosen)

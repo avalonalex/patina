@@ -436,6 +436,7 @@
 (define (show t) (question (lambda () (written t))))    ; it can need new variables, see below
 (define naming (make-parameter #f))     ; how a type that a program defines is called, see computed.scm
 (define (named t) (if (naming) ((naming) t) (spelling (second t))))
+(define (label id) (if (and (naming) (integer? id)) ((naming) (list 'here id)) (spelling id)))
 (define (written t)
   (cond ((assoc t shown) => cdr)
         (else
@@ -453,7 +454,7 @@
            ((many) (cons 'Values (map written (cdr t))))
            ((both) (cons 'case-> (map written (cdr t))))
            ((var) (named t))
-           ((such) (cons (spelling (second t))
+           ((such) (cons (label (second t))
                          (cons ': (cons (written (third t))
                                         (cons 'where (written-tests (list (fourth t))))))))
            ((use rec own)
@@ -468,7 +469,7 @@
                                    (written (list 'such id (third a)
                                                   (with-objects (list (cons (second a) id))
                                                     (fourth a)))))
-                                  (else (list (spelling id) ': (written a))))))
+                                  (else (list (label id) ': (written a))))))
                    (arrow (append '(->) (if (null? names) (map written (fn-params t))
                                             (map param names (fn-params t)))
                                   (if (fn-rest t) (list (written (fn-rest t)) '*) '())
@@ -478,7 +479,7 @@
                                          (list ': (written (first test))))
                                         (else (list ': (written (first test)) '/
                                                     (written (second test))))))))
-              (if (null? (fn-vars t)) arrow (list 'All (map spelling (fn-vars t)) arrow))))))))
+              (if (null? (fn-vars t)) arrow (list 'All (map label (fn-vars t)) arrow))))))))
 ;; With (define-type (K A) (All (B) (-> A B))), (K B) is no (All (B) (-> B B)): these are two Bs.
 ;; The one that belongs to the All is shown as B2.
 (define (told-apart f)
@@ -540,10 +541,10 @@
                       (filter (lambda (t) (> (* k (cdr t)) 0)) (terms-of s)))))
   (list (side -1) (side 1)))
 (define (written-object o)
-  (cond ((not (pair? o)) (spelling o))
+  (cond ((not (pair? o)) (label o))
         ((eq? 'sum (car o)) (written-sum (constant-of (cdr o)) (terms-of (cdr o))))
         ((eq? 'times (car o)) (cons '* (map written-object (cdr o))))
-        ((eq? 'ask (car o)) (cons (spelling (second o)) (map written-object (cddr o))))
+        ((eq? 'ask (car o)) (cons (label (second o)) (map written-object (cddr o))))
         ((vector? (car o)) (list (vector-ref (car o) 3) (written-object (second o))))
         (else (list (car o) (written-object (second o))))))
 (define (written-sum c ts)

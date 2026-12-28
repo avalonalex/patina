@@ -9,7 +9,8 @@
 ;; Where a program is refused though Patina runs it, other systems do something else.  If a library
 ;; defines `car` after a procedure that uses it, and has it imported too, then Patina calls the new
 ;; one, Gauche the old one, and chibi stops: see `defined though imported`.
-(import (scheme base) (scheme write) (srfi 64) (patina typed files))
+(import (scheme base) (scheme write) (srfi 64) (patina typed files)
+        (only (patina typed check) type-rule!))
 
 (define (joined lines) (apply string-append (map (lambda (l) (string-append l "\n")) lines)))
 (define (split text)                    ; the lines of a text
@@ -32,6 +33,8 @@
     ((_ name names files line ...) (test-equal name '(#f line ...) (answer 'names 'files)))))
 
 (test-begin "typed-files")
+
+(type-rule! 'one-type (lambda (types) '(-> Any Integer)))
 
 (test-group "what a program and a library say"
   (refused "a program" ("main.scm")
@@ -1554,6 +1557,17 @@
      "other.scm: refused, 1 complaint; 1 without"))
 
 (test-group "what the list of unchecked things says about rules and lemmas"
+  (refused "a rule that is there computes, but not for what is assigned" ("main.scm" "main.types")
+     (("main.scm" "(import (scheme base))"
+       "(define (one x) 1)"
+       "(+ 1 (one 1))"
+       "(set! one (lambda (x) \"s\"))")
+      ("main.types" "(believe one (-> Any Any) by one-type)"))
+     "main.scm:4:1: in (set! one (lambda (x) \"s\"))"
+     "   one has a type that a rule computes, and what is assigned here is another procedure"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe one (-> Any Any) by one-type)")
   (accepted "a rule in a file of types: here nothing runs, and the type in its line counts" ("main.scm")
      (("lib/own/format.sld" "(define-library (own format) (export format)"
        "  (import (scheme base))"

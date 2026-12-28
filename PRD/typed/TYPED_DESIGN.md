@@ -2856,9 +2856,9 @@ In Scheme this is little work, because types are lists and symbols, like everyth
 
 **A computed type means the same wherever the procedure is called.** What a rule answers is read at the place where
 `believe` stands. So `circle` in it is the `circle` of that place, whatever the caller calls by this name. The names of
-standard Scheme always mean the standard here, and a program that has an `Integer` of its own is refused. If the caller
-gives the procedure something of a type with the same name as another one at `believe`, then the rule gets it under a
-new name. It can hand on what it has got, and never takes the one for the other.
+standard Scheme always mean the standard here, and a program that has an `Integer` of its own is refused. What only the
+caller knows, such as a type of its own or the `A` of an `(All (A) ...)`, the rule gets under a new name that nobody
+else has. It can hand on what it has got, and its answer can have an `A` too.
 
 In the last program the text is not known. The rule gets `String`, and there is nothing to read in that. What should
 it answer? Each type that allows the call would be a guess, since the text could contain anything. So it gives a type
@@ -2867,7 +2867,8 @@ the same reason. It counts where nobody asks the rule, as in `(map format l)`. *
 accept.**
 
 (`believe` gives the type of something that is defined elsewhere, and nobody checks it. The rule is believed as well:
-if it says something wrong about `format`, the checker is wrong.)
+if it says something wrong about `format`, the checker is wrong. If it answers that a procedure gives the string
+`"~a"`, then it also says that nobody will write another letter into that string.)
 
 In a [file](#a-checker-for-files) nothing runs, and so nobody is there to say what `format-type` does. Then the type in
 the line counts, also for each call, and the summary lists the line among the things that nobody has checked. But

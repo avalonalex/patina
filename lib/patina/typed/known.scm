@@ -118,7 +118,7 @@
   (define standard '())
   (define replaced '())                 ; names of standard Scheme that it defines
   (define records '())                  ; see `records-of`
-  (set! libraries home) (set! runs-in-a-body? (and exports #t))
+  (no-rule-runs!) (set! libraries home) (set! runs-in-a-body? (and exports #t))
   (parameterize ((current-output-port (current-error-port)))
     (let ((fine?
            (listen
@@ -289,7 +289,10 @@
   (case (thing-kind new)
     ((value) (and (not (or (assigned? k) (unsaid? new)))
                   (if (and (thing-new? k) (not (was-read? k)))
-                      (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k))
+                      (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k)
+                           ;; what a rule has said was not in the type line
+                           (or (not (assq (thing-rule k) computed-rules))
+                               (same-computing? (thing-rule k) (thing-rule new))))
                       (and (tagged? (thing-type k) 'num 'sym 'true 'false 'null)        ; one value
                            (equal? (thing-type k) (thing-type new))))))
     ((assigned) (and (assigned? k) (fits-in? new k) (fits-in? k new)))

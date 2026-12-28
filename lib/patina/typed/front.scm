@@ -5,6 +5,7 @@
 (define (listen look forms)             ; prints the complaints of this look.  Were there none?
   (= 0 (complaints-of look forms)))
 (define (complaints-of look forms)      ; how many were there?
+  (no-rule-runs!)
   (set! complaints '()) (set! assigned '()) (set! read-already '())
   (set! for-the-end '())
   (parameterize ((place forms)) (catch look report))

@@ -118,6 +118,8 @@
 (define (can-be-assigned! x d)          ; if it cannot be, that is a complaint
   (if ((kind? 'record) (definition-item d))
       (wrong (list (code x) "belongs to a record type, and cannot be assigned")))
+  (if (assq (definition-rule d) computed-rules)
+      (wrong (list (code x) "has a type that a rule computes, and what is assigned here is another procedure")))
   (if (and (block-top? (definition-block d)) (not (definition-line d)))
       (parameterize ((whose (whose-item (definition-item d)))
                      (place (item-form (definition-item d))))
