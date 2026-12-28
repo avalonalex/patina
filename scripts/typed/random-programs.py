@@ -11,6 +11,9 @@ say what they take.  It is a failure
   - if there is an error that the program does not raise itself,
   - if a value is not what a type line promises,
   - if a program comes to its end, although the checker thinks that it never gets there.
+A program that goes well runs once more as real typed forms: it exports its procedures, and they are
+called from outside with anything, or it is cut in two, and the second part uses the first, and
+something is defined again.  Then only the checker or a guard may complain.
 What the types of standard Scheme leave open, such as (exact +inf.0), is no failure: see chapter 19 of
 TYPED_DESIGN.md.  A program may stop by itself, run for ever, or need too much room.  That is no failure.  And a
 program that changes a constant is left out, because the checker does not look for that.
@@ -36,7 +39,8 @@ env = dict(os.environ)
 env.setdefault('PATINA_LIBRARY_PATH', str(root / 'lib'))
 
 BATCH = 300                             # so many programs are checked in one process
-CHECK_SECONDS, RUN_SECONDS = 10, .4     # of processor time: for a batch, and for one program
+CHECK_SECONDS, RUN_SECONDS, SESSION_SECONDS = 10, .4, 4        # of processor time: for a batch,
+                                        # for one program, and for one with real typed forms
 SLOW = 3                                # seconds: a check that takes longer is reported
 MEGABYTES = 1000                        # a process that has more is stopped
 
@@ -765,6 +769,64 @@ class Types:
         # A loop up to a very large number does not come to an end.  So these calls come last.
         return sorted(calls, key=lambda call: '(expt' in show(call[0])) + others
 
+# These stop by themselves, or leave something open: see chapter 19.
+STOPPING = set('''error raise raise-continuable assert exit emergency-exit expt exact inexact->exact numerator
+    denominator integer->char utf8->string eval guard with-exception-handler read-char peek-char read-line
+    read-string read-u8 close-port close-input-port close-output-port string-set! string-fill! use export'''.split())
+
+def session(program, rnd, others):
+    """[(how, form)]: the definitions of a program as one typed form that exports them, or as two, of
+    which the second uses the first.  Then perhaps one of them is defined again, and there are calls:
+    of what is exported, with anything."""
+    if STOPPING & set(names_in(program)) or ' set-c' in show(program): return None
+    forms = [f for f in program if f[0] in (':', 'define', 'define-type', 'define-record-type')]
+    types = Types(forms, rnd)
+    if USED & (types.defined | set(types.types) | set(types.records)): return None
+    procedures = [x for x in types.lines if x in types.defined and types.arrow(types.lines[x])]
+    if not procedures: return None
+    calls, guarded = [], rnd.random() < .6
+    if guarded: session = [('form', ['typed', ['export'] + procedures] + forms)]
+    else:
+        name = lambda f: head_and_parts(f[1])[0]
+        first = set(rnd.sample(sorted({name(f) for f in forms}), rnd.randrange(1, len({name(f) for f in forms}) + 1)))
+        one, two = [f for f in forms if name(f) in first], [f for f in forms if name(f) not in first]
+        made = {x for f in one if f[0] != ':' for x in names_in(f[1:2] + f[2:3] + f[3:] if f[0] == 'define-record-type'
+                                                                 else f[1:2])[:1 if f[0] != 'define-record-type' else None]}
+        used = sorted(made & set(names_in(two)))
+        session = [('form', ['typed'] + one)]
+        if two: session.append(('form', ['typed'] + ([['use'] + used] if used else []) + two))
+        if rnd.random() < .6:           # something is defined again
+            x = rnd.choice(procedures)
+            again = [f for f in forms if f[0] in (':', 'define') and name(f) == x]
+            try: again = Change(again, rnd, others).make() or again
+            except NO_SENSE: pass
+            if can_be_written(again): session.append(('again', ['typed'] + again))
+    def argument(part, x):
+        if guarded and rnd.random() < .3: return types.value('Any')
+        return types.argument(part, x)
+    for x in procedures * (8 if guarded else 4):
+        types.taken = {}
+        try:
+            parameters, more, _, _ = parts_of_arrow(types.arrow(types.lines[x]))
+            if not guarded and types.has_conditions(types.lines[x]): continue
+            names, bindings = {}, []
+            for part in parameters:
+                y, part = types.fresh('arg'), put_in(part, names)
+                bindings.append([y, argument(part, y)])
+                if has_name(part): names[part[0]] = y
+        except Unknown: continue
+        arguments = [y for y, _ in bindings]
+        if guarded and rnd.random() < .05: arguments = arguments[1:]
+        call = [x] + arguments
+        if guarded: call = ['let', [['r', call]], ['if', ['procedure?', 'r'], ['r', types.value('Any')], 'r']]
+        elif rnd.random() < .7: call = ['typed', ['use', x], ['let*', bindings, call]] ; bindings = []
+        calls.append(('call', ['let*', bindings, call]))
+    if guarded:                         # the calls make records, so the constructors come out, too
+        made = {x for f in forms if f[0] == 'define-record-type' for x in names_in(f[2:3])[:1]}
+        called = {x for _, call in calls for x in names_in(call)}
+        session[0][1][1] += sorted((made & called) - set(procedures))
+    return session + calls
+
 def whole_call(call):
     bindings, conditions, body = call
     if conditions: body = ['if', ['and'] + conditions, body]
@@ -858,6 +920,25 @@ RUN = """(import (except (scheme base) error raise raise-continuable expt exact 
         (except (patina typed notation) assert) (random-programs))
 (run '%%s '%%s)
 """ % STANDARD
+SEPARATOR = '\n;;;;\n'
+SESSION = """(import (scheme base) (scheme char) (scheme cxr) (scheme inexact) (scheme lazy) (scheme case-lambda)
+        (scheme write) (scheme eval) (scheme repl) (patina typed))
+(define here (interaction-environment))
+(define (say . l) (parameterize ((current-output-port (current-error-port)))
+                    (newline) (for-each display l) (newline)))
+(define going? #t)
+(define (go form k)                     ; k gets the message, or #f if all went well
+  (k (guard (e ((error-object? e) (list (error-object-message e) (error-object-irritants e))) (else (list "" e)))
+       (parameterize ((current-output-port (open-output-string))) (eval form here)) #f)))
+(define (by-the-checker? m)             ; or by a guard, or an argument that stops by itself
+  (or (equal? (cadr m) 'no-value) (and (<= 6 (string-length (car m))) (string=? "typed:" (string-copy (car m) 0 6)))))
+(define (fails m form) (set! going? #f) (say "@fails " m " in " form))
+(define (form f) (if going? (go f (lambda (m) (cond ((not m) #t) ((by-the-checker? m) (set! going? #f)) (else (fails m f)))))))
+(define (again f) (if going? (go f (lambda (m) (if (and m (not (by-the-checker? m))) (fails m f))))))
+(define (call f) (if going? (begin (say "@called") (again f))))
+%s
+(say "@end")
+"""
 EVENT = re.compile(r'^@(\d+) (.*)$', re.M)
 NO_ROOM = re.compile(r'stack exhausted|address-space reservation|exceeds the supported maximum'
                      r'|make-\w+[^"]* too large')
@@ -984,6 +1065,10 @@ class Search:
             if never and how == 'goes well':
                 how, message, program = 'fails', 'the end is reached after all', program + [FAIL]
             if how in ('fails', 'syntax'): found(how, message, call)
+            if how == 'goes well':
+                failed = self.session(program, number)
+                if failed: how, _ = 'fails', self.findings.append(
+                    Finding('fails', number, where, program, None, 'in a session: ' + failed[0] + SEPARATOR + failed[1]))
         with self.lock: self.counts.update({'checked': 1, how: 1, 'calls': calls})
 
     def run(self, program, number):
@@ -993,8 +1078,7 @@ class Search:
         except NO_SENSE: calls = []
         thunks = [['let*', bindings, ['and'] + conditions + [['lambda', [], body]]]
                   for bindings, conditions, body in calls]
-        said, why = scheme(self.folder, [self.library, self.folder],
-                           RUN % (show(program), show(thunks)), RUN_SECONDS)
+        said, why = self.run_text(RUN % (show(program), show(thunks)))
         events = [(int(i), what) for i, what in EVENT.findall(said)]
         made = sum(i > 0 for i, _ in events)
         for i, what in events:
@@ -1002,13 +1086,37 @@ class Search:
                 kind = 'syntax' if 'desugar error' in what else 'fails'
                 return kind, made, what[7:], whole_call(calls[i - 1]) if i else None
         if why or NO_ROOM.search(said): return 'no end', made, '', None
+        if not said: return 'no end', made, '', None
         if not events: return 'fails', made, 'Patina ends with ' + said[:300], None
         return events[0][1], made, '', None
+
+    def run_text(self, text, seconds=RUN_SECONDS):
+        """What it says.  On a computer that has too much to do a process can end without a word, so
+        then it is asked again."""
+        for _ in range(3):
+            said, why = scheme(self.folder, [self.library, self.folder], text, seconds)
+            if said or why: break
+        return said, why
+
+    def session(self, program, number):
+        """Runs an accepted program as typed forms: (message, text) if something fails."""
+        rnd = random.Random('%d, session %d' % (self.seed, number))
+        if rnd.random() < .5: return None       # a session takes as long as ten other programs
+        try: forms = session(program, rnd, self.starts)
+        except NO_SENSE: forms = None
+        if not forms: return None
+        text = SESSION % ' '.join("(%s '%s)" % (how, show(form)) for how, form in forms)
+        said, why = self.run_text(text, SESSION_SECONDS)
+        with self.lock: self.counts.update({'sessions': 1, 'calls in sessions': said.count('@called')})
+        failed = re.search(r'@fails (.*)', said)
+        if failed and not STOPS.search(said): return failed[1], text
 
 def as_program(finding):
     """The text of a program that can be run again, with a comment that says what is wrong."""
     kinds = {'fails': 'It is accepted, and it fails', 'stumble': 'The checker stumbles',
              'slow': 'The checker is slow', 'syntax': 'It is accepted, and Patina refuses it'}
+    message, _, text = finding.message.partition(SEPARATOR)
+    if text: return ';;; Program %d, made from %s: %s\n%s' % (finding.number, finding.where, message, text)
     parts = [';;; Program %d, made from %s.' % (finding.number, finding.where),
              ';;; %s: %s' % (kinds[finding.kind], finding.message.replace('\n', ' ')),
              '(import (scheme base) %s\n        (patina typed))' % STANDARD,
@@ -1027,6 +1135,8 @@ def summary(counts, findings):
              '%6d took too long or too much room' % counts['no end'],
              '%6d changed a constant' % counts['changes a constant'],
              '%6d have a form that Patina does not know' % kinds['syntax'],
+             '%6d were run once more as typed forms, with %d calls from outside'
+             % (counts['sessions'], counts['calls in sessions']),
              '%6d failed' % len(failing)]
     if failing: lines[-1] += '; the first one is program %d' % min(f.number for f in failing)
     # The messages without what comes after a colon, except where that comes after one word.
