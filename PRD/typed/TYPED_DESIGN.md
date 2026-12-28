@@ -5129,16 +5129,19 @@ With `(export name ...)` the forms go into a body, and what comes out of it is g
 
 ```scheme lib/patina/typed/islands.scm
        (define-values (this-run) (checked used (name ...) form ...))
-       (define-values (name ...)
+       (define-values (those)
          (let ()
            (with-behind used form) ...
            (guarded this-run (list name ...) (values-named form ...))))
+       (define-in-turn those name ...)
 ```
 
-`guarded` returns the values of the names, in their wrappers. It gets those of all other names in the body as well. A
-condition can mention a variable that nobody outside knows, and the guard has to read it. And the test of a record type
-may be a secret of the body, but the guard needs it. The checker has said which types can be guarded before anything
-runs. For that it makes each guard once with nothing in it, and looks whether one of the types refuses.
+`guarded` returns the values of the names, in their wrappers, and `define-in-turn` gives each name the next one of them.
+(All at once would be nicer. But in Gauche, `define-values` cannot take more than twenty.) `guarded` gets the values of
+all other names in the body as well. A condition can mention a variable that nobody outside knows, and the guard has to
+read it. And the test of a record type may be a secret of the body, but the guard needs it. The checker has said which
+types can be guarded before anything runs. For that it makes each guard once with nothing in it, and looks whether one
+of the types refuses.
 
 `with-behind` is there for names that come through `use`. If a guard is found under one of them, the definitions of the
 form stand in a `let` that gives the name to the procedure behind it.
@@ -5164,7 +5167,8 @@ Written out by hand, `(swap! tmp other)` would be `(let ((tmp tmp)) (set! tmp ot
 exchanges nothing. The macro has a `tmp` of its own, and the procedure has one too. Scheme promises that they stay two.
 (One says that its macros are *hygienic*.) Here they do, because every variable that is not one of the whole program
 gets a name with a number in it. After that a name means the same wherever it stands. So the rest of the checker does
-not have to know that there are macros.
+not have to know that there are macros. (The checker for files uses the same trick for `(typed (export f) ...)`. All
+that such a form defines gets a name with a number, `f` as well, and behind the last form it writes `(define f |f 7|)`.)
 
 How does it do that? A template can bring in a name, as `swap!` does with `tmp`. Such a name is wrapped up at each use,
 with a note where the macro was defined. When a form binds the wrapped name, it becomes a new variable, and the
