@@ -720,4 +720,20 @@
   (fine (export number-now) (: number-now (-> Integer)) (define (number-now) 2) (define y (list 1 2)))
   (gives 2 (asks-it)))
 
+(test-group "a form that exports remembers what it believes"
+  (gives #t (begin (define (hoped x) x) (define hoped-limit 5) #t))
+  (fine (export hopes) (believe hoped (-> Integer Integer)) (: hopes (-> Integer)) (define (hopes) (+ 1 (hoped 1))))
+  (says ("in (define hoped)"
+         "   code that was checked before relies on what this was: (: hoped (-> Integer Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: hoped (-> Integer String)) (define (hoped x) "a"))
+  (still 2 (typed (use hopes) (hopes)))
+  (fine (export below) (believe hoped-limit Integer)
+        (: below (-> (i : Integer where (< i hoped-limit)) Integer)) (define (below i) i))
+  (says ("in (define hoped-limit)"
+         "   code that was checked before relies on what this was: (: hoped-limit Integer) and it is never assigned"
+         "   give the new one another name")
+    (export hoped-limit) (define hoped-limit "a"))
+  (still 1 (below 1)))
+
 (test-end "typed-again")

@@ -110,8 +110,8 @@
 
 ;;; Is this program right, at this place?  Then it runs now, and `remember!` comes later, with what
 ;;; this gives.  used, defined and exports: ((name . thunk) ...), and home is for `libraries`.
-;;; exports is #f if others see all that is defined; if not, then the thunks of defined are only
-;;; good for their names.
+;;; exports is #f if others see all that is defined; if not, then defined has thunks only for what
+;;; the form believes.
 (define (accepted text names used defined exports home)
   (define things '())                   ; what it defines
   (define uses '())                     ; and what it uses of others
@@ -131,7 +131,9 @@
                     (begin
                       (set! records (records-of sc))
                       (set! things (things-of sc (or exports defined) text))
-                      (if exports (set! things (exported things sc records exports defined used)))
+                      (if exports       ; what it believes is about the outside
+                          (set! things (append (exported things sc records exports defined used)
+                                               (filter belief? (things-of sc defined text)))))
                       (set! uses (apply append (map (lambda (u f)
                                                        (use-of (car f) (cdr f) (cdr u) text))
                                                      used found)))
@@ -203,9 +205,9 @@
   (if (not (any? thing-door things)) (remember-records! this-run names))
   (for-each (lambda (k)
               (let ((n (assq (thing-name k) names)))
-                (if (and n (thing-thunk k))
-                    (begin (set-thing-thunk! k (cdr n))
-                           (set-thing-value! k (values-now (cdr n)))))))
+                (cond ((and n (thing-thunk k))
+                       (set-thing-thunk! k (cdr n)) (set-thing-value! k (values-now (cdr n))))
+                      ((and (belief? k) (thing-thunk k)) (set-thing-value! k (values-now (thing-thunk k)))))))
             things)
   ;; The macro sees no definition that another macro writes.  If one is the last thing in the form,
   ;; then it comes after this, and what it runs can have others checked.  So this form has no end.
@@ -442,7 +444,7 @@
          (let ((new ((car (thing-door k)) names v)))
            (set-thing-door! k (list (car (thing-door k)) v new))
            new))
-       (first this-run) values-of-them))
+       (filter thing-door (first this-run)) values-of-them))
 (define (behind v)                      ; what is behind this guard, or v
   (let ((k (and (procedure? v)
                 (any? (lambda (k) (let ((d (thing-door k))) (and d (pair? (cdr d)) (eq? v (third d)) k))) known))))

@@ -1396,4 +1396,104 @@
      "main.scm:1:23: in (a)"
      "   (a) is in two files, a.sld and /lib/a.sld, and the systems do not agree which one they take"
      "main.scm: refused, 1 complaint"))
+
+(test-group "what the fifth attack has found"
+  (refused "what a form believes is about the outside, and that is this file" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(define h 5)"
+       "(typed (export f) (believe h String) (: f (-> Integer)) (define (f) (string-length h)))"))
+     "main.scm:3:1: in (typed (export f) (believe h String) (: f (-> Integer)) (define ...))"
+     "   h is defined twice"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.scm:3:19: (believe h String)")
+  (refused "and it is defined later" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (believe h String) (: f (-> Integer)) (define (f) (string-length h)))"
+       "(define h 5)"))
+     "main.scm:3:1: in (define h 5)"
+     "   h is defined twice"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.scm:2:19: (believe h String)")
+  (refused "a private variable has the name of a type" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define Integer 5) (: f (-> Integer Integer)) (define (f x) (+ x Integer)))"))
+     "main.scm:2:38: f: in (: f (-> Integer Integer))"
+     "   there is no type with this name: Integer"
+     "main.scm: refused, 1 complaint; 1 without")
+  (refused "a private type has the name of a letter" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define-type A String) (: f (All (A) (-> A A))) (define (f a) a))"))
+     "main.scm:2:42: in (: f (All (A) (-> A A)))"
+     "   this is a type already, so the variable needs another name: A"
+     "main.scm: refused, 1 complaint")
+  (refused "and in a type with parameters" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define-type (Pr A) (Pairof A A)) (define-type A String)"
+       "  (: f (-> A (Pr A))) (define (f a) (cons a a)))"))
+     "main.scm:2:19: in (define-type (Pr A) (Pairof A A))"
+     "   this is a type already, so the variable needs another name: A"
+     "main.scm: refused, 1 complaint")
+  (accepted "a private type of a library is nothing to others" ("main.scm")
+     (("l.sld"
+       "(define-library (l) (export f) (import (scheme base) (patina typed))"
+       "  (begin (typed (export f) (define-type Integer String) (define-type S String)"
+       "                (: f (-> Integer Any)) (define (f x) (string-length x)))))")
+      ("main.scm"
+       "(import (scheme base) (l) (patina typed))"
+       "(: g (-> Integer Integer)) (define (g x) (+ x 1))"
+       "(g 1)"))
+     "l.sld (l): accepted; 1 procedure with a type line"
+     "main.scm: accepted; 1 procedure with a type line")
+  (refused "and nobody can write it" ("main.scm")
+     (("l.sld"
+       "(define-library (l) (export f) (import (scheme base) (patina typed))"
+       "  (begin (typed (export f) (define-type Integer String) (define-type S String)"
+       "                (: f (-> Integer Any)) (define (f x) (string-length x)))))")
+      ("main.scm"
+       "(import (scheme base) (l) (patina typed))"
+       "(: g (-> S Integer)) (define (g x) 1)"))
+     "l.sld (l): accepted; 1 procedure with a type line"
+     "main.scm:2:1: g: in (: g (-> S Integer))"
+     "   there is no type with this name (for any type, write (All (S) (-> ...)) or (define-type (name S) ...)): S"
+     "   the typed form that defines it does not export it"
+     "main.scm: refused, 1 complaint; 1 without")
+  (accepted "a condition about a variable, and another one is assigned" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export x) (define a 7)"
+       "  (: x (-> (y : Integer where (< y a)) Integer)) (define (x y) y))"
+       "(: c Integer) (define c 0) (set! c 1) (x 1)"))
+     "main.scm: accepted; 1 procedure with a type line")
+  (refused "the type line of what a form exports, in a file of types" ("main.scm")
+     (("main.types"
+       "(believe f (-> String Integer))")
+      ("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define (f x) (string-length x)))"))
+     "main.types:1:1: in (believe f (-> String Integer))"
+     "   a typed form exports this, so it needs its type line there"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe f (-> String Integer))")
+  (refused "a wrong type line of an exported name is told once, and where it is" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (: f (-> Foo Integer)) (define (f x) 1))"))
+     "main.scm:2:19: f: in (: f (-> Foo Integer))"
+     "   there is no type with this name: Foo"
+     "main.scm: refused, 1 complaint; 1 without")
+  (refused "two type lines, one of them outside" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(: v Integer) (typed (export v) (: v Integer) (define v 1))"))
+     "main.scm:2:33: in (: v Integer)"
+     "   v has a type line already"
+     "main.scm: refused, 1 complaint"))
 (test-end)

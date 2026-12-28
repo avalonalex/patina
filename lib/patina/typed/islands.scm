@@ -17,13 +17,13 @@
   (syntax-rules ()
     ((_ used (name ...) form ...)
      (begin
-       (define-values (this-run) (checked used (name ...) form ...))
-       (define-values (those)
+       (define-values (typed:run) (checked used (name ...) form ...))
+       (define-values (typed:values)
          (let ()
            (with-behind used form) ...
-           (guarded this-run (list name ...) (values-named form ...))))
-       (define-in-turn those name ...)
-       (define-values () (known-now this-run (list (value-named name name) ...)))))))
+           (guarded typed:run (in-a-list name ...) (values-named value-named form ...))))
+       (define-in-turn typed:values name ...)
+       (define-values () (known-now typed:run (list (value-named name name) ...)))))))
 ;; If something is defined, then the check is a definition too, because others may follow; in Gauche
 ;; none can come after an expression.  If nothing is, then this can stand wherever an expression can.
 (define-syntax typed-forms
@@ -31,8 +31,8 @@
     ((_ used) (define-values () (begin (checked used #f) (values))))
     ((_ used form ... last)
      (if-defined (form ... last)
-       (begin (define-values (this-run) (checked used #f form ... last))
-              (run-them used (this-run (values-named form ... last)) (form ...) last))
+       (begin (define-values (typed:run) (checked used #f form ... last))
+              (run-them used (typed:run (values-named value-named form ... last)) (form ...) last))
        (begin (checked used #f form ... last) form ... last)))))
 ;; What the form defines is known to others before its last expression runs, since that one may
 ;; never come to its end.  This step is a definition after a definition, and an expression after an
@@ -53,12 +53,16 @@
        (begin (with-behind used form) ... before (known-now . all) last)))))
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
-    ((_ (x ...) exports form ...)
-     (or (accepted '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
-                   (values-named form ...) (exports-named exports) standard-names)
-         (error "typed: this program is refused, and was not run")))))
-(define-syntax exports-named
-  (syntax-rules () ((_ #f) #f) ((_ (name ...)) (list (value-named name name) ...))))
+    ((_ (x ...) #f form ...)
+     (look-first '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
+                 (values-named value-named form ...) #f))
+    ;; here the names of the body mean something else, and perhaps a macro
+    ((_ (x ...) (name ...) form ...)
+     (look-first '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
+                 (values-named only-named form ...) (list (value-named name name) ...)))))
+(define (look-first text names used defined exports)
+  (or (accepted text names used defined exports standard-names)
+      (error "typed: this program is refused, and was not run")))
 (define-syntax known-now                ; it asks again what the values are, since on some systems
   (syntax-rules ()                      ; a definition makes a new variable
     ((_ this-run names) (begin (remember! this-run names) (values)))))
@@ -90,27 +94,29 @@
     ((_ ((believe . x) . more) this that) this)
     ((_ (form . more) this that) (if-defined more this that))))
 
-;;; ((name . thunk) ...) for what these forms define or believe.
+;;; ((name . thunk) ...) for what these forms define or believe.  how: value-named, or only-named if
+;;; there is no thunk for what they define.
 (define-syntax values-named
-  (syntax-rules () ((_ form ...) (append (values-in form) ...))))
+  (syntax-rules () ((_ how form ...) (append (values-in how form) ...))))
+(define-syntax only-named (syntax-rules () ((_ name x) (cons 'x #f))))
 (define-syntax values-in
   (syntax-rules (begin define define-values define-record-type define-type believe)
-    ((_ (begin form ...)) (values-named form ...))
-    ((_ (define (name . formals) . body)) (list (value-named name name)))
-    ((_ (define name e)) (list (value-named name name)))
-    ((_ (define-values formals e)) (values-of formals))
-    ((_ (define-type (name . parameters) . type)) (list (value-named name name)))
-    ((_ (define-type name . type)) (list (value-named name name)))
-    ((_ (believe name type)) (list (value-named name name)))
-    ((_ (define-record-type type (maker . x) test (field name ...) ...))
-     (append (list (value-named type type) (value-named maker maker) (value-named test test))
-             (list (value-named name name) ...) ...))
-    ((_ form) '())))
+    ((_ how (begin form ...)) (values-named how form ...))
+    ((_ how (define (name . formals) . body)) (list (how name name)))
+    ((_ how (define name e)) (list (how name name)))
+    ((_ how (define-values formals e)) (values-of how formals))
+    ((_ how (define-type (name . parameters) . type)) (list (how name name)))
+    ((_ how (define-type name . type)) (list (how name name)))
+    ((_ how (believe name type)) (list (value-named name name)))
+    ((_ how (define-record-type type (maker . x) test (field name ...) ...))
+     (append (list (how type type) (how maker maker) (how test test))
+             (list (how name name) ...) ...))
+    ((_ how form) '())))
 (define-syntax values-of
   (syntax-rules ()
-    ((_ ()) '())
-    ((_ (name . more)) (cons (value-named name name) (values-of more)))
-    ((_ name) (list (value-named name name)))))
+    ((_ how ()) '())
+    ((_ how (name . more)) (cons (how name name) (values-of how more)))
+    ((_ how name) (list (how name name)))))
 ;; (value-named x x): the thunk tells what x is, now or later.  If it still is a word of the
 ;; language, (lambda () x) would be an error.  (Patina has one more such word, expand.)
 (define-syntax define-value-named

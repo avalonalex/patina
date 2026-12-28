@@ -76,7 +76,7 @@
 (define (define! x m env)
   (let* ((f (car env)) (global? (and (null? (cdr env)) (symbol? x)))
          (new (or m (if global? (outside x) (own-name x)))))
-    (if (memq x believed-here)
+    (if (and (memq x believed-here) (assq x (frame-names f)))
         (begin (set! believed-here (filter (lambda (y) (not (eq? x y))) believed-here))
                (set-frame-names! f (filter (lambda (b) (not (eq? x (car b)))) (frame-names f)))))
     (if (assq x (frame-names f)) (wrong (list (code x) "is defined twice")))
@@ -124,6 +124,7 @@
 (define (noted form new)
   (if (or (pair? (uses)) (pair? places)) (set! origins (cons (cons new (cons form (uses))) origins)))
   new)
+(define (as-it-was new) (let ((o (assq new origins))) (if o (second o) new)))
 
 ;;; (expand e env) is the expression e without macros.
 (define (expand e env)
@@ -343,7 +344,7 @@
 ;; mention variables.  bound: the names that mean something in this type alone.
 (define (as-type t env) (type-with '() t env))
 (define (as-type-for letters t env)     ; in t, or a list of types, these letters stand for some type
-  (let ((l (as-data letters))) (type-with (if (list? l) l '()) t env)))
+  (let ((l (as-data letters))) (no-types! l env) (type-with (if (list? l) l '()) t env)))
 (define (type-with bound t env)
   (define (part t) (type-with bound t env))
   (define (each f t) (if (pair? t) (cons (f (car t)) (each f (cdr t))) (if (null? t) t (f t))))
@@ -364,6 +365,7 @@
         ((and (pair? t) (eq? 'All (spelled (car t))) (pair? (cdr t)))
          (own-letters! (second t) (cddr t))
          (let ((l (as-data (second t))))
+           (no-types! l env)
            (cons 'All (cons l (each (lambda (t) (type-with (if (list? l) (append l bound) bound) t env))
                                     (cddr t))))))
         ((item? t)
@@ -395,10 +397,15 @@
        (any? (lambda (f)
                (let ((b (assq t (frame-names f))))
                  (and b (or (memq (second b) types-behind)
-                            (and (eq? 'behind (frame-outside f))
-                                 (not (or (memq t words-in-types) (assq t standard-types)))))
+                            (and (eq? 'behind (frame-outside f)) (not (memq t words-in-types))))
                       b)))
              env)))
+(define (no-types! letters env)         ; of these, see `with-variables`
+  (for-each (lambda (x)
+              (let ((b (made-behind x env)))
+                (if (and b (memq (second b) types-behind))
+                    (wrong (list "this is a type already, so the variable needs another name:" (code x))))))
+            (if (list? letters) letters '())))
 (define words-in-types '(U List Values -> case-> All * : / where))
 (define (own-letters! letters t)        ; the A of a template is not the A that somebody gives it
   (for-each (lambda (x)
@@ -483,6 +490,12 @@
                         (define! x (and (memq (second b) types-behind) (second b)) env)
                         (list x form (second b))))
                     exports)))
+    ;; it is about the outside, so if that is this file, then there is nothing to believe
+    (for-each (lambda (b)
+                (if (memq (second b) believed-behind)
+                    (let ((line (list (code (car b)) "is defined twice")))
+                      (if (assq (car b) (frame-names f)) (wrong line) (reserve! (car b) line)))))
+              (frame-names inner))
     (for-each (lambda (b)
                 (if (symbol? (second b))    ; made: has a macro done it that stands in this form?
                     (let ((made (not (eq? (or (fourth b) '()) (uses)))))
@@ -497,7 +510,7 @@
          (define (others-get l)
            (let ((x (as-variable (car l) env)) (inside (third l)))
              (if (eq? x inside) '()
-                 (append (map (lambda (line) (cons ': (cons x (cddr line))))
+                 (append (map (lambda (line) (noted (as-it-was line) (cons ': (cons x (cddr line)))))
                               (filter (lambda (line) (eq? inside (second line))) lines))
                          (list (noted form (list 'define x inside)))))))
          (noted form (cons 'begin (append new (append-map others-get mine)))))))))

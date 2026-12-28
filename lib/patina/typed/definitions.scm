@@ -100,7 +100,8 @@
                              (item-names i)))
                       forms))
          (vs (map third entries)) (sc (with-names (append entries (scope-names sc)) sc)))
-    (define (new-block)                 ; for each round.  What the variables have learned stays
+    (define (new-block)                 ; for each round.  What the variables have learned stays, but
+      (for-each (lambda (v) (set-variable-object! v #f)) vs)    ; not which value they had
       (let ((b (make-block top? #f '() sc '() '() #f))
             (types (types-of-lines (filter (kind? 'line) items) sc top?)))
         (for-each (lambda (v d) (define-variable! v d sc))

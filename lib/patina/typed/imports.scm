@@ -141,7 +141,8 @@
           (fold with-thing start
                 ;; an A of another library would be in the way of (All (A) ...)
                 (filter (lambda (t) (not (or (assq (car t) found) (standard-name? (car t))
-                                             (memq (car t) letters))))
+                                             (assq (car t) standard-types) (memq (car t) letters)
+                                             (eq? 'behind (fourth t)))))
                         (map as-written types)))
           (all-things libraries))))
 (define (all-things libraries)
@@ -211,7 +212,9 @@
              (nothing "it gets other values, and only its own library sees when: a procedure there can"
                       "give its value"))
             ((unsaid? k) (nothing "in its library it has no type line"))
-            (else (list (list (second o) (thing-type k) (thing-rule k) (eq? 'type (thing-kind k))))))))
+            (else (list (list (second o) (thing-type k) (thing-rule k)
+                              (and (eq? 'type (thing-kind k))
+                                   (if (eq? (first o) (second o)) 'behind #t))))))))  ; see `prepare-behind`
   (define things (append-map known-thing own))
   (define (export e form)               ; x, or (rename x name)
     (let* ((x (if (pair? e) (second e) e)) (o (assq x own)))

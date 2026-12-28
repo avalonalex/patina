@@ -517,4 +517,17 @@
       (eval '(let () (typed (export f) (define helper-of-f 1) (define (f) helper-of-f)) (f) helper-of-f)
             notation))))
 
+(test-group "private names that the macro typed has too, or that are macros outside"
+  (gives 1 (let () (typed (export f) (: list (-> Integer Integer)) (define (list x) x)
+                          (: f (-> Integer)) (define (f) (list 1)))
+             (f)))
+  (gives '(5 5) (let () (typed (export f this-run) (define this-run 5) (: f (-> Integer)) (define (f) this-run))
+                  (list (f) this-run)))
+  (gives 5 (let-syntax ((v (syntax-rules () ((_ x) (+ x 1)))))
+             (typed (export g) (define v 5) (: g (-> Integer)) (define (g) v))
+             (g)))
+  (gives 1 (let () (typed (export x) (define d (string-length "abc")) (: cnt Integer) (define cnt 0)
+                          (: x (-> (y : Integer where (< y d)) Integer)) (define (x y) y) (set! cnt 1))
+             (x 1))))
+
 (test-end "typed-guards")
