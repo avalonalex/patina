@@ -3671,7 +3671,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                     return run.outside(|state, _| collect_if_overdue(state).map(|()| None));
                 }
                 #[cfg(feature = "jit")]
-                if !TRACED && back != 0 {
+                if !TRACED && back != 0 && run.may_run_compiled() {
                     run_compiled!(back, result, returned_frame);
                 }
             }

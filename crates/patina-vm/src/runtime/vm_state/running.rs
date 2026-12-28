@@ -575,6 +575,9 @@ impl<'s> Running<'s> {
     #[cfg(feature = "jit")]
     #[inline(always)]
     pub(super) fn compiled_entry(&self) -> Option<u64> {
+        if !self.may_run_compiled() {
+            return None;
+        }
         // SAFETY: the top frame's descriptor, which the frame roots.
         unsafe {
             let count = self.heap.vm_code_tier(self.code.desc, CODE_COUNT);
@@ -586,6 +589,19 @@ impl<'s> Running<'s> {
                 }
             }
         }
+    }
+
+    /// Whether the top frame may run compiled: not under a handler that an
+    /// abort left live in another's stead (`ExecutionState::displace_handlers`),
+    /// whose depth can be above the stack, and which the next return below it
+    /// closes. Compiled code's returns close nothing. They need not where every
+    /// frame it returns from is above the floor, as this has them be: what
+    /// opened a prompt or a handler pushed the frame there from Rust, whose
+    /// return goes to the interpreter.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(super) fn may_run_compiled(&self) -> bool {
+        self.top.header_address() >= self.floor
     }
 
     /// Whether `entry` is compiled code's.
