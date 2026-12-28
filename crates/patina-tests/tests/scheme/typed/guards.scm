@@ -106,7 +106,7 @@
     (: keep (All (A) (-> (-> A Boolean) (Listof A) (Listof A))))
     (define (keep ok? l)
       (cond ((null? l) '()) ((ok? (car l)) (cons (car l) (keep ok? (cdr l)))) (else (keep ok? (cdr l)))))
-    (: choose (All (A B) (-> (-> A Boolean : B) (Listof A) (Listof B))))
+    (: choose (All (A B) (-> (-> A Boolean : B / Nothing) (Listof A) (Listof B))))
     (define (choose ok? l)
       (cond ((null? l) '()) ((ok? (car l)) (cons (car l) (choose ok? (cdr l)))) (else (choose ok? (cdr l)))))
     (: run-twice (-> (-> Void) Integer))
@@ -334,11 +334,6 @@
     (no-guard "p" "(Parameterof Integer)"
               "one can give a parameter object other values, and no guard sees that: let a procedure read it")
     (run '((export p) (: p (Parameterof Integer)) (define p (make-parameter 5)))))
-  (test-equal "a record that takes the other argument"
-    (no-guard "put!" "(All (A) (-> (box A) A Void))" "nobody can see that these arguments go together, since one can be changed: write a type without variables, or give back a new record")
-    (run '((export make-box put!)
-           (: make-box (All (A) (-> A (box A))))
-           (define-record-type box (make-box it) box? (it box-it put!)))))
   (test-equal "a record with procedures in it"
     (no-guard "f" "(box (-> Integer))"
               "a record cannot be shared and have its fields wrapped: write a type without variables for the procedures in it")
@@ -347,8 +342,19 @@
            (define-record-type box (make-box it) box? (it box-it))
            (: f (-> (box (-> Integer)) Integer)) (define (f b) 1))))
   (test-equal "a test that says what a type variable is not"
-    (no-guard "f" "(-> Any Boolean : (Pairof A Integer))" "nobody can see whether this test is right")
+    (no-guard "f" "(-> Any Boolean : (Pairof A Integer))"
+              "nobody can see whether a no of this test is right.  Then let only its yes say something: (-> ... Boolean : (Pairof A Integer) / Nothing)")
     (run '((export f) (: f (All (A) (-> (-> Any Boolean : (Pairof A Integer)) Integer))) (define (f x) 1))))
+  (test-equal "and one for a type variable"
+    (no-guard "f" "(-> Any Boolean : A)"
+              "nobody can see whether a no of this test is right.  Then let only its yes say something: (-> ... Boolean : A / Nothing)")
+    (run '((export f) (: f (All (A) (-> (-> Any Boolean : A) A Integer))) (define (f a? x) (if (a? x) 1 (car 5))))))
+  (test-equal "a condition that says so"
+    (no-guard "f" "A" "a condition says that something is not in it, and nobody can see that")
+    (run '((export f) (: f (All (A) (-> (x : Any where (not (: x A))) Integer))) (define (f x) 1))))
+  (test-equal "a procedure without a type that goes out in a vector"
+    (no-guard "table" "(Vectorof Procedure)" "a vector cannot be shared and have its elements wrapped")
+    (run '((export table) (: table (Vectorof Procedure)) (define table (vector car)))))
   (test-equal "a type variable beside a procedure type"
     (no-guard "f" "(U (-> Integer) A)" "one cannot see which of these types a procedure has")
     (run '((export f) (: f (All (A) (-> (U (-> Integer) A) Integer))) (define (f x) 1))))
@@ -392,7 +398,8 @@
   (fine (export f) (: f (-> (Promiseof Any) (Vectorof (Listof Integer)) Port (U #f (-> Integer)) Integer))
         (define (f a b c d) 1)))
 
-;; Where a type variable comes in twice, once in something that can be changed.
+;; Where a type variable comes in twice, once in something that can be changed.  A wrong call can put
+;; something wrong into it, as into a vector, and nobody sees that before somebody looks again.
 (define-syntax with-boxes
   (syntax-rules ()
     ((_ in-type)
@@ -404,28 +411,56 @@
             (define-type (Box A) (box A))
             (: f in-type)
             (define f (trust 1 in-type)))))))
-(define-syntax not-together
-  (syntax-rules ()
-    ((_ in-type shown)
-     (test-equal shown (no-guard "f" shown "nobody can see that these arguments go together, since one can be changed: write a type without variables, or give back a new record")
-       (with-boxes in-type)))))
 (define-syntax together
   (syntax-rules () ((_ in-type) (test-equal (as-text 'in-type) '(accepted) (with-boxes in-type)))))
 (test-group "arguments that go together"
-  (not-together (All (A) (-> (box A) (-> A Void))) "(All (A) (-> (box A) (-> A Void)))")
-  (not-together (All (A) (-> (Pairof (box A) A) Void)) "(All (A) (-> (Pairof (box A) A) Void))")
-  (not-together (All (A) (-> (Listof (box A)) Void)) "(All (A) (-> (Listof (box A)) Void))")
-  (not-together (All (A) (-> (box A) * Void)) "(All (A) (-> (box A) * Void))")
-  (not-together (All (A) (-> (-> (Values (box A) A)) Void)) "(All (A) (-> (-> (Values (box A) A)) Void))")
-  (not-together (All (A) (-> (-> (box A)) Void)) "(All (A) (-> (-> (box A)) Void))")
-  (not-together (All (A) (-> (Box A) A Void)) "(All (A) (-> (Box A) A Void))")
-  (not-together (All (A) (-> (holder (box A)) A Void)) "(All (A) (-> (holder (box A)) A Void))")
+  (together (All (A) (-> (box A) (-> A Void))))
+  (together (All (A) (-> (Pairof (box A) A) Void)))
+  (together (All (A) (-> (Listof (box A)) Void)))
+  (together (All (A) (-> (box A) * Void)))
+  (together (All (A) (-> (-> (Values (box A) A)) Void)))
+  (together (All (A) (-> (-> (box A)) Void)))
+  (together (All (A) (-> (Box A) A Void)))
+  (together (All (A) (-> (holder (box A)) A Void)))
   (together (All (A) (-> (box A) A)))
   (together (All (A) (-> A * (box A))))
   (together (All (A) (-> (Box A) (Box A))))
   (together (All (A) (-> (Box A) (-> A))))
   (together (All (A) (-> (holder A) A A)))
   (together (All (A) (-> (box Integer) A A))))
+
+(test-group "a choice with a type variable in it"
+  (typed (export pick leaf push! new-stack sum-of)
+    (: pick (All (A B) (-> A B Boolean (U A B))))
+    (define (pick a b first?) (if first? a b))
+    (define-type (Tree A) (U A (Pairof (Tree A) (Tree A))))
+    (: leaf (All (A) (-> A (Tree A)))) (define (leaf x) x)
+    (: new-stack (All (A) (-> (Listof A) (stack A))))
+    (define-record-type stack (new-stack items) stack? (items items-of set-items!))
+    (: push! (All (A) (-> (stack A) A Void)))
+    (define (push! s x) (set-items! s (cons x (items-of s))))
+    (: sum-of (-> (stack Integer) Integer)) (define (sum-of s) (apply + (items-of s))))
+  (define s (new-stack '(1 2)))
+  (gives '(1 "b") (list (pick 1 "b" #t) (pick 1 "b" #f)))
+  (gives car (pick car 1 #t))
+  (gives 5 (leaf 5))
+  (gives 6 (begin (push! s 3) (sum-of s)))
+  (blames "typed: argument 1 of sum-of has to be (stack Integer), and it is" s (begin (push! s "4") (sum-of s))))
+
+;; Each part of such a tree fits two types until the word in the middle has been seen.
+(test-group "a tree of 200 levels"
+  (typed (export size size-in-front)
+    (define-type Exp (U Integer (List Exp 'plus Exp) (List Exp 'times Exp)))
+    (: size (-> Exp Integer))
+    (define (size e) (if (integer? e) 1 (+ (size (car e)) (size (caddr e)))))
+    (define-type Term (U Integer (List 'minus Term) (List 'minus Term Term)))
+    (: size-in-front (-> Term Integer))
+    (define (size-in-front t)
+      (cond ((integer? t) 1) ((null? (cddr t)) (size-in-front (cadr t)))
+            (else (+ (size-in-front (cadr t)) (size-in-front (caddr t)))))))
+  (define (chain n make) (if (= n 0) 1 (make (chain (- n 1) make))))
+  (gives 201 (size (chain 200 (lambda (e) (list e 'times 1)))))
+  (gives 201 (size-in-front (chain 200 (lambda (e) (list 'minus e 1))))))
 
 (test-group "what cannot be exported"
   (says ("in (export f)" "   f is not defined here") (export f) (define (g x) 1))

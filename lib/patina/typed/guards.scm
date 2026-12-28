@@ -66,7 +66,7 @@
                       (let ((x (pass a (car v) env (inside who))) (y (pass d (cdr v) env (inside who))))
                         (if (and (eq? x (car v)) (eq? y (cdr v))) v (cons x y))))))))
       ((vec)
-       (if (carries? (second t))
+       (if (secret? (second t) in?)
            (refuse t "a vector cannot be shared and have its elements wrapped")
            (let ((a (part (second t))))
              (cons (lambda (v env)
@@ -92,7 +92,10 @@
          (cons (lambda (v env) (and ((car g) v env) (so? (cons (cons (second t) v) env)))) (cdr g))))
       ((fn both)
        (let ((arrows (if (tagged? t 'fn) (list t) (cdr t))))
-         (for-each (lambda (f) (look-at-variables f in?)) arrows)
+         ;; Outside nobody keeps the promise of a type variable: such a procedure can look at what it gets.
+         (if in? (for-each (lambda (f)
+                             (if (pair? (fn-vars f)) (refuse f "nobody can see that a procedure works for every type")))
+                           arrows))
          (if (unclear? arrows (lambda (f g) (and (both-take? f g) (not (same-for-both? f g in?)))))
              (refuse t "one cannot see which of these types a call goes by"))
          (cons (lambda (v env) (procedure? v)) (wrapper arrows in?))))
@@ -110,15 +113,18 @@
     (define (last? t) (memq t '(void any)))     ; they can look like anything
     (define ts (append (filter (lambda (t) (not (last? t))) (cdr t)) (filter last? (cdr t))))
     ;; The test must tell what to wrap, and how.
-    (if (unclear? ts (lambda (t u) (wrapped? (meet (as-seen t) (as-seen u)) in?)))
+    (if (unclear? ts (lambda (t u) (and (or (wrapped? t in?) (wrapped? u in?))
+                                        (wrapped? (meet (as-seen t) (as-seen u)) in?))))
         (refuse t "one cannot see which of these types a procedure has")
         (let ((gs (map-in-order (lambda (t) (go t in?)) ts)))
-          (define (the-one v env) (any? (lambda (g) (and ((car g) v env) g)) gs))
-          ;; v has been looked at already.  So if only one can be it, that is it: to look at all of a
-          ;; tree again for each of its parts takes too long.
+          ;; To look at all of a tree for each type of it, and again for each of its parts, takes too
+          ;; long.  So first comes what one sees at once.  And `known` is for what has been looked at.
+          (define (possible v) (map cdr (filter (lambda (p) (can-be? (car p) v)) (map cons ts gs))))
+          (define (first-of gs v env) (any? (lambda (g) (and ((car g) v env) g)) gs))
+          (define (the-one v env) (first-of (possible v) v env))
           (define (known v env)
-            (let ((left (filter (lambda (p) (can-be? (car p) v)) (map cons ts gs))))
-              (cond ((null? left) nothing-to-do) ((null? (cdr left)) (cdar left)) (else (the-one v env)))))
+            (let ((left (possible v)))
+              (cond ((null? left) nothing-to-do) ((null? (cdr left)) (car left)) (else (first-of left v env)))))
           (cons (lambda (v env) (and (the-one v env) #t))
                 (and (any? cdr gs)
                      (lambda (v env who) (pass (or (known v env) nothing-to-do) v env who)))))))
@@ -146,7 +152,11 @@
   (define (can-be? t v)                 ; as far as one sees at once
     (case (tag t)
       ((num sym) (eqv? v (second t)))
-      ((pair) (and (pair? v) (can-be? (second t) (car v))))
+      ((text) (and (string? v) (string=? v (second t))))
+      ((pair) (and (pair? v) (can-be? (second t) (car v)) (can-be? (third t) (cdr v))))
+      ((or) (any? (lambda (t) (can-be? t v)) (cdr t)))
+      ((such) (can-be? (third t) v))
+      ((use) (or (not (list-type? t)) (null? v) (pair? v)))
       ((vec) (vector? v))
       ((fn both procedure) (procedure? v))
       (else (let ((p (assq t atom-tests))) (or (not p) ((cdr p) v))))))
@@ -157,7 +167,7 @@
       (define (field type as-written i)
         (define reader (reader-of id i))
         (cond ((equal? type as-written) nothing-to-do)          ; it does not depend on the parameters
-              ((carries? type)
+              ((secret? type in?)
                (refuse t "a record cannot be shared and have its fields wrapped:"
                        "write a type without variables for the procedures in it"))
               ((not reader) (refuse t "a macro has made what reads its fields"))
@@ -171,49 +181,6 @@
                                  (map list types (fields-as-written id) (numbers-below (length types))))))
                    (cons (lambda (v env) (and (is? v) (every? (lambda (f) ((car f) v env)) fields)))
                          #f))))))))
-  ;; Outside nobody keeps the promise of a type variable.  A procedure from there can look at what it
-  ;; gets, and give anything back.  And where the outside gives something that can be changed, and then
-  ;; something else that goes with it, it can take a box for numbers and a string.  So then the
-  ;; variable must come in at one place only, where one thing comes in.
-  (define (look-at-variables f in?)
-    (for-each
-     (lambda (a)
-       (define times 0) (define can-change? #f) (define seen '())
-       (define (has? t) (memv a (type-variables t)))
-       (define (comes-in! often?) (set! times (+ times (if often? 2 1))))
-       (define (walk t in? often?)
-         (define (down t) (walk t in? often?))
-         (cond ((or (not t) (not (has? t))))
-               ((and (not in?) (not (tagged? t 'fn 'both 'pair 'or 'use 'many))))
-               (else
-                (case (tag t)
-                  ((var) (if in? (comes-in! often?)))
-                  ((such) (down (third t)))
-                  ((fn)
-                   (for-each (lambda (t) (walk t (not in?) #t)) (cons (fn-rest t) (fn-params t)))
-                   (walk (fn-result t) in? #t))
-                  ((vec) (walk (second t) in? #t))
-                  ((use)
-                   (cond ((list-type? t) (walk (third t) in? #t))
-                         ((or (member (cons in? t) seen) (> (length seen) 60) (large? t)) (comes-in! #t))
-                         (else (set! seen (cons (cons in? t) seen)) (down (unfold t)))))
-                  ((rec)
-                   (let ((types (field-types t)))
-                     (cond ((any? (lambda (p) (and (car p) (has? (cdr p)))) (map cons (record-changes (second t)) types))
-                            (set! can-change? #t) (comes-in! often?))
-                           ((member (cons in? t) seen) (comes-in! #t))
-                           (else (set! seen (cons (cons in? t) seen)) (for-each down types)))))
-                  ((own) (if (not (promise-type? t)) (set! can-change? #t)) (comes-in! often?))
-                  (else (for-each down (cdr t)))))))
-       (if in? (refuse f "nobody can see that a procedure works for every type")
-           (begin
-             (for-each (lambda (t) (walk t #t #f)) (fn-params f))
-             (walk (fn-rest f) #t #t)
-             (walk (fn-result f) #f #f)
-             (if (and can-change? (< 1 times))
-                 (refuse f "nobody can see that these arguments go together, since one can be changed:"
-                         "write a type without variables, or give back a new record")))))
-     (fn-vars f)))
   ;; A clause is what has to be done for one type of a procedure: (type guards rest results together
   ;; test).  results are ((type . guard) ...), one for each value.  together is there if several
   ;; values have to fit each other.
@@ -221,17 +188,18 @@
     (define (other-way t) (go t (not in?)))
     (define manys (filter (lambda (m) (tagged? m 'many)) (parts (fn-result f))))
     (define (with-guard t) (cons t (go t in?)))
-    (define test                        ; what a type variable is, nobody knows but the outside
-      (and in? (fn-test f)
-           (list (first (fn-test f))
-                 (join* (filter (lambda (m) (not (tagged? m 'var))) (parts (second (fn-test f))))))))
+    (define test (and in? (fn-test f)))
     (set! bound (append (fn-names f) bound))
     (if (and (pair? manys)
              (not (and (= (length manys) (length (parts (fn-result f))))
                        (every? (lambda (m) (= (length m) (length (car manys)))) manys))))
         (refuse f "it does not always give the same number of values"))
-    (if (and test (or (any? carries? test) (pair? (type-variables (second test)))))
-        (refuse f "nobody can see whether this test is right"))
+    ;; What a type variable is, nobody knows but the outside.  So a yes can be taken as it is, and a no
+    ;; would say that something is not in it.
+    (cond ((and test (any? carries? test)) (refuse f "nobody can see whether this test is right"))
+          ((and test (pair? (type-variables (second test))))
+           (refuse f "nobody can see whether a no of this test is right.  Then let only its yes say something:"
+                   (words "(-> ... Boolean : " (type-in-words (first test)) " / Nothing)"))))
     (let* ((guards (map-in-order other-way (fn-params f))) (rest (and (fn-rest f) (other-way (fn-rest f)))))
       (list f guards rest
             (map-in-order with-guard (cond ((null? manys) (list (fn-result f)))
@@ -325,8 +293,10 @@
       ((ge) (let ((n (sum-at (second p)))) (lambda (env) (<= 0 (n env)))))
       (else
        (let* ((o (value-at (second p))) (is? (eq? 'is (car p)))
-              (g (if (carries? (third p)) (refuse (third p) "a condition mentions it, and there is no test for it")
-                     (go (third p) #t))))
+              (g (cond ((carries? (third p)) (refuse (third p) "a condition mentions it, and there is no test for it"))
+                       ((and (not is?) (somewhere? (lambda (t) (or (tagged? t 'var 'void) 'inside)) (third p)))
+                        (refuse (third p) "a condition says that something is not in it, and nobody can see that"))
+                       (else (go (third p) #t)))))
          (lambda (env) (if ((car g) (o env) env) is? (not is?)))))))
   (define (sum-at s)
     (let ((k (constant-of s)) (ts (map-in-order (lambda (t) (cons (value-at (car t)) (cdr t))) (terms-of s))))
@@ -371,6 +341,9 @@
     (or (< left 0) (and (pair? t) (or (next (car t)) (next (cdr t)))))))
 (define (carries? t)                    ; can there be a procedure in it, that has a type?
   (somewhere? (lambda (t) (or (tagged? t 'fn 'both 'param) 'inside)) t))
+(define (secret? t in?)                 ; or one that has none, and goes out?  Then nobody may call it
+  (or (carries? t)
+      (and (not in?) (somewhere? (lambda (t) (cond ((tagged? t 'procedure) #t) ((tagged? t 'rec 'own 'vec) #f) (else 'inside))) t))))
 (define (wrapped? t in?)                ; is it another object behind the border?
   (if in? (carries? t)
       (somewhere? (lambda (t) (cond ((tagged? t 'fn 'both 'any 'void 'procedure) #t)

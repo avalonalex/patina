@@ -3706,36 +3706,40 @@ in (export pair-up)
 ```
 
 Is it `(lambda (x) x)`, or does it look at `x`? Its answers do not tell. (Racket puts everything that has the type `A`
-into a closed box until it comes back.) The second is a procedure that puts something into a record of ours, such as
-`(All (A) (-> (Box A) A Void))`. The outside could give it a box for numbers and a string, and a guard for *every*
-type `A` finds nothing wrong with either. So where something with an `A` in it can be changed, no other `A` may come in
-beside it. The third is a choice between procedures, such as `(U (-> Integer Integer) (-> String Integer))`. A procedure
-that comes in does not say which of them it is. The same goes for a procedure with several types, if a call can fit two
-of them and it makes a difference which one is meant. And for
-some things standard Scheme has no test that a guard could use: a parameter object, what a promise will give, any
+into a closed box until it comes back.) The second is a choice between procedures, such as
+`(U (-> Integer Integer) (-> String Integer))`. A procedure that comes in does not say which of them it is. The same
+goes for a procedure with several types, if a call can fit two of them and it makes a difference which one is meant. And
+for some things standard Scheme has no test that a guard could use: a parameter object, what a promise will give, any
 record at all, an environment, and a type of which only the name is known.
 
 And there are things that a guard does not notice. A vector of numbers is looked at when it crosses, and only then. If
-the outside keeps it and later writes a string into it, nobody sees that. The outside can even have it written by
-typed code: it gives the vector to one exported procedure that wants numbers, and then to another one that fills
-vectors of anything.
+the outside keeps it and later writes a string into it, nobody sees that. The outside can even have it written by typed
+code: it gives the vector to one exported procedure that wants numbers, and then to another one that fills vectors of
+anything. The same goes for a record with a field that can be changed. Somebody exports a stack for any type of
+elements, with `(: push! (All (A) (-> (Stack A) A Void)))`, and the outside pushes a string on a stack of numbers. The
+next procedure that wants a `(Stack Integer)` looks at it and finds the string. But if typed code has kept this stack,
+it does not look again.
 
 A guard goes by the type that stands in the type line. If a procedure returns `Any`, the guard sees whether that is a
 procedure, and then lets nobody call it, since nobody knows what it takes. (That is a nuisance if the outside gets back
 what it has put in itself. Then the type line can say so: `(All (A) (-> A A))` looks at nothing.) But if the `Any` is a
-list or a vector, the guard does not look for procedures in it. Nor does it do so in a record of which the line does not
-say what is in it, such as a plain `Box`. And what is thrown with `raise` goes past it. It calls a procedure from outside with as many arguments as the type says, and
-whether that one takes so many, it cannot ask. Then an error can come out of checked code, although the outside is to
-blame. These are gaps in the promise of the [next chapter](#17-how-a-checker-goes-wrong).
+list or a vector, or what a promise will give, the guard does not look for procedures in it. Nor does it do so in a
+record of which the line does not say what is in it, such as a plain `Box`. And what is thrown with `raise` goes past
+it. It calls a procedure from outside with as many arguments as the type says, and whether that one takes so many, it
+cannot ask. Then an error can come out of checked code, although the outside is to blame. These are gaps in the promise
+of the [next chapter](#17-how-a-checker-goes-wrong).
 
 Not everything that Scheme programmers do fits such a line. `(memv x '(2 3))` is often used as a test, and it gives a
-list and no `#t`. So for tests that come from outside, write `(-> A Any)` and not `(-> A Boolean)`.
+list and no `#t`. So for tests that come from outside, write `(-> A Any)` and not `(-> A Boolean)`. And if such a test
+is about a type variable, as in `(-> A Boolean : B)`, then its yes can be taken as it is: what a `B` is, only the
+outside knows. But its no would say that this value is *not* one, and nobody can see that. So write
+`(-> A Boolean : B / Nothing)`: the no says nothing.
 
 A procedure that crosses the border gets a wrapper, a new one each time. So it is another object afterwards. If
-`add-hook!` and `remove-hook!` are both exported and compare with `eq?`, the second never finds what the first has
-kept. Let the first return a key, and the second take that. And if a type contains itself, like the trees of [chapter
-2](#2-a-type-is-a-set-of-values), its guard walks through the whole value. If that one has a ring in it, the guard
-never comes back.
+`add-hook!` and `remove-hook!` are both exported and compare with `eq?`, the second never finds what the first has kept.
+Let the first return a key, and the second take that. And if a type contains itself, like the trees of [chapter
+2](#2-a-type-is-a-set-of-values), its guard walks through the whole value. If that one has a ring in it, the guard never
+comes back. (If the same part stands in it at many places, the guard looks at it as many times.)
 
 ### How others do it
 
@@ -4174,7 +4178,7 @@ most of them, which is accepted and fails:
 |---|---|
 | Untyped code changes something that typed code relies on | below. Or it calls a typed procedure too early, before a definition that this one needs has run |
 | Untyped code calls what no guard protects | what a plain `(typed ...)` defines can be called from outside with anything. So can the maker of its records: `(make-span 10 3)` gives a span that typed code could not make ([chapter 9](#two-fields-that-belong-together)), and then the guard of an exported `width` only asks `span?`. If the maker is exported too, its arguments are looked at |
-| Untyped code gives one vector to typed code twice, as two things | one exported procedure keeps a vector of integers for later, and another one, with the type `(-> (Vectorof Any) Void)`, fills any vector with `'()`. Typed code cannot give the same vector to both ([chapter 7](#7-things-that-change)). The outside can, and no guard finds anything wrong |
+| Untyped code gives one vector to typed code twice, as two things, or a record that can be changed | one exported procedure keeps a vector of integers for later, and another one, with the type `(-> (Vectorof Any) Void)`, fills any vector with `'()`. Typed code cannot give the same vector to both ([chapter 7](#7-things-that-change)). The outside can, and no guard finds anything wrong |
 | A procedure gets out where no guard looks | it is thrown with `raise`, lies in a list that goes out as `Any`, or is given to a procedure from outside that `believe` names, or to `eval`. Then the outside can call it with anything. And with how many arguments a procedure from outside may be called, no guard can see |
 | `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true |
 | A program changes a constant, such as a string that stands in it, or one that `symbol->string` has returned | standard Scheme does not allow it, and not every system notices |
