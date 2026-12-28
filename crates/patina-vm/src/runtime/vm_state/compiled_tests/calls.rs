@@ -11,7 +11,7 @@ use patina_interpreter::Interpreter;
 
 /// An interpreter whose tier is in `mode`, or `None` where the tier does not
 /// run.
-fn interpreter(backend: VmBackend, mode: Mode) -> Option<Interpreter<VmBackend>> {
+pub(super) fn interpreter(backend: VmBackend, mode: Mode) -> Option<Interpreter<VmBackend>> {
     let jit = Jit::new(mode);
     if jit.is_none() && mode != Mode::Off {
         return None;
@@ -23,7 +23,7 @@ fn interpreter(backend: VmBackend, mode: Mode) -> Option<Interpreter<VmBackend>>
 }
 
 /// What `program` answers, or its error, as text.
-fn evaluate(interpreter: &Interpreter<VmBackend>, program: &str) -> String {
+pub(super) fn evaluate(interpreter: &Interpreter<VmBackend>, program: &str) -> String {
     #[expect(
         clippy::disallowed_methods,
         reason = "[test] an evaluation from outside any loop, as an embedder's"
@@ -50,11 +50,18 @@ fn calls_push_and_leave_the_interpreters_frames() {
         return;
     };
     // What compiled code leaves at.
-    let stop = |dst| Instruction::AllocCell { dst, src: dst };
+    let stop = |reg| Instruction::PushWind {
+        before: reg,
+        after: reg,
+    };
     let ret = |val| Instruction::Return { val };
     let mut compiled = |object| {
         let (closure, code) = closure_of(&mut state, object);
-        (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+        (state.jit.as_mut().unwrap()).compile(
+            &state.heap.borrow(),
+            &state.primitive_registry,
+            code,
+        );
         assert_ne!(code.tier.entry(), 0);
         (closure, code)
     };
@@ -159,7 +166,7 @@ impl Random {
     /// `a` and `b`, in which calls of every kind meet.
     fn expression(&mut self, depth: usize) -> String {
         const LEAVES: [&str; 10] = ["n", "a", "b", "a", "b", "1", "'()", "g", "2.5", "(first a)"];
-        const FORMS: [&str; 35] = [
+        const FORMS: [&str; 45] = [
             "(p0 (- n 1) _ _)",
             "(p1 (- n 1) _ _)",
             "(p2 (- n 1) _ _)",
@@ -194,9 +201,19 @@ impl Random {
             "(call-with-values (lambda () (values _ _)) (lambda (a b) _))",
             "(apply p1 (- n 1) (list _ _))",
             "(add _ _)",
+            "(apply rest (- n 1) (list _ _))",
+            "(apply (if (pair? _) cons list) _ (list _))",
+            "(let ((f (if (pair? _) car list))) (f _))",
+            "((if (pair? _) list values) _)",
+            "(let ((a _)) (let ((f (lambda () (set! a (cons a b)) a))) (cons (f) (cons a (f)))))",
+            "(let ((a _) (f #f)) (set! f (lambda (x) (if (pair? x) (f (cdr x)) (cons x a)))) (set! a _) (f _))",
+            "(list _ _ a b)",
+            "(list-copy _)",
+            "(begin (tick) (append (list _) (list a) _))",
+            "(map (lambda (x) (cons x _)) (list a _))",
             "@",
         ];
-        const RARE: [&str; 8] = [
+        const RARE: [&str; 14] = [
             "(begin (set! q p0) _)",
             "(begin (set! p1 rest) _)",
             "(begin (set! p2 car) _)",
@@ -205,6 +222,12 @@ impl Random {
             "(raise _)",
             "(car _)",
             "(begin (set! cdr car) _)",
+            "(length _)",
+            "(begin (set! list vector) _)",
+            "(begin (set! append list) _)",
+            "(vector-ref _ 1)",
+            "(apply p1 _ _)",
+            "(string-length _)",
         ];
         let leaf = depth == 0 || self.below(6) == 0;
         let form = match leaf {
@@ -291,9 +314,10 @@ fn a_recursion_fills_the_stack_as_the_interpreters_does() {
         (define depth (vector 0))
         (define (down n) (vector-set! depth 0 n) (+ 1 (down (+ n 1))))
         (define (count n) (if (= n 0) 0 (+ 1 (count (- n 1)))))
-        (define (fill)
+        (define (down-by-list n . l) (vector-set! depth 0 n) (+ 1 (apply down-by-list (+ n 1) l)))
+        (define (fill down)
           (call/cc (lambda (k) (with-exception-handler (lambda (e) (k (vector-ref depth 0))) (lambda () (down 0))))))
-        (list (fill) (fill) (count 30000) (fill))";
+        (list (fill down) (fill down) (count 30000) (fill down) (fill down-by-list) (fill down-by-list))";
     let answers = [Mode::Off, Mode::Eager].map(|mode| {
         let mut config = HeapConfig::new();
         config.max_stack(4 << 20);
@@ -308,7 +332,8 @@ fn a_recursion_fills_the_stack_as_the_interpreters_does() {
 }
 
 /// A call and a turn of a loop are polls that count, one each, in a build that
-/// counts them: so the collections come at the same ones.
+/// counts them: so the collections come at the same ones. But for a tail
+/// `apply`, where the interpreter has two.
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "a plain build counts none of them")]
 fn compiled_polls_count_as_the_interpreters_do() {
@@ -318,9 +343,12 @@ fn compiled_polls_count_as_the_interpreters_do() {
         (define (loop n) (if (= n 0) 0 (loop (- n 1))))
         (define (even n) (if (= n 0) #t (odd (- n 1))))
         (define (odd n) (if (= n 0) #f (even (- n 1))))
+        (define (all . l) l)
+        (define (others n) (if (= n 0) 0 (begin (all n) (apply all '(1)) (others (- n 1)))))
+        (define (primitives p n) (if (> n 0) (begin (p n) (primitives p (- n 1)))))
         (define (collections) (cdr (assq 'collections (gc-stats))))
         (define before (collections))
-        (fib 12) (loop 3000) (even 3000)
+        (fib 12) (loop 3000) (even 3000) (others 1000) (primitives list 3000)
         (- (collections) before)";
     let counts = [Mode::Off, Mode::Eager].map(|mode| {
         let backend = VmBackend::with_gc_mode(GcMode::Stress(97));

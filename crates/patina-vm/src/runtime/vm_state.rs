@@ -282,7 +282,7 @@ pub struct VmState {
         skip,
         reason = "machine code, which names values where their descriptors hold them"
     )]
-    jit: Option<crate::jit::Jit>,
+    pub(crate) jit: Option<crate::jit::Jit>,
     /// Reusable argument buffer for `CallPrimitive` dispatch, taken out of
     /// the state (`mem::take`) for the duration of each call so re-entrant
     /// primitives see an empty buffer and simply allocate — only nested
@@ -508,7 +508,7 @@ impl VmState {
     /// Call `handler`, a primitive that takes the context, on `args`: the
     /// context made where the call is, and the argument words handed over
     /// as its values with no copy (#706).
-    pub(super) fn call_cx(
+    pub(crate) fn call_cx(
         &self,
         handler: patina_primitives::CxHandler,
         args: &[TaggedValue],
@@ -1016,6 +1016,15 @@ impl VmState {
     #[inline]
     pub(super) fn is_primitive_shadowed(&self, index: usize) -> bool {
         has_bit(&self.shadowed_primitives, index)
+    }
+
+    /// Whether the primitive `id` is what the name still has, and the registry
+    /// what it had: `Running::enters`, for a helper of compiled code.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(crate) fn enters_primitive(&self, id: PrimitiveFnId) -> bool {
+        let index = id.0 as usize;
+        !(self.is_primitive_shadowed(index) || self.is_primitive_replaced(index))
     }
 
     /// Has a host replaced the primitive at `index`?
@@ -3358,7 +3367,7 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
         () => {
             #[cfg(feature = "jit")]
             if TIER && run.enter_compiled() {
-                return run.outside(|state, _| compile_top(state));
+                return run.outside(|state, _| outside_compiled(state));
             }
         };
     }
@@ -3625,8 +3634,8 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
                     return run.outside(|state, _| collect_if_overdue(state).map(|()| None));
                 }
                 #[cfg(feature = "jit")]
-                if address != 0 {
-                    run.go_on_compiled(address, result);
+                if address != 0 && run.go_on_compiled(address, result) {
+                    return run.outside(|state, _| outside_compiled(state));
                 }
             }
 
@@ -4103,21 +4112,28 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
     }
 }
 
-/// Compile the top frame's code (#1441), which the loop then enters again.
+/// What the compiled tier needs the whole machine for (#1441): to raise what a
+/// helper of its code failed with, or else to compile the top frame's code, which
+/// the loop then enters again.
 #[cfg(feature = "jit")]
-fn compile_top(state: &mut VmState) -> Step {
+fn outside_compiled(state: &mut VmState) -> Step {
+    match state.jit.as_mut().and_then(|jit| jit.failure.take()) {
+        Some(Ok(error)) => return Err(super::control::eval_to_vm_error(error)),
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => {}
+    }
     let frame = state.execution.top_frame().expect("no active frame");
     let code = state.code_ref(frame.desc)?;
     let heap = state.heap.borrow();
     if let Some(jit) = &mut state.jit {
-        jit.compile(&heap, code);
+        jit.compile(&heap, &state.primitive_registry, code);
     }
     Ok(None)
 }
 
 /// The most arguments a primitive's call takes from registers with nothing
 /// allocated for them.
-const INLINE_ARGS: usize = 8;
+pub(crate) const INLINE_ARGS: usize = 16;
 
 /// The values of the registers `args` of the top frame, whose window starts
 /// at `base`.

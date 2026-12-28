@@ -12,12 +12,12 @@
 use super::operations::{Arithmetic, Operand};
 use super::*;
 use crate::compiler::liveness::{Liveness, destination};
-use crate::jit::{MOST_IN_FRAGMENTS, marks};
+use crate::jit::{MOST_IN_FRAGMENTS, helpers, marks};
 use crate::runtime::argument_slots;
 use crate::types::Reg;
 use crate::types::code_object::CodeBody;
 use crate::types::frame_stack::{FRAME_HEADER_BYTES, WORD_BYTES, compiled};
-use crate::types::instruction::Instruction;
+use crate::types::instruction::{Instruction, PrimitiveEntry, PrimitiveFnId};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{F64, I16, I32};
 use cranelift_frontend::Variable;
@@ -35,6 +35,10 @@ pub(in super::super) struct Body<'a> {
     pub(in super::super) links: &'a LinkTable,
     /// Whether a global is a closure of this code, as it is compiled.
     pub(in super::super) is_itself: &'a dyn Fn(LinkIdx) -> bool,
+    /// Where [`Compiler::caller`]'s function is.
+    pub(in super::super) caller: usize,
+    /// Whether compiled code may call a primitive with so many arguments.
+    pub(in super::super) is_leaf: &'a dyn Fn(PrimitiveFnId, usize) -> bool,
     /// The heap's two zeros that are flonums, and its stamps if it has any.
     pub(in super::super) zeros: [TaggedValue; 2],
     pub(in super::super) stamps: Option<StampTable>,
@@ -57,10 +61,12 @@ impl Compiler {
         let live = Liveness::where_reached(&body.code.instructions, body.code.num_regs);
         let count = usize::from(body.code.num_regs);
         let (mut fragments, mut starts, mut length) = (Vec::new(), vec![0], 0);
+        let platform = self.isa.default_call_conv();
         while let Some(&start) = starts.get(fragments.len()) {
             fragments.push(self.function(start, Self::signature(), |b, params| {
                 let translator = Translator {
                     fragment: b.import_signature(Self::signature()),
+                    platform,
                     live: &live,
                     registers: vec![Known::default(); count],
                     words: vec![None; count],
@@ -98,6 +104,8 @@ pub(super) enum Kind {
     Pair,
     Vector,
     Closure,
+    /// A variable's cell.
+    Cell,
 }
 
 /// What is known of a register at one place in the code.
@@ -125,6 +133,8 @@ pub(super) struct Translator<'a, 'f> {
     live: &'a Liveness,
     /// The signature that every fragment has.
     pub(super) fragment: ir::SigRef,
+    /// The convention that helpers have.
+    pub(super) platform: CallConv,
     /// The machine's words.
     pub(super) vm: Value,
     /// The frame's header.
@@ -294,6 +304,28 @@ impl Translator<'_, '_> {
                 self.write(dst, closure, Kind::Closure);
             }
             LoadGlobal { dst, link } => self.global(dst, link),
+            StoreGlobal { link, src } => self.set_global(link, src),
+            AllocCell { dst, src } => self.make_cell(src, dst),
+            ReadCell { dst, cell } => self.cell_ref(cell, dst),
+            WriteCell { cell, src } => self.set_cell(cell, src),
+            MakeClosure { dst, .. } => {
+                self.do_with(helpers::make_closure, instruction, dst, Kind::Closure);
+            }
+            CallPrimitive {
+                dst,
+                func_id,
+                ref args,
+                entry: PrimitiveEntry(Some(_)),
+                ..
+            }
+            | CallPrimitiveDirect {
+                dst,
+                func_id,
+                ref args,
+                entry: PrimitiveEntry(Some(_)),
+            } if (self.body.is_leaf)(func_id, args.len()) => {
+                self.do_with(helpers::call_primitive, instruction, dst, Kind::Any);
+            }
             Add { a, b, dst, .. } => {
                 self.arithmetic(Arithmetic::Add, a, Operand::Register(b), dst);
             }
@@ -309,7 +341,7 @@ impl Translator<'_, '_> {
             SubImm { a, imm, dst, .. } => {
                 self.arithmetic(Arithmetic::Sub, a, Operand::Fixnum(imm), dst);
             }
-            Cons { a, b, dst, .. } => return self.cons(a, b, dst),
+            Cons { a, b, dst, .. } => self.cons(a, b, dst),
             // The path of the one step.
             Car { src, dst, .. } => self.follow(src, 0b11, dst),
             Cdr { src, dst, .. } => self.follow(src, 0b10, dst),
@@ -367,6 +399,8 @@ impl Translator<'_, '_> {
                 ref args,
             } => return self.call(func, args, dst),
             TailCall { func, ref args } => return self.tail_call(func, args),
+            Apply { dst, .. } => return self.call_with_helper(Some(dst)),
+            TailApply { .. } => return self.call_with_helper(None),
             Return { val } => return self.return_(val),
             Nop => {}
             _ => return self.leave(),
@@ -423,8 +457,14 @@ impl Translator<'_, '_> {
     }
 
     pub(super) fn exit_if(&mut self, bad: Value) {
-        let (exit, on) = (self.exit(), self.b.create_block());
-        self.b.ins().brif(bad, exit, &[], on, &[]);
+        let exit = self.exit();
+        self.go_if(bad, exit);
+    }
+
+    /// Go to `block` if `so`.
+    pub(super) fn go_if(&mut self, so: Value, block: ir::Block) {
+        let on = self.b.create_block();
+        self.b.ins().brif(so, block, &[], on, &[]);
         self.go_to(on);
     }
 

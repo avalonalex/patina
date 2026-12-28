@@ -332,13 +332,17 @@ fn shown(state: &VmState, value: TaggedValue) -> String {
 
 /// Run the compiled `code` on `args`, in the registers from 0 up, in a frame of
 /// the test's own: the pc it leaves at, and register 5.
-fn enter(state: &VmState, code: CodeRef, args: &[TaggedValue]) -> (usize, TaggedValue) {
+pub(super) fn enter(state: &VmState, code: CodeRef, args: &[TaggedValue]) -> (usize, TaggedValue) {
     let header = FRAME_HEADER_BYTES / 8;
     let frame: Vec<_> = (0..header + usize::from(REGS))
         .map(|at| ValueSlot::new(at.checked_sub(header).map_or(fixnum(7), |reg| args[reg])))
         .collect();
-    // It returns to the interpreter.
+    // It returns to the interpreter, and a helper finds the machine.
     frame[0].set(fixnum(0));
+    state
+        .mutator
+        .words()
+        .set_machine((&raw const *state).cast());
     let jit = state.jit.as_ref().unwrap();
     assert_ne!(code.tier.entry(), 0);
     // SAFETY: the body's code, with a frame that has all its registers, and it
@@ -351,10 +355,10 @@ fn enter(state: &VmState, code: CodeRef, args: &[TaggedValue]) -> (usize, Tagged
 }
 
 /// `operation` alone, on registers 0 to 2, compiled.
-fn compile_one(state: &mut VmState, operation: Instruction) -> CodeRef {
+pub(super) fn compile_one(state: &mut VmState, operation: Instruction) -> CodeRef {
     let instructions = vec![operation, Instruction::Return { val: 5 }];
     let (_, code) = closure_of(state, procedure(instructions, vec![]));
-    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), &state.primitive_registry, code);
     code
 }
 
@@ -434,12 +438,7 @@ fn an_operation_leaves_for_what_it_does_not_have() {
         ("cdadr", None, &[list], Some("3")),
         ("cddr", None, &[list], Some("()")),
         ("caaddr", None, &[list], None),
-        (
-            "cons",
-            None,
-            &[one, two],
-            [Some("(1 . 2)"), None][usize::from(GC_CHECK)],
-        ),
+        ("cons", None, &[one, two], Some("(1 . 2)")),
         ("vector-ref", None, &[vector, two], Some("3")),
         ("vector-ref", None, &[vector, fixnum(3)], None),
         ("vector-ref", None, &[vector, fixnum(-1)], None),
@@ -562,10 +561,7 @@ fn a_freed_object_is_the_interpreters() {
 /// Compiled code makes pairs until the buffer that it takes them from is full,
 /// and then leaves for the interpreter, which gets another.
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "a check build's pairs are the interpreter's"
-)]
+#[cfg_attr(debug_assertions, ignore = "a helper makes a check build's pairs")]
 fn a_full_buffer_is_the_interpreters() {
     let Some(mut state) = machine_with_primitives() else {
         return;

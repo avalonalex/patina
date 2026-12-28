@@ -24,9 +24,13 @@ type Enter = unsafe extern "C" fn(
     word: TaggedValue,
 ) -> Left;
 
-/// The entry function, which the whole process shares.
+/// The entry function and [`Compiler::caller`]'s, which the whole process
+/// shares.
 #[derive(Clone, Copy)]
-pub(super) struct Entry(Enter);
+pub(super) struct Entry {
+    enter: Enter,
+    pub(super) caller: usize,
+}
 
 impl Entry {
     /// `None` where the tier does not run: a processor or a system it is not
@@ -34,14 +38,18 @@ impl Entry {
     pub(super) fn get() -> Option<Entry> {
         static ENTRY: OnceLock<Option<Entry>> = OnceLock::new();
         *ENTRY.get_or_init(|| {
-            let function = Compiler::new()?.entry().ok()?;
-            let mut memory = CodeMemory::new(function.bytes.len())?;
-            let at = memory.add(vec![function])?[0];
+            let mut compiler = Compiler::new()?;
+            let functions = vec![compiler.entry().ok()?, compiler.caller().ok()?];
+            let bytes = functions.iter().map(|function| function.bytes.len() + 64);
+            let mut memory = CodeMemory::new(bytes.sum())?;
+            let at = memory.add(functions)?;
             // It is there for the process's life.
             std::mem::forget(memory);
             // SAFETY: the function just made, which `Compiler::entry` gives
             // this type's signature, in the platform's convention.
-            Some(Entry(unsafe { std::mem::transmute::<usize, Enter>(at) }))
+            let enter = unsafe { std::mem::transmute::<usize, Enter>(at[0]) };
+            let caller = at[1];
+            Some(Entry { enter, caller })
         })
     }
 
@@ -61,6 +69,6 @@ impl Entry {
         word: TaggedValue,
     ) -> Left {
         // SAFETY: the caller's.
-        unsafe { (self.0)(code, vm, frame, word) }
+        unsafe { (self.enter)(code, vm, frame, word) }
     }
 }

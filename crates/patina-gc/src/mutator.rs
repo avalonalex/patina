@@ -161,7 +161,8 @@ pub struct Mutator {
     /// 0x45. `Running`, `AtSafepoint` or `InSafeRegion`, for the
     /// stop-the-world protocol under N carriers.
     safepoint_state: AtomicU8,
-    /// 0x48. The running green thread (9).
+    /// 0x48. The running green thread (9). Until then, the machine whose
+    /// compiled code runs (#1441), for what that code calls.
     thread: Ptr<()>,
     /// 0x50. The carrier's record in its collector (Q-N2 (b) on #1053):
     /// what Rust alone reads of its allocation state, and later the heap's
@@ -348,6 +349,19 @@ impl Mutator {
     /// The marks set so far.
     pub fn redefined(&self) -> u32 {
         self.redefined.get()
+    }
+
+    /// Say which machine runs compiled code: its address, which the embedder
+    /// alone reads as more than a number.
+    #[inline(always)]
+    pub fn set_machine(&self, machine: *const ()) {
+        self.thread.set(machine.cast_mut());
+    }
+
+    /// The machine that [`Self::set_machine`] was last given.
+    #[inline(always)]
+    pub fn machine(&self) -> *const () {
+        self.thread.get()
     }
 
     /// The allocation buffer at 0x00, which the inline fast path bumps: a

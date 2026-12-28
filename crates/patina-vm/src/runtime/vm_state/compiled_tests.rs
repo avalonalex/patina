@@ -8,6 +8,7 @@ use crate::types::frame_stack::FRAME_HEADER_BYTES;
 use patina_core::ValueSlot;
 
 mod calls;
+mod helpers;
 mod operations;
 
 const FREE: u16 = 3;
@@ -177,7 +178,7 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
     );
     object.body.arity = Arity::Fixed(1);
     let (closure, code) = closure_of(&mut state, object);
-    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), &state.primitive_registry, code);
     let header = FRAME_HEADER_BYTES / 8;
     // A check build marks what is no argument.
     let rest = [fixnum(7), TaggedValue::DEAD_SLOT][usize::from(patina_core::GC_CHECK)];
@@ -206,7 +207,9 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
     }
 }
 
-/// A body is compiled at its 2,000th entry, and one that is too long at none.
+/// A body is compiled at its 2,000th entry, the next one two entries later for
+/// each instruction of the first, and one that is too long at none. (An entry
+/// that puts a body off counts twice, since the loop makes it again.)
 #[test]
 fn a_body_is_compiled_once_it_is_due() {
     let Some(mut state) = machine(Mode::On) else {
@@ -217,16 +220,23 @@ fn a_body_is_compiled_once_it_is_due() {
         dst: 0,
         val: fixnum(1),
     };
-    let (short, short_code) =
-        closure_of(&mut state, body(vec![one.clone(), ret.clone()], vec![], 0));
-    let mut long = vec![one; 500];
-    long.push(ret);
-    let (long, long_code) = closure_of(&mut state, body(long, vec![], 0));
-    for entry in 1..=2_001 {
-        assert_eq!(call(&mut state, short, &[]).unwrap(), fixnum(1));
-        assert_eq!(call(&mut state, long, &[]).unwrap(), fixnum(1));
-        assert_eq!(short_code.tier.entry() != 0, entry >= 2_000, "{entry}");
-        assert_eq!(long_code.tier.entry(), 0);
+    let mut of = |instructions: usize| {
+        let mut code = vec![one.clone(); instructions - 1];
+        code.push(ret.clone());
+        closure_of(&mut state, body(code, vec![], 0))
+    };
+    let bodies = [
+        (of(50), 2_000),
+        (of(2), 2_099),
+        (of(2), 2_102),
+        (of(501), 0),
+    ];
+    for entry in 1..=2_110 {
+        for &((closure, code), due) in &bodies {
+            assert_eq!(call(&mut state, closure, &[]).unwrap(), fixnum(1));
+            let compiled = due != 0 && entry >= due;
+            assert_eq!(code.tier.entry() != 0, compiled, "{entry} of {due}");
+        }
     }
 }
 
@@ -292,6 +302,31 @@ fn a_read_of_a_retired_register_panics() {
     let _ = call(&mut state, closure, &[]);
 }
 
+/// So does one by a helper.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "a plain build has no fill")]
+#[should_panic(expected = "read of a retired register r4 by compiled code")]
+fn a_helpers_read_of_a_retired_register_panics() {
+    let Some(mut state) = machine(Mode::Eager) else {
+        panic!("read of a retired register r4 by compiled code, where the tier does not run");
+    };
+    let list = state.heap.borrow().alloc_pair(fixnum(1), TaggedValue::NULL);
+    let object = body(
+        vec![
+            Instruction::LoadSelf { dst: 0 },
+            Instruction::LoadConst { dst: 1, idx: 0 },
+            Instruction::TailApply {
+                func: 0,
+                args: vec![4, 1],
+            },
+        ],
+        vec![list],
+        0,
+    );
+    let (closure, _) = closure_of(&mut state, object);
+    let _ = call(&mut state, closure, &[]);
+}
+
 /// A body falls due where little is left of the native stack, which Cranelift
 /// needs up to 96 KiB of for the longest one. It gets a segment of its own.
 #[test]
@@ -318,7 +353,11 @@ fn a_body_is_compiled_where_the_native_stack_is_nearly_used_up() {
     patina_core::walk::ensure_sufficient_stack(|| ());
     assert!(patina_core::walk::has_stack_room());
     far_down(190, &mut || {
-        (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+        (state.jit.as_mut().unwrap()).compile(
+            &state.heap.borrow(),
+            &state.primitive_registry,
+            code,
+        );
     });
     assert_ne!(code.tier.entry(), 0);
 }

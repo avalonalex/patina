@@ -2429,7 +2429,15 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     word before it pushes a frame, so the word is never above the end of what
     the stack was granted either, which the stack's buffer reports
     (`Carrier::set_stack_granted`): it holds the byte past that end, which no
-    top that the interpreter polls with reaches.
+    top that the interpreter polls with reaches. The helpers that compiled
+    code calls are of §12's class `Leaf`: they allocate and never collect, so
+    a collection that they make due waits for a poll, or for the interpreter's
+    next return where it has waited too long (#1205), since then a helper
+    does nothing and compiled code leaves (`src/jit/helpers.rs`). They find
+    the machine at 0x48, the word of the running green thread to come. A
+    primitive that asks for a collection before it makes something large
+    (5e.8) has made no use of its one: the helper gives the call up
+    (`Heap::call_given_up`), and the interpreter's call of it asks again.
   - **Shared by a pinned `Rc`.** The heap, its byte account, the drivers and
     `NoGcScope`s, both machines and the VM's register stack share the heap's
     `Carrier` (`Heap::mutator`), which derefs to its `Mutator`, as they

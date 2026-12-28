@@ -12,11 +12,13 @@
 //! **The interpreter's loop is the driver.** Where a frame is at its code's
 //! start, `run_bytecode` counts the entry (`Tier`), has the body compiled when
 //! it is due, and enters its code (`Running::enter_compiled`). That runs until
-//! an instruction it does not have, which the interpreter goes on with. So far
-//! it has moves, branches, globals, the primitives that have instructions of
-//! their own ([`marks`]), and calls of procedures that are compiled too, with
-//! their returns. Each body has a fragment for its start, and one for where each
-//! call that it makes comes back to. A frame that compiled code pushed says so
+//! an instruction it does not have, which the interpreter goes on with. In line
+//! it has moves, branches, globals, variables' cells, the primitives that have
+//! instructions of their own ([`marks`]), and calls of procedures that are
+//! compiled too, with their returns. Closures, cells, other primitives and other
+//! calls are made by Rust functions, the [`helpers`]. Each body has a fragment
+//! for its start, and one for where each call that it makes comes back to. A
+//! frame that compiled code pushed says so
 //! (`frame_stack::compiled::RETURN`): where the interpreter returns from one,
 //! the loop goes on in the caller's code (`Running::go_on_compiled`).
 //!
@@ -30,17 +32,22 @@
 //!   `unsafe` code.
 //! - [`code_memory`] holds them, and makes them executable.
 //! - [`enter`] calls them.
+//! - [`helpers`] are what they call. They have `unsafe` code too.
 
 mod code_memory;
 mod enter;
+mod helpers;
 pub(crate) mod marks;
 mod translate;
 
 use crate::types::code_object::CodeRef;
 use code_memory::CodeMemory;
 use enter::{Entry, Left};
+use helpers::Failure;
 use patina_core::walk::ensure_sufficient_stack;
 use patina_core::{Heap, Mutator, TaggedValue, ValueSlot};
+use patina_primitives::PrimitiveRegistry;
+use std::cell::OnceCell;
 use translate::{Body, Compiler};
 
 /// Machine code for one function, which has no address yet.
@@ -55,8 +62,11 @@ struct Fragment {
     addresses: Vec<(usize, usize)>,
 }
 
-/// The entries that a body is interpreted for before it is compiled (§5.9).
+/// The entries that a body is interpreted for before it is compiled (§5.9), and
+/// how many more for each instruction that the machine has compiled: a program
+/// that has spent much on it already must want the next body more.
 const ENTRIES: u32 = 2_000;
+const MORE_ENTRIES: u32 = 2;
 
 /// The most instructions of a body that is compiled, and of its fragments
 /// together: what follows a call is in more than one of them.
@@ -92,6 +102,14 @@ pub(crate) struct Jit {
     enter: Entry,
     /// The entry of a body that has it compiled, from the first, which is 1.
     due: u32,
+    /// The instructions of the bodies compiled.
+    compiled: u32,
+    /// What a helper failed with, until the loop that entered the code that
+    /// called it has it.
+    pub(crate) failure: OnceCell<Failure>,
+    /// The instructions that compiled code left at, for a test that asks.
+    #[cfg(test)]
+    pub(crate) left_at: std::cell::RefCell<Option<Vec<String>>>,
     /// Made when the first body is compiled, since many machines compile none.
     parts: Option<(Compiler, CodeMemory)>,
 }
@@ -110,6 +128,10 @@ impl Jit {
         Some(Jit {
             enter: Entry::get()?,
             due,
+            compiled: 0,
+            failure: OnceCell::new(),
+            #[cfg(test)]
+            left_at: Default::default(),
             parts: None,
         })
     }
@@ -117,15 +139,23 @@ impl Jit {
     /// Have `code`, which was just loaded, compiled once it is due.
     pub(crate) fn note_loaded(&self, code: CodeRef) {
         if code.instructions.len() <= MOST {
-            code.tier.wait_for(self.due);
+            code.tier.wait_until(self.due);
         }
     }
 
     /// Compile `code`, whose frame is on top. Where that cannot be, it stays
     /// interpreted, and is not asked about again.
-    pub(crate) fn compile(&mut self, heap: &Heap, code: CodeRef) {
-        if heap.mutator().words().redefined() & marks::of_body(&code) != 0 {
-            // It would leave where it starts.
+    pub(crate) fn compile(&mut self, heap: &Heap, primitives: &PrimitiveRegistry, code: CodeRef) {
+        let due = match self.due {
+            ENTRIES => ENTRIES + MORE_ENTRIES * self.compiled,
+            due => due,
+        };
+        if code.tier.wait_until(due) {
+            return;
+        }
+        // With one of its marks set, it would leave where it starts.
+        let marked = heap.mutator().words().redefined() & marks::of_body(&code) != 0;
+        if marked || !translate::suits(&heap.gc_attrs()) {
             return;
         }
         if self.parts.is_none() {
@@ -150,6 +180,8 @@ impl Jit {
                     .and_then(|value| heap.get_vm_closure_code(value))
                     .is_some_and(|desc| desc.raw() == code.desc.raw())
             },
+            caller: self.enter.caller,
+            is_leaf: &|id, count| primitives.leaf(id.0 as usize, count).is_some(),
             zeros: heap.flonum_zeros(),
             stamps: heap.stamps(),
         };
@@ -158,6 +190,7 @@ impl Jit {
         match ensure_sufficient_stack(|| compiler.body(&body)) {
             Ok(None) => {}
             Ok(Some(fragments)) => {
+                self.compiled += code.instructions.len() as u32;
                 if let Some(at) = memory.add(fragments) {
                     code.set_entry(at[0]);
                 }

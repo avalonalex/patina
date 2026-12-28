@@ -810,19 +810,44 @@ impl Top {
     ///
     /// # Safety
     ///
+    /// [`Self::at`]'s, of what the stack was granted when this one was made.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(crate) unsafe fn moved_to(self, header: *const ValueSlot) -> Top {
+        // SAFETY: the caller's.
+        unsafe { Self::at(header, self.granted) }
+    }
+
+    /// The top whose header is at `header`, of a stack that was granted the
+    /// room up to `granted`.
+    ///
+    /// # Safety
+    ///
     /// The header is a frame's, whose window ends the stack, below the granted
     /// end.
     #[cfg(feature = "jit")]
     #[inline(always)]
-    pub(crate) unsafe fn moved_to(self, header: *const ValueSlot) -> Top {
+    pub(crate) unsafe fn at(header: *const ValueSlot, granted: *const ValueSlot) -> Top {
         let regs = header.wrapping_add(HEADER_WORDS);
         // SAFETY: a word of the header, by the contract.
         let link = unsafe { &*regs.sub(LINK) }.get();
         Top {
             regs,
             end: regs.wrapping_add(link_num_regs(link) as usize),
-            granted: self.granted,
+            granted,
         }
+    }
+
+    /// Have the frame return to `address` in compiled code ([`compiled::RETURN`]).
+    ///
+    /// # Safety
+    ///
+    /// The top is current, and compiled code makes the call it is for.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(crate) unsafe fn return_to(self, address: usize) {
+        // SAFETY: the caller's; an address is 8-aligned, as a fixnum is.
+        unsafe { self.header(RETURN) }.set(TaggedValue::fixnum(address as i64 >> 3));
     }
 
     /// Where in compiled code the frame returns to, or 0
