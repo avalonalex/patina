@@ -598,7 +598,7 @@ of a pair leaves out the call kernels:
 | Twice as dear as measured on the Mac | 1.66 / 1.53 | 1.71 / 1.58 |
 
 By the length of the run, as measured on the Mac: 1.84 at 0.03 s, 2.08 at 0.1 s, 2.24 at 0.3 s and 2.44 at 10 s. The
-third row uses x86-64's prices with the Mac's interpreter: the faster loop was never timed on x86-64.
+third row uses x86-64's prices with the Mac's interpreter: the finished interpreter's own times there are in section 11.
 
 **The GC plan's three questions** [P]. Bold is past its limit:
 
@@ -643,9 +643,26 @@ were measured twice, before and after the change of frame addresses above. It wa
 and followed by one rerun. In the first run K6 read 1.24, 1.28 and 1.16, K7 up to 1.25 and K11 up to 1.27. JK1's cycles
 stayed unread until the owner had set the mark.
 
+## 11. The interpreter on x86-64
+
+2026-12-27, on GitHub's hosted Linux machines (`ubuntu-latest`), to learn whether they can judge the trial ([D7](../../JIT_PRD.md#d7)).
+The 36 programs, eight rounds in random order, processor time. "Start" is `a17d9aab`, before V1; "V3" is `d93e2101`;
+"now" is `4df22186`, after V4. The branch `x86-timing-probe`, never merged, holds the script and the workflow.
+
+| Over "now", geometric mean [95% interval] [P] | Intel 6975P-C | Intel 6975P-C | AMD 9V45 |
+|---|---|---|---|
+| A copy of the same build | 0.997 [0.995, 0.999] | 0.999 [0.996, 1.002] | 0.997 [0.990, 1.004] |
+| V3 | 1.063 [1.061, 1.064] | 1.065 [1.063, 1.068] | 1.096 [1.088, 1.103] |
+| Start | 2.59 [2.59, 2.60] | 2.61 [2.60, 2.62] | 3.08 [3.07, 3.09] |
+
+- **They are exact enough.** One run of one program is off by 0.6% in the median on Intel and 1.3% on AMD, and by 4–7%
+  at the 95th percentile. By program, the medians of the copy lie between 0.985 and 1.027.
+- **V4 gains less there:** 1.06 to 1.10 times, where the Mac read 1.12.
+- **Instructions under Valgrind's `cachegrind`** differ between two runs of one build by 0.01% in the median and 0.05%
+  at most. V3 over now: 1.070.
+
 ## Not measured
 
 - What it costs to enter compiled code and to leave it.
-- The interpreter on x86-64 and Linux, today's or the faster loop.
 - Compiled code's effect on programs that spend their time in allocation or primitives, beyond the prediction.
 - The faster loop in the form in which it could be merged, and in debug and check builds.

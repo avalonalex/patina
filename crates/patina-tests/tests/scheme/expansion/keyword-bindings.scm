@@ -327,6 +327,79 @@
           (five-or-refused form '(except (scheme base) syntax-rules))
           (five-or-refused form '(rename (scheme base) (syntax-rules rules))))))
 
+;; ── A body's own macro named `define` (#1426) ───────────────────────────────
+;;
+;; A use of it defines nothing, unless its expansion does. The scan that reads
+;; a body for its definitions (R7RS 5.3.2) read the written ones before it knew
+;; the body's macros, so it took `(define when 1)` for a definition, and `when`
+;; was a variable in the whole body. Until 2026-12-27 the second row answered `#f`,
+;; and the others but the last raised an error. A body's own `include` is in
+;; `include_syntax.rs`.
+
+(test-equal "a use of a body's own define is no definition" 5
+  (let ()
+    (define-syntax define (syntax-rules () ((_ n v) (list 'mine v))))
+    (define when 1)
+    (when #t 5)))
+
+(define-syntax q? (syntax-rules (q) ((_ q) #t) ((_ x) #f)))
+(test-equal "and leaves a literal of its name alone" #t
+  (let ()
+    (define-syntax define (syntax-rules () ((_ n v) (list 'mine v))))
+    (define q 1)
+    (q? q)))
+
+(test-equal "nor is one that names the macro itself" 5
+  (let ()
+    (define-syntax define (syntax-rules () ((_ n v) (list 'mine v))))
+    (define define 1)
+    (define when 2)
+    (when #t 5)))
+
+(define-syntax splice (syntax-rules () ((_ form ...) (begin form ...))))
+(test-equal "nor is it in one begin with the macro, or in one expansion" '(5 5)
+  (list (let ()
+          (begin
+            (define-syntax define (syntax-rules () ((_ n v) (list 'mine v))))
+            (define when 1))
+          (when #t 5))
+        (let ()
+          (splice
+            (define-syntax define (syntax-rules () ((_ n v) (list 'mine v))))
+            (define when 1))
+          (when #t 5))))
+
+(define-syntax define-noting
+  (syntax-rules ()
+    ((_ d) (define-syntax d (syntax-rules () ((_ n v) (list 'mine v)))))))
+(test-equal "nor where another macro defines it" 5
+  (let ()
+    (define-noting define)
+    (define when 1)
+    (when #t 5)))
+
+(test-equal "a body's own begin and cond-expand hold no definitions" '(5 5)
+  (list (let ()
+          (define-syntax begin (syntax-rules () ((_ a) 'a)))
+          (begin (define when 1))
+          (when #t 5))
+        (let ()
+          (define-syntax cond-expand (syntax-rules () ((_ a) 'a)))
+          (cond-expand (r7rs (define when 1)))
+          (when #t 5))))
+
+;; What is a definition still binds over the whole body: one that stands before
+;; the macro, and one that the macro's expansion makes.
+(define-syntax define-really (syntax-rules () ((_ n v) (define n v))))
+(test-equal "the real definitions of such a body are seen ahead"
+  '((mine 3) (own 4) 5)
+  (let ()
+    (define (early) (list (when 3) (unless 4) (and 5)))
+    (define (when x) (list 'mine x))
+    (define-syntax define (syntax-rules () ((_ n v) (define-really n v))))
+    (define unless (lambda (x) (list 'own x)))
+    (early)))
+
 ;; ── Keywords travel through import sets ────────────────────────────────────
 
 ;; The keyword survives being renamed on the way in and reaching the use site
