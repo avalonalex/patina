@@ -1207,3 +1207,21 @@ in guesses.scm
   (let lp ((m (list 0)))
     (if (null? m) (car 5)
         (begin (= (length (cdr m)) 7) (lp (cdr m))))))
+
+# a-condition-for-now
+A condition on what a procedure from outside gives says that a vector holds integers, and so it always will.
+in guards.scm
+- ((can-stop-being? (third p))
++ (#f
+(import (scheme base) (scheme write) (patina typed))
+(typed (export f)
+  (: f (-> (-> (x : Any) (b : Boolean where (: x (Vectorof Integer)))) Any))
+  (define (f look)
+    (define v (ann (vector 1) (Vectorof Any)))
+    (: g (-> Any Integer))
+    (define (g x)
+      (look x)
+      (vector-fill! v "s")
+      (if (< 0 (vector-length x)) (+ 1 (vector-ref x 0)) 0))
+    (g v)))
+(display (f (lambda (x) #t)))

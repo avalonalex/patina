@@ -320,6 +320,8 @@
               (g (cond ((carries? (third p)) (refuse (third p) "a condition mentions it, and there is no test for it"))
                        ((and (not is?) (somewhere? (lambda (t) (or (tagged? t 'var 'void) 'inside)) (third p)))
                         (refuse (third p) "a condition says that something is not in it, and nobody can see that"))
+                       ((can-stop-being? (third p))
+                        (refuse (third p) "a condition can only see what is in it now, and somebody can write into it later"))
                        (else (go (third p) #t)))))
          (lambda (env) (if ((car g) (o env) env) is? (not is?)))))))
   (define (sum-at s)
@@ -391,8 +393,11 @@
                                     ((tagged? t 'rec 'own 'vec) #f) (else 'inside)))
                   t)))
 (define (can-stop-being? t)             ; a (Vectorof Integer), say, that is a (Vectorof Any), too
+  (define (said? p)                     ; or a condition says so of a part
+    (case (car p) ((and or) (any? said? (cdr p))) ((is isnt) (can-stop-being? (third p))) (else #f)))
   (somewhere? (lambda (t) (cond ((tagged? t 'vec) (not (eq? 'any (second t))))
-                                ((and (tagged? t 'rec) (pair? (cddr t))) #t) (else 'inside)))
+                                ((and (tagged? t 'rec) (pair? (cddr t))) #t)
+                                ((and (tagged? t 'such) (said? (fourth t))) #t) (else 'inside)))
               t))
 ;; What can be seen of it: the other values in this type are those that look the same.
 (define (as-seen t)

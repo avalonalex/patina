@@ -619,4 +619,20 @@
     "(case-> (-> (Promiseof Integer) Integer) (-> (Promiseof String) String))"
     "one cannot see which of these types a call goes by"))
 
+;; And the third round (#1314, #1475): a condition can say the same as a test.
+(test-group "a condition about what can change"
+  (no-guard-for (-> (x : Any) (b : Boolean where (: x (Vectorof Integer)))) "(Vectorof Integer)"
+    "a condition can only see what is in it now, and somebody can write into it later")
+  (no-guard-for (-> (x : Any) (b : Boolean where (or (: b #f) (not (: x (Listof (Vectorof Integer)))))))
+    "(Listof (Vectorof Integer))"
+    "a condition can only see what is in it now, and somebody can write into it later")
+  (test-equal "inside of the type of a test" "typed: this program is refused, and was not run"
+    (car (run '((export f)
+                (: f (-> (-> Any Boolean : (q : (Pairof Any Any) where (: (car q) (Vectorof Integer))) / Nothing) Integer))
+                (define (f look) 1)))))
+  (gives 3 (let ()
+    (typed (export f) (: f (-> (-> (x : Any) (b : Boolean where (: x (Vectorof Any)))) Any Integer))
+      (define (f v? x) (v? x) (vector-length x)))
+    (f vector? (vector 1 2 3)))))
+
 (test-end "typed-guards")

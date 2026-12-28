@@ -313,6 +313,8 @@ guards.scm: it does not always give the same number of values
     careful
 guards.scm: nobody can see whether this test is right
     gallery a-test-from-outside
+guards.scm: a condition can only see what is in it now, and somebody can
+    gallery a-condition-for-now
 guards.scm: this test can only see what is in it now, and somebody can w
     gallery a-yes-for-now
 guards.scm: nobody can see whether a no of this test is right. Then let
