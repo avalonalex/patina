@@ -1096,3 +1096,29 @@ in expand.scm
   (define-syntax m (syntax-rules (f) ((_ f) 1) ((_ x) "a")))
   (: g (-> Integer)) (define (g) (m f)))
 (typed (use g) (+ 1 (g)))
+
+# a-loop-as-a-value
+A loop is handed on as a value, and what it gets there has the type of the line, because its name has it.
+in calls.scm
+- (and sc (not (symbol? e)) (has-inside?
++ (and sc (has-inside?
+(let loop ((i 0))
+  (: i (k : Natural where (< k 3)))
+  (if (= i 0) (for-each loop '(5)) (vector-ref (vector 1 2 3) i)))
+
+# every-cdr-is-the-standard-one
+A test comes to its end because it calls itself with the cdr of a list, whatever `cdr` is here.
+in steady.scm
+- (if i (and ((kind? 'record) i) (field-read-by (car e) i))
+-                 (and (path-name? (car e)) (standard? (car e)))))
++ (or (path-name? (car e)) (and i ((kind? 'record) i) (field-read-by (car e) i))))
+(import (scheme base) (scheme write) (patina typed))
+(typed
+ (define (cdr x) x)
+ (: liar? (-> (Listof Integer) Boolean))
+ (define (liar? x) (if (null? x) #t (not (liar? (cdr x)))))
+ (: t (-> (l : (Listof Integer) where (pair? l) (or (liar? l) (not (liar? l)))) (r : Any where (not (liar? l)))))
+ (define (t l) 0)
+ (: f (-> (Listof Integer) Integer))
+ (define (f l) (if (pair? l) (begin (t l) (string-length 5)) 0))
+ (display (f '(1))))

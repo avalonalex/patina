@@ -493,4 +493,31 @@
   (good "and what comes later is as it was"
     (: k (-> Integer Integer)) (define (k n) (+ n 3)) (k 3) 6))
 
+;; `cdr` can be a procedure of the program, and then a list is not shorter by it (#1314).
+(test-group "a part, by its name"
+  (bad "cdr"
+    (define (cdr x) x)
+    (: liar? (-> (Listof Integer) Boolean))
+    (define (liar? x) (if (null? x) #t (not (liar? (cdr x)))))
+    (: t (-> (l : (Listof Integer) where (pair? l) (or (liar? l) (not (liar? l)))) (r : Any where (not (liar? l)))))
+    (define (t l) 0)
+    (: f (-> (Listof Integer) Integer))
+    (define (f l) (if (pair? l) (begin (t l) (string-length 5)) 0))
+    (f '(1)))
+  (bad "caddr"
+    (define (caddr x) x)
+    (: liar? (-> (Listof Integer) Boolean))
+    (define (liar? x) (if (null? x) #t (not (liar? (caddr x)))))
+    (: t (-> (l : (Listof Integer) where (pair? l) (or (liar? l) (not (liar? l)))) (r : Any where (not (liar? l)))))
+    (define (t l) 0)
+    (: f (-> (Listof Integer) Integer))
+    (define (f l) (if (pair? l) (begin (t l) (string-length 5)) 0))
+    (f '(1)))
+  (bad "-"
+    (define (- x y) x)
+    (: liar? (-> Natural Boolean)) (define (liar? n) (if (= n 0) #t (not (liar? (- n 1)))))
+    (: t (-> (n : Natural where (< 0 n) (or (liar? n) (not (liar? n)))) (r : Any where (not (liar? n))))) (define (t n) 0)
+    (: f (-> Natural Integer)) (define (f n) (if (< 0 n) (begin (t n) (string-length 5)) 0))
+    (f 1)))
+
 (test-end)

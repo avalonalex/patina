@@ -158,8 +158,10 @@
                           (substitute (filter (lambda (b) (not (none? (cdr b)))) guess) p))))))
 ;; What is wanted can decide what a new vector is made for, and which of the numbers in a value have to
 ;; be known.  sc is #f if e is no code, and only says in a complaint what is meant.
+;; A name is not made here: the variable has its type.  And if a loop is a value, then what it will be
+;; given has the name of its own variable, which has the type that is asked for.
 (define (looked-at-again e sc want)
-  (and sc (has-inside? want '(vec param rec own such)) (attempt (lambda () (look e sc want)))))
+  (and sc (not (symbol? e)) (has-inside? want '(vec param rec own such)) (attempt (lambda () (look e sc want)))))
 (define (holds-places? t) (has-inside? t '(vec param rec own)))        ; something that can be written to
 (define (has-inside? t tags)
   (let next ((t t) (names '()))         ; names: of the types that we are inside of
