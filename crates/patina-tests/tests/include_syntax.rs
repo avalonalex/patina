@@ -314,3 +314,22 @@ fn a_file_that_includes_itself_is_refused_in_a_body() {
     .expect("write pong");
     assert_program_eval_error(&format!("(define (f) (include \"{ping}\") a) (f)"));
 }
+
+/// A body's own macro named `include` reads no file, so the file's definitions
+/// are none of the body's (#1426).
+#[test]
+fn a_bodys_own_include_brings_no_definitions() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = scratch_path(&dir, "when.scm");
+    std::fs::write(&path, "(define when 1)").expect("write");
+    assert_program_eval_to(
+        &format!(
+            "(define (f)
+               (define-syntax include (syntax-rules () ((_ file) 'file)))
+               (include \"{path}\")
+               (when #t 5))
+             (f)"
+        ),
+        "5",
+    );
+}

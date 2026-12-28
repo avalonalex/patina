@@ -116,6 +116,22 @@ pub(crate) struct FormCx<'a, 'gc> {
     scanned_files: Vec<Rc<[Value<'gc>]>>,
 }
 
+/// What the scan of a body for its definitions keeps beside their names.
+#[derive(Default)]
+struct BodyScan {
+    /// The forms the scan is inside.
+    open: OpenNodes,
+    /// How often it gave up on an expansion of the form it reads now.
+    cuts: usize,
+    /// The body binds a macro to the name of a form that the walk over its
+    /// written definitions reads, so what that walk took for a definition may
+    /// be a use of the macro (#1426).
+    rebound: bool,
+    /// Whether the scan is one walk that takes the written definitions where
+    /// they stand, among the macros the body defines.
+    in_order: bool,
+}
+
 impl<'gc> Deref for FormCx<'_, 'gc> {
     type Target = Cx<'gc>;
 
@@ -890,10 +906,11 @@ impl<'a> Desugarer<'a> {
         &self,
         body_tvs: &[Value<'gc>],
         cx: &mut FormCx<'_, 'gc>,
+        scan: &mut BodyScan,
     ) -> Vec<(Rc<str>, ScopeSet)> {
         let mut names = Vec::new();
         for tv in body_tvs {
-            self.collect_definition_names(*tv, cx, &mut names, &mut OpenNodes::default());
+            self.collect_definition_names(*tv, cx, &mut names, scan);
         }
         names
     }
@@ -902,42 +919,51 @@ impl<'a> Desugarer<'a> {
     /// written there, and then the ones its macro uses produce. `self` has
     /// entered the body, whose scope is `binding_scope`.
     fn enter_body_definitions<'gc>(
-        self,
-        body_tvs: Vec<Value<'gc>>,
+        &self,
+        body_tvs: &[Value<'gc>],
         binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> (Self, Vec<Value<'gc>>) {
-        let defined = self.body_definition_names(&body_tvs, cx);
-        if defined.is_empty() {
-            return self.enter_produced_definitions(body_tvs, binding_scope, cx);
+        let mut scan = BodyScan::default();
+        let defined = self.body_definition_names(body_tvs, cx, &mut scan);
+        if !scan.rebound {
+            let (body, forms) = self.enter_found_names(defined, body_tvs, binding_scope, cx);
+            let produced = body.produced_definition_names(&forms, cx, &mut scan);
+            if !scan.rebound {
+                return body.enter_found_names(produced, &forms, binding_scope, cx);
+            }
         }
-        let body_tvs = Self::scope_body(&defined, &body_tvs, binding_scope, cx);
-        self.enter_binding_form(defined, binding_scope, cx)
-            .enter_produced_definitions(body_tvs, binding_scope, cx)
+        // The body binds its own macro to `define`, or to another form that
+        // the first walk reads. So `(define when 1)` may be a use of the macro
+        // that defines nothing, and only what stands before it tells (#1426):
+        // read the body again, in one walk that takes its forms in order.
+        let mut scan = BodyScan {
+            in_order: true,
+            ..BodyScan::default()
+        };
+        let names = self.produced_definition_names(body_tvs, cx, &mut scan);
+        self.enter_found_names(names, body_tvs, binding_scope, cx)
     }
 
-    /// Enter the definitions a body's macro uses produce, on top of the ones
-    /// written in it: [`produced_definition_names`], scoped and bound as
-    /// [`enter_binding_form`] binds any other body definition. A body whose
-    /// macro uses define nothing gets no extra environment.
+    /// Enter `names`, which a scan of the body `body_tvs` found, as
+    /// [`enter_binding_form`] enters any other names. A body in which it found
+    /// none gets no extra environment.
     ///
-    /// [`produced_definition_names`]: Self::produced_definition_names
     /// [`enter_binding_form`]: Self::enter_binding_form
-    fn enter_produced_definitions<'gc>(
-        self,
-        body_tvs: Vec<Value<'gc>>,
+    fn enter_found_names<'gc>(
+        &self,
+        names: Vec<(Rc<str>, ScopeSet)>,
+        body_tvs: &[Value<'gc>],
         binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> (Self, Vec<Value<'gc>>) {
-        let produced = self.produced_definition_names(&body_tvs, cx);
-        if produced.is_empty() {
-            return (self, body_tvs);
-        }
-        let body_tvs = Self::scope_body(&produced, &body_tvs, binding_scope, cx);
-        (
-            self.enter_binding_form(produced, binding_scope, cx),
-            body_tvs,
-        )
+        let body_tvs = Self::scope_body(&names, body_tvs, binding_scope, cx);
+        let body = if names.is_empty() {
+            self.with_new_env(Rc::clone(&self.env), self.current_scopes.clone())
+        } else {
+            self.enter_binding_form(names, binding_scope, cx)
+        };
+        (body, body_tvs)
     }
 
     /// The names a body's *macro uses* define — `define-values`,
@@ -969,12 +995,15 @@ impl<'a> Desugarer<'a> {
     ///
     /// Asked after the written definitions are entered, so a macro use is
     /// expanded, and its literals are matched, as the real desugar will do it.
+    /// In order (`BodyScan::in_order`), it is asked of the body alone, and
+    /// takes the written definitions too.
     ///
     /// [`body_definition_names`]: Self::body_definition_names
     fn produced_definition_names<'gc>(
         &self,
         body_tvs: &[Value<'gc>],
         cx: &mut FormCx<'_, 'gc>,
+        scan: &mut BodyScan,
     ) -> Vec<(Rc<str>, ScopeSet)> {
         // The scan may bind a splice's private keywords and define-syntax
         // forms to discover later definitions. None of those speculative
@@ -994,8 +1023,8 @@ impl<'a> Desugarer<'a> {
         probe.declarations = Rc::new(RefCell::new(self.declarations.borrow().clone()));
         let mut names = Vec::new();
         for tv in body_tvs {
-            let mut open = OpenNodes::default();
-            probe.collect_produced_names(*tv, cx, &mut names, 0, &mut open, &mut 0);
+            scan.cuts = 0;
+            probe.collect_produced_names(*tv, cx, &mut names, 0, scan);
         }
         names
     }
@@ -1017,31 +1046,30 @@ impl<'a> Desugarer<'a> {
         cx: &mut FormCx<'_, 'gc>,
         out: &mut Vec<(Rc<str>, ScopeSet)>,
         depth: usize,
-        open: &mut OpenNodes,
-        cuts: &mut usize,
+        scan: &mut BodyScan,
     ) {
         // One more than 64, for the step `define-record-type` takes to hand
         // each field the list of all (#887).
         const DEPTH_LIMIT: usize = 65;
         const CUT_LIMIT: usize = 64;
         if depth > DEPTH_LIMIT {
-            *cuts += 1;
+            scan.cuts += 1;
             return;
         }
         // Nor is one nested past the limit code is held to (#617): the
         // desugar that follows refuses it too. The scan grows its stack
         // until then.
-        if *cuts > CUT_LIMIT
+        if scan.cuts > CUT_LIMIT
             || !tv.is_pair()
-            || open.depth() >= patina_core::walk::MAX_FORM_DEPTH
-            || !open.enter(tv.tagged())
+            || scan.open.depth() >= patina_core::walk::MAX_FORM_DEPTH
+            || !scan.open.enter(tv.tagged())
         {
             return;
         }
         patina_core::walk::ensure_sufficient_stack(|| {
-            self.collect_produced_names_of_form(tv, cx, out, depth, open, cuts)
+            self.collect_produced_names_of_form(tv, cx, out, depth, scan)
         });
-        open.leave();
+        scan.open.leave();
     }
 
     /// [`Self::collect_produced_names`] for a pair it has entered.
@@ -1051,8 +1079,7 @@ impl<'a> Desugarer<'a> {
         cx: &mut FormCx<'_, 'gc>,
         out: &mut Vec<(Rc<str>, ScopeSet)>,
         depth: usize,
-        open: &mut OpenNodes,
-        cuts: &mut usize,
+        scan: &mut BodyScan,
     ) {
         let (head, cdr) = { cx.get_pair(tv) };
         let Some((head_name, head_scopes)) = self.identifier_of(head, cx) else {
@@ -1070,6 +1097,12 @@ impl<'a> Desugarer<'a> {
                 // real desugaring still reports any error with source context.
                 let _ = self.desugar_define_syntax_tagged(cdr, cx);
             }
+            Some(SyntaxRef::CoreSyntax(CoreForm::Define)) if scan.in_order => {
+                if let Some(binder) = self.defined_name(cdr, cx) {
+                    self.bind_found_names(std::slice::from_ref(&binder), cx);
+                    out.push(binder);
+                }
+            }
             Some(SyntaxRef::CoreSyntax(
                 form @ (CoreForm::SplicingLetSyntax | CoreForm::SplicingLetrecSyntax),
             )) => {
@@ -1083,10 +1116,12 @@ impl<'a> Desugarer<'a> {
                 };
                 let mut found = Vec::new();
                 for form in forms {
-                    let written = found.len();
-                    body.collect_definition_names(form, cx, &mut found, open);
-                    body.bind_found_names(&found[written..], cx);
-                    body.collect_produced_names(form, cx, &mut found, depth + 1, open, cuts);
+                    if !scan.in_order {
+                        let written = found.len();
+                        body.collect_definition_names(form, cx, &mut found, scan);
+                        body.bind_found_names(&found[written..], cx);
+                    }
+                    body.collect_produced_names(form, cx, &mut found, depth + 1, scan);
                 }
                 out.extend(
                     found
@@ -1097,17 +1132,17 @@ impl<'a> Desugarer<'a> {
             Some(SyntaxRef::CoreSyntax(CoreForm::Begin)) => {
                 let (forms, _) = cx.spine(cdr);
                 for form in forms {
-                    self.collect_produced_names(form, cx, out, depth, open, cuts);
+                    self.collect_produced_names(form, cx, out, depth, scan);
                 }
             }
             Some(SyntaxRef::CoreSyntax(CoreForm::CondExpand)) => {
                 for form in self.cond_expand_clause(cdr, cx).unwrap_or_default() {
-                    self.collect_produced_names(form, cx, out, depth, open, cuts);
+                    self.collect_produced_names(form, cx, out, depth, scan);
                 }
             }
             Some(SyntaxRef::CoreSyntax(form @ (CoreForm::Include | CoreForm::IncludeCi))) => {
                 self.scan_included(cdr, form == CoreForm::IncludeCi, cx, |form, cx| {
-                    self.collect_produced_names(form, cx, out, depth, open, cuts);
+                    self.collect_produced_names(form, cx, out, depth, scan);
                 });
             }
             Some(SyntaxRef::Macro(mac, compiled_macro)) => {
@@ -1122,9 +1157,11 @@ impl<'a> Desugarer<'a> {
                     cx,
                 );
                 let mut found = Vec::new();
-                self.collect_definition_names(expanded, cx, &mut found, open);
-                self.bind_found_names(&found, cx);
-                self.collect_produced_names(expanded, cx, &mut found, depth + 1, open, cuts);
+                if !scan.in_order {
+                    self.collect_definition_names(expanded, cx, &mut found, scan);
+                    self.bind_found_names(&found, cx);
+                }
+                self.collect_produced_names(expanded, cx, &mut found, depth + 1, scan);
                 out.extend(
                     found
                         .into_iter()
@@ -1176,20 +1213,20 @@ impl<'a> Desugarer<'a> {
         tv: Value<'gc>,
         cx: &mut FormCx<'_, 'gc>,
         out: &mut Vec<(Rc<str>, ScopeSet)>,
-        open: &mut OpenNodes,
+        scan: &mut BodyScan,
     ) {
         // Nor is one nested past the limit (#617), which the desugar that
         // follows refuses too; the scan grows its stack until then.
         if !tv.is_pair()
-            || open.depth() >= patina_core::walk::MAX_FORM_DEPTH
-            || !open.enter(tv.tagged())
+            || scan.open.depth() >= patina_core::walk::MAX_FORM_DEPTH
+            || !scan.open.enter(tv.tagged())
         {
             return;
         }
         patina_core::walk::ensure_sufficient_stack(|| {
-            self.collect_definition_names_of_form(tv, cx, out, open)
+            self.collect_definition_names_of_form(tv, cx, out, scan)
         });
-        open.leave();
+        scan.open.leave();
     }
 
     /// [`Self::collect_definition_names`] for a pair it has entered.
@@ -1198,7 +1235,7 @@ impl<'a> Desugarer<'a> {
         tv: Value<'gc>,
         cx: &mut FormCx<'_, 'gc>,
         out: &mut Vec<(Rc<str>, ScopeSet)>,
-        open: &mut OpenNodes,
+        scan: &mut BodyScan,
     ) {
         let (head, cdr) = { cx.get_pair(tv) };
         let Some((head_name, head_scopes)) = self.identifier_of(head, cx) else {
@@ -1215,29 +1252,67 @@ impl<'a> Desugarer<'a> {
             .flatten()
         {
             Some(SyntaxRef::CoreSyntax(CoreForm::Define)) => {
-                let target = { cdr.is_pair().then(|| cx.get_pair(cdr).0) };
-                if let Some(binder) = target.and_then(|t| self.define_target(t, cx)) {
-                    out.push(binder);
-                }
+                out.extend(self.defined_name(cdr, cx));
+            }
+            Some(SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)) => {
+                self.note_rebound_form(cdr, cx, scan);
             }
             Some(SyntaxRef::CoreSyntax(CoreForm::Begin)) => {
                 let (forms, _) = cx.spine(cdr);
                 for form in forms {
-                    self.collect_definition_names(form, cx, out, open);
+                    self.collect_definition_names(form, cx, out, scan);
                 }
             }
             Some(SyntaxRef::CoreSyntax(CoreForm::CondExpand)) => {
                 for form in self.cond_expand_clause(cdr, cx).unwrap_or_default() {
-                    self.collect_definition_names(form, cx, out, open);
+                    self.collect_definition_names(form, cx, out, scan);
                 }
             }
             Some(SyntaxRef::CoreSyntax(form @ (CoreForm::Include | CoreForm::IncludeCi))) => {
                 self.scan_included(cdr, form == CoreForm::IncludeCi, cx, |form, cx| {
-                    self.collect_definition_names(form, cx, out, open);
+                    self.collect_definition_names(form, cx, out, scan);
                 });
             }
             _ => {}
         }
+    }
+
+    /// Note in `scan` whether `(define-syntax . args)` binds the name of a form
+    /// that [`Self::collect_definition_names`] reads. That walk asks, which
+    /// reads each expansion too before the second walk goes into it.
+    fn note_rebound_form<'gc>(
+        &self,
+        args: Value<'gc>,
+        cx: &mut FormCx<'_, 'gc>,
+        scan: &mut BodyScan,
+    ) {
+        let Some((name, scopes)) = args
+            .is_pair()
+            .then(|| cx.get_pair(args).0)
+            .and_then(|binder| self.identifier_of(binder, cx))
+        else {
+            return;
+        };
+        scan.rebound |= matches!(
+            self.resolve_syntax(&name, &scopes, cx),
+            Ok(Some(SyntaxRef::CoreSyntax(
+                CoreForm::Define
+                    | CoreForm::Begin
+                    | CoreForm::CondExpand
+                    | CoreForm::Include
+                    | CoreForm::IncludeCi
+            )))
+        );
+    }
+
+    /// The name that `(define . args)` binds.
+    fn defined_name<'gc>(
+        &self,
+        args: Value<'gc>,
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> Option<(Rc<str>, ScopeSet)> {
+        let target = args.is_pair().then(|| cx.get_pair(args).0)?;
+        self.define_target(target, cx)
     }
 
     /// The name a `define` target binds: the symbol itself, or — for the
@@ -3046,7 +3121,7 @@ impl<'a> Desugarer<'a> {
         let body_desugarer = self.enter_binding_form(binders, binding_scope, cx);
 
         let (body_desugarer, body_tvs) =
-            body_desugarer.enter_body_definitions(body_tvs, binding_scope, cx);
+            body_desugarer.enter_body_definitions(&body_tvs, binding_scope, cx);
 
         // Desugar body expressions with internal define-syntax handling
         let body = body_desugarer.desugar_body_tagged(&body_tvs, cx, &body_scopes)?;
@@ -3325,7 +3400,7 @@ impl<'a> Desugarer<'a> {
             let body_desugarer = self.enter_binding_form(binders, binding_scope, cx);
 
             let (body_desugarer, body_tvs) =
-                body_desugarer.enter_body_definitions(body_tvs, binding_scope, cx);
+                body_desugarer.enter_body_definitions(&body_tvs, binding_scope, cx);
 
             let body: Vec<CoreExpr> = body_tvs
                 .iter()
@@ -4044,7 +4119,7 @@ impl<'a> Desugarer<'a> {
                 Rc::clone(&body_desugarer.env),
                 body_desugarer.current_scopes.with_scope(body_scope),
             )
-            .enter_body_definitions(body_tvs, body_scope, cx);
+            .enter_body_definitions(&body_tvs, body_scope, cx);
         let desugared_body =
             body_desugarer.desugar_body_tagged(&body_tvs, cx, &body_desugarer.current_scopes)?;
 
