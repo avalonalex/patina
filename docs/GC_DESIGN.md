@@ -2020,12 +2020,16 @@ invariant 2). An outermost
 collection replaces excluded slots with `UNSPECIFIED`; a check build writes `DEAD_SLOT`
 instead and panics where one is read (#625, §11 item 6). A push fills the
 registers of its window that no argument or operand writes the same way
-(#714): a fresh window whole, the registers a reused window grows by, and
-a stub's next round. A check build fills a tail call's reused window too,
-past the arguments; a plain release
-build does not (the owner's ruling of 2026-11-26 on #714's Q-4d3-1), and
-there a register the new activation has not written keeps the replaced
-one's word until retirement clears it. Either way a register a map calls
+(#714): the window of a frame the runtime pushes, the registers a reused
+window grows by, and a stub's next round. A check build fills the window of a
+call and the one a tail call reuses too, past the arguments; a plain release
+build does not (the owner's rulings: #714's Q-4d3-1, 2026-11-26, and D5 (c) of
+`PRD/JIT_PRD.md`, 2026-12-27). There a register the activation has not written
+keeps what the stack held at its place until retirement clears it. That word
+was written since the last collection, and so names nothing freed: after each
+one the VM clears the stack from its top to the end of the memory granted so
+far (`LiveStack::observe`, in `VmState::after_collection`), about 1 µs, and
+after a deep recursion 4.5 µs for each MiB that it wrote. Either way a register a map calls
 live was written by its activation, on every path to the map's pc, which a
 check build checks as it compiles each body and again as each walk reads the
 register (§11 item 6). A window has its code's registers and no more since
@@ -5928,8 +5932,9 @@ scope. The stress lane is the real safety net.
    with the copy's hole; and a push writes it into each register of its window that no
    argument or operand writes, a tail call's, a self tail call's and a
    stub restart's reused window included (#714). A plain release build
-   writes `NULL` there, but for a tail call's and a self tail call's
-   window, which it does not fill (#714's Q-4d3-1, ruled 2026-11-26).
+   writes `NULL` there, but for the window of a call, a tail call and a self
+   tail call, which it does not fill (#714's Q-4d3-1, ruled 2026-11-26, and
+   D5 (c) of `PRD/JIT_PRD.md`, ruled 2026-12-27).
    Every read of a register checks for it: the dispatch loop's
    `Running::get`, which an instruction's operands go through, a call's
    arguments among them, and `VmState::reg_at` outside the loop (`read of a
@@ -5952,7 +5957,7 @@ scope. The stress lane is the real safety net.
    drops the highest live register from every map with patina-vm's
    test-only switch (`test_support::DropHighestLive`, under its
    `test-support` feature, which only patina-tests' dev-dependencies
-   enable), and reads, in hand-assembled code, a register a reused window's
+   enable), and reads, in hand-assembled code, a register a
    push filled (`test_support::read_an_unwritten_register`, #714); and the
    store controls in `heap/check.rs`; the release GC lane runs both. The
    check sees a wrong map only at a pc where a collection or a capture

@@ -214,16 +214,17 @@ const _: () = assert!(GC_CHECK || std::mem::size_of::<Awaiting>() == 0);
 
 /// What a push writes into every register of the window it initializes that
 /// no argument or operand of its own fills (#714, `PRD/GC_PRD.md` §11.1,
-/// frame invariant 1): a fresh window whole (`push_frame`, `push_abort_stub`),
-/// the registers a reused window grows by, and a stub's next round past the
-/// registers it keeps (`restart_stub`). A plain release build writes `NULL`,
-/// which `push_frame` always wrote. A check build writes `DEAD_SLOT`, which
-/// the machine refuses to read (`VmState::reg_at`, #625), so a read of a
-/// register the activation never wrote panics there, rather than answering
-/// what an earlier occupant of the window left.
+/// frame invariant 1): the whole window of a frame the runtime pushes
+/// (`push_frame`, `push_abort_stub`), its stubs' among them; the registers a
+/// reused window grows by; and a stub's next round past the registers it keeps
+/// (`restart_stub`). A plain release build writes `NULL`. A check build writes
+/// `DEAD_SLOT`, which the machine refuses to read (`VmState::reg_at`, #625), so
+/// a read of a register the activation never wrote panics there, rather than
+/// answering what an earlier occupant of the window left.
 ///
-/// A tail call's reused window (`tail_replace`, `restart_closure`) is filled
-/// past its arguments in a check build only ([`fill_reused`]).
+/// The window of a call (`Running::call`) and one that a tail call reuses
+/// (`Running::tail_call`, `tail_replace`, `restart_closure`) are filled past
+/// the arguments in a check build only ([`fill_unwritten`]).
 const FILL: TaggedValue = if GC_CHECK {
     TaggedValue::DEAD_SLOT
 } else {
@@ -251,26 +252,28 @@ fn fill(window: &[ValueSlot]) {
 }
 
 /// [`fill`], in a check build only: for the registers past the arguments in
-/// the window a tail call reuses (`tail_replace`, `restart_closure`). The
-/// owner's ruling of 2026-11-26 on #714's Q-4d3-1, option (b): the stores
-/// cost loop- and tail-call-heavy code 2.5–4% of its instructions (measured
-/// 2026-11-25), and a plain release build is sound without them.
+/// the window of a call or of a tail call. The owner's rulings of 2026-11-26
+/// (#714's Q-4d3-1, option (b)), for a tail call, and of 2026-12-27 (D5 (c) of
+/// `PRD/JIT_PRD.md`), for a call: the stores cost the interpreter 4% of its
+/// instructions and compiled code more, and a plain release build is sound
+/// without them.
 ///
-/// In a plain release build such a register keeps the earlier occupant's
-/// word until the new activation writes it, or until the next collection
-/// or capture, whose walk of the frames clears every register the frame's
-/// map calls dead (`PRD/GC_PRD.md` §11.1, invariant 3). The word is never a
-/// freed object's: nothing is freed between the reuse and that collection,
-/// and the collection clears the register, or traces it where the frame's
-/// pc has no map. Correct code reads no register it has not written, which
-/// the check builds hold every test to, since there the fill is `DEAD_SLOT`.
-/// What it gives up is the answer a compiler's unwritten read gets in a
-/// plain release build: the earlier occupant's word, where it was `NULL`.
+/// In a plain release build such a register keeps the word the stack had there
+/// until the activation writes it, or until the next collection or capture,
+/// whose walk of the frames clears every register the frame's map calls dead
+/// (`PRD/GC_PRD.md` §11.1, invariant 3). **That word never names a freed
+/// object.** It was written since the last collection, because each one clears
+/// what the stack holds past its top (`LiveStack::observe`) as well as the dead
+/// registers of its frames, and nothing is freed between two collections. So
+/// even a wrong map, or a pc with none, whose frame a collection traces whole,
+/// can keep garbage alive and never leads to freed memory. Correct code reads
+/// no register it has not written, which the check builds hold every test to,
+/// since there the fill is `DEAD_SLOT`.
 ///
 /// The caller passes the window's bounds and not a slice, so that a plain
 /// release build does not check them either.
 #[inline(always)]
-fn fill_reused(words: &[ValueSlot], from: usize, to: usize) {
+fn fill_unwritten(words: &[ValueSlot], from: usize, to: usize) {
     if GC_CHECK {
         fill(&words[from..to]);
     }
@@ -278,8 +281,8 @@ fn fill_reused(words: &[ValueSlot], from: usize, to: usize) {
 
 /// The registers a call's arguments occupy in a window of code of `arity`:
 /// the fixed parameters, and for a variadic one the register of its rest
-/// list after them, which `store_args_in_window` writes. A reused window is
-/// filled from here up, in a check build.
+/// list after them, which `store_args_in_window` writes. A check build fills
+/// the window from here up.
 #[inline(always)]
 pub(super) fn argument_slots(arity: Arity) -> usize {
     match arity {
@@ -354,9 +357,9 @@ impl ExecutionState {
 
     /// An observation of the register stack, which a collection is (#909,
     /// `PRD/GC_PRD.md` §17.1): its pages above what it has reached since
-    /// the observation before go back to the system
-    /// (`LiveStack::observe`). The machine calls it after every
-    /// collection, outside the pause.
+    /// the observation before go back to the system, and what is left past
+    /// its top is cleared (`LiveStack::observe`). The machine calls it after
+    /// every collection, outside the pause, and before it pushes a frame.
     pub(super) fn observe_stack(&mut self) {
         self.stack.observe();
     }
@@ -867,7 +870,7 @@ impl ExecutionState {
     /// window then has the new code's registers, any it grows by
     /// [`FILL`]ed. In a check build every register of
     /// the new code past its arguments' is filled too (#714,
-    /// [`fill_reused`]), so a read of one the new activation never wrote
+    /// [`fill_unwritten`]), so a read of one the new activation never wrote
     /// panics; in a plain release build those keep what the replaced
     /// activation left, until the new one writes them or a collection or
     /// capture clears them. The caller writes the arguments
@@ -886,7 +889,7 @@ impl ExecutionState {
         }
         let base = self.top_base();
         self.stack.replace_top(code, closure, fill_value())?;
-        fill_reused(
+        fill_unwritten(
             self.stack.words(),
             base + argument_slots(code.arity),
             base + code.num_regs as usize,
@@ -896,7 +899,7 @@ impl ExecutionState {
 
     /// Give the top window to another activation of its own code, a self
     /// tail call's push. In a check build every register of the code past
-    /// its arguments' is [`FILL`]ed (#714, [`fill_reused`]); a plain
+    /// its arguments' is [`FILL`]ed (#714, [`fill_unwritten`]); a plain
     /// release build writes none of them. The caller has written the
     /// arguments, which the fill leaves alone. `code` is the top frame's.
     pub(super) fn restart_closure(&mut self, closure: TaggedValue, code: &CodeBody) {
@@ -905,7 +908,7 @@ impl ExecutionState {
                 wrote_an_awaiting_frame("restart_closure", 0);
             }
             let base = self.top_base();
-            fill_reused(
+            fill_unwritten(
                 self.stack.words(),
                 base + argument_slots(code.arity),
                 base + code.num_regs as usize,

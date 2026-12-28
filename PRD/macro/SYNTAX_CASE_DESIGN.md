@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Date | 2026-12-25, read against `main` at `4ce66894`, which is what *today* means here. The status, the lists of issues and the count in point 1 below are of 2026-12-27 |
-| Status | **Designed, not started.** GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). The owner says when it starts, and may let more of the GC work land first. It replaces the plan of December 2025, which covered `syntax-case` alone |
+| Status | **Designed, not started.** GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). It starts when the owner wants `syntax-case`, and more of the GC work may land first. The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
 | Specification | [The Macrological Fascicle](https://r7rs.org/large/fascicles/macro/1/), Public Draft #1 of 2 October 2024, called "the draft" here. Its [unstable version](https://florida.moe/r7rs/docbook/macrological-fascicle/unofficial-draft/) of 23 July 2026 was read beside it and settles one open point, the condition type of a violation. [The Procedural Fascicle](https://r7rs.org/large/fascicles/proc/1/), Public Draft #1 of 20 May 2026, is named where it says more about bodies |
 | Work items | [#580] asks for a review of every fascicle. This is the one for macros, so #580 stays open. [#667] is the time that macros take in deep code. The stages get issues of their own when they start |
-| To be decided | Fifteen questions, three of them wanted now: [Decisions for the Owner](#decisions-for-the-owner) |
+| Decisions | Twelve of fifteen were made on 2026-12-27. Three are open, 3, 5 and 10, and none of them holds up stage 1: [Decisions for the Owner](#decisions-for-the-owner) |
 
 **Contents.**
 [Summary](#summary) ·
@@ -43,10 +43,10 @@ its argument, compare identifiers, or make the name `make-point` out of `point`.
 No library here uses `syntax-case` yet, so what programs gain first is that
 `syntax-rules` gives the right answers, and stays fast in deep code.
 
-**What it costs.** The expander is written anew, and there are two of them until
-stage 2 is done. `syntax-case` itself comes in stage 4 of 6. Some programs that
-run today will be refused or will answer differently ([Backward
-Compatibility](#backward-compatibility)).
+**What it costs.** The expander is written anew around today's pattern and
+template engine, and there are two of them until stage 2 is done. `syntax-case`
+itself comes in stage 4 of 6. Some programs that run today will be refused or
+will answer differently ([Backward Compatibility](#backward-compatibility)).
 
 Five points carry the design.
 
@@ -752,13 +752,13 @@ run right sides and transformers, and still not the form.
 
 ### What it asks of the GC plan
 
-- **Decision 17,** which is proposed and not yet decided, speaks of "an
-  `ExpansionContext` root provider". This design makes it an object that a
-  suspended operation holds. A provider would have to be unregistered on every
-  way out. And a continuation captured in a transformer can be reached from the
-  context and holds the frame that owns it, which under a root is a leak and
-  under a traced object is a cycle that gets collected. The literal pool and the
-  memos that decision 17 names stay, as the table above has them ([decision
+- **Decision 17** proposed "an `ExpansionContext` root provider". It was decided
+  on 2026-12-27 as this design has it: an object that a suspended operation
+  holds. A provider would have to be unregistered on every way out. And a
+  continuation captured in a transformer can be reached from the context and
+  holds the frame that owns it, which under a root is a leak and under a traced
+  object is a cycle that gets collected. The literal pool and the memos that
+  decision 17 names stay, as the table above has them ([decision
   2](#decisions-for-the-owner)).
 - **A place among the host payloads.** Core's table of them is a closed enum,
   and by the ruling T2-4 on [#1052] it stays one until FFI needs a `dyn` arm.
@@ -978,7 +978,7 @@ of expansions keep working. The draft has no procedure that returns a location
 | Stage | What | Done when |
 |---|---|---|
 | **1. The new expander,** for today's language only | Beside the old one, behind a test switch: marks and ribs, the binder table, *home*, the syntax object, bodies and libraries from left to right, the explicit stack with *load* and *pause*, resolved output | Both expanders agree, but for the changes listed under [Backward Compatibility](#backward-compatibility). Then the new one is the default. [More](#stage-1-in-detail) |
-| **2. Clearing out** | The old expander, relinking and the backends' lookups by scope are deleted | They are gone. No lane gives another answer, and the tests that looked inside the old way are replaced |
+| **2. Clearing out** | The old expander, relinking and the backends' lookups by scope are deleted | They are gone. No lane gives another answer, and the tests that looked inside the old way are replaced. A [record of the old expander](#a-record-of-the-old-expander) was written first |
 | **3. Transformers are procedures** | The library `(r7rs-drafts macro-fascicle)`, which grows with each stage. Syntax objects as values, `quote-syntax`, `#'` and `syntax` without pattern variables, the procedures on identifiers, *call* and *run*, violations as error objects | Chapters 2.1, 2.2, 2.7 and 3 of the draft, and 2.6 without syntax parameters and properties |
 | **4. `syntax-case`** | With the rest of `syntax`, `quasisyntax`, `with-syntax`, `custom-ellipsis`, `identifier-syntax`, `erroneous-syntax` and variable transformers | Chapters 2.4, 4 and 5 |
 | **5. Parameters, properties, libraries** | Syntax parameters, identifier properties, and the other libraries of [Forms and Libraries](#forms-and-libraries) | Chapters 2.3, 2.5 and the rest of 2.6, and every example of the draft but the appendix's |
@@ -993,8 +993,8 @@ Racket's `expand/` and `syntax/` are 13,700. No time is estimated here.
 
 - **Read** from [Hygiene Model](#hygiene-model) to [Resolve
   Once](#resolve-once-before-the-backends).
-- **Needed first:** decision 17 of the GC plan settled, a place among core's
-  host payloads, and both backends taking resolved code beside today's.
+- **Needed first:** a place among core's host payloads, and both backends taking
+  resolved code beside today's.
 - **The comparison.** Every suite and the compat corpus runs with each expander.
   On the VM the bytecode of every form is compared, where a local is a register
   and a global a binding. Two things have to go from the VM's compiler first, or
@@ -1023,11 +1023,37 @@ Racket's `expand/` and `syntax/` are 13,700. No time is estimated here.
   `docs/VM_DECISIONS.md` §10, `docs/GC_DESIGN.md` §9.10, and `docs/README.md`
   for `CoreExpr`.
 
+### A record of the old expander
+
+The owner asked for it on 2026-12-27: today's expander has an elegance that is
+worth keeping on paper. It is written at the start of stage 2, before anything
+is deleted, because then both expanders run and each claim can be tried on both.
+It goes into `PRD/ARCHIVE/`, and names the last commit that has the old code.
+
+It says how the old way works, with one program followed from the reader to the
+code of each backend, and why it was built so. For each idea it gives what the
+idea made easy, where it stopped being enough, with the issue that showed it, and
+what became of it. The ideas are at least these:
+
+- one operation, the flip, that both marks what a macro introduces and leaves
+  alone what the use passed in, with no renaming;
+- hygiene as plain data: a binding is found by comparing sets of numbers, and
+  the sets are interned;
+- a template compiled once, whose variables are found by position and not by
+  name;
+- one walk that expands and lowers in the same step, with no tree in between;
+- a reference that keeps the spelling of the program and carries the binding it
+  was linked to;
+- introduced definitions that the collector drops once nothing can name them.
+
+`docs/MACRO_SYSTEM.md` is where most of the material is today. Stage 2 rewrites
+it for the new expander, so the record has to come first.
+
 ### Issues that this closes
 
 | Issue | By |
 |---|---|
-| [#771], [#888] | the lookup rule |
+| [#771], [#888], [#1381] | the lookup rule |
 | [#889] | the lookup rule: a definition that an expansion adds to a body is found before the library's keyword |
 | [#874], [#890] | the filing rule: introduced keywords are private |
 | [#887] | *home*, in place of a computed spelling that programs can see |
@@ -1048,8 +1074,6 @@ for its definitions, which the order in [A body](#a-body) replaces.
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
 - a body uses a macro that it defines further down, and gets an outer one;
-- a variable that a macro binds is not the one its own inner macros see
-  (`sum-from`);
 - generated local names are ordinary names that a program can read;
 - a library's macro takes the program's variable for a name that its library
   does not bind;
@@ -1064,20 +1088,23 @@ for its definitions, which the order in [A body](#a-body) replaces.
 - `(scheme r5rs)` lacks `eq?`, `eqv?` and `equal?`;
 - the engine's [repairs](#repairs-of-the-pattern-and-template-engine).
 
+A variable that a macro binds and its own inner macros do not see (`sum-from`)
+was on this list. It is part of [#1447] now.
+
 **Fixes in today's expander need not wait for this.** Their tests carry over,
 and so do the rules, though not the code.
 
 | Fix | Size | Waits for |
 |---|---|---|
 | [#1286] | a few lines in the desugarer | nothing |
-| [#771] with [#888] | about 50 new lines in three files, tried in the copy, with 20 more in two files for `sum-from`. The "ambiguous reference" error goes, and eight Rust tests and Track H's specification are written anew | [decision 11](#decisions-for-the-owner) |
+| [#1447]: [#771] with [#888] and [#1381] | about 50 new lines in three files, tried in the copy, with 20 more in two files for `sum-from`. The "ambiguous reference" error goes, and eight Rust tests and Track H's specification are written anew | nothing |
 | [#1296] | two parts: keywords of a body, then `letrec-syntax` | #771. The second part hides variables of the form's own body from its macros, as the draft asks |
-| [#874] with [#890] | 120 to 180 lines in five files, the literal matcher among them | [decision 6](#decisions-for-the-owner) and #771 |
+| [#1448]: [#874] with [#890] | 120 to 180 lines in five files, the literal matcher among them | [#1447] |
 | The engine's repairs | not sized | their issues |
 
 ### Other tracks and risks
 
-GC stage 5 came first, as decision 17 proposes, because the type of the syntax
+GC stage 5 came first, as decision 17 says, because the type of the syntax
 object and the new stops rest on what it settled. The JIT track ([#1207]) has
 since rewritten the later passes of the VM's compiler, which choose registers
 and boxes, and adds a compiled tier in steps ([#1441]). Stage 1 here gives the
@@ -1140,50 +1167,54 @@ wait for it. What the draft demands outright is no question, such as that a
 library is one body. What changes by that is under [Backward
 Compatibility](#backward-compatibility).
 
-**Wanted now** are 6 and 11, because [fixes in today's
-expander](#issues-that-this-closes) wait for them, and 2, because it says
-when the work starts. Stage 1 needs the others, but for three: 3 and 10 can wait
-for stage 3, and 5 for stage 4.
+**Decided on 2026-12-27,** each as proposed: 1, 2, 14 and 15, which give the
+direction, and 6 and 11, which are issues for today's expander now. [#1447], the
+lookup rule, comes before [#1448], the private keywords. The same day 4, 7, 8,
+9, 12 and 13 followed, which say what programs may do and what they get.
 
-| | Question | Proposal |
-|---|---|---|
-| 1 | A new expander, or today's adapted? | **New,** beside today's until stage 2 |
-| 2 | Decision 17 of the GC plan proposes to start after stage 5, with `ExpansionContext` as a root provider. Is that right? | **The time, yes.** But `ExpansionContext` becomes a heap object |
-| 3 | Which libraries ship? | **`(r7rs-drafts macro-fascicle)`, `(rnrs syntax-case)`, SRFIs 139 and 213, and part of 211.** Not `(rnrs conditions)` |
-| 4 | Does a literal match when only one of the two names is bound, and that one as a global? | **No** |
-| 5 | A variable stands under more ellipses in the template than in the pattern. Which way does it repeat, in `syntax-rules` too? | **As the draft says** |
-| 6 | Is a keyword private when a macro defines it at top level? | **Yes,** as variables are since [#427] |
-| 7 | Is a second definition of a name in one body an error? | **In a procedure's body, yes. In a library, no** |
-| 8 | May `eval` and `load` define something in an immutable environment ([#855])? | **No,** neither a variable nor a keyword |
-| 9 | May a library's transformers call procedures of the same library? | **No** |
-| 10 | Should Patina have a procedure that returns the source position of a syntax object? | **Not at first** |
-| 11 | Should the new [lookup rule](#the-rule) come now, as a change to today's expander, and not only with stage 1? | **Yes** |
-| 12 | Is a definition in an expression an error, as in `(if #t (define x 1))` ([#885])? | **In a procedure's body and in a library, yes. At the top level of a program, no** |
-| 13 | Are `unquote`, `unquote-splicing` and an inner `quasiquote` recognised by their binding ([#778])? | **Yes** |
-| 14 | May an identifier carry its [home](#scopes-marks-and-ribs), the namespace it was written in? | **Yes** |
-| 15 | May the tree-walker stop evaluating a form in a frame that a host built by hand? | **Yes** |
+**Open** are 3, 5 and 10. They can wait: 3 and 10 for stage 3, and 5 for
+stage 4.
 
-Three of these answers change what the owner has decided before: 1, 14 and 15.
+| | Question | Proposal | State |
+|---|---|---|---|
+| 1 | A new expander, or today's adapted? | **New,** beside today's until stage 2 | decided |
+| 2 | Decision 17 of the GC plan proposes to start after stage 5, with `ExpansionContext` as a root provider. Is that right? | **The time, yes.** But `ExpansionContext` becomes a heap object | decided |
+| 3 | Which libraries ship? | **`(r7rs-drafts macro-fascicle)`, `(rnrs syntax-case)`, SRFIs 139 and 213, and part of 211.** Not `(rnrs conditions)` | open |
+| 4 | Does a literal match when only one of the two names is bound, and that one as a global? | **No** | decided |
+| 5 | A variable stands under more ellipses in the template than in the pattern. Which way does it repeat, in `syntax-rules` too? | **As the draft says** | open |
+| 6 | Is a keyword private when a macro defines it at top level? | **Yes,** as variables are since [#427] | decided |
+| 7 | Is a second definition of a name in one body an error? | **In a procedure's body, yes. In a library, no** | decided |
+| 8 | May `eval` and `load` define something in an immutable environment ([#855])? | **No,** neither a variable nor a keyword | decided |
+| 9 | May a library's transformers call procedures of the same library? | **No** | decided |
+| 10 | Should Patina have a procedure that returns the source position of a syntax object? | **Not at first** | open |
+| 11 | Should the new [lookup rule](#the-rule) come now, as a change to today's expander, and not only with stage 1? | **Yes** | decided |
+| 12 | Is a definition in an expression an error, as in `(if #t (define x 1))` ([#885])? | **In a procedure's body and in a library, yes. At the top level of a program, no** | decided |
+| 13 | Are `unquote`, `unquote-splicing` and an inner `quasiquote` recognised by their binding ([#778])? | **Yes** | decided |
+| 14 | May an identifier carry its [home](#scopes-marks-and-ribs), the namespace it was written in? | **Yes** | decided |
+| 15 | May the tree-walker stop evaluating a form in a frame that a host built by hand? | **Yes** | decided |
 
-**1. A new expander.** Adapting would keep the 22 places that read "no scopes"
-as "written here", each of which had to learn about transformers, and names
-would stay resolved twice. The price of a new one: about 12,000 lines are
-replaced, which is most of the work of this plan, and two expanders are kept in
-step until stage 2 is done. No time is estimated. It also takes in decision 16
-of the GC plan of 2026-11-01, by which cheap changes of scopes are a project
-beside the GC stages. So [#667] waits for stage 1. Its `cond` of 3,000 clauses
-takes 42 seconds today. The other way is to make such changes cheap in today's
-expander first, and again in the new one.
+Three of the answers change what the owner had decided before: 1, 14 and 15.
 
-**2. The time, and `ExpansionContext`.** Decision 17 is only proposed so far. It
-also says "sooner" if an import in the middle of a form takes too much memory. A
+**1. A new expander.** *Decided 2026-12-27: yes. The pattern and template engine
+is kept, and the work starts when the owner wants `syntax-case`.* Adapting would
+keep the 22 places that read "no scopes" as "written here", each of which had to
+learn about transformers, and names would stay resolved twice. The price of a
+new one: about 6,000 lines are replaced, the desugarer's walk and what ties it
+to the engine, which is most of the work of this plan. And two expanders are
+kept in step until stage 2 is done. No time is estimated. It also takes in
+decision 16 of the GC plan of 2026-11-01, by which cheap changes of scopes are a
+project beside the GC stages. So [#667] waits for stage 1. Its `cond` of 3,000
+clauses takes 42 seconds today. The other way is to make such changes cheap in
+today's expander first, and again in the new one.
+
+**2. The time, and `ExpansionContext`.** *Decided 2026-12-27: yes.* Decision 17
+also said "sooner" if an import in the middle of a form takes too much memory. A
 root provider would have to be taken back on every way out of a transformer. And
 where a program keeps a transformer's continuation, its memory would never go
 ([What it asks of the GC plan](#what-it-asks-of-the-gc-plan)). On the VM the
 heap object also ends the case in which such an import loads its libraries
-without any collection ("point C" in the GC plan). The limit of
-300 MiB for that case does not depend on it: stage 5 alone met it on the VM, with
-245 MiB at [its
+without any collection ("point C" in the GC plan). The limit of 300 MiB for that
+case does not depend on it: stage 5 alone met it on the VM, with 245 MiB at [its
 exit](https://github.com/avalonalex/patina/issues/647#issuecomment-8103641584).
 
 **3. Libraries.** The bundling policy covers drafts and SRFIs. It does not name
@@ -1191,16 +1222,16 @@ R6RS, but 17 `(rnrs …)` libraries ship. The first name is the draft's own, and
 the draft calls it temporary: once R7RS-large is ratified, programs that import
 it have to change. Each of the others can be left out.
 
-**4. Literals.** Example: a library's macro `times` has the literal `by`, which
-nothing binds, and a program defines a variable `by` at top level. Then
-`(times 2 by 4)` no longer matches the clause with `by`, and there is no error
-if another clause fits. chibi, Chez, Racket and Guile do so. Patina matches
-today, as Gauche does, and `docs/MACRO_SYSTEM.md` documents it. A local `by`
-matches in none of them, and not in Patina either. R7RS-small leaves the case
-open: it asks whether both names have "no lexical binding", and does not say
-whether a global counts as one. In the draft's example an imported name counts
-as bound. With a yes, literals keep a comparison of their own beside
-`free-identifier=?`.
+**4. Literals.** *Decided 2026-12-27: as proposed.* Example: a library's macro
+`times` has the literal `by`, which nothing binds, and a program defines a
+variable `by` at top level. Then `(times 2 by 4)` no longer matches the clause
+with `by`, and there is no error if another clause fits. chibi, Chez, Racket and
+Guile do so. Patina matches today, as Gauche does, and `docs/MACRO_SYSTEM.md`
+documents it. A local `by` matches in none of them, and not in Patina either.
+R7RS-small leaves the case open: it asks whether both names have "no lexical
+binding", and does not say whether a global counts as one. In the draft's
+example an imported name counts as bound. With a yes, literals keep a comparison
+of their own beside `free-identifier=?`.
 
 **5. Extra ellipses.** The pattern `(x y ...) ...` with the template
 `((x y) ...) ...` turns `(a 1 2) (b 3 4)` into `((a 1) (b 2)) ((a 3) (b 4))` in
@@ -1216,72 +1247,74 @@ Today's way is a standard too: SRFI 149, which is final, asks for it in
 that neither way is clearly better. The other choice is the draft's way in
 `syntax` and today's in `syntax-rules`, with both in one engine.
 
-**6. Private keywords.** The draft asks for it. After `(def-k)`, which expands
-into `(define-syntax k …)`, a program can write `(k)` in Patina alone, and that
-stops working. chibi, Gauche, Chez and Racket also keep the keywords of two uses
-apart, and Guile does not. With a no, [#874] and [#890] stay, and keywords need
-an exception from the filing rule.
+**6. Private keywords.** *Decided 2026-12-27: yes, as [#1448].* The draft asks
+for it. After `(def-k)`, which expands into `(define-syntax k …)`, a program can
+write `(k)` in Patina alone, and that stops working. chibi, Gauche, Chez and
+Racket also keep the keywords of two uses apart, and Guile does not. With a no,
+[#874] and [#890] stay, and keywords need an exception from the filing rule.
 
-**7. Second definitions.** The Procedural Fascicle forbids them in a body, in a
-library and in a program (2.3). In a body Chez, Racket, Guile and Gauche refuse
-them, and Patina and chibi take the last one. In a library only Chez and Racket
-refuse them, and the sample code of SRFI 116, which is in `lib/`, defines two
-names twice.
+**7. Second definitions.** *Decided 2026-12-27: as proposed.* The Procedural
+Fascicle forbids them in a body, in a library and in a program (2.3). In a body
+Chez, Racket, Guile and Gauche refuse them, and Patina and chibi take the last
+one. In a library only Chez and Racket refuse them, and the sample code of SRFI
+116, which is in `lib/`, defines two names twice.
 
-**8. Immutable environments.** This is option (a) of the issue, for `load` too.
-Today `eval` refuses a bare definition and accepts a `define-syntax` inside
-`begin`, and `load` accepts everything. In chibi nothing is defined afterwards.
-Gauche and Guile accept all of it.
+**8. Immutable environments.** *Decided 2026-12-27: as proposed.* This is option
+(a) of the issue, for `load` too. Today `eval` refuses a bare definition and
+accepts a `define-syntax` inside `begin`, and `load` accepts everything. In
+chibi nothing is defined afterwards. Gauche and Guile accept all of it.
 
-**9. A library's own procedures.** The error says to put the procedures into a
-library of their own. The draft leaves the case undefined, and Chez and Racket
-refuse it. In Gauche and Guile it works for a program that imports the macro and
-fails inside the library. In chibi it always works, because chibi expands and
-runs a library form by form. With a yes Patina has to do that too, and a library
-is not one body. With the no, a library written for chibi or Gauche may have to
-be split in two.
+**9. A library's own procedures.** *Decided 2026-12-27: as proposed.* The error
+says to put the procedures into a library of their own. The draft leaves the
+case undefined, and Chez and Racket refuse it. In Gauche and Guile it works for
+a program that imports the macro and fails inside the library. In chibi it
+always works, because chibi expands and runs a library form by form. With a yes
+Patina has to do that too, and a library is not one body. With the no, a library
+written for chibi or Gauche may have to be split in two.
 
 **10. Source positions.** The procedure would be Patina's own, and it can be
 added later. Chez, Racket and Guile have one. Three places here would use it:
 the proof library, whose manual expects it of this plan, the bundled SRFI 64,
 and the plan for types. Error messages do not need it.
 
-**11. The lookup rule now.** It closes [#771] and [#888], and it makes the fixes
-of [#1296] and [#874] simpler. With a no, such programs stay refused or wrong
-until stage 1 is done, a `do` loop at top level with a variable `loop` among
-them. The price: about 70 new lines, and eight Rust tests and Track H's
-specification written anew. On the tree-walker, loading 24 libraries takes 1.2%
-more instructions, and a loop through a recursive macro 6% more. On the VM the
-loading takes 0.06% more, and the loop the same ([Evidence](#evidence)). A pull
-request that costs the tree-walker more than 0.5% on the average of the
-benchmarks goes to the owner (§11.4 of the GC plan). That average was not
-measured.
+**11. The lookup rule now.** *Decided 2026-12-27: yes, as [#1447].* It closes
+[#771], [#888] and [#1381], and it makes the fixes of [#1296] and [#874]
+simpler. With a no, such programs stay refused or wrong until stage 1 is done, a
+`do` loop at top level with a variable `loop` among them. The price: about 70
+new lines, and eight Rust tests and Track H's specification written anew. On the
+tree-walker, loading 24 libraries takes 1.2% more instructions, and a loop
+through a recursive macro 6% more. On the VM the loading takes 0.06% more, and
+the loop the same ([Evidence](#evidence)). A pull request that costs the
+tree-walker more than 0.5% on the average of the benchmarks goes to the owner
+(§11.4 of the GC plan). That average was not measured.
 
-**12. Definitions in expressions.** The Procedural Fascicle calls them a
-violation, and chibi, Guile, Chez and Racket refuse them everywhere. In a
-procedure's body only Patina accepts them, elsewhere Gauche too. No library of
-`lib`, `test-lib` or the compat corpus has one. At the top level of a program
-the fix of [#884] kept them, and `examples/demo.scm` uses one. To refuse them
-there as well would change that example and undo #884.
+**12. Definitions in expressions.** *Decided 2026-12-27: as proposed.* The
+Procedural Fascicle calls them a violation, and chibi, Guile, Chez and Racket
+refuse them everywhere. In a procedure's body only Patina accepts them,
+elsewhere Gauche too. No library of `lib`, `test-lib` or the compat corpus has
+one. At the top level of a program the fix of [#884] kept them, and
+`examples/demo.scm` uses one. To refuse them there as well would change that
+example and undo #884.
 
-**13. `unquote` by its binding.** chibi, Gauche, Guile, Chez and Racket do so.
-Code that binds `unquote` itself then gets data, and so does a library that does
-not import it. The issue leaves this to the owner, and it reverses §2.6 of
-`SYNTAX_KEYWORD_BINDINGS_DESIGN.md`. With a no, these stay the only names that
-are read by their spelling. For `...` and `_` the draft leaves no choice.
+**13. `unquote` by its binding.** *Decided 2026-12-27: as proposed.* chibi,
+Gauche, Guile, Chez and Racket do so. Code that binds `unquote` itself then gets
+data, and so does a library that does not import it. The issue leaves this to
+the owner, and it reverses §2.6 of `SYNTAX_KEYWORD_BINDINGS_DESIGN.md`. With a
+no, these stay the only names that are read by their spelling. For `...` and `_`
+the draft leaves no choice.
 
-**14. Home.** The ruling of 2026-11-20 on [#837] (Q1 (a)) kept such a link out
-of the identifier, so that its layout stayed as it was. But a transformer can
-put an identifier anywhere, and then nothing beside the form can say where it
-came from. The word it takes is unused today, so an identifier stays at 32
-bytes. With a no, the output of a transformer cannot name what its own library
-keeps private.
+**14. Home.** *Decided 2026-12-27: yes.* The ruling of 2026-11-20 on [#837] (Q1
+(a)) kept such a link out of the identifier, so that its layout stayed as it
+was. But a transformer can put an identifier anywhere, and then nothing beside
+the form can say where it came from. The word it takes is unused today, so an
+identifier stays at 32 bytes. With a no, the output of a transformer cannot name
+what its own library keeps private.
 
-**15. Frames of a host.** The ruling of 2026-11-07 on [#853] lets the
-tree-walker go on there, while the VM refuses. Such a frame is found by name,
-and resolved code finds a local variable by its identity. Namespaces that a host
-makes are not touched. With a no, the tree-walker keeps a second kind of lookup
-for these frames alone.
+**15. Frames of a host.** *Decided 2026-12-27: yes.* The ruling of 2026-11-07 on
+[#853] lets the tree-walker go on there, while the VM refuses. Such a frame is
+found by name, and resolved code finds a local variable by its identity.
+Namespaces that a host makes are not touched. With a no, the tree-walker keeps a
+second kind of lookup for these frames alone.
 
 ## Backward Compatibility
 
@@ -1759,8 +1792,11 @@ waiting on, #289–#291 were closed by #316 and triage family 41 by #318 and
 [#1296]: https://github.com/avalonalex/patina/issues/1296
 [#1304]: https://github.com/avalonalex/patina/issues/1304
 [#1380]: https://github.com/avalonalex/patina/issues/1380
+[#1381]: https://github.com/avalonalex/patina/issues/1381
 [#1394]: https://github.com/avalonalex/patina/issues/1394
 [#1406]: https://github.com/avalonalex/patina/issues/1406
 [#1421]: https://github.com/avalonalex/patina/issues/1421
 [#1426]: https://github.com/avalonalex/patina/issues/1426
 [#1441]: https://github.com/avalonalex/patina/issues/1441
+[#1447]: https://github.com/avalonalex/patina/issues/1447
+[#1448]: https://github.com/avalonalex/patina/issues/1448

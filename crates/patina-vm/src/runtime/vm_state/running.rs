@@ -438,8 +438,9 @@ impl<'s> Running<'s> {
             return false;
         };
         let (pc, arity, num_regs) = (self.pc(), code.arity, code.num_regs);
-        // SAFETY: `top` is current, and below every register of the new
-        // frame is written.
+        // SAFETY: `top` is current. Below, the arguments' registers of the new
+        // frame are written; any other holds a word the stack had there, which
+        // names no freed object (`fill_unwritten`).
         let pushed = unsafe { self.top.push(pc, code.desc, callee, dst, num_regs) };
         let Some(frame) = pushed else {
             return false;
@@ -458,8 +459,11 @@ impl<'s> Running<'s> {
             for (reg, &arg) in args[..fixed].iter().enumerate() {
                 frame.reg(reg as Reg).set(self.get(arg));
             }
-            for reg in argument_slots(arity)..num_regs as usize {
-                frame.reg(reg as Reg).set(self.fill);
+            // Only a check build fills the rest (`fill_unwritten`).
+            if GC_CHECK {
+                for reg in argument_slots(arity)..num_regs as usize {
+                    frame.reg(reg as Reg).set(self.fill);
+                }
             }
             // The harmless value (`ExecutionState::await_destination`), now
             // that the operands are read.
@@ -510,7 +514,7 @@ impl<'s> Running<'s> {
             for (reg, &value) in staged[..fixed].iter().enumerate() {
                 self.top.reg(reg as Reg).set(value);
             }
-            // As `fill_reused`: a read of a register the callee never wrote
+            // As `fill_unwritten`: a read of a register the callee never wrote
             // panics in a check build (#714).
             if GC_CHECK {
                 for reg in argument_slots(arity)..num_regs as usize {
