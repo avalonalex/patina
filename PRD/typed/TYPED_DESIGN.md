@@ -1593,7 +1593,8 @@ in (vector-set! v 0 "Tom")
 ### Variables and records
 
 Let us call everything into which something can be written later a *place*. An element of a vector is one, and so is
-an assigned variable. Inside a procedure the checker looks at all assignments and finds out what can be in it. A
+an assigned variable. Inside a procedure the checker looks at all assignments and finds out what can be in it. (So
+the type line of a procedure says what its argument is at the beginning, and `set!` may put something else into it.) A
 variable of the whole program can be assigned from anywhere, so it needs a type line:
 
 ```scheme
