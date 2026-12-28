@@ -1553,4 +1553,46 @@
      "   this is in the way: limit"
      "other.scm: refused, 1 complaint; 1 without"))
 
+(test-group "what the list of unchecked things says about rules and lemmas"
+  (accepted "a rule in a file of types: here nothing runs, and the type in its line counts" ("main.scm")
+     (("lib/own/format.sld" "(define-library (own format) (export format)"
+       "  (import (scheme base))"
+       "  (begin (define (format text . more) text)))")
+      ("lib/own/format.types"
+       "(believe format (-> String Any * String) by format-type)")
+      ("main.scm" "(import (scheme base) (patina typed notation) (own format))"
+       "(: f (-> Integer String))"
+       "(define (f n) (format \"%d\" n))"))
+     "lib/own/format.sld (own format): accepted"
+     "  nobody has checked this:"
+     "    lib/own/format.types:1:1: (believe format (-> String Any * String) by format-type)"
+     "main.scm: accepted; 1 procedure with a type line")
+  (accepted "a lemma, and the library where theorems are" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina proof) (patina typed notation) (patina typed proof))"
+       "(theorem (small (a : Nat)) (exists ((k : Nat)) (= (+ a k) (+ a 1))) (by (exists 1) (rfl)))"
+       "(define-lemma next (-> (a : Natural) (p : Void where (<= a (+ a 1)))) by small)"
+       "(next 3)"))
+     "main.scm: accepted"
+     "  nobody has checked this:"
+     "    main.scm:3:1: (define-lemma next (-> (a : Natural) (p : Void where (<= a (+ ...)))) ...)"
+     "    the library (patina proof)")
+  (refused "a lemma that could not be one, and one that says nothing about these" ("main.scm" "other.scm")
+     (("main.scm" "(import (scheme base) (patina typed notation))"
+       "(define-lemma l (-> (a : Integer) (p : Void where (<= 0 a))) by small)")
+      ("other.scm" "(import (scheme base) (patina typed notation))"
+       "(define-lemma l (-> (a : Natural) (b : Natural) (p : Void where (<= (* a a) (* b b)))) by squares)"
+       "(: f (-> (m : Natural) (n : Natural) (r : Void where (<= (* m m) (* n n)))))"
+       "(define (f m n) (l n m))"))
+     "main.scm:2:1: l: in (define-lemma l (-> (a : Integer) (p : Void where (<= 0 a))) ...)"
+     "   this type cannot be a lemma: each argument is (x : Natural) or (x : Natural where test ...), and not (a : Integer)"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.scm:2:1: (define-lemma l (-> (a : Integer) (p : Void where (<= 0 a))) ...)"
+     "other.scm:4:1: f: in (define (f m n) (l n m))"
+     "   I cannot see that (<= (* m m) (* n n))"
+     "   it is not so if (= n 0) and (= m 1)"
+     "other.scm: refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    other.scm:2:1: (define-lemma l (-> (a : Natural) (b : Natural) (p : Void where ...)) ...)"))
+
 (test-end)
