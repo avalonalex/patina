@@ -13,7 +13,8 @@
 //! start, `run_bytecode` counts the entry (`Tier`), has the body compiled when
 //! it is due, and enters its code (`Running::enter_compiled`). That runs until
 //! an instruction it does not have, which the interpreter goes on with. So far
-//! it has constants, moves and branches alone, and each body has one fragment.
+//! it has moves, branches, globals, and the primitives that have instructions of
+//! their own ([`marks`]), and each body has one fragment.
 //!
 //! `PATINA_JIT=off` compiles nothing, and `PATINA_JIT=eager` every body at its
 //! first entry, for tests: there, a body that Cranelift fails on ends the
@@ -28,6 +29,7 @@
 
 mod code_memory;
 mod enter;
+pub(crate) mod marks;
 mod translate;
 
 use crate::types::code_object::CodeRef;
@@ -93,6 +95,8 @@ impl Jit {
     /// system.
     pub(crate) fn new(mode: Mode) -> Option<Jit> {
         let due = match mode {
+            // A census counts each load and store in Rust.
+            _ if patina_core::census::GC_CENSUS => return None,
             Mode::Off => return None,
             Mode::On => ENTRIES,
             Mode::Eager => 1,
@@ -114,6 +118,10 @@ impl Jit {
     /// Compile `code`, whose frame is on top. Where that cannot be, it stays
     /// interpreted, and is not asked about again.
     pub(crate) fn compile(&mut self, heap: &Heap, code: CodeRef) {
+        if heap.mutator().words().redefined() & marks::of_body(&code) != 0 {
+            // It would leave where it starts.
+            return;
+        }
         if self.parts.is_none() {
             self.parts = Compiler::new().zip(CodeMemory::new(MEMORY));
         }
@@ -121,14 +129,18 @@ impl Jit {
             return;
         };
         // SAFETY: the top frame's descriptor, which the frame roots, and whose
-        // unit it keeps in use, and so its constants.
-        let constants = unsafe {
+        // unit it keeps in use, and so its constants and its link table.
+        let (constants, links) = unsafe {
             let parts = heap.vm_code_parts_unchecked(code.desc);
-            std::slice::from_raw_parts(parts.constants, parts.len)
+            let constants = std::slice::from_raw_parts(parts.constants, parts.len);
+            (constants, &*parts.links)
         };
         let body = Body {
             code: &code,
             constants,
+            links,
+            zeros: heap.flonum_zeros(),
+            stamps: heap.stamps(),
         };
         // The loop that runs may be a nested one, with little of the native
         // stack left. Cranelift needs under 96 KiB for the longest body.

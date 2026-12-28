@@ -386,6 +386,18 @@ impl BlockEntry {
     }
 }
 
+/// Where a check build keeps its stamps ([`Regions::stamp_table`]).
+#[derive(Clone, Copy, Debug)]
+pub struct StampTable {
+    /// The first address of the data, and its bytes. An object outside it has
+    /// no stamp.
+    pub data: usize,
+    pub bytes: usize,
+    /// The 16 bits at `bias + 2 · (a >> 4)` are, less one, the stamp of the
+    /// object at `a`.
+    pub bias: usize,
+}
+
 /// A reservation, carved: what holds a heap's blocks, their metadata and
 /// their entries, and makes every reference into them. Every pointer is
 /// `base.with_addr(..)` from the reservation, never cast from an integer
@@ -648,6 +660,19 @@ impl Regions {
         // with interior mutability; the reference is made from the
         // reservation's base and lives no longer than `&self`.
         unsafe { self.at::<U16>(at) }
+    }
+
+    /// Where the stamps are, for compiled code (#1441), which checks a
+    /// reference itself; `None` in a plain build.
+    pub fn stamp_table(&self) -> Option<StampTable> {
+        #[cfg(any(debug_assertions, feature = "gc-check"))]
+        return Some(StampTable {
+            data: self.data_base,
+            bytes: self.carve.blocks as usize * BLOCK,
+            bias: self.gen_bias,
+        });
+        #[cfg(not(any(debug_assertions, feature = "gc-check")))]
+        None
     }
 
     /// In a check build, the stamp of the granule `address` is in: what a

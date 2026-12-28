@@ -4,7 +4,6 @@
 use super::super::code_memory::{CodeMemory, PAGE};
 use super::super::enter::{Entry, Left};
 use super::*;
-use cranelift_codegen::ir::MemFlagsData;
 use cranelift_codegen::ir::condcodes::IntCC;
 use patina_core::ValueSlot;
 use patina_core::tagged_value::TaggedValue;

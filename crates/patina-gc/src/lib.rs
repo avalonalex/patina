@@ -129,6 +129,7 @@ pub use pin::{PinTable, PinToken};
 pub use reservation::Reservation;
 pub use roots::{RootSet, RootToken, Roots};
 pub use slot::{HeapSlot, Unit, UnitSlot};
+pub use space::blocks::StampTable;
 pub use space::marker::{KindMarks, MarkCounts};
 pub use stats::{GcStats, PauseWork, PhaseTimes};
 pub use table::HeapTable;

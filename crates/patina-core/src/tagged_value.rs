@@ -87,7 +87,7 @@ impl TaggedValue {
     // `heap/layouts.rs` holds them to. An allocator puts one in the low four
     // bits of its object's address.
     pub(crate) const TAG_PAIR: u64 = 0b0100;
-    pub const TAG_CLOSURE: u64 = 0b0101;
+    pub(crate) const TAG_CLOSURE: u64 = 0b0101;
     pub(crate) const TAG_VECTOR: u64 = 0b0110;
     pub(crate) const TAG_RECORD: u64 = 0b0111;
     pub(crate) const TAG_STRING: u64 = 0b1100;
@@ -95,11 +95,6 @@ impl TaggedValue {
     pub(crate) const TAG_BYTEVECTOR: u64 = 0b1110;
     /// Any other object's: its header says its kind.
     pub(crate) const TAG_HEADERED: u64 = 0b1111;
-
-    /// The bits of a heap reference that are its object's address and its tag.
-    /// A check build has a stamp in the others. For compiled code (#1441),
-    /// which reads objects by address.
-    pub const ADDRESS_AND_TAG: u64 = (1 << patina_gc::STAMP_SHIFT) - 1;
 
     // =========================================================================
     // Special Value Constants
@@ -456,7 +451,7 @@ impl TaggedValue {
     /// The top three bits of its exponent, `011` and `100` for a magnitude in
     /// `[2⁻²⁵⁵, 2²⁵⁷)`, are `010` and `011` less it, and rotated into the low
     /// three; the sign follows into bit 3, and nothing is lost.
-    const FLONUM_BIAS: u64 = 1 << 60;
+    pub(crate) const FLONUM_BIAS: u64 = 1 << 60;
 
     /// The word of the flonum `f` with no box, where its magnitude is in
     /// `[2⁻²⁵⁵, 2²⁵⁷)`; `None` for any other, a zero, an infinity and a NaN
@@ -618,7 +613,7 @@ impl TaggedValue {
 
     /// Get the raw u64 representation (for debugging/serialization)
     #[inline(always)]
-    pub fn raw(self) -> u64 {
+    pub const fn raw(self) -> u64 {
         self.0
     }
 

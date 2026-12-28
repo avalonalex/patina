@@ -549,6 +549,13 @@ PATINA_JIT=eager cargo test -p patina-vm --features jit
 PATINA_JIT=eager cargo test -p patina-tests --features patina-vm/jit --test scheme_suite
 ```
 
+The R7RS Compliance job adds, on Linux, the bodies' tests in the plain release build, the one in which compiled code
+makes pairs itself:
+
+```bash
+cargo test --release -p patina-vm --features jit --lib -- compiled_tests
+```
+
 `PATINA_JIT=eager` has every body compiled at its first entry, and a body that Cranelift fails on ends the process, so
 any suite can run on compiled code, in a build with the feature: `cargo build --release -p patina-repl --features jit`,
 then `PATINA_JIT=eager ./scripts/run_chibi_tests.sh`. A build without the feature refuses the variable, rather than pass
@@ -558,7 +565,9 @@ The tier's own tests are of two kinds. `jit/translate/tests.rs` runs fragments m
 passes and answers, ten million jumps from one fragment to another, code added to a page whose code has run, memory that
 is full, and a compiler that goes on after Cranelift failed or panicked. `runtime/vm_state/compiled_tests.rs` runs
 bodies: 3,000 random ones, whose answers must be the interpreter's; where compiled code leaves, and what the frame holds
-by then; and when a body is compiled. A debug build runs Cranelift's verifier and its
+by then; and when a body is compiled. `compiled_tests/operations.rs` does the same for the operations: 6,000 random
+bodies over values at every edge (the ends of the fixnums, both zeros, boxed floats, the ends of vectors), a table of
+the operands each operation exits for, and a program that redefines each primitive in turn. A debug build runs Cranelift's verifier and its
 register-allocation checker on all of it. On an Intel Mac, which the tier is not for, the tests pass without running any
 code.
 

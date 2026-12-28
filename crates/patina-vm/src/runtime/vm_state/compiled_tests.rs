@@ -7,6 +7,8 @@ use crate::types::code_object::Arity;
 use crate::types::frame_stack::FRAME_HEADER_BYTES;
 use patina_core::ValueSlot;
 
+mod operations;
+
 const FREE: u16 = 3;
 const REGS: u16 = 6;
 
@@ -18,7 +20,8 @@ fn fixnum(n: i64) -> TaggedValue {
 fn machine(mode: Mode) -> Option<VmState> {
     let mut state = VmState::on_a_fresh_heap();
     state.jit = Jit::new(mode);
-    let runs = cfg!(any(target_arch = "aarch64", target_os = "linux"));
+    let runs =
+        cfg!(any(target_arch = "aarch64", target_os = "linux")) && !patina_core::census::GC_CENSUS;
     assert_eq!(state.jit.is_some(), runs && mode != Mode::Off);
     state.jit.is_some().then_some(state)
 }

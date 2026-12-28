@@ -153,6 +153,7 @@ pub use heap::{
     CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, HeapRef, SharedHeap, SpineEnd, TreeWalks,
     VmCodeParts, WeakHeap, WeakRoots,
     attrs::{AllocAttrs, BarrierCall, BarrierKind, GcAttrs, PollKind, Publication, WatermarkKind},
+    compiled,
     config::HeapConfig,
     handles::{Owned, OwnedEnvironment},
     interrupt::InterruptHandle,
@@ -171,7 +172,7 @@ pub use patina_trace_derive::Trace;
 // The collector's word, slot and address, which a `SlotVisitor` takes
 // (5a.3, #1053), for the crates that implement one and have no patina-gc
 // dependency (the VM).
-pub use patina_gc::{Address, HeapSlot, Word};
+pub use patina_gc::{Address, HeapSlot, StampTable, Word};
 // Core's object model, which a visitor of the contract is generic over
 // (`unsafe impl GcSlotVisitor<CoreModel>`, 5a.3, #1053).
 pub use heap::layouts::CoreModel;

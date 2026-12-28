@@ -34,7 +34,7 @@ use crate::types::code_object::{Arity, CodeBody};
 use crate::types::instruction::{Instruction, Right};
 
 /// The registers live at each pc of a body.
-pub(super) struct Liveness {
+pub(crate) struct Liveness {
     /// Words per pc, at least one.
     width: usize,
     /// `width` words for each pc, the one past the end included. Register
@@ -46,6 +46,20 @@ impl Liveness {
     /// The liveness of `instructions`, a body of `num_regs` registers whose
     /// jumps are patched and which nothing rewrites afterwards.
     pub(super) fn of(instructions: &[Instruction], num_regs: u16) -> Self {
+        let mut live = Self::where_reached(instructions, num_regs);
+        let width = live.width;
+        // The row after a tail call was some jump's landing until here.
+        for (pc, instruction) in instructions.iter().enumerate() {
+            if is_tail_call(instruction) {
+                live.words[width * (pc + 1)..][..width].fill(0);
+            }
+        }
+        live
+    }
+
+    /// [`Self::of`], but the row after a tail call is for the jumps that land
+    /// there: what the compiled tier asks, whose code does (#1441).
+    pub(crate) fn where_reached(instructions: &[Instruction], num_regs: u16) -> Self {
         let width = usize::from(num_regs).div_ceil(64).max(1);
         let mut words = vec![0; width * (instructions.len() + 1)];
         for (pc, instruction) in instructions.iter().enumerate().rev() {
@@ -64,12 +78,6 @@ impl Liveness {
                 row[usize::from(reg) / 64] |= 1 << (reg % 64);
             });
         }
-        // The row after a tail call was some jump's landing until here.
-        for (pc, instruction) in instructions.iter().enumerate() {
-            if is_tail_call(instruction) {
-                words[width * (pc + 1)..][..width].fill(0);
-            }
-        }
         Liveness { width, words }
     }
 
@@ -77,6 +85,13 @@ impl Liveness {
     #[cfg(test)]
     pub(super) fn from_rows(width: usize, words: Vec<u64>) -> Self {
         Liveness { width, words }
+    }
+
+    /// Whether register `reg` is live at `pc`.
+    #[cfg(feature = "jit")]
+    pub(crate) fn has(&self, pc: usize, reg: Reg) -> bool {
+        let row = &self.words[self.width * pc..][..self.width];
+        row[usize::from(reg) / 64] >> (reg % 64) & 1 != 0
     }
 
     pub(super) fn width(&self) -> usize {

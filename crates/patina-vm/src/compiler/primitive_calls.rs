@@ -129,7 +129,7 @@ impl InlineOp {
 }
 
 /// Map a registry primitive's qualified name to its inline opcode, if any.
-fn inline_op_for(qualified_name: &str) -> Option<InlineOp> {
+pub(crate) fn inline_op_for(qualified_name: &str) -> Option<InlineOp> {
     let Some(name) = qualified_name.strip_prefix("scheme.base/") else {
         // Where the compositions of four steps are registered.
         let name = qualified_name.strip_prefix("scheme.cxr/")?;
