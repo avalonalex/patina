@@ -469,6 +469,42 @@ impl CodeRef {
         unsafe { Self::of_word(heap, word) }
     }
 
+    /// A closure of the constant `code`, with `count` free variables, which
+    /// `value` answers.
+    ///
+    /// # Safety
+    ///
+    /// The operands are those of a `MakeClosure` of this code, which runs.
+    #[inline(always)]
+    pub(crate) unsafe fn make_closure(
+        self,
+        heap: &patina_core::Heap,
+        code: usize,
+        count: usize,
+        value: impl FnMut(usize) -> TaggedValue,
+    ) -> TaggedValue {
+        // SAFETY: the running code's descriptor, which its frame roots, and one
+        // of its constants, by the contract.
+        let (parts, code) = unsafe {
+            let parts = heap.vm_code_parts_unchecked(self.desc);
+            debug_assert!(code < parts.len);
+            let code = *parts.constants.add(code);
+            (parts, code)
+        };
+        // The closure holds no environment: its code reads the namespace its
+        // unit's link table was linked in, which is the maker's, since a
+        // unit's members share one table (`load_unit`).
+        debug_assert!(
+            (heap.vm_code_parts(code)).is_some_and(|made| std::ptr::eq(made.links, parts.links)),
+            "a closure of code that does not share its maker's link table (#836)"
+        );
+        // It can outlive the form: its unit, the maker's, escapes (#943).
+        self.escaped.set();
+        // SAFETY: the descriptor its unit's load made for the member (#942),
+        // live while the running one holds it, which a check build checks.
+        unsafe { heap.alloc_vm_closure_unchecked(code, count, value) }
+    }
+
     /// The body's address.
     #[inline(always)]
     pub fn body_ptr(self) -> *const CodeBody {

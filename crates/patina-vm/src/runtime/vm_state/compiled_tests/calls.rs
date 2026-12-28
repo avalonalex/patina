@@ -54,7 +54,11 @@ fn calls_push_and_leave_the_interpreters_frames() {
     let ret = |val| Instruction::Return { val };
     let mut compiled = |object| {
         let (closure, code) = closure_of(&mut state, object);
-        (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+        (state.jit.as_mut().unwrap()).compile(
+            &state.heap.borrow(),
+            &state.primitive_registry,
+            code,
+        );
         assert_ne!(code.tier.entry(), 0);
         (closure, code)
     };

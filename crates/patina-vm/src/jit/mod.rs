@@ -30,17 +30,23 @@
 //!   `unsafe` code.
 //! - [`code_memory`] holds them, and makes them executable.
 //! - [`enter`] calls them.
+//! - [`helpers`] are what they call.
 
 mod code_memory;
 mod enter;
+mod helpers;
 pub(crate) mod marks;
 mod translate;
 
 use crate::types::code_object::CodeRef;
+use crate::types::instruction::PrimitiveFnId;
 use code_memory::CodeMemory;
 use enter::{Entry, Left};
+use helpers::Failure;
 use patina_core::walk::ensure_sufficient_stack;
 use patina_core::{Heap, Mutator, TaggedValue, ValueSlot};
+use patina_primitives::{PrimClass, PrimitiveRegistry};
+use std::cell::OnceCell;
 use translate::{Body, Compiler};
 
 /// Machine code for one function, which has no address yet.
@@ -92,6 +98,9 @@ pub(crate) struct Jit {
     enter: Entry,
     /// The entry of a body that has it compiled, from the first, which is 1.
     due: u32,
+    /// What a helper failed with, until the loop that entered the code that
+    /// called it has it.
+    pub(crate) failure: OnceCell<Failure>,
     /// Made when the first body is compiled, since many machines compile none.
     parts: Option<(Compiler, CodeMemory)>,
 }
@@ -110,6 +119,7 @@ impl Jit {
         Some(Jit {
             enter: Entry::get()?,
             due,
+            failure: OnceCell::new(),
             parts: None,
         })
     }
@@ -123,9 +133,10 @@ impl Jit {
 
     /// Compile `code`, whose frame is on top. Where that cannot be, it stays
     /// interpreted, and is not asked about again.
-    pub(crate) fn compile(&mut self, heap: &Heap, code: CodeRef) {
-        if heap.mutator().words().redefined() & marks::of_body(&code) != 0 {
-            // It would leave where it starts.
+    pub(crate) fn compile(&mut self, heap: &Heap, primitives: &PrimitiveRegistry, code: CodeRef) {
+        // With one of its marks set, it would leave where it starts.
+        let marked = heap.mutator().words().redefined() & marks::of_body(&code) != 0;
+        if marked || !translate::suits(&heap.gc_attrs()) {
             return;
         }
         if self.parts.is_none() {
@@ -149,6 +160,10 @@ impl Jit {
                 (links.get(heap, link))
                     .and_then(|value| heap.get_vm_closure_code(value))
                     .is_some_and(|desc| desc.raw() == code.desc.raw())
+            },
+            is_leaf: &|PrimitiveFnId(index)| {
+                (primitives.get_by_index(index as usize))
+                    .is_some_and(|primitive| primitive.class() == PrimClass::Leaf)
             },
             zeros: heap.flonum_zeros(),
             stamps: heap.stamps(),

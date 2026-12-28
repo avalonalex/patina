@@ -354,7 +354,7 @@ fn enter(state: &VmState, code: CodeRef, args: &[TaggedValue]) -> (usize, Tagged
 fn compile_one(state: &mut VmState, operation: Instruction) -> CodeRef {
     let instructions = vec![operation, Instruction::Return { val: 5 }];
     let (_, code) = closure_of(state, procedure(instructions, vec![]));
-    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), &state.primitive_registry, code);
     code
 }
 

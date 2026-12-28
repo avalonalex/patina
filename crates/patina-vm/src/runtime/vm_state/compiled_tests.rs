@@ -177,7 +177,7 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
     );
     object.body.arity = Arity::Fixed(1);
     let (closure, code) = closure_of(&mut state, object);
-    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+    (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), &state.primitive_registry, code);
     let header = FRAME_HEADER_BYTES / 8;
     // A check build marks what is no argument.
     let rest = [fixnum(7), TaggedValue::DEAD_SLOT][usize::from(patina_core::GC_CHECK)];
@@ -318,7 +318,11 @@ fn a_body_is_compiled_where_the_native_stack_is_nearly_used_up() {
     patina_core::walk::ensure_sufficient_stack(|| ());
     assert!(patina_core::walk::has_stack_room());
     far_down(190, &mut || {
-        (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+        (state.jit.as_mut().unwrap()).compile(
+            &state.heap.borrow(),
+            &state.primitive_registry,
+            code,
+        );
     });
     assert_ne!(code.tier.entry(), 0);
 }

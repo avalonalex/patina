@@ -12,10 +12,12 @@ use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::{Context, FinalizedRelocTarget};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use patina_core::{BarrierKind, GcAttrs, PollKind, WatermarkKind};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 mod body;
 mod calls;
+mod objects;
 mod operations;
 pub(super) use body::Body;
 
@@ -50,6 +52,22 @@ fn isa() -> Option<OwnedTargetIsa> {
         isa.set("sign_return_address", "false").ok()?;
     }
     isa.finish(settings::Flags::new(flags)).ok()
+}
+
+/// Whether code made here is right for a heap of these attributes, which are
+/// fixed for its life: it writes without a barrier, returns past no watermark,
+/// and polls by the stack's limit.
+pub(super) fn suits(heap: &GcAttrs) -> bool {
+    matches!(
+        heap,
+        GcAttrs {
+            barrier: BarrierKind::None,
+            initializing_stores_need_barrier: false,
+            watermark: WatermarkKind::None,
+            poll: PollKind::LimitFold { .. },
+            ..
+        }
+    )
 }
 
 /// Of a load or a store whose address is known to be good.
