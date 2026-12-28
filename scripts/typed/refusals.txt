@@ -87,6 +87,10 @@ expand.scm: is used before this, and there it is something else
     systems
 expand.scm: a macro makes two variables here that have one name: Patina
     test
+expand.scm: a variable of a procedure cannot begin with a colon, as
+    systems
+expand.scm: the systems do not agree what #2
+    systems
 expand.scm: is a macro, and not a value
     test
 expand.scm: is a word of the language, and not a value
@@ -113,17 +117,21 @@ expand.scm: a call is a list, and this ends with a dot and something els
     test
 expand.scm: a clause of case begins with a list of data
     test
+expand.scm: a parameterize without parameters is no body in Patina: writ
+    systems
 expand.scm: a macro makes a variable
     systems
 expand.scm: may have no value yet when
+    systems
+expand.scm: the body defines a
     systems
 expand.scm: else needs something to do, and it comes last
     test
 expand.scm: after => comes one procedure
     test
-expand.scm: the systems do not agree what #2
-    systems
 expand.scm: the systems do not agree what #3
+    systems
+expand.scm: the systems do not agree what #4
     systems
 expand.scm: the systems do not agree what such a word does as an element
     test

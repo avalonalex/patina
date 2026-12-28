@@ -38,7 +38,8 @@
 (define hidden '())                     ; the names that are standard elsewhere, and not here
 (define called '())                     ; ((standard name . its name here) ...), where they differ
 (define program-frame #f)
-(define (meaning x env)
+(define (meaning x env) (meaning-in x env '()))
+(define (meaning-in x env nearer)       ; nearer: names that a frame before these has, see below
   (cond ((assq x (frame-names (car env)))
          => (lambda (b)
               (if (and (> (third b) (frame-now (car env)))
@@ -48,25 +49,26 @@
               (second b)))
         (else
          (ask! x (car env))
-         (let ((m (cond ((pair? (cdr env)) (meaning x (cdr env)))
+         (let* ((like-x (if (alias? x) (filter (lambda (b) (taken-for? (car b) x)) (frame-names (car env))) '()))
+                (m (cond ((pair? (cdr env)) (meaning-in x (cdr env) (append (map car like-x) nearer)))
                         ((alias? x) (meaning (alias-name x) (alias-env x)))
                         (else ((frame-outside (car env)) x)))))
-           (not-in-patina! x m (car env))
+           (if (any? (lambda (b)
+                       (or (<= (alias-number x) (frame-number (car env)))
+                           (and (alias? (car b)) (not (memq (car b) nearer)) (not (eq? m (second b))))))
+                     like-x)
+               (not-in-patina! x))
            m))))
 ;; (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) y)))) with (m y): the last y is not the one
 ;; that is bound here, but Patina takes it.  And if a macro makes a macro, then what is bound here can
-;; be older than x, and x still is another one: it means m.
-(define (not-in-patina! x m f)
+;; be older than x, and x still is another one: then only the nearest binding of each name counts.
+(define (taken-for? y x)                ; it asks whether x went through the same uses, or more
   (define (uses-of x) (if (alias? x) (cons (alias-number x) (uses-of (alias-name x))) '()))
-  (define (taken-for? y)                ; it asks whether x went through the same uses, or more
-    (and (eq? (spelled y) (spelled x))
-         (let ((l (uses-of x))) (every? (lambda (n) (memv n l)) (uses-of y)))))
-  (define (another? b) (and (alias? (car b)) (not (eq? m (second b)))))
-  (if (and (alias? x)
-           (any? (lambda (b) (and (or (<= (alias-number x) (frame-number f)) (another? b)) (taken-for? (car b))))
-                 (frame-names f)))
-      (wrong (list "a macro mentions" (code x) "in its template and also binds a" (code x)
-                   "that it has got: Patina does not see that these are two"))))
+  (and (eq? (spelled y) (spelled x))
+       (let ((l (uses-of x))) (every? (lambda (n) (memv n l)) (uses-of y)))))
+(define (not-in-patina! x)
+  (wrong (list "a macro mentions" (code x) "in its template and also binds a" (code x)
+               "that it has got: Patina does not see that these are two")))
 (define (names-macro? x env)            ; this does not count as asking
   (cond ((null? env) (and (alias? x) (names-macro? (alias-name x) (alias-env x))))
         ((assq x (frame-names (car env))) => (lambda (b) (macro? (second b))))
