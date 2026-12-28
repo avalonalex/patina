@@ -4159,7 +4159,7 @@ What was done about it, besides three repairs?
 
 The checker that is in Patina now was written afterwards, with this chapter at hand. Each of its stages was attacked
 when it was ready. Then came one more stage, which was to add nothing at all, and only to break what was there.
-@ROUNDS@ Here are three of the holes. All of them look different, and all of them are old acquaintances.
+@ROUNDS@ Here are four of the holes. All of them look different, and all of them are old acquaintances.
 
 ```scheme
 (typed (export l same?)
@@ -4211,6 +4211,32 @@ is its own `cdr`. For this list `turns?` never ends. If it did, it would have to
 from that everything follows, also that nobody ever comes to `(car '())`. Nothing hangs when the program runs, since the
 question stands only in a type. Now a `cdr` counts as smaller only if the type of the list says that there is an end.
 `(Listof Any)` does, and `Any` does not. The mistake is not in a line. It is in the word *smaller*.
+
+Nobody writes such a program. But this one is quite ordinary:
+
+```scheme
+(typed
+  (: all-but-last (-> (l : (Listof Integer) where (pair? l)) Integer))
+  (define (all-but-last l)
+    (let loop ((m l) (sum 0))
+      (if (null? m)
+          (symbol->string sum)
+          (loop (cdr m) (if (= (length (cdr m)) 0) sum (+ sum (car m)))))))
+  (all-but-last '(1 2 3)))
+```
+```text
+all-but-last: in (symbol->string sum)
+   sum is Integer and has to be Symbol
+```
+
+It adds up all numbers but the last, and then its author wanted `number->string`, or nothing. The checker did not look
+at this line, because it believed that nobody ever comes there. In a loop, each comparison of the text becomes a
+statement that may be true in every round, and what a round breaks is crossed out ([chapter
+8](#8-loops)). So a wrong statement does no harm. One of them was that `(length (cdr m))` is
+at least 0. It is true in the first round, where `m` is a pair. In the last one `m` is `()`, and there is no `(cdr m)`. Is
+the statement broken then? Nobody could show that it was, so it stayed. But who knows something about `(cdr m)` knows
+that there is one, so `m` is a pair, in every round, and `(null? m)` is never true. **Nothing
+wrong can be said of what does not exist.** Eight stages had gone by when somebody saw this.
 
 ```scheme
 (typed

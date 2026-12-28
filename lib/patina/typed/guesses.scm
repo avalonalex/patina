@@ -4,7 +4,7 @@
 ;;; stand in the text; that the sum or the difference of two variables never falls or never rises;
 ;;; and that one of two is never larger than the other.  And that a test which the program defines, and
 ;;; which its types ask for, says yes to a variable, as for a list that stays sorted.  A guess is a
-;;; fact, and a wrong one does no harm: it is crossed out, see texts.scm.
+;;; fact, and a wrong one does no harm: it is crossed out, see texts.scm, and `of-a-part?`.
 (define guess-limit 60)
 (define test-limit 20)
 (define (guesses t c xs ids types places sc)    ; places: ((id . object) ...), where it starts
@@ -14,8 +14,16 @@
             (and sc (assume (list 'is (second l) (third l))
                             (with-name (first l) (list 'object (second l)) sc))))
           (with-names (scope-names (text-scope t)) sc) typed))
+  ;; A wrong guess does no harm if one can see that it is wrong.  In a later round there can be no
+  ;; (cdr m) any more, and then nothing about it is wrong, but to know something of it means to know
+  ;; that m is a pair.  So there is no guess about a part of a variable.
+  (define (of-a-part? o)
+    (let ((o (if (size? o) (second o) o)))
+      (and (pair? o) (let next ((o o)) (if (pair? o) (next (second o)) (and (memv o ids) #t))))))
   (define (term e)                      ; as a sum, or #f if that cannot stand in a type
-    (reading-types (lambda () (->sum (term-in e 'int (scope-names inside) inside))) (lambda more #f)))
+    (let ((s (reading-types (lambda () (->sum (term-in e 'int (scope-names inside) inside)))
+                            (lambda more #f))))
+      (and s (not (any? of-a-part? (filter (lambda (o) (not (tagged? o 'times))) (unknowns-in s)))) s)))
   (define calls (if inside (append-map calls-in (cdr c)) '()))
   (define (terms-for f) (filter (lambda (x) x) (map f calls)))
   (define sizes

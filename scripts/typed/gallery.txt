@@ -1196,3 +1196,14 @@ in steady.scm
   (define (f x y) (if (eqv? y x) (car '()) 1))
   (define x (read (open-input-string "#0=(a . #0#)")))
   (if (pair? x) (f x (cdr x)) 2))
+
+# a-guess-about-what-is-not-there
+A guess about the rest of a list is kept, since nothing is wrong with it when the list has no rest.
+in guesses.scm
+- (and s (not (any? of-a-part? (filter (lambda (o) (not (tagged? o 'times))) (unknowns-in s)))) s)
++ s
+(import (scheme base) (patina typed))
+(typed
+  (let lp ((m (list 0)))
+    (if (null? m) (car 5)
+        (begin (= (length (cdr m)) 7) (lp (cdr m))))))

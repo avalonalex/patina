@@ -647,4 +647,27 @@
   (good (: f (-> (j : Natural where (< 0 j)) Any))
         (define (f j) (if (>= (quotient j 2) j) (let lp ((a (max 0 j)) (k 0)) (if (> k 3) k (lp a (+ k 1)))) 0)) (f 1) 0))
 
+;; A guess about the rest of a list, when there is no rest any more (#1314, #1474).
+(test-group "a guess about what is not there"
+  (bad (let lp ((m (list 0)))
+         (if (null? m) (car 5) (begin (= (length (cdr m)) 7) (lp (cdr m))))))
+  (bad (: all-but-last (-> (l : (Listof Integer) where (pair? l)) Integer))
+       (define (all-but-last l)
+         (let loop ((m l) (sum 0))
+           (if (null? m) (symbol->string sum)
+               (loop (cdr m) (if (= (length (cdr m)) 0) sum (+ sum (car m)))))))
+       (all-but-last '(1 2 3)))
+  (good (: all-but-last (-> (l : (Listof Integer) where (pair? l)) Integer))
+        (define (all-but-last l)
+          (let loop ((m l) (sum 0))
+            (if (null? m) sum
+                (loop (cdr m) (if (= (length (cdr m)) 0) sum (+ sum (car m)))))))
+        (all-but-last '(1 2 3)) 3)
+  (bad (do ((m (list 0) (cdr m))) ((null? m) (car 5)) (= (length (cdr m)) 7)))
+  (bad (define (f m) (if (null? m) (car 5) (begin (= (length (cdr m)) 7) (f (cdr m))))) (f (list 0)))
+  (bad (: g (-> (l : (Listof Integer) where (pair? l)) (r : (Listof Integer) where (pair? r))))
+       (define (g l) (let lp ((m l) (k 0)) (if (= k 1) m (begin (< (* k (length (cdr m))) 7) (lp (cdr m) 1)))))
+       (car (g '(1))))
+  (bad (let lp ((m (list (list 1)))) (if (null? m) (car 5) (begin (= (length (cdr (car m))) 7) (lp (cdr m)))))))
+
 (test-end "typed-check-loops")
