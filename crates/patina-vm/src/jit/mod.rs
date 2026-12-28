@@ -24,8 +24,9 @@
 //!
 //! `PATINA_JIT=off` compiles nothing, as `HeapConfig::max_code(0)` does for a
 //! host, and `PATINA_JIT=eager` every body at its first entry, for tests: there,
-//! a body that Cranelift fails on ends the process. `(jit-stats)` says what a
-//! machine compiled and how often that code left ([`Jit::stats`]).
+//! a body that Cranelift fails on ends the process. Two more are for tests
+//! ([`Switches`]). `(jit-stats)` says what a machine compiled and how often that
+//! code left ([`Jit::stats`]).
 //!
 //! In the order to read them:
 //!
@@ -98,9 +99,53 @@ impl Mode {
     }
 }
 
+/// What a machine's tier is to do.
+#[derive(Clone, Copy)]
+pub(crate) struct Switches {
+    pub(crate) mode: Mode,
+    /// `PATINA_JIT_STOP=n`: compile `n` bodies, and name the last. By halving
+    /// `n`, a failure is narrowed to one body.
+    pub(crate) stop: Option<u64>,
+    /// `PATINA_JIT_EXIT=n`: every `n`th test that compiled code makes fails,
+    /// whatever it finds. So code leaves where it rarely does, and the
+    /// interpreter goes on from there.
+    pub(crate) exit_every: Option<u32>,
+}
+
+impl From<Mode> for Switches {
+    fn from(mode: Mode) -> Switches {
+        Switches {
+            mode,
+            stop: None,
+            exit_every: None,
+        }
+    }
+}
+
+impl Switches {
+    pub(crate) fn from_env() -> Switches {
+        let count = |name| match std::env::var(name).as_deref() {
+            Ok("") | Err(std::env::VarError::NotPresent) => None,
+            other => match other.map(str::parse) {
+                Ok(Ok(n)) if n > 0 => Some(n),
+                _ => panic!("{name}={other:?}: the values are the numbers from 1"),
+            },
+        };
+        Switches {
+            mode: Mode::from_env(),
+            stop: count("PATINA_JIT_STOP").map(u64::from),
+            exit_every: count("PATINA_JIT_EXIT"),
+        }
+    }
+}
+
 /// A machine's compiled tier.
 pub(crate) struct Jit {
     enter: Entry,
+    stop: Option<u64>,
+    /// With `Switches::exit_every`, the tests to come until one fails, which
+    /// compiled code counts down.
+    exit_every: Option<(Box<Cell<u32>>, u32)>,
     /// The entry of a body that has it compiled, from the first, which is 1.
     due: u32,
     /// The instructions of the bodies compiled.
@@ -113,6 +158,9 @@ pub(crate) struct Jit {
     /// The instructions that compiled code left at, for a test that asks.
     #[cfg(test)]
     pub(crate) left_at: std::cell::RefCell<Option<Vec<String>>>,
+    /// The bytes of each body compiled, for a test.
+    #[cfg(test)]
+    pub(crate) sizes: Vec<usize>,
     /// Made when the first body is compiled, since many machines compile none.
     compiler: Option<Compiler>,
     memory: CodeMemory,
@@ -131,8 +179,9 @@ const EXITS: [&str; 4] = ["call-exits", "return-exits", "other-exits", "failures
 impl Jit {
     /// A tier for a machine that is to keep `most` bytes of code at most. `None`
     /// where nothing is to be compiled, or nothing can be on this system.
-    pub(crate) fn new(mode: Mode, most: usize) -> Option<Jit> {
-        let due = match mode {
+    pub(crate) fn new(switches: impl Into<Switches>, most: usize) -> Option<Jit> {
+        let switches = switches.into();
+        let due = match switches.mode {
             // A census counts each load and store in Rust.
             _ if patina_core::census::GC_CENSUS || most == 0 => return None,
             Mode::Off => return None,
@@ -141,12 +190,16 @@ impl Jit {
         };
         Some(Jit {
             enter: Entry::get()?,
+            stop: switches.stop,
+            exit_every: (switches.exit_every).map(|every| (Box::new(Cell::new(every)), every)),
             due,
             compiled: 0,
             failure: OnceCell::new(),
             exits: Default::default(),
             #[cfg(test)]
             left_at: Default::default(),
+            #[cfg(test)]
+            sizes: Vec::new(),
             compiler: None,
             memory: CodeMemory::new(most),
             full: false,
@@ -181,6 +234,9 @@ impl Jit {
             self.bodies[2] += 1;
             return code.tier.wait_as_long_again();
         }
+        if self.stop.is_some_and(|stop| self.bodies[0] >= stop) {
+            return;
+        }
         if self.compiler.is_none() {
             self.compiler = Compiler::new();
         }
@@ -208,6 +264,7 @@ impl Jit {
             is_leaf: &|id, count| primitives.leaf(id.0 as usize, count).is_some(),
             zeros: heap.flonum_zeros(),
             stamps: heap.stamps(),
+            exit_every: (self.exit_every.as_ref()).map(|(left, every)| (&**left, *every)),
         };
         // The loop that runs may be a nested one, with little of the native
         // stack left. Cranelift needs under 96 KiB for the longest body.
@@ -217,9 +274,17 @@ impl Jit {
             Ok(None) => {}
             Ok(Some(fragments)) => {
                 self.compiled += code.instructions.len() as u32;
+                #[cfg(test)]
+                self.sizes
+                    .push(fragments.iter().map(|f| f.bytes.len()).sum());
                 if let Some(entry) = self.memory.add(heap, &fragments) {
                     self.bodies[0] += 1;
                     code.set_entry(entry);
+                    if self.stop == Some(self.bodies[0]) {
+                        let at = code.source_map.iter().find_map(|(_, at)| at.as_ref());
+                        let at = at.map_or("no known place".into(), ToString::to_string);
+                        eprintln!("PATINA_JIT_STOP: the last body compiled is from {at}");
+                    }
                 } else {
                     self.full = true;
                     self.bodies[2] += 1;

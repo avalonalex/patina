@@ -611,8 +611,12 @@ impl VmState {
         let parameter_set = registry.resolve_index("scheme.base/%parameter-set!");
         // A test's lane that asks for the tier must not pass without it.
         #[cfg(not(feature = "jit"))]
-        if let Ok(asked @ ("on" | "eager")) = std::env::var("PATINA_JIT").as_deref() {
-            panic!("PATINA_JIT={asked}: this build has no compiled tier (feature `jit`)");
+        for name in ["PATINA_JIT", "PATINA_JIT_EXIT", "PATINA_JIT_STOP"] {
+            let asked = std::env::var(name).unwrap_or_default();
+            assert!(
+                matches!(&*asked, "" | "off"),
+                "{name}={asked}: this build has no compiled tier (feature `jit`)"
+            );
         }
         let mut state = Self {
             execution: super::execution_state::ExecutionState::with_stack_cap(
@@ -1433,7 +1437,7 @@ impl VmState {
     #[cfg(feature = "jit")]
     pub(crate) fn start_compiled_tier(&mut self, cap: u64) {
         let most = cap.min(self.heap.borrow().heap_limit() as u64 / 16);
-        self.jit = crate::jit::Jit::new(crate::jit::Mode::from_env(), most as usize);
+        self.jit = crate::jit::Jit::new(crate::jit::Switches::from_env(), most as usize);
     }
 
     /// Have another tier, or none, from here on: what is loaded and was compiled
