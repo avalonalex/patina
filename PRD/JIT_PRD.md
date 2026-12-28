@@ -84,8 +84,8 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
    1.5 times as fast as the interpreter of the day ([D2](#d2)). With [V4](#v4) done we predict about 2.5 at the probe's
    prices, and 1.7 if compiled code turns out twice as dear as the probe found it [I]. That is more than most others
    got: of eleven systems on record, seven reached 1.5 and three reached 2, two of them Schemes. The trial must pass on
-   x86-64 too ([D7](#d7)), where the interpreter is 2.6 to 3.1 times as fast as at the start [P]. The largest cost that nobody has measured is
-   entering and leaving compiled code, so the trial measures it first.
+   x86-64 too ([D7](#d7)), where the interpreter is 2.6 to 3.1 times as fast as at the start [P]. The largest cost that
+   nobody has measured is entering and leaving compiled code, so the trial measures it first.
 5. **The design trades a few percent of speed for having little that can go wrong.** Frames are always as the
    interpreter would leave them, compiled code never raises, collects or captures, and nothing it assumes can turn false
    while it runs. So there is no deoptimization, no invalidation, no stack map and no unwinding
