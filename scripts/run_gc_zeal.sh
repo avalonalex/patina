@@ -83,6 +83,8 @@ fi
 
 cd "$(dirname "$0")/.."
 BIN="${1:-target/release/patina}"
+. scripts/compiled_tier.sh
+require_compiled_tier "$BIN"
 MODE="${2:-entry}"
 case "$MODE" in
     entry | major) ;;
@@ -134,7 +136,7 @@ run_probe() {
 }
 
 probe_fail=0
-for backend_flag in "" "--tree-walker"; do
+for backend_flag in "${LANE_BACKENDS[@]}"; do
     name=${backend_flag:-"vm"}
     name=${name#--}
     ok=1 zeal="" default=""
@@ -276,7 +278,7 @@ if [ "${#files[@]}" -eq 0 ]; then
 fi
 
 fail=0
-for backend_flag in "" "--tree-walker"; do
+for backend_flag in "${LANE_BACKENDS[@]}"; do
     name=${backend_flag:-"vm"}
     name=${name#--}
     for file in "${files[@]}"; do

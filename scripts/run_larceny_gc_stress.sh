@@ -171,6 +171,7 @@ fail_setup() {
     exit 1
 }
 
+. scripts/compiled_tier.sh
 [ -x "$BIN" ] || fail_setup "no binary at $BIN; build it with" \
     "cargo build --release -p patina-repl --bin patina --features patina-core/gc-check"
 version=$("$BIN" --version)
@@ -179,6 +180,7 @@ case "$version" in
     *) fail_setup "$BIN is not a check build ($version): a stale reference reads" \
         "whatever reused its slot there instead of panicking" ;;
 esac
+require_compiled_tier "$BIN"
 command -v python3 > /dev/null || fail_setup "python3 is required (scripts/larceny_report.py)"
 [ -d "$LARCENY_TESTS_DIR/$RUN_DIR" ] || fail_setup "no Larceny suites at" \
     "$LARCENY_TESTS_DIR/$RUN_DIR; see scripts/run_larceny_tests.sh for how to fetch them"
