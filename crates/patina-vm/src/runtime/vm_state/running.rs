@@ -601,7 +601,7 @@ impl<'s> Running<'s> {
     #[cfg(feature = "jit")]
     #[inline(always)]
     pub(super) fn may_run_compiled(&self) -> bool {
-        self.top.header_address() >= self.floor
+        self.top.header_address() >= self.floor && !switches::collect_at_returns()
     }
 
     /// Whether `entry` is compiled code's.
