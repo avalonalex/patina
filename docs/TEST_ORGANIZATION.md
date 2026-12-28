@@ -570,7 +570,11 @@ bodies over values at every edge (the ends of the fixnums, both zeros, boxed flo
 the operands each operation exits for, and a program that redefines each primitive in turn. `compiled_tests/calls.rs`
 has the calls: the frames they push, word for word; 480 random programs in Scheme whose procedures call each other,
 escape, come back, raise and wind, each run interpreted, compiled, and compiled with a collection at every few polls
-(2,400 in a release build); a stack that fills up at the same call; and loops that an interrupt must end. A debug build
+(2,400 in a release build); a stack that fills up at the same call; and loops that an interrupt must end.
+`compiled_tests/helpers.rs` has what goes to a helper: a table of the calls and objects that stay in compiled code and of
+those that are the interpreter's, from a record of the instructions that compiled code left at; the errors, with their
+place in the text; a host's primitives, by their class, one of which allocates under the verifier; a primitive that
+needs a collection first; and a collection that waits while a recursion returns. A debug build
 runs Cranelift's verifier and its register-allocation checker on all of it. On an Intel Mac, which the tier is not for,
 the tests pass without running any code.
 

@@ -656,10 +656,17 @@ back too (`Drop`).
 **Compiled code** (#1441, the feature `jit`, off by default). With `TIER` the
 loop is a copy of its own, which counts the entries of each body where a frame
 is at its code's start, after the poll, and has the body compiled when it is
-due (`Running::enter_compiled`, `compile_top`). Compiled code runs on the same
-frame and stores every result there at once, so it can leave at any
+due (`Running::enter_compiled`, `outside_compiled`). Compiled code runs on the
+same frame and stores every result there at once, so it can leave at any
 instruction: it answers a pc and the frame that is on top, and the loop goes on
-from there. Compiled code calls what is compiled too by a jump, and pushes the
+from there. For what it does not do in line it calls a helper
+(`src/jit/helpers.rs`): one makes closures, one variables' cells, one calls a
+primitive, and one makes every other call that needs no poll and no part of the
+machine's state. A helper answers a value, or that the instruction is the
+interpreter's: it did nothing, or it failed, and then the loop raises its error
+past that instruction (`outside_compiled`), as after one of its own. It finds
+the machine through a word of the `Mutator`, which `run_compiled` sets.
+Compiled code calls what is compiled too by a jump, and pushes the
 frame that `Running::call` would, but for one word: the header's first, which
 is zero in every other frame, says where in compiled code the frame returns
 to. `Return` in this loop goes on there. Compiled code closes no prompt and no

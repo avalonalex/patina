@@ -12,11 +12,13 @@
 //! **The interpreter's loop is the driver.** Where a frame is at its code's
 //! start, `run_bytecode` counts the entry (`Tier`), has the body compiled when
 //! it is due, and enters its code (`Running::enter_compiled`). That runs until
-//! an instruction it does not have, which the interpreter goes on with. So far
-//! it has moves, branches, globals, the primitives that have instructions of
-//! their own ([`marks`]), and calls of procedures that are compiled too, with
-//! their returns. Each body has a fragment for its start, and one for where each
-//! call that it makes comes back to. A frame that compiled code pushed says so
+//! an instruction it does not have, which the interpreter goes on with. In line
+//! it has moves, branches, globals, variables' cells, the primitives that have
+//! instructions of their own ([`marks`]), and calls of procedures that are
+//! compiled too, with their returns. Closures, cells, other primitives and other
+//! calls are made by Rust functions, the [`helpers`]. Each body has a fragment
+//! for its start, and one for where each call that it makes comes back to. A
+//! frame that compiled code pushed says so
 //! (`frame_stack::compiled::RETURN`): where the interpreter returns from one,
 //! the loop goes on in the caller's code (`Running::go_on_compiled`).
 //!
@@ -30,7 +32,7 @@
 //!   `unsafe` code.
 //! - [`code_memory`] holds them, and makes them executable.
 //! - [`enter`] calls them.
-//! - [`helpers`] are what they call.
+//! - [`helpers`] are what they call. They have `unsafe` code too.
 
 mod code_memory;
 mod enter;

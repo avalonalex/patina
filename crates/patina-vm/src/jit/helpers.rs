@@ -1,8 +1,8 @@
 //! What compiled code calls for an instruction that it does not do itself.
 //!
 //! Every helper is of the GC plan's class `Leaf` (`PRD/GC_PRD.md` §11.2): it
-//! may allocate, but it does not collect, run Scheme or change a frame. Three
-//! things hold them to it:
+//! may allocate, but it does not collect or run Scheme. (Of the frames, [`call`]
+//! alone writes any: the one it makes.) Three things hold them to it:
 //!
 //! - They have the machine by a shared reference, and what collects or runs
 //!   Scheme takes the whole of it, by a unique one.
