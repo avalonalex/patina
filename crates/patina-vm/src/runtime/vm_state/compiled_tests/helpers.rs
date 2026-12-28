@@ -254,6 +254,29 @@ fn a_call_that_needs_a_collection_first_has_it() {
     );
 }
 
+/// A collection that is posted while a deep recursion returns waits no longer
+/// than the interpreter's. Compiled returns do not ask for it, and the stack has
+/// room by then, so that no call was the interpreter's either: the helper that
+/// allocates leaves.
+#[test]
+fn a_posted_collection_waits_no_longer_than_the_interpreters() {
+    let program = "
+        (define (deep n k)
+          (if (= n 0) 0 (let ((r (deep (- n 1) k))) (+ r (vector-length (make-vector k r))))))
+        (deep 1 1) (deep 50000 0) (deep 50000 0)
+        (deep 50000 1000)
+        (cdr (assq 'wait-max-bytes (gc-stats)))";
+    for mode in [Mode::Off, Mode::Eager] {
+        let Some(interpreter) = interpreter(VmBackend::with_gc_mode(GcMode::On), mode) else {
+            continue;
+        };
+        evaluate(&interpreter, "(import (patina debug))");
+        // 400 MB are made on the way back, of which 64 MiB may wait.
+        let waited: usize = evaluate(&interpreter, program).parse().unwrap();
+        assert!((60 << 20..80 << 20).contains(&waited), "{mode:?}: {waited}");
+    }
+}
+
 /// A host's primitives: one that allocates a good deal is called by compiled
 /// code, and leaves a heap in which the verifier finds nothing wrong at the
 /// collections before and after; one that may wait is not.

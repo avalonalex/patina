@@ -80,9 +80,14 @@ impl<'a> Caller<'a> {
         value
     }
 
-    /// What `work` answers, if it answers anything.
+    /// What `work` answers, if it answers anything. It is not run where a
+    /// collection has waited too long: the interpreter's next return has that
+    /// (`collect_if_overdue`), and compiled ones do not ask.
     #[inline(always)]
     fn guard<T>(self, work: impl FnOnce() -> Result<Option<T>, EvalError>) -> Option<T> {
+        if self.heap().mutator().words().poll_due() && self.heap().collection_overdue() {
+            return None;
+        }
         match catch_unwind(AssertUnwindSafe(work)) {
             Ok(Ok(answer)) => answer,
             Ok(Err(error)) => self.failed(Ok(error)),
