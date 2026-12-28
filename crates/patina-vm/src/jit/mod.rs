@@ -24,7 +24,8 @@ pub(crate) use translate::{control_bit, primitive_bit};
 use crate::types::code_object::CodeRef;
 use code_memory::CodeMemory;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{CODE_COUNT, CODE_ENTRY, CODE_SHAPE, GC_CHECK, Heap, Mutator};
+use patina_core::{CODE_COUNT, CODE_ENTRY, CODE_SHAPE, Heap, Mutator};
+use std::any::Any;
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock};
 use translate::{Compiler, Form, Fragment, Input};
@@ -127,8 +128,9 @@ pub(crate) struct Jit {
     form: Form,
     compiler: Option<Compiler>,
     memory: Option<CodeMemory>,
-    /// The error of the helper that compiled code came back for.
-    pub(crate) failed: RefCell<Option<patina_primitives::EvalError>>,
+    /// Why the helper that compiled code came back for failed: its error, or
+    /// a primitive's panic, which must not unwind through compiled code.
+    pub(crate) failed: RefCell<Option<Result<patina_primitives::EvalError, Box<dyn Any + Send>>>>,
     counts: bool,
 }
 
@@ -254,7 +256,7 @@ impl Jit {
             global: &|link| links.get(heap, link),
             closure,
             zeros: heap.flonum_zeros().map(|zero| zero.raw() as i64),
-            fill: (GC_CHECK || !cfg!(feature = "jit-nofill")).then(crate::runtime::fill_value),
+            fill: crate::runtime::FILLS.then(crate::runtime::fill_value),
             form: self.form,
         };
         let live = crate::compiler::liveness::Liveness::of(&code.instructions, code.num_regs);

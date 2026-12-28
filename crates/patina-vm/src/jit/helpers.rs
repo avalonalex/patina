@@ -8,7 +8,9 @@ use crate::runtime::vm_state::VmState;
 use crate::types::instruction::{Instruction, PrimitiveEntry};
 use patina_core::Mutator;
 use patina_core::tagged_value::TaggedValue;
+use patina_primitives::EvalError;
 use std::mem::MaybeUninit;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// A helper's answers that are no values: no word of a program is one, since
 /// both name an object at address 0. Nothing was done, and the interpreter is
@@ -66,13 +68,19 @@ pub(super) unsafe extern "C" fn call_primitive(
         slot.write(unsafe { reg(fp, arg) });
     }
     // SAFETY: each was just written.
-    match state.call_cx(handler, unsafe { staged.assume_init_ref() }) {
-        Ok(value) => value.raw(),
-        Err(error) => {
-            *state.jit.failed.borrow_mut() = Some(error);
-            FAILED
-        }
+    let staged = unsafe { staged.assume_init_ref() };
+    let called = catch_unwind(AssertUnwindSafe(|| state.call_cx(handler, staged)));
+    match called {
+        Ok(Ok(value)) => value.raw(),
+        Ok(Err(error)) => failed(state, Ok(error)),
+        Err(panic) => failed(state, Err(panic)),
     }
+}
+
+#[cold]
+fn failed(state: &VmState, why: Result<EvalError, Box<dyn std::any::Any + Send>>) -> u64 {
+    *state.jit.failed.borrow_mut() = Some(why);
+    FAILED
 }
 
 /// `MakeClosure`.
@@ -108,4 +116,20 @@ pub(super) unsafe extern "C" fn cons(vm: *const Mutator, car: TaggedValue, cdr: 
     // SAFETY: compiled code calls it.
     let state = unsafe { machine(vm) };
     state.reach_heap().alloc_pair(car, cdr).raw()
+}
+
+/// A counted poll of a check build that is due: post its collection.
+pub(super) unsafe extern "C" fn poll_is_due(vm: *const Mutator) -> u64 {
+    // SAFETY: compiled code calls it.
+    let state = unsafe { machine(vm) };
+    state.reach_heap().request_gc();
+    0
+}
+
+/// A check build's test that `word` names an object that is still there.
+pub(super) unsafe extern "C" fn check_word(vm: *const Mutator, word: TaggedValue) -> u64 {
+    // SAFETY: compiled code calls it.
+    let state = unsafe { machine(vm) };
+    state.reach_heap().check_word(word);
+    0
 }

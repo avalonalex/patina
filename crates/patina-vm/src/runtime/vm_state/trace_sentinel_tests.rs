@@ -331,6 +331,8 @@ fn every_vm_state_root_is_traced() {
         shadowed_primitives: Vec::new(),
         shadowed_controls: 0,
         replaced_primitives: Vec::new(),
+        #[cfg(feature = "jit")]
+        jit: crate::jit::Jit::new(),
         scratch_args: vec![scratch],
         tracer: Some(Rc::new(RefCell::new(StepTracer::holding(
             vec![pre_regs],

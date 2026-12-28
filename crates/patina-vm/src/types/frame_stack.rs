@@ -380,6 +380,16 @@ impl Reserved {
         self.publish_grant();
     }
 
+    /// Write 0 over every word past the top that may have been written since
+    /// the last observation: up to the granted end, which nothing writes past.
+    fn clear_unused(&mut self) {
+        // SAFETY: words of the reservation, all granted and so committed, and
+        // past the stack's end, where no reference points.
+        unsafe {
+            (self.first().add(self.len)).write_bytes(0, self.granted - self.len);
+        }
+    }
+
     /// Publish the committed end where `(gc-stats)` reads it.
     fn publish(&self) {
         if let Some(account) = &self.account {
@@ -615,6 +625,12 @@ impl LiveStack {
     /// above what it has reached since the observation before go back to
     /// the system, the first MiB excepted ([`Reserved::observe`]).
     pub(crate) fn observe(&mut self) {
+        // Where new windows are not filled, what the stack held past its top
+        // goes at each collection, before the granted end comes down: a word of
+        // it can name a dead object from here on (D5 of `PRD/JIT_PRD.md`).
+        if !crate::runtime::FILLS {
+            self.words.clear_unused();
+        }
         self.words.observe();
     }
 

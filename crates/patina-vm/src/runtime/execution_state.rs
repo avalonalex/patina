@@ -230,6 +230,11 @@ const FILL: TaggedValue = if GC_CHECK {
     TaggedValue::NULL
 };
 
+/// Whether a call fills its callee's window: not in the trial's variant of a
+/// plain build, whose collections clear the unused stack instead (D5 of
+/// `PRD/JIT_PRD.md`, #1432).
+pub(crate) const FILLS: bool = GC_CHECK || !cfg!(feature = "jit-nofill");
+
 /// [`FILL`], through an opaque copy (`std::hint::black_box`), so that a
 /// fill stays a run of inline stores. With the constant, LLVM turns each
 /// fill loop, and `Vec::resize`'s, into a call of `memset_pattern16` on

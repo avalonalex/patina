@@ -408,6 +408,25 @@ impl Translator<'_, '_> {
     fn load_vm(&mut self, offset: i32) -> Value {
         self.load(self.vm, offset)
     }
+    /// The poll word, once a check build has counted the poll, as the
+    /// interpreter's entries do (`Carrier::count_poll`).
+    fn poll_word(&mut self) -> Value {
+        if GC_CHECK {
+            let (due, on) = (self.b.create_block(), self.b.create_block());
+            let ticks = self.b.ins().load(I32, trusted(), self.vm, VM.ticks);
+            let counted = self.b.create_block();
+            self.b.ins().brif(ticks, counted, &[], on, &[]);
+            self.go_to(counted);
+            let left = self.b.ins().iadd_imm_s(ticks, -1);
+            self.b.ins().store(trusted(), left, self.vm, VM.ticks);
+            self.b.ins().brif(left, on, &[], due, &[]);
+            self.go_to(due);
+            self.helper(helpers::poll_is_due as *const () as usize, &[]);
+            self.b.ins().jump(on, &[]);
+            self.go_to(on);
+        }
+        self.load_vm(VM.limit)
+    }
     fn load_frame(&mut self, offset: i32) -> Value {
         self.load(self.base, offset + self.delta)
     }
@@ -421,9 +440,11 @@ impl Translator<'_, '_> {
             n => self.b.ins().iadd_imm_s(self.base, i64::from(n)),
         }
     }
-    /// A heap word without its stamp, which a check build's have.
+    /// A heap word without its stamp, which a check build's have, and which
+    /// says whether the object it names is still there.
     fn unstamped(&mut self, word: Value) -> Value {
         if GC_CHECK {
+            self.helper(helpers::check_word as *const () as usize, &[word]);
             self.b.ins().band_imm_s(word, ADDRESS)
         } else {
             word
@@ -852,7 +873,7 @@ impl Translator<'_, '_> {
             0 => end,
             n => self.b.ins().iadd_imm_s(end, i64::from(n)),
         };
-        let limit = self.load_vm(VM.limit);
+        let limit = self.poll_word();
         let bad = (self.b.ins()).icmp(IntCC::UnsignedGreaterThanOrEqual, end, limit);
         self.guard(bad);
         self.load(desc, at(CODE_ENTRY))
@@ -929,7 +950,7 @@ impl Translator<'_, '_> {
     /// A tail call of the closure that runs: its loop's next round, by way of
     /// the poll.
     fn go_round(&mut self, header: ir::Block, args: &[Reg]) {
-        let limit = self.load_vm(VM.limit);
+        let limit = self.poll_word();
         let bad = self.b.ins().icmp_imm_s(IntCC::Equal, limit, 0);
         self.guard(bad);
         let values: Vec<Value> = args.iter().map(|&arg| self.read(arg)).collect();
@@ -1064,6 +1085,11 @@ impl Translator<'_, '_> {
     /// `instruction`, which goes on or ends its block; not a branch.
     fn instruction(&mut self, instruction: &Instruction) {
         use Instruction::*;
+        if exits(instruction) {
+            let exit = self.exit();
+            self.b.ins().jump(exit, &[]);
+            return;
+        }
         match instruction {
             &LoadImmediate { dst, val } => self.constant(dst, val, None),
             &LoadConst { dst, idx } => {
@@ -1089,8 +1115,8 @@ impl Translator<'_, '_> {
             }
             &LoadGlobal { dst, link } => {
                 let record = self.input.links.entry(link).raw() as i64;
-                let record = self.int(if GC_CHECK { record & ADDRESS } else { record });
-                let cell = self.load(record, 8 - HEADERED as i32);
+                let record = self.int(record);
+                let cell = self.field(record, HEADERED, 8);
                 let value = self.field(cell, HEADERED, 8);
                 let bad = self.b.ins().icmp_imm_s(IntCC::Equal, value, UNBOUND);
                 self.guard(bad);
@@ -1186,10 +1212,7 @@ impl Translator<'_, '_> {
             TailCall { func, args } => self.tail_call(*func, args),
             &Return { val } => self.return_(val),
             Nop => {}
-            _ => {
-                let exit = self.exit();
-                self.b.ins().jump(exit, &[]);
-            }
+            _ => unreachable!("{instruction:?} is a branch, or exits"),
         }
     }
     /// The constant `value`: in the code if it is no object, and otherwise read
@@ -1286,10 +1309,12 @@ impl Operand {
 fn isa() -> Option<OwnedTargetIsa> {
     let mut flags = settings::builder();
     let x64 = cfg!(target_arch = "x86_64");
+    let checks = cfg!(debug_assertions) || std::env::var_os("PATINA_JIT_VERIFY").is_some();
+    let checks = if checks { "true" } else { "false" };
     for (name, value) in [
         ("opt_level", "none"),
-        ("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }),
-        ("regalloc_checker", if cfg!(debug_assertions) { "true" } else { "false" }),
+        ("enable_verifier", checks),
+        ("regalloc_checker", checks),
         ("unwind_info", "false"),
         ("enable_probestack", "false"),
         ("is_pic", "false"),
@@ -1403,7 +1428,7 @@ impl Compiler {
                 })
             }
             Err(error) => {
-                if cfg!(debug_assertions) {
+                if cfg!(debug_assertions) || std::env::var_os("PATINA_JIT_VERIFY").is_some() {
                     panic!("{error:?}");
                 }
                 None

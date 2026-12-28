@@ -1135,11 +1135,6 @@ impl VmState {
                 .expect("a descriptor just made owns its entry");
             (desc, parts.body.cast::<CodeBody>())
         };
-        #[cfg(feature = "jit")]
-        {
-            let code = self.code_ref(desc).expect("a descriptor just made");
-            self.jit.note_loaded(self.reach_heap(), code);
-        }
         self.code_slots[id.index()] = Some(CodeSlot {
             id,
             desc,
@@ -1274,7 +1269,15 @@ impl VmState {
             code.escaped = escaped.clone();
             assert_runnable(&code, links.names().len());
             self.enter_primitives(&mut code.body.instructions);
-            descs.insert(label, self.store_loaded(code, top_id));
+            let desc = self.store_loaded(code, top_id);
+            // A procedure's body or a form's: the runtime's stubs, whose frames
+            // it makes itself, are loaded one by one, and never compiled.
+            #[cfg(feature = "jit")]
+            {
+                let code = self.code_ref(desc).expect("a descriptor just made");
+                self.jit.note_loaded(self.reach_heap(), code);
+            }
+            descs.insert(label, desc);
         }
         let desc = descs[&top_label];
         // Under the window, which covers what the table links as well as
@@ -4162,8 +4165,11 @@ fn compile_top(state: &mut VmState) -> Step {
 /// instruction that called it.
 #[cfg(feature = "jit")]
 fn raise_compiled(state: &mut VmState, base: usize) -> Step {
-    let error = state.jit.failed.borrow_mut().take();
-    let error = error.expect("compiled code came back with an error");
+    let error = match state.jit.failed.borrow_mut().take() {
+        Some(Ok(error)) => error,
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => unreachable!("compiled code came back with no error"),
+    };
     let frame = state.execution.top_frame().expect("no active frame");
     let code = state.code_ref(frame.desc)?;
     let dst = destination(&code.instructions[frame.pc - 1]).expect("a primitive's call has one");
@@ -5630,7 +5636,7 @@ mod tests {
         // The poll word holds a limit as an address (#908's 7c): read here
         // as the bytes from the stack's base.
         let limits = |state: &VmState| {
-            let bytes = state.mutator.limit() - state.execution.stack_address(0);
+            let bytes = state.mutator.stack_limit() - state.execution.stack_address(0);
             (state.stack_reserve_open(), bytes)
         };
 
@@ -5703,7 +5709,7 @@ mod tests {
         state.set_stack_cap(2 << 20);
         let held = state.execution.stack_capacity();
         assert!(((2 << 20)..(4 << 20)).contains(&held), "2 MiB, to a page");
-        let limit = |state: &VmState| state.mutator.limit() - state.execution.stack_address(0);
+        let limit = |state: &VmState| state.mutator.stack_limit() - state.execution.stack_address(0);
 
         state.arm_stack_cap(8 << 20);
         assert_eq!(state.stack_cap, held, "the reservation holds less");

@@ -27,7 +27,7 @@
 //! is not: a borrow of it would keep every field in memory.
 
 use super::*;
-use crate::runtime::execution_state::{argument_slots, fill_value};
+use crate::runtime::execution_state::{FILLS, argument_slots, fill_value};
 use crate::types::code_object::Arity;
 use crate::types::frame_stack::Top;
 use crate::types::instruction::PrimitiveFnId;
@@ -460,8 +460,10 @@ impl<'s> Running<'s> {
             for (reg, &arg) in args[..fixed].iter().enumerate() {
                 frame.reg(reg as Reg).set(self.get(arg));
             }
-            for reg in argument_slots(arity)..num_regs as usize {
-                frame.reg(reg as Reg).set(self.fill);
+            if FILLS {
+                for reg in argument_slots(arity)..num_regs as usize {
+                    frame.reg(reg as Reg).set(self.fill);
+                }
             }
             // The harmless value (`ExecutionState::await_destination`), now
             // that the operands are read.

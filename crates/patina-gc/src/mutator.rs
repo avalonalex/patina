@@ -195,6 +195,7 @@ pub struct MutatorOffsets {
     pub ap_end: i32,
     pub limit: i32,
     pub machine: i32,
+    pub ticks: i32,
     pub redefined: i32,
 }
 
@@ -365,6 +366,7 @@ impl Mutator {
         ap_end: 8,
         limit: std::mem::offset_of!(Mutator, reg_limit) as i32,
         machine: std::mem::offset_of!(Mutator, thread) as i32,
+        ticks: std::mem::offset_of!(Mutator, ticks) as i32,
         redefined: std::mem::offset_of!(Mutator, redefined) as i32,
     };
 

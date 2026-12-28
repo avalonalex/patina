@@ -520,6 +520,12 @@ impl Heap {
         unsafe { Self::parts_of(start) }
     }
 
+    /// Panic, in a check build, where the heap word `word` is stale: for
+    /// compiled code, which reads objects without core's accessors (#1432).
+    pub fn check_word(&self, word: TaggedValue) {
+        self.regions().check_stamp(word.to_word());
+    }
+
     /// The compiled tier's word at `offset` of the descriptor `desc`, one of
     /// [`CODE_ENTRY`], [`CODE_SHAPE`] and [`CODE_COUNT`].
     ///
