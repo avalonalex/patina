@@ -1309,13 +1309,25 @@ mod tests {
             ("(define (f p) (cdr p))", car, false),
             ("(define (f p) (car p))", car, true),
             ("(define-values (f) (lambda (p) (car p)))", car, true),
-            ("1", "(begin (define (f p) (car p)) (define (car x) x))", true),
-            (of_program, "(define (f p) (first p)) (define (car x) x)", true),
+            (
+                "1",
+                "(begin (define (f p) (car p)) (define (car x) x))",
+                true,
+            ),
+            (
+                of_program,
+                "(define (f p) (first p)) (define (car x) x)",
+                true,
+            ),
             ("1", CDR_AS_CAR, false),
             ("(define (f p) (car p))", CDR_AS_CAR, true),
             // The new binding is the program's own, or `cdr`'s.
             (car, "(define (f p) (car p)) (define (car y) y)", false),
-            (CDR_AS_CAR, "(define (f p) (car p)) (define (car y) y)", false),
+            (
+                CDR_AS_CAR,
+                "(define (f p) (car p)) (define (car y) y)",
+                false,
+            ),
             ("1", "(set! car cdr)", true),
             ("(define first car)", "(define first cdr)", true),
         ] {

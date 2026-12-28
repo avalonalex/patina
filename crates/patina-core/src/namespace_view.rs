@@ -134,7 +134,10 @@ impl<'e> NamespaceView<'e> {
     /// it (#1482).
     pub fn rely_on(self, heap: &Heap, name: &str) {
         let record = self.env.local_record(name);
-        debug_assert!(record.is_some(), "{name} is a binding of the namespace's own");
+        debug_assert!(
+            record.is_some(),
+            "{name} is a binding of the namespace's own"
+        );
         if let Some(record) = record {
             record.rely(heap);
         }
@@ -436,6 +439,42 @@ mod tests {
         assert_eq!(sums(&heap), counted);
         assert_recounted(&heap, &namespace);
         assert_recounted(&heap, &library);
+    }
+
+    /// What a definition or an import would take from compiled code (#1482): an
+    /// import's value once code relies on it, in this namespace alone and for
+    /// good, and at any time the value of a cell of the namespace's own. It is
+    /// kept in the record, which is a slot's as before.
+    #[test]
+    fn an_import_is_relied_on_once_code_is() {
+        let heap = new_shared_heap();
+        let (library, namespace) = library_and_namespace(&heap);
+        let other = Environment::with_heap(&heap);
+        let view = NamespaceView::of(&namespace);
+        let count = view.cell_of(&heap, "imported").unwrap();
+        NamespaceView::of(&other).import_cell(&heap, "imported", count);
+        let value = |env, name| NamespaceView::of(env).relied_on_value(&heap.borrow(), name);
+        assert_eq!(value(&library, "count"), Some(n(1)));
+        assert_eq!(value(&namespace, "own"), Some(n(2)));
+        assert_eq!(value(&namespace, "unbound"), None);
+        assert_eq!(value(&namespace, "imported"), None);
+
+        view.rely_on(&heap.borrow(), "imported");
+        assert_eq!(value(&namespace, "imported"), Some(n(1)));
+        assert_eq!(value(&other, "imported"), None);
+        assert_eq!(view.get(&heap, "imported"), Some(n(1)));
+        let record = namespace.local_record("imported").unwrap();
+        assert!(record.is_own(&heap.borrow()));
+        assert_eq!(record.refused_as_a_link(&heap.borrow()), None);
+
+        let another = NamespaceView::of(&library);
+        another.define(&heap, "another", n(9));
+        view.import_cell(
+            &heap,
+            "imported",
+            another.cell_of(&heap, "another").unwrap(),
+        );
+        assert_eq!(value(&namespace, "imported"), Some(n(9)));
     }
 
     #[test]

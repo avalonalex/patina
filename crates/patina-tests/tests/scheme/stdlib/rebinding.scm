@@ -17,10 +17,9 @@
 ;; before the change keeps the old binding. Gauche resolves a reference the
 ;; first time it runs and keeps what it found, so code first run after a
 ;; redefinition follows it, unless the procedure is one Gauche inlines, which
-;; it binds when it compiles the call. The GC redesign keeps Patina's answers
-;; through its global-cells work and then moves to binding at compile time
-;; (`PRD/GC_PRD.md`); that change will flip these rows and their register
-;; entries.
+;; it binds when it compiles the call. Binding at compile time, which would
+;; flip these rows and their register entries, was planned with the GC redesign
+;; and is put off (`PRD/GC_PRD.md` §11.6, #1483).
 ;;
 ;; Each row rebinds a name of its own, which nothing else in the file uses, so
 ;; a rebinding reaches no other row. Each rebinds by a definition or an import

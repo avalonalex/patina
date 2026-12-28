@@ -1529,7 +1529,8 @@ is a binding's location: its value, and its owner, the
 fixnum `env_id << 4` of the namespace whose cell it is, or 0 for a free
 cell. A record is a namespace's hold on a location: its cell, and its
 flags, the fixnum 0 on every record in a slot or a
-scoped entry, `PLACEHOLDER` on a placeholder, which is in neither, and
+scoped entry, or `RELIED_ON` once code is compiled that takes the name to hold
+a built-in and does not read it (#1482), `PLACEHOLDER` on a placeholder, which is in neither, and
 `BY_NAME` on the heap's one by-name record, which is in no namespace (#836,
 below). A host namespace's read-through record (below) names its parent's
 record too.

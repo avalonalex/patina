@@ -611,12 +611,14 @@ anew at each turn.
 ### 5.6 Globals, primitives and redefinition
 
 - **Globals.** The record that stands for a global never moves, so its address is a constant in the code; two loads and
-  a test for "unbound" follow. GC row C would make it one load. The tier does not need that. Row C must leave the code
+  a test for "unbound" follow. GC row C would make it one load, which is worth 0.4% of instructions and is put off
+  ([#1483]). The tier does not need that. Row C must leave the code
   that sets the bits of the next point ([§7.3](#73-what-it-asks-to-change), item 9).
 - **Inlined primitives.** Fifteen primitives have opcodes of their own, such as `car` and `+`. A program may redefine
   any of them. One word among those that compiled code reads at fixed places, `redefined` at 0x5C, has a bit for each,
   one bit for all the compositions such as `cadr`, and one for each of the two control forms that `JumpUnlessShadowed`
-  tests, `call-with-values` and `dynamic-wind`. A bit is set for good when its name is redefined. (The interpreter's own
+  tests, `call-with-values` and `dynamic-wind`. A bit is set for good when its name is redefined
+  where code compiled before may stand on it ([#1482]). (The interpreter's own
   bits, one for each registered primitive in a vector that grows, stay as they are.) A fragment tests the bits it relies
   on once, as soon as it has completed its frame's header or stored the result it was handed, because an exit passes on
   the frame and nothing else. Once is enough: a name is only redefined by bytecodes that exit, so it cannot happen
@@ -885,13 +887,14 @@ contract stays right for a later tier.
    Tick counts, because the deterministic scheduler runs interpreted, and `jit-invalidate`, because nothing is ever
    invalidated.
 8. **Stage 5's exit, and each sub-stage's own check, need a fair comparison:** [D10](#d10).
-9. **Row C must leave the tier its test.** The GC plan puts row C after stage 5 and before the first merged JIT stage
-   (its §19), and row C deletes the bits that record which primitives a program has redefined. This plan does not wait
-   for row C. Whichever lands second, one bit must remain for each inlined primitive and each of the two control forms,
-   set for good when the cell that holds it is given another value. Without it, a fragment would have to test one cell
-   for every primitive it uses. That takes back a part of what was decided for row C (GC decision 2): the code that sets
-   the bits stays, and restoring a primitive brings back the interpreter's fast path only, not compiled code. **The
-   owner decided for these permanent bits on 2026-12-27** ([#1441]).
+9. **Row C must leave the tier its test,** if it is ever built: the owner put it off on 2026-12-28 ([#1483]). The GC
+   plan puts row C after stage 5 and before the first merged JIT stage (its §19), and row C deletes the bits that
+   record which primitives a program has redefined. This plan does not wait for row C. Whichever lands second, one bit
+   must remain for each inlined primitive and each of the two control forms, set for good when the cell that holds it
+   is given another value. Without it, a fragment would have to test one cell for every primitive it uses. That takes
+   back a part of what was decided for row C (GC decision 2): the code that sets the bits stays, and restoring a
+   primitive brings back the interpreter's fast path only, not compiled code. **The owner decided for these permanent
+   bits on 2026-12-27** ([#1441]).
 
 One more sentence of the contract does not apply: §11.3 keeps a nested loop in the interpreter so that no body is freed
 while a fragment waits below it. Here no fragment ever waits.
@@ -1007,7 +1010,7 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 | <a id="j2"></a>**J2** | **The trial. Done 2026-12-27 ([#1432]), passed.** On a branch that is not merged. In order: the cost of entering and leaving; all 26 inline opcodes and the four helpers; captures that write zero return addresses; the suite, on arm64 and x86-64. It compares windows filled or not, and each result stored at once or at calls | 3–4 | [D2](#d2), on both processors ([D7](#d7)), read from the build that [J3](#j3) would merge: every result stored at once, windows as [D5](#d5) decides, compiled on the program's own thread; [JK3](#jk3), [JK4](#jk4). **Read: 3.44** on arm64 and 3.25 and 3.01 on x86-64; without the call kernels 3.11, 2.92 and 2.68. Runs of 0.1 s: 2.40 and 1.69 | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) |
 | <a id="j3"></a>**J3** | **The tier, merged and off by default,** behind the feature, in the steps [#1441] lists: code memory, helpers with checked classes, switches, statistics, test lanes, a document for readers. **Done 2026-12-28** | 8–12 | Eager lanes green, with the steady-state rows `eval-lambda` and `eval-redefine` among them; code bytes charged to the heap and shown in `(gc-stats)`; a host's `Leaf` primitive that allocates, called from compiled code, leaves the heap verifier clean; still at [D2](#d2)'s numbers; [JK5](#jk5), [JK6](#jk6). **Read: 3.12** on arm64 and 3.12 on x86-64; without the call kernels 2.85 and 2.82. About 3,645 lines; switched off, 0.004% more instructions. The other clauses are green | a passed trial, [D4](#d4), GC decisions 20 and 25 |
 | <a id="j4"></a>**J4** | **On by default.** A compile thread. Tuning on x86-64 | 3–6 | 30 clean nights, counted from the day the compile thread is in; still at [D2](#d2)'s numbers; no program over 3% slower than interpreted | [D8](#d8) |
-| <a id="j5"></a>**J5** | **Later, each with its own decision:** inlining and loops without calls, in the bytecode compiler, so both tiers gain; an inline barrier. One-load globals come with GC row C, which was decided on 2026-10-01 and waits only for GC decision 3 | not priced | – | measurements from [J4](#j4) |
+| <a id="j5"></a>**J5** | **Later, each with its own decision:** inlining and loops without calls, in the bytecode compiler, so both tiers gain; an inline barrier. One-load globals would come with GC row C, which is put off: they save 0.4% of instructions ([#1483]) | not priced | – | measurements from [J4](#j4) |
 
 **Total [I]:** 11–18 weeks for the interpreter and 15–23 for the JIT, then about 2–3 a year to keep it. Weeks have been
 a poor guide in this project, so the limits in [§10](#10-kill-criteria-and-risks) count lines and results instead.
@@ -1125,3 +1128,5 @@ source is listed in the study's records.
 [#1425]: https://github.com/avalonalex/patina/issues/1425
 [#1432]: https://github.com/avalonalex/patina/issues/1432
 [#1441]: https://github.com/avalonalex/patina/issues/1441
+[#1482]: https://github.com/avalonalex/patina/issues/1482
+[#1483]: https://github.com/avalonalex/patina/issues/1483
