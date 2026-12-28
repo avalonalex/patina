@@ -33,6 +33,7 @@ mod translate;
 use crate::types::code_object::CodeRef;
 use code_memory::CodeMemory;
 use enter::{Entry, Left};
+use patina_core::walk::ensure_sufficient_stack;
 use patina_core::{Heap, Mutator, TaggedValue, ValueSlot};
 use translate::{Body, Compiler};
 
@@ -125,10 +126,13 @@ impl Jit {
             let parts = heap.vm_code_parts_unchecked(code.desc);
             std::slice::from_raw_parts(parts.constants, parts.len)
         };
-        match compiler.body(&Body {
+        let body = Body {
             code: &code,
             constants,
-        }) {
+        };
+        // The loop that runs may be a nested one, with little of the native
+        // stack left. Cranelift needs under 96 KiB for the longest body.
+        match ensure_sufficient_stack(|| compiler.body(&body)) {
             Ok(fragment) => {
                 if let Some(at) = memory.add(vec![fragment]) {
                     code.tier.set_entry(at[0]);

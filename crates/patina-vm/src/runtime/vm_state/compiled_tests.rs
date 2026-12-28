@@ -283,3 +283,34 @@ fn a_read_of_a_retired_register_panics() {
     let (closure, _) = closure_of(&mut state, object);
     let _ = call(&mut state, closure, &[]);
 }
+
+/// A body falls due where little is left of the native stack, which Cranelift
+/// needs up to 96 KiB of for the longest one. It gets a segment of its own.
+#[test]
+fn a_body_is_compiled_where_the_native_stack_is_nearly_used_up() {
+    /// Call `f` some 200 KiB below where a walk of code would change stacks,
+    /// at 256 KiB from the end.
+    #[inline(never)]
+    fn far_down(left: usize, f: &mut dyn FnMut()) {
+        let used = std::hint::black_box([0u8; 1024]);
+        match left {
+            0 => f(),
+            _ if patina_core::walk::has_stack_room() => far_down(left, f),
+            _ => far_down(left - 1, f),
+        }
+        std::hint::black_box(&used);
+    }
+    let Some(mut state) = machine(Mode::Eager) else {
+        return;
+    };
+    let mut instructions = vec![Instruction::Move { dst: 1, src: 0 }; 499];
+    instructions.push(Instruction::Return { val: 1 });
+    let (_, code) = closure_of(&mut state, body(instructions, vec![], 0));
+    // `has_stack_room` knows the stack's end once this has read it.
+    patina_core::walk::ensure_sufficient_stack(|| ());
+    assert!(patina_core::walk::has_stack_room());
+    far_down(190, &mut || {
+        (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
+    });
+    assert_ne!(code.tier.entry(), 0);
+}
