@@ -9,7 +9,7 @@ entry wants to change is gone, that is an error too: nobody edits a rule without
 program.
 
 With --random nobody asks about the programs of the gallery.  random-programs.py makes changed test
-programs for so many seconds, and the checker as it is may accept none that fails.  It keeps some of
+programs for so many seconds, and small ones, and the checker as it is may accept none that fails.  It keeps some of
 those that the checker refuses and that do fail, a few for each kind of complaint.  Then each weakened
 checker is asked about 6,000 of these, and is caught if it accepts one.  (First about those where the
 complaint is most like the one about the program of the gallery.)  --right changes only the right
@@ -115,7 +115,7 @@ if unknown: sys.exit('not in gallery.txt: ' + ', '.join(sorted(unknown)))
 if seconds:
     folder = tempfile.TemporaryDirectory()
     kept, all_kept = os.path.join(folder.name, 'kept'), []
-    for part, *options in (.7, *right), (.3, '--planted'):
+    for part, *options in (.4, *right), (.2, '--planted'), (.4, '--small'):
         said = random_programs(str(float(seconds[0]) * part), '--seed=7', f'--jobs={os.environ.get("JOBS", 4)}',
                                f'--keep={kept}', *options)
         print(f'the checker as it is: {said}', flush=True)

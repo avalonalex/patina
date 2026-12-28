@@ -173,7 +173,7 @@
           (round (raise round))
           (else (parameterize ((readings (if (or (text-lines t) (null? given)) (readings)
                                                (cons (place) (readings)))))
-                  (if (calls-itself? t c) (rounds) (single)))))))
+                  (if (or (calls-itself? t c) (pair? (or (text-lines t) '()))) (rounds) (single)))))))
 (define (mentions? x e)                 ; each name means one thing in the whole program
   (if (pair? e) (or (mentions? x (car e)) (mentions? x (cdr e))) (eq? x e)))
 ;; A loop often collects something and gives it back at the end.  If it is refused, it is read again as

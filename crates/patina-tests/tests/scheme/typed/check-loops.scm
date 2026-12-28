@@ -670,4 +670,10 @@
        (car (g '(1))))
   (bad (let lp ((m (list (list 1)))) (if (null? m) (car 5) (begin (= (length (cdr (car m))) 7) (lp (cdr m)))))))
 
+;; A line for a variable of a loop that never goes round (#1314, #1481).
+(test-group "a line in a loop that is no loop"
+  (strict (let l ((w 5)) (: w String) w) 5)
+  (strict (let l ((w 5)) (: w (k : Integer where (= k 7))) w) 5)
+  (good (let l ((w 5)) (: w (k : Integer where (< k 7))) w) 5))
+
 (test-end "typed-check-loops")

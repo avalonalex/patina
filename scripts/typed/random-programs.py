@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted]
+"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted] [--small]
                           [--library=FOLDER] [--out=FILE] [--keep=FILE] [--ask=FILE [--about=WORDS]]
 
 Looks for programs that the checker accepts and that fail all the same.
@@ -23,6 +23,8 @@ program that changes a constant is left out, because the checker does not look f
 --jobs=N          so many Scheme processes run at a time (default 1)
 --right           changes only the programs that are right, not those that have to be refused
 --planted         makes one change to a right program: a mistake, such as (car 5), before an expression
+--small           changes no programs of the tests, but small ones that it makes itself: a value of which the type
+                  does not say all, a test of it, and something that needs to know the answer
 --library=FOLDER  the checker is patina/typed.sld in this folder (default: lib of this checkout)
 --out=FILE        gets what was found, each time a whole program that can be run again
 --keep=FILE       gets programs that this checker refuses and that do fail, a few for each kind of
@@ -209,7 +211,7 @@ TOGETHER = [[read(line) for line in lines.strip().split('\n')] for lines in '''
         (< 0 it) (eqv? it 0) (eqv? it 1) (equal? it 1) (memv it '(0 1 2)) (zero? it) (positive? it) (and (integer? it) (<= 0 it 2))
         (< 0 it 3) (<= it 2) (> it 0) (<= it it)
     (vector-ref (vector 1 2 3) it) (make-vector it 0) (list-ref (list 1 2 3) it) (numerator it) (/ 1 it) (even? it) (exact it)
-        (< it 1) (string-ref "abc" it) (exact->inexact it) (quotient 5 it) (vector-ref (make-vector 3 0) (- it 1)) (exact (floor it))
+        (< it 1) (string-ref "abc" it) (inexact it) (quotient 5 it) (vector-ref (make-vector 3 0) (- it 1)) (exact (floor it))
         (vector-ref (vector 1 2) (* it 1)) (list-tail (list 1 2) it) (integer->char it)
 
     (ann (list 1 "a") (Listof Any)) (ann '() (Listof Integer)) (ann (list 1 2) (Listof Integer)) (ann (cons 1 2) Any)
@@ -489,6 +491,31 @@ class Change:
         if variables_in(test) and rnd.random() < .5:
             new = ['begin', self.something_changes(place, variables_in(test)), new]
         return with_at(self.program, place, new)
+
+def small_program(rnd):
+    """(what is in it, its forms): a value, a test, and what needs to know the answer."""
+    values, tests, uses = rnd.choice(TOGETHER)
+    value, test, use, other = rnd.choice(values), rnd.choice(tests), rnd.choice(uses), rnd.choice(uses)
+    where = 'small: %s %s' % (show(test), show(use))
+    if rnd.random() < .4: test = [rnd.choice(['and', 'and', 'or']), test, rnd.choice(tests)]
+    if rnd.random() < .15: test = ['not', test]
+    answers = [use, rnd.choice(['0', '0', '"no"', 'it', FAIL, other, ['if', rnd.choice(tests), use, FAIL]])]
+    if rnd.random() < .3: answers.reverse()
+    body, t, another = ['if', test, *answers], value[2], rnd.choice(values)
+    return where, rnd.choice([
+        [['let', [['it', value]], body]],
+        [[':', 'f', ['->', t, 'Any']], ['define', ['f', 'it'], body], ['f', value[1]]],
+        [[':', 'f', ['->', t, t, 'Any']], ['define', ['f', 'it', 'it2'], body], ['f', value[1], value[1]]],
+        [['let', 'loop', [['n', '0'], ['it', value]], ['if', ['<', 'n', '2'], ['loop', ['+', 'n', '1'], another], body]]],
+        [['let*', [['it', value], ['it2', rnd.choice(['it', another])]], body]],
+        [['let', [['it', value]], ['let', [['later', ['lambda', [], body]]], ['set!', 'it', another], ['later']]]],
+        [[':', 'ok?', ['->', t, 'Boolean']], ['define', ['ok?', 'it'], ['if', test, '#t', '#f']],
+         ['let', [['it', value]], ['if', ['ok?', 'it'], *answers]]],
+        [[['ann', ['lambda', ['f'], ['f', value[1]]], ['->', ['->', t, 'Any'], 'Any']], ['lambda', ['it'], body]]],
+        [['define-record-type', 'box', ['box', 'in'], 'box?', ['in', 'in', 'in!']], [':', 'in', t],
+         [':', 'f', ['->', 'box', 'Any']],
+         ['define', ['f', 'b'], ['let', [['it', ['in', 'b']]], ['if', test, *renamed(answers, 'it', ['in', 'b'])]]],
+         ['f', ['box', value[1]]]]])
 
 def changed(program, rnd, others=(), planted=False):
     """The program after one, two or three changes.  others: where a form can come from."""
@@ -1079,7 +1106,8 @@ def stop_all():
 Finding = collections.namedtuple('Finding', 'kind number where program call message')
 
 class Search:
-    def __init__(self, seed, library, folder, right, planted=False):
+    def __init__(self, seed, library, folder, right, planted=False, small=False):
+        self.small = small
         self.planted, self.seed, self.library, self.folder, self.lock = planted, seed, library, folder, threading.Lock()
         self.starts, self.seen, self.made = list(programs_of_the_tests(right)), set(), 0
         # The longer a program is, the more time it takes, and the less often it comes.
@@ -1113,8 +1141,8 @@ class Search:
         while len(batch) < BATCH:
             self.made += 1
             rnd = random.Random('%d, program %d' % (self.seed, self.made))
-            where, program = rnd.choices(self.starts, self.weights)[0]
-            program = changed(program, rnd, self.starts, self.planted)
+            where, program = small_program(rnd) if self.small else rnd.choices(self.starts, self.weights)[0]
+            if not self.small or rnd.random() < .7: program = changed(program, rnd, self.starts, self.planted)
             if show(program) not in self.seen: batch.append((self.made, where, program))
             self.seen.add(show(program))
         return batch
@@ -1278,6 +1306,7 @@ def main():
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--right', action='store_true')
     parser.add_argument('--planted', action='store_true')
+    parser.add_argument('--small', action='store_true')
     parser.add_argument('--library', type=pathlib.Path, default=root / 'lib')
     parser.add_argument('--out', type=pathlib.Path)
     parser.add_argument('--keep', type=pathlib.Path)
@@ -1288,7 +1317,7 @@ def main():
     interrupted = False
     with tempfile.TemporaryDirectory() as folder:
         search = Search(options.seed, options.library.resolve(), pathlib.Path(folder).resolve(),
-                        options.right or options.planted, options.planted)
+                        options.right or options.planted, options.planted, options.small)
         search.keep = bool(options.keep)
         if options.ask:
             kept = nearest_first(json.loads(options.ask.read_text()), options.about)
