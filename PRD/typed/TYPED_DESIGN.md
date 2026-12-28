@@ -3463,6 +3463,10 @@ So the guard is not a part of the procedure. It stands at the door to a place wh
 that a procedure with a guard cannot be defined again once typed code uses it: what uses it has the old one from behind
 the door in its hands, and would never see a new one.
 
+Types stay behind the door, too, those of `define-type` and of records. If others are to write them in their own type
+lines, then they have to be exported like everything else: `(typed (export total Prices) ...)` here, and
+`(typed (use total Prices) ...)` there.
+
 In a file that is checked with [`check-files`](#a-checker-for-files) everybody inside of it is typed code, and the
 checker holds the rest of the file to the type lines. The guards are still made when the program runs, for whoever
 imports it without having been checked. What `(typed (export ...) ...)` does not export, the rest of the file does not
@@ -3664,7 +3668,9 @@ A guard walks through the whole list, at each call. That is nothing for `average
 is much for a procedure that only looks at the first element, and if a loop outside calls it for the rest of a list
 again and again, then a program that took *n* steps takes *n*² steps. Inside of `(typed ...)` this never happens. The
 procedures there call each other directly. For the smallest things a call through a guard takes about a microsecond,
-where the call alone takes a fortieth of that.
+where the call alone takes a fortieth of that. And what comes back from outside is looked at when it is there. So a
+typed procedure that calls one from outside as its last step has to wait for it, and if that one calls the typed one
+again, and so on for ever, as in a loop that handles events, then the memory fills up.
 
 And some things cannot be guarded, at least not in a library for standard Scheme:
 
@@ -3711,10 +3717,14 @@ typed code: it gives the vector to one exported procedure that wants numbers, an
 vectors of anything.
 
 A guard goes by the type that stands in the type line. If a procedure returns `Any`, the guard sees whether that is a
-procedure, and then lets nobody call it. But it does not look for procedures that lie in a list or a vector, and what
-is thrown with `raise` goes past it. It calls a procedure from outside with as many arguments as the type says, and
+procedure, and then lets nobody call it, since nobody knows what it takes. (That is a nuisance if the outside gets back
+what it has put in itself. Then the type line can say so: `(All (A) (-> A A))` looks at nothing.) But if the `Any` is a
+list or a vector, the guard does not look for procedures in it, and what is thrown with `raise` goes past it. It calls a procedure from outside with as many arguments as the type says, and
 whether that one takes so many, it cannot ask. Then an error can come out of checked code, although the outside is to
 blame. These are gaps in the promise of the [next chapter](#17-how-a-checker-goes-wrong).
+
+Not everything that Scheme programmers do fits such a line. `(memv x '(2 3))` is often used as a test, and it gives a
+list and no `#t`. So for tests that come from outside, write `(-> A Any)` and not `(-> A Boolean)`.
 
 A procedure that crosses the border gets a wrapper, a new one each time. So it is another object afterwards. If
 `add-hook!` and `remove-hook!` are both exported and compare with `eq?`, the second never finds what the first has
