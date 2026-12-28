@@ -944,6 +944,47 @@
      "main.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    main.types:1:1: (believe f (-> Number))")
+  (accepted "a typed form with guards: the others see only what it exports" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina typed))"
+       "(typed (export f T) (define-type T (U Integer String))"
+       "  (define (helper x) (if (string? x) 1 x)) (: f (-> T Integer)) (define (f x) (helper x)))"
+       "(: helper (-> String String))"
+       "(define (helper x) (string-append x \"!\"))"
+       "(: g (-> T String))"
+       "(typed (use f T) (export) (define y (f \"a\")))"
+       "(define (g x) (if (string? x) (helper x) (number->string (f x))))"
+       "(g \"a\")"))
+     "main.scm: accepted; 3 procedures with type lines; 1 without")
+  (refused "and what it does not export they do not see" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina typed))"
+       "(typed (export f) (define (helper x) x) (: f (-> Integer Integer)) (define (f x) (helper x)))"
+       "(helper 1)"))
+     "main.scm:3:1: in (helper 1)"
+     "   I do not know helper"
+     "   the typed form that defines it does not export it"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line; 1 without")
+  (refused "nor what comes before it" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina typed))"
+       "(: early (-> Integer Integer))"
+       "(define (early n) (helper n))"
+       "(typed (export f) (define (helper x) x) (: f (-> Integer Integer)) (define (f x) (helper x)))"
+       "(early 1)"))
+     "main.scm:4:1: in (typed (export f) (define (helper x) x) (: f (-> Integer Integer)) ...)"
+     "   helper is used before this, and nobody outside sees this one"
+     "main.scm: refused, 1 complaint")
+  (refused "a type without a guard" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina typed))"
+       "(typed (export f) (: f (-> (Vectorof (-> Integer)) Integer)) (define (f v) 1))"))
+     "main.scm:2:1: in (typed (export f) (: f (-> (Vectorof (-> Integer)) Integer)) ...)"
+     "   (Vectorof (-> Integer)) cannot pass the border:"
+     "   a vector cannot be shared and have its elements wrapped"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line")
+  (refused "guards in a body: they are only for the top" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina typed))"
+       "(define (k) (typed (export z) (define z 1)) 5)"))
+     "main.scm:2:13: k: in (typed (export z) (define z 1))"
+     "   a typed form with (export ...) stands at the top of a file, not in a body"
+     "main.scm: refused, 1 complaint")
   (refused "a use that is not the one of (patina typed)" ("main.scm")
      (("main.scm" "(import (scheme base) (only (patina typed notation) typed :))"
        "(: use (-> Number Number))"

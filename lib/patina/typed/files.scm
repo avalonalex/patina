@@ -8,7 +8,7 @@
   (dynamic-wind
    (lambda () (set! said '())
            (splice! (list (list 'include included) (list 'cond-expand chosen)
-                          (list 'typed without-use))))
+                          (list 'typed what-is-typed))))
    (lambda ()
      (let next ((files files) (fine? #t))
        (if (null? files) fine?
@@ -141,9 +141,14 @@
                               "not agree in which of the two they look then")))
              (contents (string-append beside name)))))
      names)))
-;; What stands in (typed (use x ...) form ...).  In a file everybody knows where x comes from.
-(define (without-use forms use?)
-  (if (and (pair? forms) (pair? (car forms)) (use? (caar forms))) (cdr forms) forms))
+;; What stands in (typed (use x ...) form ...).  In a file everybody knows where x comes from.  With
+;; (export x ...) others see only these, and a procedure in front says so.
+(define (what-is-typed forms means?)
+  (define (word? w forms) (and (pair? forms) (pair? (car forms)) (means? (caar forms) w)))
+  (let* ((rest (if (word? 'use forms) (cdr forms) forms)))
+    (if (not (word? 'export rest)) rest
+        (let ((names (cdar rest)) (rest (cdr rest)))
+          (cons car (cons names (if (and (not (word? 'use forms)) (word? 'use rest)) (cdr rest) rest)))))))
 ;; And of (cond-expand clause ...): the first one that this system would take.
 (define (chosen clauses use?)
   (define (has-library? name)

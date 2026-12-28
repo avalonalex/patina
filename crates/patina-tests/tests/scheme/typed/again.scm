@@ -690,4 +690,24 @@
       (with-helper from-macro)
       (typed (use from-macro) (from-macro)))))
 
+(test-group "a guard: what uses it has the procedure behind it"
+  (fine (export doubled) (: doubled (-> Integer Integer)) (define (doubled n) (* 2 n)))
+  (gives 8 (typed (use doubled) (: four-times (-> Integer Integer))
+                  (define (four-times n) (doubled (doubled n))) (four-times 2)))
+  (says ("in (define doubled)"
+         "   code that was checked before has the procedure behind the guard of this one, and would not see another"
+         "   give the new one another name")
+    (: doubled (-> Integer Integer)) (define (doubled n) (+ n n)))
+  (says ("in (define doubled)"
+         "   code that was checked before has the procedure behind the guard of this one, and would not see another"
+         "   give the new one another name")
+    (export doubled) (: doubled (-> Integer Integer)) (define (doubled n) (+ n n)))
+  ;; nothing has used this one, and what the form has besides it is nobody's business
+  (fine (export tripled) (: helper (-> Integer Integer)) (define (helper n) (* 3 n))
+        (: tripled (-> Integer Integer)) (define (tripled n) (helper n)))
+  (fine (export tripled) (: helper (-> String String)) (define (helper s) s)
+        (: tripled (-> String String)) (define (tripled s) (helper (string-append s s s))))
+  (gives "aaa" (tripled "a"))
+  (gives "typed: argument 1 of tripled has to be String, and it is" (tripled 1)))
+
 (test-end "typed-again")

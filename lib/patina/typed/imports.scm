@@ -177,6 +177,8 @@
                                             ((definition-line d) (set! with (+ with 1)))
                                             (else (set! without (+ without 1))))))
                                   (frame-names program-frame)))
+                 (if (and sc (null? complaints) (pair? guarded-in-files))
+                     (look-at-guards! (things-of sc '() forms) sc))
                  (if (and sc (null? complaints))
                      (set! new (part-as-library name exports sc found imported forms lines)))))
              forms)))
@@ -184,6 +186,11 @@
     (k (and (= n 0) new) n with without
        (if (and (= n 0) new) (length (filter nobody-knows? (map cdr (library-exports new)))) 0)
        (reverse only-believed))))
+;; The guards are made when the program runs, and that is refused if there is none for a type.
+(define (look-at-guards! things sc)
+  (exported things sc (records-of sc) guarded-in-files
+            (map (lambda (b) (list (car b))) (frame-names program-frame))
+            (map (lambda (b) (cons (without-number (car b)) car)) (scope-names sc))))
 (define (its-definition b sc) (and (symbol? (second b)) (defined-in-program (second b) sc)))
 
 ;; After this the names of the part mean the same for ever: its macros still look for them here.

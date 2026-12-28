@@ -24,7 +24,7 @@
 ;; and guesses.scm), and what happens to a program in chapter 20 (definitions.scm), and to its macros
 ;; (expand.scm).
 (define-library (patina typed check)
-  (import (scheme base) (scheme write) (patina typed core)
+  (import (scheme base) (scheme write) (only (scheme lazy) promise?) (patina typed core)
           (only (patina typed arithmetic) fixed just constant-of terms-of combine multiply))
   (export check-forms expand-forms standard-type watch-loops!
           accepted remember! guarded guarded? behind    ; for the macro `typed`, in (patina typed)

@@ -73,12 +73,7 @@
     (typed (+ 1 2)))
   (says ("in (use total)" "   I do not know use"
          "   (use ...) comes first in a typed form, and only once")
-    (define x 1) (use total) x)
-  (cond-expand
-   (gauche)                             ; there export is a word of Gauche, and this is no body
-   (else (says ("in (export f)" "   I do not know export"
-                "   guards, (typed (export ...) ...), are not there yet (#1312)")
-           (export f) (+ 1 2)))))
+    (define x 1) (use total) x))
 
 (test-group "use: other typed forms, under any name, from any library"
   (good (use total make-item) (total (list (make-item "tea" 3) (make-item "cake" 5))) 8)

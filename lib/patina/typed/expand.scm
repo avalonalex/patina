@@ -424,13 +424,22 @@
               ((hidden-word? m) (unknown! m))
               ((or (in-its-place m form env) (and (eq? m 'begin) (list? form) form))
                => (lambda (new)
+                    (define exports (and (list? (car new)) (car new)))
+                    (define last-before (frame-last f))
+                    (define names (frame-names f))
+                    (define asked (or (frame-asked f) '()))
+                    (if (and exports in-body?)
+                        (wrong "a typed form with (export ...) stands at the top of a file, not in a body"))
+                    (if exports (begin (set! runs-in-a-body? #t) (set-frame-last! f #f)))
                     (if (and (null? (cdr new)) (frame-last f)) (set-frame-last! f 'nothing))
                     (let ((thunks (map-in-order (lambda (form) (prepare form env)) (cdr new))))
                       (if (and in-body? (eq? m 'include) (eq? 'expression (frame-last f)))
                           (wrong no-value-in-chibi))
+                      (if exports (begin (set! runs-in-a-body? #f) (set-frame-last! f last-before)))
                       (later (lambda ()
-                               (noted form (cons 'begin (map-in-order (lambda (thunk) (thunk))
-                                                                      thunks))))))))
+                               (let ((new (map-in-order (lambda (thunk) (thunk)) thunks)))
+                                 (if exports (only-these! exports names asked f))
+                                 (noted form (cons 'begin new))))))))
               ((and m (assq m definers))
                => (lambda (l)
                     (well-formed! m form)
@@ -445,6 +454,23 @@
                     (let ((thunk ((second l) (cdr form) env)))
                       (later (lambda () (noted form (thunk)))))))
               (else (set-frame-last! f 'expression) (later (lambda () (expand form env)))))))))
+;; In a file: what a typed form defines and does not export.  Its variables stay what they are, but
+;; from now on their names are something else, and what stood before could not have meant them.
+(define guarded-in-files '())           ; ((name . form) ...)
+(define (only-these! exports before asked f)
+  (define at-the-place (place))
+  (define (one b)
+    (let ((x (car b)))
+      (cond ((or (memq b before) (memq x exports) (not (symbol? x))) b)
+            ((memq x asked)
+             (wrong (list (code x) "is used before this, and nobody outside sees this one")))
+            (else (hide! x) (cons (own-name x) (cdr b))))))
+  (define (hide! x)
+    (let ((old (frame-outside program-frame)) (new (own-name x)))
+      (set! not-known (cons (list new "the typed form that defines it does not export it") not-known))
+      (set-outside! (lambda (y) (if (eq? x y) new (old y))))))
+  (set-frame-names! f (map-in-order one (frame-names f)))
+  (set! guarded-in-files (append (map (lambda (x) (cons x at-the-place)) exports) guarded-in-files)))
 ;; What comes after the word, again.  Each of these defines its names, and gives a thunk.
 (define definers
   (list
@@ -521,15 +547,17 @@
   (and (memq m unchecked) (not (memq m known-by-others))
        (not (memq m (map second (frame-names program-frame))))))
 ;; In a file there are words for which other forms have to be found: ((include find) ...), see
-;; imports.scm.  Such a form is a (begin form ...), and find gets what comes after the word, and a
-;; procedure that says whether something there means `use`.
+;; imports.scm.  Such a form is a (begin form ...), or ((name ...) form ...) if others see only these
+;; names, and find gets what comes after the word, and a
+;; procedure that says what a word there means, `use` or `export` or something else.
 (define finders '())
 (define no-value-in-chibi
   '("in chibi an include has no value: in a body, or where a value is wanted, only definitions can"
     "come from it"))
 (define (in-its-place m e env)
   (let ((l (and m (assq m finders))))
-    (and l (begin (well-formed! m e) (cons 'begin ((second l) (cdr e) (lambda (x) (means? x 'use env))))))))
+    (and l (begin (well-formed! m e) (let ((new ((second l) (cdr e) (lambda (x word) (means? x word env)))))
+                         (if (and (pair? new) (procedure? (car new))) (cdr new) (cons 'begin new)))))))
 (define (define-all! xs env) (for-each (lambda (x) (define! x #f env)) xs))
 (define (for-name x env thunk)          ; complaints begin with the name, if x is known everywhere
   (if (pair? (cdr env)) thunk
@@ -572,7 +600,7 @@
 ;;; what.  see! finds out what is there before it begins.
 (define (expand-program forms see!)
   (set! forms-seen 0) (set! names-made names-of-others) (set! macro-steps-of-all 0) (set! origins '())
-  (set! reserved '()) (set! hidden '()) (set! only-believed '())
+  (set! reserved '()) (set! hidden '()) (set! only-believed '()) (set! guarded-in-files '())
   (set! believed-here '())
   (set! called '()) (set! empty '()) (set! first-that-runs #f)
   (set! program-frame (make-frame '() '() 0 #f)) (set-outside! (lambda (x) x))

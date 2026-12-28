@@ -99,7 +99,8 @@
                                         ; another variable for a thing, see `use-of`
   (relied? thing-relied?)               ; does its own form mention it?  For others, see `use-of`
   (door thing-door set-thing-door!))    ; of what a form exports: (guard), a procedure that makes the
-                                        ; guarded value, or (guard behind guarded); #f if it does not
+                                        ; guarded value, or (guard behind guarded).  (#f) if another
+                                        ; form uses it, and #f if there is no guard
 (define known '())
 ;; The forms that have been accepted and have not come to their end: (text uses names things), where
 ;; uses says how many times it is running, and names are those that mean something of standard Scheme
@@ -333,12 +334,16 @@
     (apply complain lines)))
 (define (no-new-one! k new)
   (complain-about new
-                  (if (read-by-its-form? k)
-                      (list "code that was checked before relies on what this did, and not only on its"
-                            "type, because it had no type line")
-                      (list "code that was checked before relies on what this was:"
-                            (code (list ': (thing-name new) (show (thing-type k))))
-                            (if (assigned? k) "and it is assigned" "and it is never assigned")))
+                  (cond ((read-by-its-form? k)
+                         (list "code that was checked before relies on what this did, and not only on its"
+                               "type, because it had no type line"))
+                        ((thing-door k)
+                         (list "code that was checked before has the procedure behind the guard of this one,"
+                               "and would not see another"))
+                        (else
+                         (list "code that was checked before relies on what this was:"
+                               (code (list ': (thing-name new) (show (thing-type k))))
+                               (if (assigned? k) "and it is assigned" "and it is never assigned"))))
                   (if (thing-thunk new) "give the new one another name"
                       (list "or that was another variable with this name: where macros are at work"
                             "I cannot see that, so give the new one another name"))))
@@ -357,8 +362,9 @@
 (define (use-of x k thunk text)
   (if (eq? 'type (thing-kind k)) '()
       ;; if there is a guard, then this form has what is behind it, and sees no new one
-      (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (and (not (thing-door k)) (thing-new? k))
-                        #f thunk text #f #t #f))))
+      (let ((guard? (and (thing-door k) (thing-new? k))))
+        (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (and (not guard?) (thing-new? k))
+                          #f thunk text #f #t (and guard? '(#f)))))))
 
 ;;; (export x ...).  Guards are made when the form is checked, so that what has none is refused before
 ;;; anything runs.  But some ask for a value that is there only later: the test of a record type,
@@ -391,6 +397,7 @@
   (define (record-part key)             ; this procedure, or #f
     (cond ((assoc key records)
            => (lambda (r) (and (assq (cdr r) defined) (let ((f (later (cdr r)))) (lambda (v) ((f) v))))))
+          ((pair? finders) car)         ; in a file: where it comes from is not looked at
           (else (any? (lambda (r) (and (equal? key (second r)) (cddr r))) records-known))))
   (define (value-of o)                  ; a thunk for what a variable holds, or #f
     (let* ((b (any? (lambda (b) (and (memq (second b) '(variable object))
@@ -403,7 +410,8 @@
       (cond ((not b) #f) ((name-of (car b)) (and (assq x defined) (later x)))
             ((assq x used) => cdr) (else #f))))
   (define (one x)
-    (let ((k (any? (lambda (k) (and (eq? x (thing-name k)) k)) things)) (place-of-it (list 'export x)))
+    (let ((k (any? (lambda (k) (and (eq? x (thing-name k)) k)) things))
+          (place-of-it (if (pair? finders) (cdr (assq x exports)) (list 'export x))))
       (define (no . lines) (parameterize ((place place-of-it)) (complain lines)) '())
       (cond ((or (not k) (belief? k)) (no (code x) "is not defined here"))
             ((eq? 'macro (thing-kind k)) (no "a macro is known only in the typed form that defines it"))
