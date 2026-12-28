@@ -4418,7 +4418,7 @@ procedures with *unsafe* in their names still do it.)
 1. In the forty lines, add `(or a b)` to `learn` like this: if it says yes, learn from the yes of `a` and then from
    the yes of `b`. Which program is accepted and fails? What is right?
 2. Take the entry `one-too-many` in the table above. Write its program before you look it up in
-   [`gallery.txt`](../study/typed/gallery.txt).
+   [`gallery.txt`](../../scripts/typed/gallery.txt).
 3. Choose a rule in `lib/patina/typed/basics.scm` of the prototype, spoil it, and run the tests with `./run-all.sh`. Does
    any of them notice? If not, you have found a test that is missing.
 
@@ -5440,15 +5440,12 @@ checker gave another answer there. Now it is written in another way. It happened
 
 ```bash
 PRD/study/typed/run-all.sh              # the tests, on every system that is there
-PRD/study/typed/gallery.py              # the weakened checkers
 PRD/study/typed/mutants.py              # wrong versions of real libraries
-PRD/study/typed/random-programs.py 60   # changed programs, for 60 seconds
-PRD/study/typed/gallery.py --random=60  # the same for each weakened checker
 PRD/study/typed/check-document.py       # this document; --hosts for all systems
 ```
 
-These are for the prototype, but the last one. For the checker that is in Patina they were made again, and what takes
-less than a minute runs in CI. Others can use them:
+The first two are for the prototype. For the checker that is in Patina there are more, and what takes less than a
+minute runs in CI. Others can use them:
 
 ```bash
 scripts/typed/refusals.py --quick                 # does each place that says no have a reason?

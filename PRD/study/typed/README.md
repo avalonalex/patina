@@ -11,10 +11,8 @@ what came out, and which other designs were tried. (The code of the others was n
 | [`lib/patina/typed.sld`](lib/patina/typed.sld) and [`lib/patina/typed/`](lib/patina/typed/) | the library `(patina typed)`. [Chapter 20](../../typed/TYPED_DESIGN.md#20-how-it-is-built-and-how-it-is-tested) goes through its files |
 | [`run-all.sh`](run-all.sh) | runs the programs in `tests/` on every system that is there, and compares what they print with `tests/expected/` |
 | [`tests/`](tests/) | the test programs. [`exercises.scm`](tests/exercises.scm) has the answers to the exercises of the course, and [`brute-force.scm`](tests/brute-force.scm) asks every rule about every value of a small world |
-| [`gallery.py`](gallery.py), [`gallery.txt`](gallery.txt) | checkers with one rule weakened, each with a program that gets through and fails |
 | [`mutants.py`](mutants.py), [`mutants.txt`](mutants.txt) | wrong versions of real libraries |
 | [`compared.txt`](compared.txt) | the same small programs for Typed Racket and TypeScript, with what these say to them |
-| [`random-programs.py`](random-programs.py) | changes the test programs at random, and runs those that are accepted |
 | [`check-document.py`](check-document.py) | runs every example of the course, and looks up its excerpts |
 
 For the checker that is in Patina now, the tools are in [`scripts/typed/`](../../../scripts/typed/): the weakened
@@ -37,11 +35,11 @@ All of this was done with the library as it lies here.
 | what was done | how much | what came out |
 |---|---|---|
 | the programs in `tests/`, on Patina's two backends, chibi and Gauche | 42 files, 1,390 programs | all four print what is expected |
-| checkers with one rule weakened ([`gallery.txt`](gallery.txt)) | 61 | each accepts a program that fails, and the library as it is refuses it |
+| checkers with one rule weakened | 61 | each accepts a program that fails, and the library as it is refuses it |
 | five mistakes, such as `(car 5)`, each put before every expression of 457 accepted test programs ([`planted.scm`](tests/planted.scm), which takes a few of them at each run) | 39,455 programs | each is refused, or nobody gets to the mistake |
 | wrong versions of real code ([`mutants.txt`](mutants.txt)) | 50 | 44 are refused. The other six do something else than they should, and nothing that their types forbid |
 | every rule, asked about every value of a small world ([`brute-force.scm`](tests/brute-force.scm)) | 57 values, 95 types, 75 facts, 300 systems of sums, 255 procedures | no wrong answer in 22,800 calls. With ten times as many random questions (`EFFORT=10`: 3,000 systems, 54,700 calls, on the virtual machine) there was none either |
-| test programs, changed at random ([`random-programs.py`](random-programs.py)) | 545,930 | 48,742 are accepted, and none of these fails |
+| test programs, changed at random | 545,930 | 48,742 are accepted, and none of these fails |
 | and what is that worth? Each of the 61 weakened checkers got such programs for one minute (`gallery.py --random=60`) | 1,800 to 3,900 programs each | 32 accept one that fails, and 16 if only the right test programs are changed (`--right`). Some of the wrong ones were written for just these mistakes |
 | the examples of the report on Scheme ([`report.scm`](tests/report.scm)) | 288 | 271 are accepted. For the others the file prints the reason |
 | wrong programs that were accepted once ([`found.scm`](tests/found.scm)) | 110, and 46 right ones that look like them | the wrong ones are refused now, and the right ones are accepted |
