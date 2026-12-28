@@ -10,8 +10,9 @@ use patina_interpreter as host;
 use patina_interpreter::{EvalError, Interpreter, PrimClass, PrimSpec};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// What `program` answers, and what compiled code left at on the way, without
-/// its returns to the interpreter.
+/// What `program` answers, and what compiled code left at on the way: but for
+/// the form's return, which is the last, and where it left at more than returns,
+/// for every other, since the interpreter's frames return to it.
 fn leaves(interpreter: &Interpreter<VmBackend>, program: &str) -> (String, Vec<String>) {
     let machine = interpreter.backend().machine();
     let record = |left| match &machine.borrow().jit {
@@ -21,10 +22,14 @@ fn leaves(interpreter: &Interpreter<VmBackend>, program: &str) -> (String, Vec<S
     record(Some(Vec::new()));
     let answer = evaluate(interpreter, program);
     let left = record(None).unwrap_or_default();
-    let names = left
-        .iter()
-        .map(|text| text.split([' ', '{']).next().unwrap().to_string());
-    (answer, names.filter(|name| name != "Return").collect())
+    let name = |text: &String| text.split([' ', '{']).next().unwrap().to_string();
+    let mut names: Vec<_> = left.iter().map(name).collect();
+    if names.iter().any(|name| name != "Return") {
+        names.retain(|name| name != "Return");
+    } else {
+        names.pop();
+    }
+    (answer, names)
 }
 
 const PROCEDURES: &str = "
@@ -38,6 +43,7 @@ const PROCEDURES: &str = "
     (define (sets x) (set! g x) g)
     (define (replaces x) (set! h x) (h '(1 2)))
     (define (measures x) (length x))
+    (define (measures-two x y) (cons (length x) (length y)))
     (define (gives x) (vector x 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16))
     (define (gives-more x) (vector x 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17))
     (define (calls p x) (cons (p x) 1))
@@ -152,6 +158,8 @@ fn a_helpers_error_is_the_interpreters() {
     let rows: &[(&str, &[&str])] = &[
         ("(fails measures 5)", &["CallPrimitive"]),
         ("(fails measures ring)", &["CallPrimitive"]),
+        ("(fails measures-two '(1) 5)", &["CallPrimitive"]),
+        ("(fails measures-two 5 '(1))", &["CallPrimitive"]),
         ("(fails calls car 5)", &["Call"]),
         ("(fails calls length 5)", &["Call"]),
         ("(fails calls-last length 5)", &["TailCall"]),
@@ -472,7 +480,8 @@ fn what_is_no_cell_is_the_interpreters() {
         return;
     };
     let (one, two) = (fixnum(1), fixnum(2));
-    let real = state.heap.borrow().alloc_real(0.5);
+    // Too large for a word.
+    let real = state.heap.borrow().alloc_real(1e300);
     let pair = state.heap.borrow().alloc_pair(one, two);
     let cell = state.heap.borrow().alloc_mutable_cell(one);
     let reads = operations::compile_one(&mut state, Instruction::ReadCell { cell: 0, dst: 5 });

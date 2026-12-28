@@ -314,9 +314,10 @@ fn a_recursion_fills_the_stack_as_the_interpreters_does() {
         (define depth (vector 0))
         (define (down n) (vector-set! depth 0 n) (+ 1 (down (+ n 1))))
         (define (count n) (if (= n 0) 0 (+ 1 (count (- n 1)))))
-        (define (fill)
+        (define (down-by-list n . l) (vector-set! depth 0 n) (+ 1 (apply down-by-list (+ n 1) l)))
+        (define (fill down)
           (call/cc (lambda (k) (with-exception-handler (lambda (e) (k (vector-ref depth 0))) (lambda () (down 0))))))
-        (list (fill) (fill) (count 30000) (fill))";
+        (list (fill down) (fill down) (count 30000) (fill down) (fill down-by-list) (fill down-by-list))";
     let answers = [Mode::Off, Mode::Eager].map(|mode| {
         let mut config = HeapConfig::new();
         config.max_stack(4 << 20);
