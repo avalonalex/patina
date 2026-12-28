@@ -469,4 +469,20 @@
   (strict (define (f g) (g (values 1 (lambda (x) x)))) (f (lambda (x) 5)) 5)
   (good (define (f x) (x 5)) (f (values (lambda (x) x))) 5))
 
+;; Without type lines, what each of these gives was looked for again at each call: this took more
+;; than 20 seconds (#1314, #1489).
+(test-group "clauses that call each other twice"
+  (good (define f
+          (case-lambda (() 1)
+                       ((a) (list (f) (f)))
+                       ((a b) (list (f a) (f a)))
+                       ((a b c) (list (f a b) (f a b)))
+                       ((a b c d) (list (f a b c) (f a b c)))
+                       ((a b c d e) (list (f a b c d) (f a b c d)))))
+        5 5)
+  ;; the lambda is found as deep as it is
+  (good (define (a) (lambda (x) (+ x 1))) (define (b) (a)) (define (c) (b)) (define (d) (c))
+        (define (e) (d)) (define (f) (e)) (define (g) (f)) (define (h) (g))
+        (map (h) '(1 2)) (2 3)))
+
 (test-end)

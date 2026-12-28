@@ -931,4 +931,27 @@
   (gives 1 (typed (use g-12) (g-12 1)))
   (fine (: other-12 (-> Integer)) (define (other-12) s-12) (display "") (define s-12 1)))       ; nobody has this one yet
 
+;; The fifth round (#1314, #1487): also without a type line, and while another form runs.
+(test-group "what others can call too early, without a type line"
+  (fine (: f-13 (-> Integer Integer)) (define (f-13 x) x)
+        (: g-13 (-> Integer Integer)) (define (g-13 x) (f-13 x)))
+  (says ("f-13: in (define (f-13 x) (if (= w-13 1) 1 2))"
+         "   (define w-13 (g-13 1)) can get here, and then w-13 has no value yet")
+    (use g-13) (define (f-13 x) (if (= w-13 1) 1 2)) (define w-13 (g-13 1)))
+  (says ("f-13: in (define f-13 h-13)" "   (define w-13 (g-13 1)) can get here, and then w-13 has no value yet")
+    (use g-13) (define (h-13 x) (if (= w-13 1) 1 2)) (define f-13 h-13) (define w-13 (g-13 1)))
+  (fine (use g-13) (define w-13 1) (define (f-13 x) (if (= w-13 1) 1 2)) (define u-13 (g-13 1))))
+
+(test-group "what comes later in a form that still runs"
+  (gives #t (begin (define (hook-14)
+                     (eval '(typed (: f-14 (-> Integer Integer)) (define (f-14 x) x)
+                                   (: g-14 (-> Integer Integer)) (define (g-14 x) (f-14 x))) here)
+                     (eval 'g-14 here))
+                   #t))
+  (says ("in ((: f-14 (-> Integer Integer)) (define (f-14 x) x) (: g-14 (-> ...)) ...)"
+         "   a typed form that has not come to its end defines f-14 in another way, and this one would rely on what it was"
+         "   if that one was stopped by an error, take another name here")
+    (believe hook-14 (-> (-> Integer Integer))) (define waited-14 (hook-14))
+    (: f-14 (-> Integer Integer)) (define (f-14 x) (+ x w-14)) (define w-14 (waited-14 1))))
+
 (test-end "typed-again")

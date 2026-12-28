@@ -548,4 +548,19 @@
     (define x (read (open-input-string "#0=(a . #0#)")))
     (if (pair? x) (f x (cdr x)) 2)))
 
+;; A test can speak of variables that have not been looked at yet (#1314, #1485).
+(test-group "a test about vectors that are not there yet"
+  (bad "the vectors first" (define small (vector 1)) (define big (vector 1 2 3))
+       (: between? (-> Integer Boolean)) (define (between? x) (< (vector-length small) x (vector-length big)))
+       (: f (-> (x : Integer where (between? x)) Integer)) (define (f x) x)
+       (: g (-> Integer Any)) (define (g x) (if (between? x) (car '()) 1)) (g 2))
+  (bad "the test first" (: between? (-> Integer Boolean)) (define (between? x) (< (vector-length small) x (vector-length big)))
+       (: f (-> (x : Integer where (between? x)) Integer)) (define (f x) x)
+       (define small (vector 1)) (define big (vector 1 2 3))
+       (: g (-> Integer Any)) (define (g x) (if (between? x) (car '()) 1)) (g 2))
+  (good "and a right one" (define small (vector 1)) (define big (vector 1 2 3))
+        (: between? (-> Integer Boolean)) (define (between? x) (< (vector-length small) x (vector-length big)))
+        (: f (-> (x : Integer where (between? x)) Integer)) (define (f x) x)
+        (: g (-> Integer Integer)) (define (g x) (if (between? x) (f x) 1)) (g 2) 2))
+
 (test-end)

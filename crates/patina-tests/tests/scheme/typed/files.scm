@@ -1701,4 +1701,20 @@
   (not-read "#\\😀" "write this character with its number: #\\x1f600")
   (is-read "'(1+1/5i -0.5i 12e3 100000000000000000000.0e-19 100000000000000000000 #e12 #\\x1F600 \"😀\" #\\λ)"))
 
+(test-group "a believed procedure is called by what it needs"                  ; #1488
+  (refused "by the definition itself" ("b.scm" "b.types")
+     (("b.scm" "(import (scheme base) (scheme write))" "(define (f) (+ n 1))" "(define n (f))" "(display n)")
+      ("b.types" "(believe f (-> Integer))"))
+     "b.types:1:1: in (believe f (-> Integer))"
+     "   nobody looks at f then, and it needs n which comes further down: put it below that"
+     "b.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    b.types:1:1: (believe f (-> Integer))")
+  (accepted "by nobody" ("b.scm" "b.types")
+     (("b.scm" "(import (scheme base) (scheme write))" "(define (f) (+ n 1))" "(define n (+ 1 2))" "(display (f))")
+      ("b.types" "(believe f (-> Integer))"))
+     "b.scm: accepted"
+     "  nobody has checked this:"
+     "    b.types:1:1: (believe f (-> Integer))"))
+
 (test-end)

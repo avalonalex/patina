@@ -983,8 +983,8 @@ in front.scm
 # believed-and-too-early
 A procedure that nobody looks at can need something that has no value yet.
 in front.scm
-- (if (and runs? (memq (car l) needed))
-+ (if #f
+- (if (and (memq (car l) needed)
++ (if (and #f
 == b.types
 (believe f (-> Integer))
 == b.scm
@@ -1246,11 +1246,62 @@ in guards.scm
 # others-call-only-what-is-there
 Something is defined again, and nobody asks whether code of other forms can call it too early.
 in definitions.scm
-- (if (called-by-others? x) (called! (definition-of x b)))
-+ #f
+- (called! (definition-of x b)))
++ (if #f #f))
 (import (scheme base) (scheme write) (patina typed))
 (typed (: f (-> Integer Integer)) (define (f x) x)
        (: g (-> Integer Integer)) (define (g x) (f x)))
 (typed (use g)
        (: f (-> Integer Integer)) (define (f x) (+ x w))
        (define w (g 1)))
+
+# nothing-is-one-thing
+What a test says is read before its variables have a value, and then they are all the same.
+in look.scm
+- ((nothing-runs?) (wrong (list (code x) "has no value yet")))     ; so what is asked can wait
++ (#f #f)
+(define small (vector 1))
+  (define big (vector 1 2 3))
+  (: between? (-> Integer Boolean))
+  (define (between? x) (< (vector-length small) x (vector-length big)))
+  (: f (-> (x : Integer where (between? x)) Integer))
+  (define (f x) x)
+  (: g (-> Integer Any))
+  (define (g x) (if (between? x) (car '()) 1))
+  (g 2)
+
+# nothing-is-known-so-it-is-no-promise
+What make-promise gets is no promise, if nobody knows yet what it is.
+in rules.scm
+- (cond ((and (not r) (not (form-of? (argument-expression (car args)) 'lambda 'case-lambda)))
++ (cond (#f
+(: f (-> Boolean Any))
+  (define (f c)
+    (let ((x (force (make-promise (if c (lambda () 1) (make-promise 5))))))
+      (if (or (procedure? x) (promise? x)) 1 (car '()))))
+  (f #f)
+
+# without-a-line-nobody-looks
+Something is defined again without a type line, and nobody asks what it needs when code of other forms calls it.
+in definitions.scm
+- (define late (and (not (definition-line (definition-of x b)))       ; without a line it is not looked at
++ (define late (and #f
+(import (scheme base) (scheme write) (patina typed))
+(typed (: f (-> Integer Integer)) (define (f x) x)
+       (: g (-> Integer Integer)) (define (g x) (f x)))
+(typed (use g)
+       (define (f x) (if (= w 1) 1 2))
+       (define w (g 1)))
+
+# called-by-what-it-needs
+A procedure that nobody looks at can be called by the definition that it needs.
+in front.scm
+- (or runs? (and ((kind? 'value 'values) (car l)) (memq d (needed-by (car l) items))))
++ runs?
+== b.types
+(believe f (-> Integer))
+== b.scm
+(import (scheme base) (scheme write))
+(define (f) (+ n 1))
+(define n (f))
+(display n)

@@ -65,6 +65,8 @@ definitions.scm: the systems do not agree what
     systems
 definitions.scm: (wrong)
     gallery before-its-definition
+definitions.scm: can get here, and then
+    gallery without-a-line-nobody-looks
 definitions.scm: has no value yet when
     gallery too-early
 definitions.scm: this is a procedure, and its type line says
@@ -393,6 +395,8 @@ look.scm: (mismatch e r sc want want)
     gallery vectors-can-be-shared
 look.scm: has to be one value
     systems
+look.scm: has no value yet
+    gallery nothing-is-one-thing
 look.scm: is a type, and not a value
     test
 look.scm: I do not know
