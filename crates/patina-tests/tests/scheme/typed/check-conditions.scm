@@ -1081,6 +1081,19 @@
   (new-grid 2 1)
   #(#(0 0)))
 
+;; A type can speak of a value inside of a procedure that has returned, and the next call has another one.
+(test-group "what was true of another call"
+  (bad "a length from inside"
+    (: size (-> Natural Natural))
+    (define (size i) (if (< 1 i) 3 1))
+    (define (new i)
+      (let ((n (size i)))
+        (if (< i 2) (make-vector n 0)
+            (ann (lambda (v) (if (< 1 n) (vector-ref v 1) 0))
+                 (-> (v : (Vectorof Integer) where (= (vector-length v) n)) Integer)))))
+    (define l (map new '(1 5)))
+    (for-each (lambda (a) (for-each (lambda (b) (if (and (vector? a) (procedure? b)) (b a) 0)) l)) l)))
+
 ;; Found by the random programs (#1314).
 (test-group "a name for no value at all"
   (good "alone" (define-type Index Nothing) (: get (-> Index Integer)) (define (get i) (vector-ref (vector 7 8 9) i)) 1 1)

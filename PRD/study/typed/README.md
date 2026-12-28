@@ -17,6 +17,9 @@ what came out, and which other designs were tried. (The code of the others was n
 | [`random-programs.py`](random-programs.py) | changes the test programs at random, and runs those that are accepted |
 | [`check-document.py`](check-document.py) | runs every example of the course, and looks up its excerpts |
 
+For the checker that is in Patina now, the tools are in [`scripts/typed/`](../../../scripts/typed/): the weakened
+checkers, the changed programs and the small world were made again for it.
+
 The scripts take `target/release/patina`, or what `PATINA` says. chibi and Gauche are used if they are installed.
 
 ```bash
