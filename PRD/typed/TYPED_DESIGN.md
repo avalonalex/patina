@@ -4280,16 +4280,21 @@ these is ...". **I know of none is not the same as there is none.** So `x` was a
 procedure or a promise, always, and 5 was forgotten.
 
 How good is the net? The weakened checkers can say it again. At first each of them got changed programs of its own for
-one minute, as with the prototype, and @OLD@ were caught. Nearly all that minute went into programs that every checker
+one minute, as with the prototype, and 24 of 100 were caught. Nearly all that minute went into programs that every checker
 refuses. So now the *strong* checker looks at the programs, for a longer time, and whatever it refuses is run without
 it. If that fails, the refusal was needed, and the program is kept: a few for each complaint. Then each weakened checker
-is asked about the kept ones only. A single one that it accepts is enough. @NEW@
+is asked about the kept ones only. A single one that it accepts is enough.
+
+From 70,000 kept programs, 55 of 111 weakened checkers were caught, a little less than half. Where the mistake fits into
+one typed form, it was 51 of 69. Where it takes two forms, some files, or code from outside, it was 4 of 42. So the random
+programs are a good net inside of a form, and a poor one at its borders. There one still needs somebody who
+thinks. Of the holes that the attackers found, most were at the borders too.
 
 And who tests the tests? A line that said "15 of 15 are caught" stood in the notes for this chapter for half a day. It was wrong.
 The random programs had failed for each of the fifteen, and they failed for the strong checker too, because the tool
 gave a procedure to somebody who wanted another one. Since then a run begins with the strong checker, and if anything
-fails there, it says nothing about the others and stops. The next tool was wrong in the other direction. It read the kept programs with
-one pair of parentheses too many, so each weakened checker saw a call of something that is no procedure, and refused. Hardly
+fails there, it says nothing about the others and stops. The next tool was
+wrong in the other direction. It read the kept programs with one pair of parentheses too many, so each weakened checker saw a call of something that is no procedure, and refused. Hardly
 anything was caught, and that looked like bad luck. Now each of them first gets the program of its own entry in the gallery, on
 the same way as all the others. If it does not accept that one, then it is the tool that has to be repaired.
 
