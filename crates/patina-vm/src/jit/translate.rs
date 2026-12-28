@@ -165,7 +165,7 @@ impl State {
 
     fn meet(&mut self, other: &State) {
         for i in 0..self.word.len() {
-            debug_assert!(!self.late[i] && !other.late[i]);
+            debug_assert_eq!(self.late[i], other.late[i]);
             self.word[i] &= other.word[i];
             self.number[i] &= other.number[i];
             self.kind[i] = match (self.kind[i], other.kind[i]) {

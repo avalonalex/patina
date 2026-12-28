@@ -224,6 +224,12 @@ impl Jit {
         }
     }
 
+    /// Whether anything is ever compiled.
+    #[inline(always)]
+    pub(crate) fn is_on(&self) -> bool {
+        self.shared.is_some()
+    }
+
     /// Whether `entry` is an uncompiled body's.
     #[inline(always)]
     pub(crate) fn is_stub(&self, entry: u64) -> bool {

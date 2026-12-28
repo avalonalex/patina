@@ -48,8 +48,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - { what: one-second-1, rounds: 7, ms: 450 }
-        - { what: one-second-2, rounds: 7, ms: 450 }
+        - { what: one-second-1, rounds: 6, ms: 700 }
+        - { what: one-second-2, rounds: 6, ms: 700 }
         - { what: tenth, rounds: 15, ms: 45 }
     steps:
     - uses: actions/checkout@v4
@@ -61,7 +61,7 @@ jobs:
         git sparse-checkout set test/Benchmarking/R7RS && git fetch -q --depth 1 --filter=blob:none origin "$LARCENY_COMMIT" && git checkout -q FETCH_HEAD
         chmod +x /tmp/bins/*/target/release/patina && ls /tmp/bins && lscpu | grep -E 'Model name|^CPU\(s\)|L2|L3'
     - name: Time
-      run: P=/target/release/patina; B=/tmp/bins/bin; python3 -B x86/bench.py ${{ matrix.rounds }} ${{ matrix.ms }} /tmp/out.json base=$B-base$P once=$B-nofill$P filled=$B-fill$P late=$B-nofill$P@PATINA_JIT_LATE=1
+      run: P=/target/release/patina; B=/tmp/bins/bin; python3 -B x86/bench.py ${{ matrix.rounds }} ${{ matrix.ms }} /tmp/out.json base=$B-base$P once=$B-nofill$P filled=$B-fill$P late=$B-nofill$P@PATINA_JIT_LATE=1 off=$B-nofill$P@PATINA_JIT=off
     - uses: actions/upload-artifact@v4
       if: always()
       with: { name: "out-${{ matrix.what }}", path: /tmp/out.json }

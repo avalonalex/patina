@@ -2749,10 +2749,12 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
         // Every loop the compiler emits passes one, since its jumps only go
         // forward.
         let step = match state.tracer.clone() {
-            None => run_bytecode::<false>(state, exit_depth),
+            #[cfg(feature = "jit")]
+            None if state.jit.is_on() => run_bytecode::<false, true>(state, exit_depth),
+            None => run_bytecode::<false, false>(state, exit_depth),
             Some(tracer) => {
                 trace_before(state, &tracer);
-                let step = run_bytecode::<true>(state, exit_depth);
+                let step = run_bytecode::<true, false>(state, exit_depth);
                 if let Ok(None) = step {
                     trace_after(state, &tracer);
                 }
@@ -3270,9 +3272,14 @@ fn store_global_cold(
 /// by `state.reg_at(base, …)` and `ExecutionState::set_top`, and answers what
 /// the instruction came to. `dispatch_loop` then comes back here.
 ///
-/// With `TRACED`, for an attached tracer, one instruction and no more.
+/// With `TRACED`, for an attached tracer, one instruction and no more. With
+/// `TIER`, code that is entered often is compiled, and run so (#1432): a loop
+/// of its own, so that the other pays nothing for it.
 #[inline(never)]
-fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> Step {
+fn run_bytecode<const TRACED: bool, const TIER: bool>(
+    state: &mut VmState,
+    exit_depth: Depth,
+) -> Step {
     let mut run = Running::enter(state, exit_depth);
     // Of its own, so that no closure in an arm borrows `run` for it, and with
     // it the rest of `run`, which then stays in memory.
@@ -3439,7 +3446,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
     macro_rules! start_callee {
         () => {
             #[cfg(feature = "jit")]
-            if !TRACED && let Some(entry) = run.compiled_entry() {
+            if TIER && let Some(entry) = run.compiled_entry() {
                 if !run.is_compiled(entry) {
                     return run.outside(|state, _| compile_top(state));
                 }
@@ -3458,7 +3465,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
         };
     }
     #[cfg(feature = "jit")]
-    if run.at_start() {
+    if TIER && run.at_start() {
         start_callee!();
     }
 
@@ -3677,7 +3684,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             Instruction::Return { val } => {
                 let result = get!(val);
                 #[cfg(feature = "jit")]
-                let back = run.compiled_return();
+                let back = if TIER { run.compiled_return() } else { 0 };
                 if !run.return_value(result) {
                     return run.outside(move |state, _| {
                         let frame = state.execution.pop_frame();
@@ -3708,7 +3715,7 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
                     return run.outside(|state, _| collect_if_overdue(state).map(|()| None));
                 }
                 #[cfg(feature = "jit")]
-                if !TRACED && back != 0 && run.may_run_compiled() {
+                if TIER && back != 0 && run.may_run_compiled() {
                     run_compiled!(back, result, returned_frame);
                 }
             }
