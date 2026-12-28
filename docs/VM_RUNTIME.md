@@ -1737,7 +1737,7 @@ is weak, and the library registry is a root provider of its own
 |---|---|
 | `TaggedValue` | Used as-is throughout — no conversion |
 | `SharedHeap` | Shared between tree-walker and VM |
-| `patina-primitives` | `CallPrimitive`'s, by `exec_call_primitive`; one called as a value, by `call_primitive_proc` (`runtime/control.rs`) |
+| `patina-primitives` | `CallPrimitive`'s, by the handler the site was given when it was loaded, and by `exec_call_primitive` where it was given none (`docs/VM_ISA.md` §4.5); one called as a value, by `call_primitive_proc` (`runtime/control.rs`) |
 | `Environment` (globals) | Shared global environment |
 | `SourceLocation` / `SourceMap` | Stored in `CodeObject` for error messages |
 | `CpsExpr` / CPS transform | Not used — VM compiles direct-style |

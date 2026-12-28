@@ -103,10 +103,11 @@ impl Heap {
         self.headered_as(tv, EPHEMERON).is_some()
     }
 
-    /// Whether an ephemeron whose key is `key` holds it as an ordinary
-    /// field ([`holds_key`]): for the reference marking, which does not ask
-    /// the model as the collector's marker does.
-    #[cfg(test)]
+    /// Whether `key` is an interned symbol, by its header, and so one that an
+    /// ephemeron holds as an ordinary field ([`holds_key`]): for `eqv?`, and
+    /// for the reference marking, which does not ask the model as the
+    /// collector's marker does.
+    #[inline]
     pub(super) fn is_strong_key(&self, key: TaggedValue) -> bool {
         key.is_symbol_word() && holds_key(Word::from_raw(self.word_0(key).0))
     }

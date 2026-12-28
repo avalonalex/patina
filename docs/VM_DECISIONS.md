@@ -280,7 +280,9 @@ pub type CxHandler =
   point, and nothing collects while it runs.
 - **The VM calls one directly** at a `CallPrimitive` site
   (`PrimitiveRegistry::cx_handler`), with no `ApplyContext` and no `Step`
-  between, since it cannot call back. A higher-order or resumable
+  between, since it cannot call back. The handler is found, and the count of
+  arguments checked, once, when the site's code is loaded (`PrimitiveEntry`,
+  #1425), and the call reads its arguments from the frame's registers. A higher-order or resumable
   primitive's call pays about 10 instructions for the check, and so does one
   that reads or that makes something large, which the machine may suspend
   for a collection and call again (`PrimitiveRegistry::may_suspend`; 5e.6

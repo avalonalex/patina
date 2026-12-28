@@ -316,7 +316,18 @@ site of that form takes the ordinary call for the rest of the run.
 | `Apply` | `func: Reg, args: Vec<Reg>, dst: Reg` | Like `Call` but last arg is spread as a list |
 | `TailApply` | `func: Reg, args: Vec<Reg>` | Like `TailCall` but last arg is spread as a list |
 | `Return` | `val: Reg` | Pop frame, write val to caller's return_reg |
-| `CallPrimitive` | `func_id: PrimitiveFnId, link: LinkIdx, args: Vec<Reg>, dst: Reg` | Call primitive directly without pushing a frame — but for a resumable primitive that asks for a call, which pushes `resume_stub`'s frame to make it and return the primitive's value to `dst` (§4.8); `link`, the global the callee resolved from, supports the redefinition deopt (below) |
+| `CallPrimitive` | `func_id: PrimitiveFnId, link: LinkIdx, args: Box<[Reg]>, dst: Reg, entry: PrimitiveEntry` | Call primitive directly without pushing a frame — but for a resumable primitive that asks for a call, which pushes `resume_stub`'s frame to make it and return the primitive's value to `dst` (§4.8); `link`, the global the callee resolved from, supports the redefinition deopt (below) |
+
+**What a primitive call need not ask again** (#1425). `entry` is the
+primitive's handler where the primitive takes the context (`PrimitiveFn::new_cx`)
+and takes as many arguments as the site passes, and nothing otherwise. The
+loader fills it in (`VmState::enter_primitives`), so a call through it finds no
+handler and counts no arguments: it reads its registers and calls. A site with
+none, of a wrong count among them, goes the general way, and has its error
+where the call is made. Two things take an entry's site off the short way, each
+a bit per primitive: the program has rebound the name (`shadowed_primitives`,
+below), or a host has put another primitive in the registry under the same
+qualified name since the code was loaded (`replaced_primitives`).
 
 **Inline primitive opcodes** (Track P P3). Fixed-arity fast paths for the
 hottest primitives, emitted only when the callee is a `GlobalRef` that
@@ -327,14 +338,25 @@ arity; all other shapes use `CallPrimitive`. Every opcode carries the same
 | Instruction | Fast path | Falls back when |
 |---|---|---|
 | `Add` / `Sub` / `Mul` | both fixnums, no overflow → machine op; both flonums, out of the loop (below) | any other pair of operands, overflow (handler promotes to bignum), type error |
-| `Lt` / `NumEq` | both fixnums → machine compare; both flonums, out of the loop (below) | any other pair of operands |
-| `Eq` | always (the words compared, no heap read, #1025) | rebound name only |
 | `Cons` | always (`alloc_pair`) | rebound name only |
 | `Car` / `Cdr` | native pair | non-pair (handler raises the type error) |
-| `Not` | always (truthiness test) | rebound name only |
-| `NullP` / `PairP` / `VectorP` | always (bit test) | rebound name only |
+| `Cxr` | a pair at every step of `path`, for `caar` to `cddddr` | a step that finds no pair (handler raises the type error) |
+| `Test` | by its `test`, a `TestOp` (the next table); `dst ← #t` or `#f` | by its `test` |
 | `VectorRef` | vector + in-bounds fixnum index | wrong types or out of bounds (handler raises) |
 | `VectorSet` | vector + in-bounds fixnum index; `dst ← unspecified` | wrong types or out of bounds |
+
+| `TestOp` | Of | Fast path | Falls back when |
+|---|---|---|---|
+| `Not` | `a` | always (truthiness test) | rebound name only |
+| `NullP` / `PairP` / `VectorP` / `SymbolP` | `a` | always (the word's tag) | rebound name only |
+| `Eq` | `a`, `b` | always (the words compared, no heap read, #1025) | rebound name only |
+| `Lt` / `Gt` / `Le` / `Ge` / `NumEq` | `a`, `b` | both fixnums → machine compare; both flonums, out of the loop (below) | any other pair of operands |
+| `ZeroP` | `a` | a fixnum | any other operand |
+| `LtLiteral` / … / `NumEqLiteral` | `a`, and a fixnum of 16 bits in the place of register `b` | a fixnum | any other operand |
+
+A predicate that joins them is a variant of `TestOp`, an answer in the dispatch
+loop (`test!`) and a name in `inline_op_for` (#1425). Until then each was an
+instruction of its own, `Lt` and `NullP` among them.
 
 The fallback for every opcode is `exec_call_primitive` — the same registry
 handler the generic path calls — so results, numeric promotion, and error
@@ -344,7 +366,7 @@ Two flonums are answered between the two, by `flonum_op` (5f.2, #1058):
 the call the fallback makes, with no handler, context or arity check behind
 it. It runs `Heap::flonum_add` and its fellows, which the handler's own
 arithmetic answers two flonums by, so the two cannot differ. `TestJumpUnless`
-takes the same way for `<` and `=`. The flonums' code is a function of its own
+takes the same way for the comparisons. The flonums' code is a function of its own
 because in the dispatch loop it cost programs that use no flonum: `tak` took
 3.3% more instructions, against 0.1%. A flonum with a fixnum is the
 handler's.
@@ -357,17 +379,17 @@ argument, preserving evaluation order). On top of that:
 
 | Instruction | Operands | Semantics |
 |---|---|---|
-| `AddImm` / `SubImm` / `LtImm` / `NumEqImm` | `a: Reg, imm: TaggedValue, dst: Reg` + deopt pair | The register op with a fixnum-literal *right* operand absorbed (`(+ x 1)`, `(- x 1)`, `(< x n)`, `(= x 0)`); same fast/fallback split as the register form. Right side only, even for the commutative ops — the deopt passes `[a, imm]` to whatever the name is bound to, and a rebind need not be commutative. |
-| `TestJumpUnless` | `test: TestOp, a: Reg, b: Reg, dst: Reg, target: usize` + deopt pair | Fused predicate + branch, always emitted with the plain `JumpUnless dst` still at the next pc. Fast path: write `dst`, then jump to `target` (test false) or over the `JumpUnless` (test true) — one dispatch instead of two. `TestOp` selects the predicate (`Not`, `NullP`, `PairP`, `VectorP`, `Eq`, `Lt`, `NumEq`); `b` is unused by the unary ones. |
+| `AddImm` / `SubImm` | `a: Reg, imm: TaggedValue, dst: Reg` + deopt pair | The register op with a fixnum-literal *right* operand absorbed (`(+ x 1)`, `(- x 1)`); a comparison absorbs one too, as a `Literal` test, if it fits 16 bits; same fast/fallback split as the register form. Right side only, even for the commutative ops — the deopt passes `[a, imm]` to whatever the name is bound to, and a rebind need not be commutative. |
+| `TestJumpUnless` | `test: TestOp, a: Reg, b: Reg, dst: Reg, target: usize` + deopt pair | Fused predicate + branch, always emitted with the plain `JumpUnless dst` still at the next pc. Fast path: write `dst`, then jump to `target` (test false) or over the `JumpUnless` (test true) — one dispatch instead of two. `test` is as in `Test`, and so is what `b` is. |
 
-One instruction covers every fusable predicate rather than one variant per
+One instruction covers every predicate rather than one variant per
 predicate, so there is a single fused-branch arm, deopt path, and emission
-site as more predicates become fusable. Its slow paths fall through to the
+site, and it answers as `Test` does, by the same code. Its slow paths fall through to the
 kept `JumpUnless`, which is therefore both the deopt landing and the slow
 path's branch.
 
 Only a predicate feeding a branch fuses; the same predicate used as a value
-(returned, bound, passed) keeps its plain opcode.
+(returned, bound, passed) stays a `Test`.
 
 Pass 5 also threads branch tails to their `Return` in place (`Jump → Return`
 becomes `Return`; `Move d←s; Jump → Return d` becomes `Return s`), replacing

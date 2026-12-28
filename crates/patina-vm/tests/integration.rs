@@ -511,8 +511,9 @@ fn a_shadowed_primitives_site_looks_up_its_operands_name() {
         vec![Instruction::CallPrimitive {
             func_id,
             link: 1,
-            args: vec![0],
+            args: Box::new([0]),
             dst: 1,
+            entry: Default::default(),
         }]
     });
     run_site("car", &|func_id| {
@@ -586,8 +587,9 @@ fn a_shadowed_primitives_site_reads_a_visible_scoped_operand_by_name() {
                 Instruction::CallPrimitive {
                     func_id: PrimitiveFnId(car as u32),
                     link: 1,
-                    args: vec![0],
+                    args: Box::new([0]),
                     dst: 1,
+                    entry: Default::default(),
                 },
                 Instruction::Return { val: 1 },
             ],
