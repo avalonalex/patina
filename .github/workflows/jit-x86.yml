@@ -1,0 +1,67 @@
+# The trial of the compiled tier on x86-64 (D7 of PRD/JIT_PRD.md, #1432). This branch is never merged.
+name: jit x86
+on:
+  push:
+    branches: [jit-j2-trial]
+    paths: ['x86/**', '.github/workflows/jit-x86.yml']
+permissions:
+  contents: read
+env:
+  LARCENY_COMMIT: fef550c7d3923deb7a5a1ccd5a628e54cf231c75
+  WORK: /tmp/work
+  R7RS: /tmp/larceny/test/Benchmarking/R7RS
+jobs:
+  builds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+        - { name: base, rev: 4df22186, features: '' }
+        - { name: nofill, rev: '', features: '--features jit-nofill' }
+        - { name: fill, rev: '', features: '--features jit' }
+    steps:
+    - uses: actions/checkout@v4
+      with: { fetch-depth: 0 }
+    - run: git checkout -q ${{ matrix.rev || github.sha }} && cargo build --release -p patina-repl --bin patina ${{ matrix.features }} && mkdir -p out/target/release && cp target/release/patina out/target/release/ && cp -r lib Cargo.toml out/
+    - uses: actions/upload-artifact@v4
+      with: { name: "bin-${{ matrix.name }}", path: out }
+  suites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env: { PATINA_JIT: eager, SKIP_CHIBI_TESTS: 1 }
+    strategy:
+      fail-fast: false
+      matrix:
+        late: ['', '1']
+    steps:
+    - uses: actions/checkout@v4
+    - run: |
+        [ -z "${{ matrix.late }}" ] || echo PATINA_JIT_LATE=1 >> "$GITHUB_ENV"
+        cargo build --release -p patina-repl --features jit-nofill && PATINA_JIT_VERIFY=1 ./scripts/run_chibi_tests.sh | tail -12
+    - run: cargo test --no-fail-fast --lib --tests --features patina-vm/jit -p patina-tests -p patina-core -p patina-gc -p patina-vm 2>&1 | grep -E "^test result|FAILED|failed|panicked|^error" | sort | uniq -c | sort -rn | head -80
+  measure:
+    needs: builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { what: one-second-1, rounds: 7, ms: 450 }
+        - { what: one-second-2, rounds: 7, ms: 450 }
+        - { what: tenth, rounds: 15, ms: 45 }
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with: { path: /tmp/bins, pattern: "bin-*" }
+    - name: Programs
+      run: |
+        git init -q /tmp/larceny && cd /tmp/larceny && git remote add origin https://github.com/larcenists/larceny.git
+        git sparse-checkout set test/Benchmarking/R7RS && git fetch -q --depth 1 --filter=blob:none origin "$LARCENY_COMMIT" && git checkout -q FETCH_HEAD
+        chmod +x /tmp/bins/*/target/release/patina && ls /tmp/bins && lscpu | grep -E 'Model name|^CPU\(s\)|L2|L3'
+    - name: Time
+      run: P=/target/release/patina; B=/tmp/bins/bin; python3 -B x86/bench.py ${{ matrix.rounds }} ${{ matrix.ms }} /tmp/out.json base=$B-base$P once=$B-nofill$P filled=$B-fill$P late=$B-nofill$P@PATINA_JIT_LATE=1
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with: { name: "out-${{ matrix.what }}", path: /tmp/out.json }
