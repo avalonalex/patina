@@ -255,8 +255,8 @@ pub struct VmState {
     /// Registry of all primitive procedures.
     #[trace(skip, reason = "primitive functions and their names")]
     primitive_registry: Rc<PrimitiveRegistry>,
-    /// Bitset over registry indices: primitives whose global binding was
-    /// overwritten by a top-level `define`/`set!` after code was compiled.
+    /// Bitset over registry indices: primitives that a top-level `define`,
+    /// `set!` or import took from a binding code compiled before may stand on.
     /// `CallPrimitive` sites check their bit and deoptimize to the
     /// name-lookup `Call` path when it is set, so rebinding a primitive name
     /// behaves exactly as it did before `CallPrimitive` emission.
@@ -1012,13 +1012,13 @@ impl VmState {
 
     /// Has a binding of `form`'s procedure been given another value?
     #[inline]
-    fn is_control_shadowed(&self, form: ControlForm) -> bool {
+    pub(crate) fn is_control_shadowed(&self, form: ControlForm) -> bool {
         self.shadowed_controls & form.bit() != 0
     }
 
     /// Has the primitive at `index` been rebound since compilation?
     #[inline]
-    pub(super) fn is_primitive_shadowed(&self, index: usize) -> bool {
+    pub(crate) fn is_primitive_shadowed(&self, index: usize) -> bool {
         has_bit(&self.shadowed_primitives, index)
     }
 
@@ -4553,9 +4553,12 @@ fn mark_if_shadowing_primitive(
 /// A definition writes `env`'s own binding of the name, and a fast path
 /// compiled in `env` stands on no other: `resolve_primitive_calls` leaves a
 /// name `env` reaches through a parent or the name-only view of a scoped
-/// definition to an ordinary call. So this marks
-/// the primitive that binding held, if any, and a definition that gives
-/// `env` a binding of its own marks nothing: a host namespace that defines
+/// definition to an ordinary call. So this marks the primitive that binding
+/// held, if any, and only where code may rely on it (#1482,
+/// [`NamespaceView::relied_on_value`]): a program that defines a name over an
+/// import before it compiles a call of it gets a binding of its own, and
+/// leaves its libraries' fast paths alone. A definition that gives `env` a
+/// binding of its own marks nothing either: a host namespace that defines
 /// `car` leaves the global `car`'s fast path alone. A read-through record is
 /// in no slot, so a definition over it marks nothing either (#835,
 /// condition 3). Nor is a definition a macro introduced, under the name the
@@ -4567,9 +4570,9 @@ pub(crate) fn define_global(
     value: TaggedValue,
 ) {
     let view = NamespaceView::of(env);
-    if let Some(slot) = view.local_slot(&name) {
-        // Read first: the mark takes `state` mutably.
-        let old = view.slot_value(&state.heap, slot);
+    // Read first: the mark takes `state` mutably.
+    let old = view.relied_on_value(&state.heap.borrow(), &name);
+    if let Some(old) = old {
         mark_if_shadowing_primitive_value(state, old, value);
     }
     view.define(&state.heap, name, value);
@@ -4606,10 +4609,8 @@ fn mark_if_shadowing_primitive_value(state: &mut VmState, old: TaggedValue, new_
 /// `mark_if_shadowing_primitive`). Both import-set resolvers (this file's and
 /// `backend.rs`'s) funnel every binding they install through here, including
 /// names transformed by `ImportSet::resolve_bindings`. Fresh library
-/// environments find no existing binding and mark nothing; over-marking is
-/// possible only when a
-/// library env genuinely rebinds a primitive name, which costs a deopt, never
-/// a wrong result.
+/// environments find no existing binding and mark nothing, and nor does an
+/// import over one that no compiled code relies on (#1482).
 ///
 /// What gets installed is `Library::import_into`'s business — the binding
 /// itself, not the value it held (#406) — so the value compared against is
@@ -4622,7 +4623,7 @@ pub(crate) fn import_export(
     export: &str,
 ) {
     let view = NamespaceView::of(env);
-    let old = view.get(&state.heap, &name);
+    let old = view.relied_on_value(&state.heap.borrow(), &name);
     library.import_into(&state.heap, env, name.as_str(), export);
     mark_if_import_rebound(state, view, &name, old);
 }
@@ -4634,8 +4635,8 @@ fn mark_if_import_rebound(
     old: Option<TaggedValue>,
 ) {
     // Nothing was bound before — every install into a fresh
-    // library environment — so there is nothing to have shadowed, and no
-    // reason to look the name up a second time.
+    // library environment — or nothing relies on it, so there is nothing to
+    // have shadowed, and no reason to look the name up a second time.
     let Some(old) = old else { return };
     if let Some(new) = env.get(&state.heap, name) {
         mark_if_shadowing_primitive_value(state, old, new);

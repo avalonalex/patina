@@ -401,10 +401,17 @@ assumes the global still binds the primitive at run time. That assumption is
 checked, not trusted: `Define`/`StoreGlobal`, an import, and a host's
 definition through `Backend::define_in`, or the deprecated `define` (#673,
 #839), set a per-primitive bit in
-`VmState::shadowed_primitives` when they overwrite a primitive binding, and
+`VmState::shadowed_primitives` when they take a primitive from a binding that
+code compiled before may stand on, and
 every fast path tests its bit (one load+mask) before firing. A definition
 marks by the environment's own binding, the only one a fast path compiled
-there stands on (`define_global`). A set bit routes
+there stands on (`define_global`). A definition over an import, or an import,
+leaves the exporter's cell as it is and gives only this namespace's record
+another, so it marks where code compiled in the namespace relies on the record,
+which the compiler notes in it when it gives a call a fast path (`rely_on`,
+#1482). So a program that defines a `car` of its own before it uses the name
+marks nothing, and its libraries' `car` stays fast. What is written into a cell
+marks always, since other namespaces' records may name the cell. A set bit routes
 the call through the binding the site's `link` links in the frame's unit's
 table, read as `LoadGlobal` reads it, and full call dispatch, which is exactly
 the pre-P2 behavior; the table is read only on this path, so the unshadowed
