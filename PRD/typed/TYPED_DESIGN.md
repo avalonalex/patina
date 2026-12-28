@@ -4858,7 +4858,7 @@ of its tests, each with a program that is as small as possible:
 [`definition-messages.scm`](../../crates/patina-tests/tests/scheme/typed/definition-messages.scm) for definitions. For
 the prototype these are `tests/messages.scm` and `tests/again.scm`. What the one in Patina says about names from outside
 of a `typed` is in `islands.scm` and `again.scm` next to them, and what it says about chapters 12, 13 and 15 in
-`own-tests.scm`, `computed-types.scm` and `lemmas.scm`.
+`check-own-tests.scm`, `check-computed.scm` and `check-lemmas.scm`.
 
 **About values:**
 

@@ -23,7 +23,7 @@
   (syntax-rules ()
     ((_ name (line ...) form ...) (test-equal name '(line ...) (run (lambda () (typed form ...)))))))
 
-(test-begin "typed-computed-types")
+(test-begin "typed-check-computed")
 
 ;;; The string says how many arguments there are, and of what kind.
 (define (format text . arguments)       ; ~a: anything; ~d: a whole number; ~s: a string

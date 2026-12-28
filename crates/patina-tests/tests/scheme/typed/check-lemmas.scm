@@ -24,7 +24,7 @@
   (syntax-rules ()
     ((_ name (line ...) form ...) (test-equal name '(line ...) (run (lambda () (typed form ...)))))))
 
-(test-begin "typed-lemmas")
+(test-begin "typed-check-lemmas")
 
 ;;; The usual laws of + and *, from crates/patina-tests/tests/scheme/proof/ladder.scm.
 (theorem (zero_add (n : Nat)) (= (+ 0 n) n)

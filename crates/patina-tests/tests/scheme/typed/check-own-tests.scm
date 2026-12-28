@@ -46,7 +46,7 @@
 (define-syntax says
   (syntax-rules () ((_ name (line ...) form ...) (test-equal name '(line ...) (printed (with-sorted '(form ...)))))))
 
-(test-begin "typed-own-tests")
+(test-begin "typed-check-own-tests")
 
 (test-group "a test has said yes"
   (good "or the constant is sorted"
