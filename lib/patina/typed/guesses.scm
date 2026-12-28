@@ -2,7 +2,8 @@
 ;;; the lengths of lists: that a variable never falls below, or rises above, what it starts with;
 ;;; that it stays inside of a vector that is read with an index in the loop; the comparisons that
 ;;; stand in the text; that the sum or the difference of two variables never falls or never rises;
-;;; and that one of two is never larger than the other.  A guess is a fact, and a wrong one does no
+;;; and that one of two is never larger than the other.  And that a test which the program defines, and
+;;; which its types ask for, says yes to a variable, as for a list that stays sorted.  A guess is a fact, and a wrong one does no
 ;;; harm: it is crossed out, see texts.scm.
 (define guess-limit 60)
 (define (guesses t c xs ids types places sc)    ; places: ((id . object) ...), where it starts
@@ -53,13 +54,17 @@
            (append (append-map (lambda (m) (between-two (car ns) m)) (cdr ns)) (next (cdr ns)))))))
   (define (new s l) (if (or (null? (terms-of s)) (member s l)) l (cons s l)))
   (let ((ss (reverse (fold new '() all))))
-    (map (lambda (s) (list 'ge s)) (first-ones ss (min guess-limit (length ss))))))
+    (append (append-map (lambda (l) (map (lambda (test) (yes-to test (second l))) (tests-for (third l)))) typed)
+            (map (lambda (s) (list 'ge s)) (first-ones ss (min guess-limit (length ss)))))))
 ;; What is guessed about one variable can be true of the value, too.
 (define (guesses-about-result id ids facts)
   (fold (lambda (f l)
           (fold (lambda (x l)
                   (let ((g (with-objects (list (cons x id)) f)))
-                    (if (or (not (memv x (map car (terms-of (second f))))) (member g l)) l (cons g l))))
+                    (if (or (not (memv x (if (eq? 'ge (car f)) (map car (terms-of (second f))) (cddr (second f)))))
+                            (member g l))
+                        l
+                        (cons g l))))
                 l ids))
         '() facts))
 (define sizes-of-what-is-read

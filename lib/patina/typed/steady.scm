@@ -363,20 +363,26 @@
               (let ((answer (apply yes-to (source-id s) (map result-object rs))))
                 (make-result (result-type r) (conj (result-then r) answer) (conj (result-else r) (opposite answer))
                              (result-after r) (result-object r))))))))
+(define (rule-of-source s type)         ; one for each source, so that it can be found again
+  (set-source-type! s type)
+  (or (any? (lambda (l) (and (eq? s (cdr l)) (car l))) rules-of-sources)
+      (let ((rule (rule-for s))) (set! rules-of-sources (cons (cons rule s) rules-of-sources)) rule)))
 (define (rule-in-program x type)        ; of a procedure x at the top of this program, or #f
-  (let ((s (and (memq x asked-in-types) (source-of x home-now))))
-    (and s (begin (set-source-type! s type) (rule-for s)))))
+  (let ((s (and (memq x asked-in-types) (source-of x home-now)))) (and s (rule-of-source s type))))
 (define (rule-for-others x type)        ; so that the types of other programs can ask for it
-  (let ((s (and (not (assigned-in-home? x home-now)) (source-of x home-now))))
-    (and s (tagged? type 'fn)
-         (begin (set-source-type! s type) #t)
-         (or (any? (lambda (l) (and (eq? s (cdr l)) (car l))) rules-of-sources)
-             (let ((rule (rule-for s)))
-               (set! rules-of-sources (cons (cons rule s) rules-of-sources))
-               rule)))))
+  (let ((s (and (tagged? type 'fn) (not (assigned-in-home? x home-now)) (source-of x home-now))))
+    (and s (rule-of-source s type))))
 (define (asked-sources)                 ; of this program: what types have asked for, and all that it calls
   (fold (lambda (l all) (if (source-asked? (cdr l)) (append (cddr (judge (cdr l))) all) all)) '()
         (if home-now (home-sources home-now) '())))
+
+(define (tests-for t)                   ; those that the types of this program ask for, about one value like that
+  (append-map (lambda (x)
+                (let* ((s (source-of x home-now)) (f (and s (source-type s))))
+                  (if (and f (source-asked? s) (tagged? f 'fn) (= 1 (length (fn-params f)))
+                           (not (first (judge s))) (fits? t (plain (first (fn-params (for-any-type f))))))
+                      (list (source-id s)) '())))
+              (if home-now (first-ones asked-in-types (min 20 (length asked-in-types))) '())))
 
 ;;; A hint, if (sorted? l) is missing: why its text does not help.
 (define (why-not-read f)

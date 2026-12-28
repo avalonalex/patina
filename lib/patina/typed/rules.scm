@@ -180,10 +180,18 @@
   (if (or (not meaning-of) (never? r)) r
       (let ((r (with-object e r)))
         (let next ((o (result-object r)) (rs rs) (fs '()))
-          (define (about part r) (if r (facts-about (result-object r) part sc) '()))
+          (define (about part r)
+            (if r (cons (same-parts part (result-object r) (type-now r sc) 3) (facts-about (result-object r) part sc)) '()))
           (cond ((null? rs) (also (apply conj fs) r))
                 ((pair? rs) (next (list 'cdr o) (cdr rs) (append (about (list 'car o) (car rs)) fs)))
                 (else (next o '() (append (about o rs) fs))))))))
+(define (same-parts o p t depth)        ; o is p, a t.  Then the numbers in them are equal
+  (cond ((none? t) yes)
+        ((fits? t 'int) (compare '= (->sum o) (->sum p)))
+        ((or (= depth 0) (not (fits? t '(pair any any)))) yes)
+        (else (apply conj (map (lambda (step)
+                                 (same-parts (list step o) (list step p) (part-type step t) (- depth 1)))
+                               '(car cdr))))))
 (define (cons-rule e sc want)
   ((typed-rule 'cons
      (lambda (r rs sc)

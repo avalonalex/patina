@@ -196,12 +196,12 @@
   (define (x) (term-in (second p) 'any names sc))
   (define (against-0 op) (takes 1 1) (compared op (list (second p) 0)))
   (define (compared op es)
-    (define (whole? o) (prove (list 'is o 'int) sc))
-    (define (number e)                  ; (o whole?)
+    (define (number e)                  ; (object whole?)
       (let ((o (term-in e 'any names sc)))
-        (cond ((whole? o) (list o #t))
-              ((prove (list 'is o (if (eq? op '=) '(or int frac float complex) '(or int frac float))) sc) (list o #f))
-              (else (list (term-in e 'int names sc) #t)))))
+        (define (is? t) (prove (list 'is o t) sc))
+        (cond ((is? 'int) (list o #t)) ((is? '(or int frac float)) (list o #f))
+              ((and (eq? op '=) (is? '(or int frac float complex))) (list o #f))
+              (else (wrong e "in a condition this has to be " (if (eq? op '=) "a number:" "Real:"))))))
     (let next ((l (map-in-order number es)))
       (if (null? (cdr l)) yes
           (let ((a (first l)) (b (second l)))
@@ -233,11 +233,12 @@
            (else
             (let* ((b (assq (car p) names)) (f (and b (eq? 'standard (second b)) (third b)))
                    (test (and (tagged? f 'fn) (fn-test f))))
-              (if (memq (car p) tests-by-name) (answer-in p (car p) f names sc)
-               (begin (if (not (and test (equal? (first test) (second test))))
-                  (wrong p "this is not a test that a type can use:"))
-              (takes 1 1)
-              (list 'is (term-in (second p) (first (fn-params f)) names sc) (first test))))))))))
+              (cond ((memq (car p) tests-by-name) (answer-in p (car p) f names sc))
+                    ((not (and test (equal? (first test) (second test))))
+                     (wrong p "this is not a test that a type can use:"))
+                    (else
+                     (takes 1 1)
+                     (list 'is (term-in (second p) (first (fn-params f)) names sc) (first test))))))))))
 ;; Those of standard Scheme of which nothing else is known than what they have said.
 (define tests-by-name
   '(even? odd? finite? infinite? nan? char=? char<? char>? char<=? char>=? char-alphabetic?

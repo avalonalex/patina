@@ -225,8 +225,8 @@
   (define (see-to-result! r new)        ; which guesses about the value are still so?
     (let* ((r (with-object 'result r)) (sc (learn r (fold assume sc (facts-now)))) (old (round-result round))
            (places (cons (cons (car old) (result-object r)) (kept-places round)))
-           (facts (cond ((never? r) (cdr old)) ((not (fits? new 'int)) '())
-                        (else (filter (lambda (f) (and (without-variables? f round)
+           (facts (cond ((never? r) (cdr old)) (else (filter (lambda (f) (and (without-variables? f round)
+                                                       (or (fits? new 'int) (not (eq? 'ge (car f))))
                                                        (prove (with-objects places f) sc)))
                                       (cdr old))))))
       (if (not (= (length facts) (length (cdr old)))) (set-round-changed! round #t))
@@ -277,12 +277,12 @@
     (fold assume nothing-known
           (map (lambda (id t) (if (text? t) yes (list 'is id t))) ids types)))
   (define (better? f g)                 ; f is what g says, or less
-    (and (< (constant-of (second g)) (constant-of (second f)))
+    (and (eq? 'ge (car g)) (< (constant-of (second g)) (constant-of (second f)))
          (equal? (terms-of (second g)) (terms-of (second f)))))
   (define (half-of-= f)                  ; and the other half is there too
-    (any? (lambda (g) (equal? (fixed 0) (combine 1 (second f) 1 (second g)))) facts))
+    (any? (lambda (g) (and (eq? 'ge (car g)) (equal? (fixed 0) (combine 1 (second f) 1 (second g))))) facts))
   (filter (lambda (f)
-            (or (half-of-= f) (not (or (prove f sc) (any? (lambda (g) (better? f g)) facts)))))
+            (or (not (eq? 'ge (car f))) (half-of-= f) (not (or (prove f sc) (any? (lambda (g) (better? f g)) facts)))))
           facts))
 ;; After two rounds, lists in a list, or at its end, are taken for lists of any length too, and of
 ;; several values those in one place go together.  40 rounds are enough for a loop that hands a value
