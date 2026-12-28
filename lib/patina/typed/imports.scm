@@ -40,7 +40,7 @@
 (define (standard-library name)         ; or #f
   (let* ((typed? (member name '((patina typed) (patina typed notation))))
          (rows (filter (lambda (row) (equal? (car row) (if typed? '(patina typed) name))) libraries))
-         (names (append (if typed? '(typed use) '()) (append-map cdr rows))))
+         (names (append (if typed? '(typed use export) '()) (append-map cdr rows))))
     (and (pair? rows)
          (make-library name (map (lambda (x) (cons x x)) names)
                        (not (equal? name '(scheme r5rs)))       ; of that one the rows have a part
@@ -123,9 +123,9 @@
    (lambda (x)
      (cond ((assq x found) => cdr)
            ((assq x hidden-here) => cdr)
-           ((or (standard-name? x) (memq x '(typed use)))
+           ((or (standard-name? x) (memq x '(typed use export)))
             (let ((new (hidden-name x)))
-              (if (memq x '(typed use))
+              (if (memq x '(typed use export))
                   (set! not-known
                         (cons (list new "it is a word of (patina typed), and that is not imported here")
                               not-known)))

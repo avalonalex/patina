@@ -409,6 +409,7 @@
     (if (not (eq? 'expression (frame-last f))) (wrong "a body ends with an expression"))
     (set-frame-asked! f #f)
     (map-in-order (lambda (thunk) (thunk)) thunks)))
+(define runs-in-a-body? #f)              ; does this program, because it exports something?
 (define (prepare form env)
   (define here (if (pair? form) form (place)))  ; only lists have a place in a file
   (set! forms-seen (+ forms-seen 1))
@@ -435,9 +436,12 @@
                     (well-formed! m form)
                     (if (and in-body? (memq m '(define-type define-record-type believe)))
                         (wrong "this stands at the top of a program, and not in a body"))
-                    (if (and in-body? (frame-last f))
-                        (wrong (list "in a body the definitions come first: put this and what comes"
-                                     "after it into (let () ...)")))
+                    (if (and (or in-body? runs-in-a-body?) (frame-last f))
+                        (wrong (if in-body?
+                                   (list "in a body the definitions come first: put this and what comes"
+                                         "after it into (let () ...)")
+                                   (list "with (export ...) all of this stands in a body, and there the"
+                                         "definitions come first: put the expressions behind them"))))
                     (let ((thunk ((second l) (cdr form) env)))
                       (later (lambda () (noted form (thunk)))))))
               (else (set-frame-last! f 'expression) (later (lambda () (expand form env)))))))))

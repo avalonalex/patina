@@ -4,7 +4,7 @@
 ;; them.
 (define-library (patina typed words)
   (import (scheme base))
-  (export ann trust assert : define-type believe use)
+  (export ann trust assert : define-type believe use (rename export-word export))
   (begin
     (define-syntax ann (syntax-rules () ((_ e type) e)))        ; e, and the checker has to agree
     (define-syntax trust (syntax-rules () ((_ e type) e)))      ; e, and nobody checks the type
@@ -14,6 +14,8 @@
     ;; since at Gauche's prompt `use` is something else.
     (define-syntax use
       (syntax-rules () ((_ . x) (error "typed: (use ...) comes first in a typed form"))))
+    (define-syntax export-word          ; the names that a typed form guards
+      (syntax-rules () ((_ . x) (error "typed: (export ...) comes first in a typed form"))))
     ;; The name of a type is defined, so that a library can export it, and other typed forms can use
     ;; it: they find it by its value.
     (define-syntax define-type
