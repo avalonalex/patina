@@ -175,6 +175,10 @@ pub(super) struct Compiler {
     isa: OwnedTargetIsa,
     context: Context,
     builder: FunctionBuilderContext,
+    started: std::time::Instant,
+    /// The time spent on Cranelift's form, and in Cranelift.
+    pub(super) built: std::time::Duration,
+    pub(super) compiled: std::time::Duration,
 }
 
 /// The targets of an instruction that goes on in its own fragment.
@@ -191,7 +195,7 @@ fn successors(instruction: &Instruction, pc: usize, mut f: impl FnMut(usize)) {
             f(pc + 2);
             f(target);
         }
-        Return { .. } | Call { .. } | TailCall { .. } => {}
+        Return { .. } | Call { .. } | TailCall { .. } | Apply { .. } | TailApply { .. } => {}
         _ if exits(instruction) => {}
         _ => f(pc + 1),
     }
@@ -201,8 +205,9 @@ fn successors(instruction: &Instruction, pc: usize, mut f: impl FnMut(usize)) {
 fn exits(instruction: &Instruction) -> bool {
     use Instruction::*;
     match instruction {
-        CallPrimitive { entry, .. } | CallPrimitiveDirect { entry, .. } => {
-            matches!(entry, PrimitiveEntry(None))
+        // One that takes no context, but not one with many arguments.
+        CallPrimitive { entry, args, .. } | CallPrimitiveDirect { entry, args, .. } => {
+            matches!(entry, PrimitiveEntry(None)) && args.len() <= helpers::MAX_ARGS
         }
         LoadConst { .. }
         | LoadImmediate { .. }
@@ -220,6 +225,9 @@ fn exits(instruction: &Instruction) -> bool {
         | JumpUnlessShadowed { .. }
         | Call { .. }
         | TailCall { .. }
+        | Apply { .. }
+        | TailApply { .. }
+        | StoreGlobal { .. }
         | Return { .. }
         | Add { .. }
         | Sub { .. }
@@ -280,7 +288,10 @@ pub(super) fn starts(code: &[Instruction]) -> Vec<(usize, Vec<bool>)> {
     let mut i = 0;
     while i < out.len() {
         let calls: Vec<usize> = (0..code.len())
-            .filter(|&pc| out[i].1[pc] && matches!(code[pc], Instruction::Call { .. }))
+            .filter(|&pc| {
+                let calls = matches!(code[pc], Instruction::Call { .. } | Instruction::Apply { .. });
+                out[i].1[pc] && calls
+            })
             .collect();
         for pc in calls {
             if !std::mem::replace(&mut seen[pc], true) {
@@ -855,51 +866,106 @@ impl Translator<'_, '_> {
 
     // ── Calls ───────────────────────────────────────────────────────────
 
-    /// The tests before a call through `func` with `count` arguments, whose
-    /// frame would start `new` bytes into this one: a procedure that takes as
-    /// many, and room for its frame, which is the poll too. Answers its address.
-    fn callee(&mut self, func: Reg, new: i32, count: usize) -> Value {
-        let closure = self.need(func, Kind::Procedure);
-        let desc = self.field(closure, PROCEDURE, 0);
-        let desc = self.unstamped(desc);
-        let at = |offset: usize| offset as i32 - HEADERED as i32;
-        let shape = self.load(desc, at(CODE_SHAPE));
-        let takes = self.b.ins().ireduce(I32, shape);
-        let bad = self.b.ins().icmp_imm_u(IntCC::NotEqual, takes, count as i64);
-        self.guard(bad);
-        let bytes = self.b.ins().ushr_imm_u(shape, 32);
-        let end = self.b.ins().iadd(self.base, bytes);
-        let end = match new + self.delta {
-            0 => end,
-            n => self.b.ins().iadd_imm_s(end, i64::from(n)),
-        };
-        let limit = self.poll_word();
-        let bad = (self.b.ins()).icmp(IntCC::UnsignedGreaterThanOrEqual, end, limit);
-        self.guard(bad);
-        self.load(desc, at(CODE_ENTRY))
+    /// A call of `func`, whose frame starts `new` bytes into this one and which
+    /// returns to `back`, if it is no tail call: `args` is written there for a
+    /// procedure that takes as many, once the stack is known to have room for
+    /// its frame, which is the poll too. Anything else is the helper's to call,
+    /// and so is a call with no `args`, of a list's elements. Answers where to
+    /// go on, and the word to go there with.
+    fn callee(
+        &mut self,
+        func: Reg,
+        args: Option<&[Reg]>,
+        new: i32,
+        back: Option<Value>,
+    ) -> (Value, Value) {
+        let (slow, on) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(slow);
+        let (to, word) = (self.b.declare_var(I64), self.b.declare_var(I64));
+        if let Some(args) = args {
+            let closure = self.read(func);
+            let values: Vec<Value> = args.iter().map(|&arg| self.read(arg)).collect();
+            if self.kind(func) != Kind::Procedure {
+                let other = self.tag_is_not(closure, 15, PROCEDURE);
+                let closed = self.b.create_block();
+                self.b.ins().brif(other, slow, &[], closed, &[]);
+                self.go_to(closed);
+            }
+            let desc = self.field(closure, PROCEDURE, 0);
+            let desc = self.unstamped(desc);
+            let at = |offset: usize| offset as i32 - HEADERED as i32;
+            let shape = self.load(desc, at(CODE_SHAPE));
+            let takes = self.b.ins().ireduce(I32, shape);
+            let count = args.len() as i64;
+            let other = self.b.ins().icmp_imm_u(IntCC::NotEqual, takes, count);
+            let taken = self.b.create_block();
+            self.b.ins().brif(other, slow, &[], taken, &[]);
+            self.go_to(taken);
+            let bytes = self.b.ins().ushr_imm_u(shape, 32);
+            let end = self.b.ins().iadd(self.base, bytes);
+            let end = match new + self.delta {
+                0 => end,
+                n => self.b.ins().iadd_imm_s(end, i64::from(n)),
+            };
+            let limit = self.poll_word();
+            let bad = (self.b.ins()).icmp(IntCC::UnsignedGreaterThanOrEqual, end, limit);
+            self.guard(bad);
+            let entry = self.load(desc, at(CODE_ENTRY));
+            for (i, value) in values.into_iter().enumerate() {
+                // A tail call's argument that is where it goes already.
+                if new != 0 || args[i] != i as Reg {
+                    self.store_frame(value, new + slot(i as Reg));
+                }
+            }
+            self.b.def_var(to, entry);
+            self.b.def_var(word, closure);
+            self.b.ins().jump(on, &[]);
+        } else {
+            self.b.ins().jump(slow, &[]);
+        }
+        self.go_to(slow);
+        let own = self.frame(0);
+        let there = self.frame(new);
+        let instruction = &raw const self.input.code.instructions[self.pc];
+        let instruction = self.int(instruction.addr() as i64);
+        let back = back.unwrap_or(own);
+        let call = helpers::call as *const () as usize;
+        let [address, value] = self.helper_of_two(call, &[own, instruction, there, back]);
+        self.b.def_var(to, address);
+        self.b.def_var(word, value);
+        let not = self.b.create_block();
+        self.b.set_cold_block(not);
+        self.b.ins().brif(address, on, &[], not, &[]);
+        self.go_to(not);
+        self.raise_or_exit(value);
+        self.go_to(on);
+        (self.b.use_var(to), self.b.use_var(word))
     }
-    fn call(&mut self, func: Reg, args: &[Reg], dst: Reg) {
+    /// What a helper that answered no value has to say: it failed, or did
+    /// nothing.
+    fn raise_or_exit(&mut self, word: Value) {
+        let failed = (self.b.ins()).icmp_imm_s(IntCC::Equal, word, helpers::FAILED as i64);
+        let raise = self.exit_to(RAISE | (self.pc + 1) as i64);
+        let exit = self.exit();
+        self.b.ins().brif(failed, raise, &[], exit, &[]);
+    }
+    fn call(&mut self, func: Reg, args: Option<&[Reg]>, dst: Reg) {
         let size = frame_bytes(self.input.code);
-        let entry = self.callee(func, size, args.len());
-        let closure = self.read(func);
-        let values: Vec<Value> = args.iter().map(|&arg| self.read(arg)).collect();
+        let next = self.pc + 1;
+        let name = self.name(next);
+        let back = self.b.ins().func_addr(I64, name);
+        let (entry, word) = self.callee(func, args, size, Some(back));
         let harmless = self.int(TaggedValue::UNSPECIFIED.raw() as i64);
         self.store_frame(harmless, slot(dst));
-        let next = self.pc + 1;
         let pc = self.b.ins().iconst(I32, (next as i64) << 3);
         self.store_frame(pc, META);
         let distance = self.b.ins().iconst(I32, i64::from(size) << 3);
         self.store_frame(distance, size + LINK);
         let meta = self.int(i64::from(dst) << 35);
         self.store_frame(meta, size + META);
-        for (i, value) in values.into_iter().enumerate() {
-            self.store_frame(value, size + slot(i as Reg));
-        }
-        let name = self.name(next);
-        let back = self.b.ins().func_addr(I64, name);
         self.store_frame(back, size + RET);
         let frame = self.frame(size);
-        self.jump_to(entry, frame, closure);
+        self.jump_to(entry, frame, word);
     }
     fn jump_to(&mut self, entry: Value, frame: Value, word: Value) {
         let args = [self.vm, frame, word];
@@ -920,8 +986,8 @@ impl Translator<'_, '_> {
         self.names.insert(start, name);
         name
     }
-    fn tail_call(&mut self, func: Reg, args: &[Reg]) {
-        if let Some(header) = self.header
+    fn tail_call(&mut self, func: Reg, args: Option<&[Reg]>) {
+        if let (Some(header), Some(args)) = (self.header, args)
             && looks_like_self(self.input, self.pc)
         {
             let callee = self.read(func);
@@ -936,16 +1002,9 @@ impl Translator<'_, '_> {
             self.state = before;
             self.go_to(other);
         }
-        let values: Vec<Value> = args.iter().map(|&arg| self.read(arg)).collect();
-        let entry = self.callee(func, 0, args.len());
-        let closure = self.read(func);
-        for (i, value) in values.into_iter().enumerate() {
-            if args[i] != i as Reg {
-                self.store_frame(value, slot(i as Reg));
-            }
-        }
+        let (entry, word) = self.callee(func, args, 0, None);
         let frame = self.frame(0);
-        self.jump_to(entry, frame, closure);
+        self.jump_to(entry, frame, word);
     }
     /// A tail call of the closure that runs: its loop's next round, by way of
     /// the poll.
@@ -985,14 +1044,21 @@ impl Translator<'_, '_> {
 
     /// Call the helper at `address` with `args` past the machine's words.
     fn helper(&mut self, address: usize, args: &[Value]) -> Value {
+        self.host_call(address, args, 1)[0]
+    }
+    fn helper_of_two(&mut self, address: usize, args: &[Value]) -> [Value; 2] {
+        let results = self.host_call(address, args, 2);
+        [results[0], results[1]]
+    }
+    fn host_call(&mut self, address: usize, args: &[Value], results: usize) -> Vec<Value> {
         let mut signature = Signature::new(self.host);
         signature.params = vec![AbiParam::new(I64); args.len() + 1];
-        signature.returns.push(AbiParam::new(I64));
+        signature.returns = vec![AbiParam::new(I64); results];
         let signature = self.b.import_signature(signature);
         let address = self.int(address as i64);
         let all: Vec<Value> = std::iter::once(self.vm).chain(args.iter().copied()).collect();
         let call = self.b.ins().call_indirect(signature, address, &all);
-        self.b.inst_results(call)[0]
+        self.b.inst_results(call).to_vec()
     }
     /// And with the frame and the running instruction, for one that reads them.
     fn helper_of_instruction(&mut self, address: usize) -> Value {
@@ -1010,10 +1076,7 @@ impl Translator<'_, '_> {
         self.b.set_cold_block(cold);
         self.b.ins().brif(none, cold, &[], on, &[]);
         self.go_to(cold);
-        let failed = (self.b.ins()).icmp_imm_s(IntCC::Equal, word, helpers::FAILED as i64);
-        let raise = self.exit_to(RAISE | (self.pc + 1) as i64);
-        let exit = self.exit();
-        self.b.ins().brif(failed, raise, &[], exit, &[]);
+        self.raise_or_exit(word);
         self.go_to(on);
         self.write(dst, word, Kind::Any);
     }
@@ -1208,8 +1271,17 @@ impl Translator<'_, '_> {
                 let truth = self.test(test, a, b);
                 self.write_truth(dst, truth, false);
             }
-            Call { func, args, dst } => self.call(*func, args, *dst),
-            TailCall { func, args } => self.tail_call(*func, args),
+            Call { func, args, dst } => self.call(*func, Some(args), *dst),
+            Apply { func, dst, .. } => self.call(*func, None, *dst),
+            TailCall { func, args } => self.tail_call(*func, Some(args)),
+            TailApply { func, .. } => self.tail_call(*func, None),
+            &StoreGlobal { link, src } => {
+                let value = self.read(src);
+                let (frame, link) = (self.frame(0), self.int(i64::from(link)));
+                let store = helpers::store_global as *const () as usize;
+                let done = self.helper(store, &[frame, link, value]);
+                self.guard(done);
+            }
             &Return { val } => self.return_(val),
             Nop => {}
             _ => unreachable!("{instruction:?} is a branch, or exits"),
@@ -1322,6 +1394,9 @@ fn isa() -> Option<OwnedTargetIsa> {
     ] {
         flags.set(name, value).ok()?;
     }
+    if std::env::var_os("PATINA_JIT_FAST_ALLOC").is_some() {
+        flags.set("regalloc_algorithm", "single_pass").ok()?;
+    }
     let mut isa = cranelift_native::builder().ok()?;
     if cfg!(target_arch = "aarch64") {
         isa.set("sign_return_address", "false").ok()?;
@@ -1335,6 +1410,9 @@ impl Compiler {
             isa: isa()?,
             context: Context::new(),
             builder: FunctionBuilderContext::new(),
+            started: std::time::Instant::now(),
+            built: Default::default(),
+            compiled: Default::default(),
         })
     }
 
@@ -1406,6 +1484,8 @@ impl Compiler {
         // The names are given while the function is built, and compiling adds
         // none; it holds the function meanwhile.
         let names = self.context.func.params.user_named_funcs().clone();
+        self.built += self.started.elapsed();
+        let started = std::time::Instant::now();
         let done = self.context.compile(&*self.isa, &mut Default::default());
         let fragment = match done {
             Ok(code) => {
@@ -1435,6 +1515,7 @@ impl Compiler {
             }
         };
         self.context.clear();
+        self.compiled += started.elapsed();
         fragment
     }
 
@@ -1446,6 +1527,7 @@ impl Compiler {
         start: usize,
         here: &[bool],
     ) -> Option<Fragment> {
+        self.started = std::time::Instant::now();
         let code = &input.code.instructions;
         let regs = usize::from(input.code.num_regs).max(1);
         self.context.func = ir::Function::with_name_signature(
@@ -1485,7 +1567,8 @@ impl Compiler {
         if start == 0 {
             t.enter_body(params[2]);
         } else {
-            let Instruction::Call { dst, .. } = &code[start - 1] else {
+            let (Instruction::Call { dst, .. } | Instruction::Apply { dst, .. }) = &code[start - 1]
+            else {
                 unreachable!("a fragment starts after a call")
             };
             t.write(*dst, params[2], Kind::Any);

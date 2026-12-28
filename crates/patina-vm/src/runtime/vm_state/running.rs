@@ -672,9 +672,44 @@ impl<'s> Running<'s> {
             self.next = self.first.wrapping_add(left.pc());
         }
         if self.state.jit.counts_exits() {
-            self.state.jit.count_exit(self.code, left.pc());
+            let why = self.why_it_left(left.pc());
+            self.state.jit.count_exit(self.code, left.pc(), &why);
         }
         left.why()
+    }
+
+    /// What about the instruction at `pc` made compiled code leave, for the
+    /// counts.
+    #[cfg(feature = "jit")]
+    #[cold]
+    fn why_it_left(&self, pc: usize) -> String {
+        match &self.code.instructions[pc] {
+            crate::types::instruction::Instruction::Call { func, args, .. }
+            | crate::types::instruction::Instruction::TailCall { func, args } => {
+                // SAFETY: an operand of the instruction.
+                let callee = unsafe { self.get(*func) };
+                if pc == 0 {
+                    return "/start".into();
+                }
+                let desc = self.heap.get_vm_closure_code(callee);
+                // SAFETY: a closure's code, which it holds.
+                match desc.and_then(|desc| unsafe { CodeRef::of_word(self.heap, desc) }) {
+                    None => match self.heap.get_procedure(callee).as_deref() {
+                        Some(patina_core::Procedure::Primitive { qualified_name, .. }) => {
+                            format!("/{qualified_name}")
+                        }
+                        _ => format!("/{}", self.heap.type_name(callee)),
+                    },
+                    Some(code) => match code.arity {
+                        Arity::Variadic(_) => "/variadic".into(),
+                        Arity::Fixed(n) if n as usize != args.len() => "/arity".into(),
+                        _ if self.carrier.limit() == 0 => "/poll".into(),
+                        _ => "/room".into(),
+                    },
+                }
+            }
+            _ => String::new(),
+        }
     }
 
     /// Run `code` from its start, in the top frame, which is its.

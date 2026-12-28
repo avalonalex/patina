@@ -18,6 +18,7 @@ use running::{Running, Step};
 use super::control::{
     Reentry, WindStub, abort_to_prompt, across_reentry, call_any, call_value,
     call_value_with_probe, capture_delimited, captured_handlers, classify_error, cx_call_failed,
+    eval_to_vm_error,
     exec_call_primitive, exec_call_primitive_direct, find_prompt, finish_delimited_invoke,
     invoke_step, is_catchable, park_escape, park_transfer, pop_resolved_extents, push_invoke_step,
     raise_step, resume_step, spread_apply_args, step_wind_jump, step_wind_jump_with,
@@ -1017,6 +1018,38 @@ impl VmState {
     #[cfg(feature = "jit")]
     pub(crate) fn enters_primitive(&self, index: usize) -> bool {
         !(self.is_primitive_shadowed(index) || self.is_primitive_replaced(index))
+    }
+
+    /// Whether `callee` is `values`, which the machine answers itself.
+    #[cfg(feature = "jit")]
+    pub(crate) fn is_values(&self, callee: TaggedValue) -> bool {
+        self.reach_heap().get_procedure(callee).is_some_and(|procedure| {
+            let patina_core::Procedure::Primitive { qualified_name, .. } = &*procedure;
+            **qualified_name == *"patina.internal.control/values"
+        })
+    }
+
+    /// The handler of the primitive `callee`, if compiled code's helper may
+    /// call it with `count` arguments: it takes the context, and is neither one
+    /// of the machine's control primitives nor one that may suspend (#1432).
+    #[cfg(feature = "jit")]
+    pub(crate) fn plain_primitive(
+        &self,
+        callee: TaggedValue,
+        count: usize,
+    ) -> Option<patina_primitives::CxHandler> {
+        let procedure = self.reach_heap().get_procedure(callee)?;
+        let patina_core::Procedure::Primitive {
+            qualified_name,
+            registry_index,
+            ..
+        } = &*procedure;
+        let registry = &self.primitive_registry;
+        let index = registry.resolve_index_cached(qualified_name, registry_index)?;
+        let plain = !crate::compiler::primitive_calls::is_excluded(qualified_name)
+            && !registry.may_suspend(index)
+            && registry.check_arity(index, count).is_ok();
+        registry.cx_handler(index).filter(|_| plain)
     }
 
     /// The heap, for a helper that allocates (#1432).
@@ -4172,8 +4205,23 @@ fn raise_compiled(state: &mut VmState, base: usize) -> Step {
     };
     let frame = state.execution.top_frame().expect("no active frame");
     let code = state.code_ref(frame.desc)?;
-    let dst = destination(&code.instructions[frame.pc - 1]).expect("a primitive's call has one");
-    cx_call_failed(state, base, dst, error)
+    let instruction = &code.instructions[frame.pc - 1];
+    let dst = destination(instruction);
+    match (instruction, dst) {
+        (
+            Instruction::CallPrimitive { .. } | Instruction::CallPrimitiveDirect { .. },
+            Some(dst),
+        ) => cx_call_failed(state, base, dst, error),
+        // A primitive called as a value, as `call_value_with_probe` calls it,
+        // or in tail position.
+        (_, dst) => {
+            if let Some(dst) = dst {
+                state.execution.await_destination(base, dst);
+                state.execution.mark_awaiting();
+            }
+            Err(eval_to_vm_error(error))
+        }
+    }
 }
 
 /// The most arguments a primitive's call takes from registers with nothing

@@ -144,6 +144,10 @@ struct Stats {
     refused: usize,
     instructions: usize,
     time: std::time::Duration,
+    built: std::time::Duration,
+    compiled: std::time::Duration,
+    in_fragments: usize,
+    fragments: usize,
     exits: rustc_hash::FxHashMap<(String, usize, String), u64>,
 }
 
@@ -210,6 +214,9 @@ impl Jit {
         let entry = self.try_compile(heap, code, closure);
         if self.counts && let Some(stats) = &mut *STATS.lock().unwrap() {
             stats.time += started.elapsed();
+            if let Some(compiler) = &self.compiler {
+                (stats.built, stats.compiled) = (compiler.built, compiler.compiled);
+            }
             stats.code = self.memory.as_ref().map_or(0, CodeMemory::used);
             stats.instructions += code.instructions.len();
             match entry {
@@ -231,6 +238,10 @@ impl Jit {
         let all: usize = (starts.iter())
             .map(|(_, here)| here.iter().filter(|&&here| here).count())
             .sum();
+        if self.counts && let Some(stats) = &mut *STATS.lock().unwrap() {
+            stats.in_fragments += all;
+            stats.fragments += starts.len();
+        }
         if all > MOST_IN_FRAGMENTS {
             return None;
         }
@@ -296,12 +307,13 @@ impl Jit {
 
     /// Count an exit at `pc` of `code`.
     #[cold]
-    pub(crate) fn count_exit(&self, code: CodeRef, pc: usize) {
+    pub(crate) fn count_exit(&self, code: CodeRef, pc: usize, why: &str) {
         if let Some(stats) = &mut *STATS.lock().unwrap() {
             let name = code.name.as_deref().unwrap_or("?").to_string();
             let what = (code.instructions.get(pc)).map_or(String::new(), |instruction| {
                 let text = format!("{instruction:?}");
-                text.chars().take(60).collect()
+                let (kind, rest) = text.split_once(' ').unwrap_or((&text, ""));
+                format!("{kind}{why} {}", rest.chars().take(50).collect::<String>())
             });
             *stats.exits.entry((name, pc, what)).or_default() += 1;
         }
@@ -312,13 +324,29 @@ extern "C" fn print_stats() {
     let stats = STATS.lock().unwrap();
     let Some(stats) = &*stats else { return };
     eprintln!(
-        "jit: {} bodies, {} refused, {} instructions, {} B of code, {:?} compiling",
-        stats.bodies, stats.refused, stats.instructions, stats.code, stats.time
+        "jit: {} bodies, {} refused, {} instructions, {} in {} fragments, {} B of code, \
+         {:?} compiling ({:?} building, {:?} in Cranelift)",
+        stats.bodies,
+        stats.refused,
+        stats.instructions,
+        stats.in_fragments,
+        stats.fragments,
+        stats.code,
+        stats.time,
+        stats.built,
+        stats.compiled
     );
     let mut exits: Vec<_> = stats.exits.iter().collect();
     exits.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
     let all: u64 = exits.iter().map(|(_, count)| **count).sum();
     eprintln!("jit: {all} exits");
+    let mut kinds: rustc_hash::FxHashMap<&str, u64> = Default::default();
+    for ((_, _, what), count) in &exits {
+        *kinds.entry(what.split([' ', '{']).next().unwrap_or("")).or_default() += **count;
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    eprintln!("jit: kinds {kinds:?}");
     for ((name, pc, what), count) in exits.into_iter().take(25) {
         eprintln!("jit: {count:>10} of {name} at {pc}: {what}");
     }
