@@ -1017,3 +1017,17 @@ in steady.scm
 (: f (-> (x : Integer where (or (liar? x) (not (liar? x)))) Integer))
 (define (f x) (not-so x) (car x))
 (f 1)
+
+# while-it-still-runs
+A form that has not come to its end defines something again, and what is checked meanwhile relies on the old one.
+in known.scm
+- (if (not (eq? text (car form)))
++ (if #f
+(import (scheme base) (scheme eval) (scheme repl) (patina typed))
+(define here (interaction-environment))
+(define (hook)
+  (eval '(typed (use old) (: of-old (-> Integer)) (define (of-old) (+ 1 (old 1)))) here)
+  0)
+(typed (: old (-> Integer Integer)) (define (old n) n))
+(typed (believe hook (-> Any)) (define waited (hook)) (: old (-> Integer String)) (define (old n) "no"))
+(typed (use of-old) (of-old))

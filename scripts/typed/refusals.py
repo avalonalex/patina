@@ -1,6 +1,13 @@
-"""Every place where the checker refuses something, and what happens without it (see gallery.py)."""
+"""refusals.py [--quick]: every place where the checker of (patina typed) refuses something, and what
+happens without it.
+
+refusals.txt says of each place what shows that it is needed.  With --quick this only looks whether
+the list is complete, and names no entry of gallery.txt that is gone.  Otherwise it takes out one
+place after the other, and gives the weakened checker the programs of the tests that came there: is
+one of them accepted now, and does it fail when it runs?  Then the place needs no other reason, and
+the list has to say `test`.  This takes some minutes.  JOBS and PATINA are as in gallery.py."""
 import collections, concurrent.futures, os, pathlib, re, shutil, sys, tempfile
-from programs import nodes, programs, replaced, root, scheme
+from programs import here, nodes, programs, replaced, root, scheme
 
 library = root / 'lib'
 REFUSING = {'wrong', 'complain', 'mismatch', 'refuse', 'complain-about'}
@@ -143,7 +150,31 @@ def witness(place, some, corpus):
             best = best or (w, n, how)
     return best
 
+def reasons():
+    """{key: reason} as in refusals.txt"""
+    text = (here / 'refusals.txt').read_text().split('\n\n', 2)[2]
+    lines = text.rstrip('\n').split('\n')
+    return dict(zip(lines[::2], (l.strip() for l in lines[1::2])))
+
+def complaints(all_places):
+    """What is wrong with the list."""
+    said, there = reasons(), {p.key.rstrip() for p in all_places}
+    entries = set(re.findall(r'(?m)^# (.*)', (here / 'gallery.txt').read_text()))
+    for key in sorted(there - set(said)): yield 'refusals.txt does not have ' + key
+    for key in sorted(set(said) - there): yield 'refusals.txt has a place that is gone: ' + key
+    for key, why in said.items():
+        word, _, name = why.partition(' ')
+        if word not in ('test', 'gallery', 'systems', 'form', 'limit', 'twice', 'unknown', 'careful') \
+           or (word == 'gallery') != bool(name): yield 'refusals.txt: %s: what is "%s"?' % (key, why)
+        if name and name not in entries: yield 'refusals.txt: gallery.txt has no ' + name
+
 if __name__ == '__main__':
+    wrong = list(complaints(places()))
+    for w in wrong: print(w)
+    if wrong or '--quick' in sys.argv:
+        print(len(places()), 'places,', len(wrong), 'complaints')
+        sys.exit(bool(wrong))
+    said = reasons()
     corpus = list(programs(('bad', 'refused', 'says', 'strict')))
     all_places = places()
     print(len(all_places), 'places,', len(corpus), 'programs', flush=True)
@@ -159,4 +190,9 @@ if __name__ == '__main__':
             how = 'not reached' if not n else 'refused anyway' if not found else found[2]
             count[how] += 1
             print('%-14s %3d %s%s' % (how, n, place.key, '   <- way %d, %s' % (found[0], corpus[found[1]][1]) if found else ''), flush=True)
+            if (how == 'fails') != (said[place.key.rstrip()] == 'test') and not (
+                    how == 'fails' and said[place.key.rstrip()].startswith('gallery ')):
+                count['WRONG'] += 1
+                print('WRONG: refusals.txt says of it:', said[place.key.rstrip()], flush=True)
     print(dict(count))
+    sys.exit(count['WRONG'] > 0)

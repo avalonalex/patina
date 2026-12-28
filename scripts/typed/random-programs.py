@@ -10,7 +10,8 @@ say what they take.  It is a failure
   - if there is an error that the program does not raise itself,
   - if a value is not what a type line promises,
   - if a program comes to its end, although the checker thinks that it never gets there.
-A program may stop by itself, run for ever, or need too much room.  That is no failure.  And a
+What the types of standard Scheme leave open, such as (exact +inf.0), is no failure: see chapter 19 of
+TYPED_DESIGN.md.  A program may stop by itself, run for ever, or need too much room.  That is no failure.  And a
 program that changes a constant is left out, because the checker does not look for that.
 
 --seed=N          where the random numbers start (default 1).  The same seed makes the same
@@ -40,7 +41,7 @@ MEGABYTES = 1000                        # a process that has more is stopped
 # ---- Forms.  A list is a list, and everything else is a string, as it stands in the text.
 
 TOKEN = re.compile(r'''(?: \s | ;[^\n]* )*
-    ( "(?:[^"\\] | \\.)*" | \#\\.[^\s()";']* | \#u8\([^()]*\) | \#\( | ,@ | [()'`,]
+    ( "(?:[^"\\] | \\.)*" | \|[^|]*\| | \#\\.[^\s()";']* | \#u8\([^()]*\) | \#\( | ,@ | [()'`,]
     | [^\s()"';`,]+ )''', re.X | re.S)
 SHORT = {"'": 'quote', '`': 'quasiquote', ',': 'unquote', ',@': 'unquote-splicing'}
 
@@ -80,7 +81,7 @@ def lay_out(form, indent=0):
 def can_be_written(form):
     """Whether dots stand only before the last part of a list."""
     if isinstance(form, str): return form != '.'
-    if '.' in form and (form.index('.') != len(form) - 2 or len(form) < 3 or form[0] == '#('):
+    if '.' in form and (form.count('.') > 1 or form.index('.') != len(form) - 2 or len(form) < 3 or form[0] == '#('):
         return False
     return all(can_be_written(part) for part in form if part != '.')
 
@@ -119,6 +120,8 @@ def programs_of_the_tests(right):
         forms = read(text)
         if {'trust', 'believe'} & set(names_in(forms)): continue        # these may well be wrong
         if '#0=' in text: continue      # the parts of a ring cannot be moved apart
+        if '-file' in text or 'environment' in text: continue   # nobody has read these programs, so
+                                        # they touch no files, and they load nothing
         if all(isinstance(form, list) and form for form in forms): yield where, forms
 
 # ---- Changes.
@@ -152,8 +155,26 @@ ALIKE = [line.split() for line in '''
     Integer Natural Rational Float Real Number Any
     Integer String Symbol Boolean Char Null
     Listof Vectorof
-    U Pairof'''.strip().split('\n')]
-CONSTANTS = read('''0 1 -1 1/2 1.0 +nan.0 #t #f "s" 'a '() (list 1) (vector 1 "s")''')
+    U Pairof
+    car cdr cadr cddr caar cdar caddr
+    vector list
+    vector-set! vector-fill!
+    + - * max min quotient
+    symbol->string number->string string->symbol
+    Integer Natural Real Rational Number Any String Symbol Boolean Null Float Nothing
+    A B
+    Listof Vectorof Promiseof Parameterof
+    U Pairof List
+    call/cc force
+    delay delay-force
+    if and or begin when unless
+    cond case
+    1 0 -1 5 1/2 1.5 "a" #t #f'''.strip().split('\n')]
+CONSTANTS = read('''0 1 -1 1/2 1.0 +nan.0 #t #f "s" 'a '() '(1 2) '("a" b) (list 1) (vector 1 "s") (vector 1 2)
+    (lambda (x) x) car''')
+SOME_TYPES = read('''Integer String Symbol Any Boolean Null Real Natural (Listof Integer) (Listof Any)
+    (Vectorof Integer) (Vectorof Any) (U Integer String) (U Integer #f) (Pairof Any Any) (-> Any Any)
+    (-> Integer Integer) (Vectorof Real) Vector Procedure Nothing''')
 KINDS = '''boolean? char? exact-integer? list? null? number? pair? procedure? real? string? symbol?
     vector?'''.split()
 FAIL = ['5']                    # a call of 5: accepted only where the checker expects nobody
@@ -174,11 +195,14 @@ def another_word(word, rnd):
 
 class Change:
     """A random change of a program."""
-    def __init__(self, program, rnd):
-        self.program, self.rnd = program, rnd
+    def __init__(self, program, rnd, others=()):
+        self.program, self.rnd, self.others = program, rnd, others
         all_places = [p for p in places(program) if len(p) > 1 and at(program, p) != '#(']
-        self.in_types = [p for p in all_places if program[p[0]][0] == ':' and p[1] > 1]
-        self.in_code = [p for p in all_places if program[p[0]][0] != ':']
+        def in_a_type(p):               # of a type line, or of an ann
+            return (program[p[0]][0] == ':' and p[1] > 1
+                    or any(i == 2 and at(program, p[:n])[:1] == ['ann'] for n, i in enumerate(p) if n))
+        self.in_types = [p for p in all_places if in_a_type(p)]
+        self.in_code = [p for p in all_places if program[p[0]][0] != ':' and not in_a_type(p)]
 
     def make(self):
         """The changed program, or None if what was tried does not fit."""
@@ -231,6 +255,11 @@ class Change:
     def another_form(self, form, place, in_a_type):
         rnd, kind = self.rnd, one_of(self.rnd, TO_A_FORM if in_a_type else TO_CODE)
         if kind == 'from elsewhere':
+            if in_a_type and rnd.random() < .5: return rnd.choice(SOME_TYPES)
+            if self.others and not in_a_type and rnd.random() < .5:
+                other = Change(rnd.choice(self.others)[1], rnd)         # another program
+                longer = [p for p in other.in_code if isinstance(at(other.program, p), list)]
+                return at(other.program, rnd.choice(longer))
             return at(self.program, rnd.choice(self.in_types if in_a_type else self.in_code))
         if kind == 'change something first': return ['begin', self.something_changes(place), form]
         if kind == 'fail': return FAIL
@@ -251,8 +280,21 @@ class Change:
     def detour(self, form):
         """The same value in another way.  Or only if a test says yes, or no; this may be accepted
         only if the checker is right about the value."""
-        test = self.rnd.choice([[kind, 'it'] for kind in KINDS] + read('(<= 0 it) (= 0 it)'))
+        test = self.rnd.choice([[kind, 'it'] for kind in KINDS] + read('''(<= 0 it) (= 0 it) (not it)
+            (eq? it 'a) (eqv? it 5) (equal? it '(1 2)) (and (pair? it) (string? (car it)))'''))
+        constant, some_type = self.rnd.choice(CONSTANTS), self.rnd.choice(SOME_TYPES)
         return self.rnd.choice([
+            ['ann', form, some_type], ['force', ['delay', form]], ['cadr', ['list', '1', form]],
+            ['ann', ['call/cc', ['lambda', ['k'], ['k', form]]], some_type],
+            ['let-values', [[['it', 'it2'], ['values', form, constant]]], 'it'],
+            ['let', [['it', form]], ['set!', 'it', constant], 'it'],
+            ['let', [['it', ['vector', form]]], ['vector-set!', 'it', '0', constant],
+             ['vector-ref', 'it', '0']],
+            [['make-parameter', form]], ['cond', [form, '=>', ['lambda', ['it'], 'it']], ['else', constant]],
+            ['or', form, constant], ['and', form, constant],
+            ['guard', ['e', ['#t', form]], ['raise', '1']],
+            [['ann', ['lambda', ['it'], 'it'], ['All', ['A'], ['->', 'A', 'A']]], form],
+            ['car', ['map', ['lambda', ['it'], 'it'], ['list', form]]],
             ['let', [['it', form]], ['if', test, 'it', FAIL]],
             ['let', [['it', form]], ['if', test, FAIL, 'it']],
             ['let', [['it', form]], 'it'], [['lambda', [], form]], [['lambda', ['it'], 'it'], form],
@@ -324,12 +366,12 @@ class Change:
             new = ['begin', self.something_changes(place, variables_in(test)), new]
         return with_at(self.program, place, new)
 
-def changed(program, rnd):
-    """The program after one, two or three changes."""
+def changed(program, rnd, others=()):
+    """The program after one, two or three changes.  others: where a form can come from."""
     while True:
         new = program
         for _ in range(rnd.choice([1, 1, 1, 2, 2, 3])):
-            try: new = Change(new, rnd).make() or new
+            try: new = Change(new, rnd, others).make() or new
             except NO_SENSE: pass
         if new != program and can_be_written(new): return new
 
@@ -698,9 +740,11 @@ ANSWER = re.compile(r'^\((\d+) #([tf]) #([tf]) (\d+) "((?:[^"\\]|\\.)*)"\)$', re
 
 LIBRARY = """;;; For programs that run without the checker: it tells on the error port how it goes.
 (define-library (random-programs)
-  (export error raise raise-continuable assert exit emergency-exit expt promise-broken run)
-  (import (rename (scheme base) (error r:error) (raise r:raise) (expt r:expt)
-                  (raise-continuable r:raise-continuable))
+  (export error raise raise-continuable assert exit emergency-exit expt promise-broken run
+          exact inexact->exact numerator denominator integer->char utf8->string)
+  (import (rename (scheme base) (error r:error) (raise r:raise) (expt r:expt) (exact r:exact)
+                  (numerator r:numerator) (denominator r:denominator) (utf8->string r:utf8->string)
+                  (integer->char r:integer->char) (raise-continuable r:raise-continuable))
           (scheme eval) (scheme repl) (scheme write))
   (begin
     ;; A program may stop by itself: what it raises is remembered, and is no failure.
@@ -715,6 +759,17 @@ LIBRARY = """;;; For programs that run without the checker: it tells on the erro
     (define (expt x n)                  ; for a number that is too large, Patina gives +inf.0
       (if (and (exact? x) (exact? n) (< 10000 (abs n)) (not (memv x '(-1 0 1)))) (raise 'too-large)
           (r:expt x n)))
+    ;; What the types leave open, and chapter 19 says so: then the program stops, too.
+    (define-syntax left-open
+      (syntax-rules ()
+        ((_ (name original fine?) ...)
+         (begin (define (name x . more) (if (fine? x) (apply original x more) (raise 'left-open))) ...))))
+    (define (may-be-exact? x) (or (exact? x) (= 0 (* 0 x))))
+    (define (text? b) (guard (e (#t #f)) (r:utf8->string b) #t))
+    (left-open (exact r:exact may-be-exact?) (inexact->exact r:exact may-be-exact?)
+               (numerator r:numerator may-be-exact?) (denominator r:denominator may-be-exact?)
+               (utf8->string r:utf8->string text?)
+               (integer->char r:integer->char (lambda (n) (not (<= 55296 n 57343)))))
     (define (promise-broken . what) (apply r:error what))
 
     (define (tell number what . more)
@@ -747,7 +802,8 @@ LIBRARY = """;;; For programs that run without the checker: it tells on the erro
                   (if thunk (goes-well? number thunk))
                   (next (cdr calls) (+ number 1)))))))))
 """
-RUN = """(import (except (scheme base) error raise raise-continuable expt) %s
+RUN = """(import (except (scheme base) error raise raise-continuable expt exact numerator denominator
+                utf8->string integer->char) %s
         (except (patina typed notation) assert) (random-programs))
 (run '%%s '%%s)
 """ % STANDARD
@@ -846,7 +902,7 @@ class Search:
             self.made += 1
             rnd = random.Random('%d, program %d' % (self.seed, self.made))
             where, program = rnd.choices(self.starts, self.weights)[0]
-            program = changed(program, rnd)
+            program = changed(program, rnd, self.starts)
             if show(program) not in self.seen: batch.append((self.made, where, program))
             self.seen.add(show(program))
         return batch

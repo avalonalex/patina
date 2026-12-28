@@ -1,0 +1,555 @@
+Every place where the checker says no, and what shows that it is needed.  refusals.py finds the
+places in the library, and complains if this list has one too many or too few: so nobody adds a
+rule, or takes one away, without a word about it here.  Under each place stands one of these:
+
+  test          without it, a program of the tests is accepted that fails (`refusals.py` looks for it)
+  gallery NAME  so says the entry NAME of gallery.txt, whose program is stopped at this place
+  systems       Scheme systems do different things there, or it is an error on one of them only
+  form          this is no type, or no form, as it has to be written, so there is nothing to check
+  limit         an answer would take too long, or too much memory
+  twice         without it, another place refuses the same programs of the tests, with other words
+  unknown       without it there is nothing to go on: a name, a type or a test that nobody knows
+  careful       perhaps it could be left out: nobody has found a program that needs it
+
+calls.scm: a parameter object takes no arguments
+    systems
+calls.scm: by its type this does not take
+    twice
+calls.scm: by its type this takes
+    gallery so-many-arguments
+calls.scm: (mismatch e r sc want want)
+    test
+calls.scm: (mismatch e r sc want (substitute (filter (lambda (b) (not (
+    gallery vectors-can-be-shared
+calls.scm: (wrong it-grows)
+    limit
+calls.scm: (wrong it-grows) #2
+    limit
+cells.scm: (wrong it-grows)
+    twice
+cells.scm: is defined outside, and cannot be assigned here
+    twice
+cells.scm: (wrong it-grows) #2
+    limit
+cells.scm: (wrong it-grows) #3
+    twice
+complain.scm: what stands before this has taken too long, so nobody looks
+    limit
+complain.scm: this takes too long: type lines for the procedures that it u
+    limit
+computed.scm: there is no type rule with this name:
+    unknown
+computed.scm: a type rule is for the calls of a procedure, and this is non
+    unknown
+computed.scm: this program has a type of its own with the name
+    gallery a-type-of-its-own
+computed.scm: the type rule
+    unknown
+computed.scm: the type rule #2
+    unknown
+definitions.scm: has a type line already
+    form
+definitions.scm: has a type line and no definition here
+    form
+definitions.scm: belongs to a record type, and cannot be assigned
+    twice
+definitions.scm: has a type that a rule computes, and what is assigned here i
+    careful
+definitions.scm: is assigned somewhere, and so it needs a type line here:
+    unknown
+definitions.scm: what comes after this is never reached
+    test
+definitions.scm: (mismatch x r sc line line)
+    gallery what-it-holds-first
+definitions.scm: the systems do not agree what
+    systems
+definitions.scm: (wrong)
+    gallery before-its-definition
+definitions.scm: has no value yet when
+    gallery too-early
+definitions.scm: this is a procedure, and its type line says
+    twice
+expand.scm: the systems do not agree what
+    test
+expand.scm: a macro mentions
+    test
+expand.scm: a name that ends in a space and a number is for the checker
+    test
+expand.scm: is defined twice
+    systems
+expand.scm: is a word of the language, and cannot be defined
+    systems
+expand.scm: outside there is a macro
+    test
+expand.scm: (wrong (cdr l))
+    form
+expand.scm: is used before this, and there it is something else
+    systems
+expand.scm: a macro makes two variables here that have one name: Patina
+    test
+expand.scm: is a macro, and not a value
+    test
+expand.scm: is a word of the language, and not a value
+    test
+expand.scm: () is no expression; the empty list is written '()
+    systems
+expand.scm: a macro makes this vector. Then it needs a ' before it:
+    systems
+expand.scm: (wrong no-value-in-chibi)
+    systems
+expand.scm: a typed form with (export ...) defines something, and has no
+    form
+expand.scm: there is nothing in this, and so no value
+    systems
+expand.scm: (wrong (map (lambda (x) (if (string? x) x (code x))) (cdr e)
+    test
+expand.scm: definitions and type lines stand at the start of a body, or
+    systems
+expand.scm: belongs into another form
+    test
+expand.scm: belongs to the beginning of a file
+    test
+expand.scm: a call is a list, and this ends with a dot and something els
+    test
+expand.scm: a clause of case begins with a list of data
+    test
+expand.scm: a macro makes a variable
+    systems
+expand.scm: may have no value yet when
+    systems
+expand.scm: else needs something to do, and it comes last
+    test
+expand.scm: after => comes one procedure
+    test
+expand.scm: the systems do not agree what #2
+    systems
+expand.scm: the systems do not agree what #3
+    systems
+expand.scm: the systems do not agree what such a word does as an element
+    test
+expand.scm: if one template is in another one, the systems do not agree
+    test
+expand.scm: is not right: it takes one expression
+    form
+expand.scm: if a macro makes one template in another one, the systems do
+    systems
+expand.scm: ,@ belongs into a list
+    systems
+expand.scm: is a macro, and not a value #2
+    twice
+expand.scm: is a macro, and not a type
+    twice
+expand.scm: a macro has the type
+    form
+expand.scm: this is a type already, so the variable needs another name:
+    twice
+expand.scm: a macro has a
+    form
+expand.scm: a body ends with an expression
+    test
+expand.scm: (wrong no-value-in-chibi) #2
+    systems
+expand.scm: this stands at the top of a program, and not in a body
+    systems
+expand.scm: in a body the definitions come first: put this and what come
+    systems
+expand.scm: a typed form with (export ...) stands at the top of a file,
+    form
+expand.scm: only names can be exported
+    form
+expand.scm: is not defined here
+    unknown
+expand.scm: a macro is known only in the typed form that defines it
+    unknown
+expand.scm: (wrong line)
+    unknown
+expand.scm: a macro makes two fields here that have one name: chibi mixe
+    systems
+expand.scm: I know only macros that are made with syntax-rules
+    test
+expand.scm: a macro looks for
+    systems
+expand.scm: a macro looks for #2
+    test
+expand.scm: a macro looks for the
+    systems
+files.scm: is in two files,
+    systems
+files.scm: is a library of standard Scheme, and here is another one
+    systems
+files.scm: : there is no such file
+    unknown
+files.scm: (wrong x)
+    form
+files.scm: chibi looks for this where the program was started: in a lib
+    systems
+files.scm: a macro makes this, and the systems do not agree where the f
+    systems
+files.scm: I want the name of a file, a string
+    form
+files.scm: these files include each other, or there are too many
+    limit
+files.scm: this file is included itself, from another folder, and the s
+    systems
+files.scm: one name stands here twice:
+    systems
+files.scm: a typed form cannot stand in another one:
+    form
+files.scm: I want (export name ...)
+    form
+files.scm: this names no library:
+    form
+files.scm: the systems do not agree whether
+    systems
+files.scm: a macro makes this condition, and some systems do not know i
+    systems
+files.scm: this is no name of a feature:
+    systems
+files.scm: I do not know this condition:
+    systems
+files.scm: a clause looks like this:
+    form
+files.scm: else stands in the last clause
+    form
+files.scm: no clause fits this system, and then not all systems go on
+    systems
+files.scm: : there is nothing in this file
+    form
+files.scm: there is a library with this name already
+    systems
+files.scm: this imports nothing
+    form
+files.scm: this is no library:
+    form
+files.scm: I do not know this declaration of a library
+    form
+files.scm: this cannot be exported:
+    form
+files.scm: I do not know this declaration of a library #2
+    form
+files.scm: this comes after a part of the library, and in Gauche that d
+    systems
+files.scm: this names no library
+    form
+files.scm: this library comes further down in this file
+    unknown
+files.scm: these libraries import each other
+    unknown
+files.scm: was refused, so nobody looks at what imports it
+    unknown
+files.scm: in
+    unknown
+files.scm: in #2
+    unknown
+forms.scm: one of these has a type line already
+    form
+forms.scm: is the name of a loop, and cannot be assigned
+    careful
+forms.scm: does not always give the same number of values
+    gallery not-always-so-many
+forms.scm: has to be a parameter object
+    gallery a-parameter-that-is-none
+front.scm: a typed form exports this, so it needs its type line there
+    unknown
+front.scm: this is defined here, and it is no procedure: give it a type
+    careful
+front.scm: nobody looks at
+    gallery believed-and-assigned
+front.scm: nobody looks at #2
+    gallery believed-and-too-early
+front.scm: this is a circle, or far too long
+    limit
+front.scm: in this there are too many lists in each other
+    limit
+front.scm: I want a list of definitions and expressions
+    form
+guards.scm: there is no test for it
+    gallery somebody-elses-type
+guards.scm: it has too many different parts
+    limit
+guards.scm: a vector cannot be shared and have its elements wrapped
+    gallery a-vector-of-procedures
+guards.scm: nobody can see that a procedure works for every type
+    gallery good-for-every-type
+guards.scm: one cannot see which of these types a call goes by
+    gallery which-type-a-call-goes-by
+guards.scm: one can give a parameter object other values, and no guard s
+    gallery a-parameter-that-crosses
+guards.scm: nobody can see what a promise will give: take a procedure wi
+    gallery a-promise-that-comes-in
+guards.scm: there is no test for it #2
+    gallery somebody-elses-type
+guards.scm: one cannot see which of these types a procedure has
+    gallery one-procedure-or-another
+guards.scm: a record cannot be shared and have its fields wrapped:
+    gallery a-record-with-a-procedure-inside
+guards.scm: a macro has made what reads its fields
+    unknown
+guards.scm: I see no test for this record
+    unknown
+guards.scm: it does not always give the same number of values
+    careful
+guards.scm: nobody can see whether this test is right
+    gallery a-test-from-outside
+guards.scm: nobody can see whether a no of this test is right. Then let
+    twice
+guards.scm: a condition mentions it, and there is no test for it
+    unknown
+guards.scm: a condition says that something is not in it, and nobody can
+    unknown
+guards.scm: its condition mentions something that has no value outside
+    unknown
+guards.scm: its condition asks for a test that has no value outside
+    unknown
+guards.scm: its condition asks for a test of something with a procedure
+    unknown
+guards.scm: a macro has made what reads the field in its condition
+    unknown
+imports.scm: is not exported there
+    unknown
+imports.scm: one name is renamed twice here, and the systems do not agree
+    systems
+imports.scm: two things get the name
+    systems
+imports.scm: I do not find this library, so I do not know what names it h
+    unknown
+imports.scm: this is exported, so it
+    unknown
+imports.scm: is a type that only the file of types knows. The others
+    unknown
+imports.scm: is not defined here, and not imported
+    unknown
+imports.scm: one name is exported twice
+    systems
+known.scm: nothing has this type
+    unknown
+known.scm: has no value here
+    unknown
+known.scm: gets other values, and only the form that defines it sees wh
+    gallery the-value-of-today
+known.scm: has the same value now, and it gets others:
+    careful
+known.scm: nobody has said what
+    unknown
+known.scm: I see no typed form that has defined this
+    gallery found-by-its-name
+known.scm: one typed form believes
+    gallery two-beliefs
+known.scm: code that was checked before uses the
+    gallery a-later-form
+known.scm: code that was checked before uses this, and this form does
+    careful
+known.scm: a typed form that has not come to its end defines
+    gallery while-it-still-runs
+known.scm: a type of code that was checked before asks for this test, o
+    gallery what-a-macro-defines
+known.scm: (complain lines)
+    unknown
+known.scm: cannot pass the border:
+    gallery good-for-every-type
+known.scm: one name is exported twice
+    systems
+lambdas.scm: this has to take
+    test
+lambdas.scm: this can say yes, and I cannot see that
+    gallery a-yes-that-is-believed
+lambdas.scm: this can say no, and I cannot see that
+    gallery a-fact-about-an-argument
+lemmas.scm: this type cannot be a lemma:
+    unknown
+look.scm: (mismatch e r sc want want)
+    gallery vectors-can-be-shared
+look.scm: has to be one value
+    systems
+look.scm: is a type, and not a value
+    test
+look.scm: I do not know
+    gallery every-car-is-the-standard-one
+look.scm: I do not know #2
+    test
+look.scm: this type is too large
+    limit
+look.scm: (wrong (list message (code (car parts))) (and (symbol? (car
+    form
+look.scm: I cannot see that
+    gallery vectors-can-be-shared
+macros.scm: the rules of a macro look like this:
+    test
+macros.scm: Patina wants at least one rule in a macro
+    test
+macros.scm: here
+    systems
+macros.scm: here #2
+    systems
+macros.scm: dots come after something
+    systems
+macros.scm: dots after a vector that has dots in it:
+    systems
+macros.scm: a list in a pattern can have dots once
+    test
+macros.scm: dots after the literal
+    systems
+macros.scm: is for other dots here than in the pattern
+    test
+macros.scm: so many dots after
+    test
+macros.scm: nothing says how often to repeat
+    test
+macros.scm: a name stands twice in this pattern
+    test
+macros.scm: (wrong)
+    twice
+macros.scm: this ends with a dot, and then the systems do not agree
+    systems
+macros.scm: no rule of this macro fits here. It has rules for:
+    form
+macros.scm: what is before the dots does not have the same number of par
+    test
+macros.scm: macros make more and more of this, and it does not seem to c
+    limit
+notation.scm: this word has a meaning in types already, and cannot be a na
+    form
+notation.scm: this is a circle, or much too large:
+    limit
+notation.scm: this is not a type:
+    form
+notation.scm: a type is a list, and this ends with a dot and something els
+    form
+notation.scm: the arrow comes first, as in (-> Integer String):
+    form
+notation.scm: this is not a type: #2
+    form
+notation.scm: this is not a type: #3
+    form
+notation.scm: case-> takes types that begin with ->, one or more:
+    form
+notation.scm: I want (All (A ...) type), with different names:
+    form
+notation.scm: All is for the type of a procedure:
+    form
+notation.scm: this is not a type: #4
+    form
+notation.scm: this is a type already, so the variable needs another name:
+    form
+notation.scm: here is a place for exactly one value:
+    form
+notation.scm: a list of any length is a (Listof A), and one with two eleme
+    twice
+notation.scm: this word is no type by itself:
+    twice
+notation.scm: there is no type with this name, and a value with a name is
+    twice
+notation.scm: there is no type with this name (for any type, write (All (
+    twice
+notation.scm: there is no type with this name:
+    twice
+notation.scm: this name takes
+    form
+notation.scm: the last type in it is that of the result, and there is none
+    form
+notation.scm: this tests its first argument, and takes none:
+    form
+notation.scm: after the * comes the type of the result, and nothing else:
+    form
+notation.scm: after the : I want one type, or two with a / between them:
+    form
+notation.scm: I want (name : type) or (name : type where test ...):
+    form
+notation.scm: here this is not the one of standard Scheme, and so a type c
+    form
+notation.scm: the number of arguments is not right:
+    twice
+notation.scm: in a condition this has to be
+    twice
+notation.scm: this is not a test:
+    twice
+notation.scm: this is not a test that a type can use:
+    form
+notation.scm: this is not a test that a type can use: #2
+    twice
+notation.scm: the number of arguments is not right: #2
+    twice
+notation.scm: a type can ask for symbols, #t, #f and '() this way, and not
+    form
+notation.scm: the number of arguments is not right: #3
+    form
+notation.scm: this comes further on, so the condition has to stand there:
+    twice
+notation.scm: the type of a field can only mention this field, and no othe
+    twice
+notation.scm: nothing with this name is known here:
+    twice
+notation.scm: a type can mention the parameters before it, and
+    form
+notation.scm: this cannot stand in a type:
+    twice
+notation.scm: this product is too large for a type:
+    twice
+notation.scm: this cannot stand in a type: #2
+    gallery the-first-guess
+notation.scm: in a condition this has to be #2
+    form
+notation.scm: I want (define-type name type) or (define-type (name A ...)
+    form
+notation.scm: I want a list of definitions:
+    form
+notation.scm: one of these names is defined twice:
+    form
+notation.scm: this type is defined by nothing but itself:
+    form
+notation.scm: this type stands in a test of its own:
+    form
+records.scm: (wrong (string-copy message 0 (- (string-length message) 1))
+    form
+records.scm: one program can have up to 1000 types
+    limit
+records.scm: nobody knows what is in the field
+    twice
+records.scm: is no field, and
+    form
+records.scm: is no field: that has a name, a reader and perhaps a
+    test
+records.scm: this has its type already, from the type line of
+    form
+records.scm: needs a type line like this, with the types of
+    twice
+records.scm: gets
+    form
+records.scm: to say this for all types
+    twice
+records.scm: the last type has to be that of the record itself:
+    form
+rules.scm: this takes
+    test
+rules.scm: (mismatch x r sc needed needed)
+    gallery two-objects-for-one-number
+rules.scm: here a pair never changes, because what a test said about it
+    gallery a-list-that-can-change
+rules.scm: (mismatch e r sc number number)
+    test
+rules.scm: so many lists at once take too long
+    limit
+rules.scm: this takes 1 argument and gets
+    test
+rules.scm: nobody has said what this can give, and so not what its cont
+    gallery a-continuation-of-nothing-known
+rules.scm: nobody knows how many elements
+    gallery as-many-as-it-takes
+shapes.scm: this form is not written as it has to be. It looks like this
+    test
+shapes.scm: the same name is bound here twice
+    test
+steady.scm: the type line of
+    twice
+texts.scm: can call itself, so it
+    twice
+texts.scm: (wrong)
+    twice
+texts.scm: this does not take
+    twice
+texts.scm: (wrong it-grows)
+    twice
+texts.scm: (mismatch e r sc line line)
+    gallery a-line-for-a-loop-variable
+types.scm: this type stands in a test of its own:
+    twice
