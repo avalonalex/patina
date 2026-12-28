@@ -144,15 +144,15 @@ pub use debug_format::{
 // nothing here: a collector collects a heap only when that heap's owner
 // calls it, and core calls its own only from `GcController::collect`
 // (D18 on #1053).
+pub use heap::block_code::{CODE_COUNT, CODE_ENTRY, CODE_SHAPE};
 pub use heap::gc::{
     AssertNoGc, AssertNoGcCount, AtCall, CollectKind, DynSlotVisitor, GcController, GcDeferGuard,
     GcDriver, GcMode, GcSlotVisitor, GcStats, NoGcScope, RootPass, RootProvider, RootSet,
     RootToken, SlotVisitor,
 };
-pub use heap::block_code::{CODE_COUNT, CODE_ENTRY, CODE_SHAPE};
 pub use heap::{
-    COUNTS_OBJECTS, CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, HeapRef, SharedHeap, SpineEnd, TreeWalks,
-    VmCodeParts, WeakHeap, WeakRoots,
+    COUNTS_OBJECTS, CheckCell, ExpansionStamp, GC_CHECK, Heap, HeapCell, HeapRef, SharedHeap,
+    SpineEnd, TreeWalks, VmCodeParts, WeakHeap, WeakRoots,
     attrs::{AllocAttrs, BarrierCall, BarrierKind, GcAttrs, PollKind, Publication, WatermarkKind},
     config::HeapConfig,
     handles::{Owned, OwnedEnvironment},

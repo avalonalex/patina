@@ -18,12 +18,11 @@ use running::{Running, Step};
 use super::control::{
     Reentry, WindStub, abort_to_prompt, across_reentry, call_any, call_value,
     call_value_with_probe, capture_delimited, captured_handlers, classify_error, cx_call_failed,
-    eval_to_vm_error,
-    exec_call_primitive, exec_call_primitive_direct, find_prompt, finish_delimited_invoke,
-    invoke_step, is_catchable, park_escape, park_transfer, pop_resolved_extents, push_invoke_step,
-    raise_step, resume_step, spread_apply_args, step_wind_jump, step_wind_jump_with,
-    tail_call_value, tail_call_value_with_probe, tail_invoke_delimited, unpack_values,
-    vm_raise_value, wind_step,
+    eval_to_vm_error, exec_call_primitive, exec_call_primitive_direct, find_prompt,
+    finish_delimited_invoke, invoke_step, is_catchable, park_escape, park_transfer,
+    pop_resolved_extents, push_invoke_step, raise_step, resume_step, spread_apply_args,
+    step_wind_jump, step_wind_jump_with, tail_call_value, tail_call_value_with_probe,
+    tail_invoke_delimited, unpack_values, vm_raise_value, wind_step,
 };
 use super::execution_state::ReturnFrame;
 use crate::compiler::liveness::{check_operands, destination};
@@ -279,7 +278,10 @@ pub struct VmState {
     replaced_primitives: Vec<u64>,
     /// The compiled tier (#1432).
     #[cfg(feature = "jit")]
-    #[trace(skip, reason = "compiled code, whose bodies' descriptors hold its values")]
+    #[trace(
+        skip,
+        reason = "compiled code, whose bodies' descriptors hold its values"
+    )]
     pub(crate) jit: crate::jit::Jit,
     /// Reusable argument buffer for `CallPrimitive` dispatch, taken out of
     /// the state (`mem::take`) for the duration of each call so re-entrant
@@ -1023,10 +1025,12 @@ impl VmState {
     /// Whether `callee` is `values`, which the machine answers itself.
     #[cfg(feature = "jit")]
     pub(crate) fn is_values(&self, callee: TaggedValue) -> bool {
-        self.reach_heap().get_procedure(callee).is_some_and(|procedure| {
-            let patina_core::Procedure::Primitive { qualified_name, .. } = &*procedure;
-            **qualified_name == *"patina.internal.control/values"
-        })
+        self.reach_heap()
+            .get_procedure(callee)
+            .is_some_and(|procedure| {
+                let patina_core::Procedure::Primitive { qualified_name, .. } = &*procedure;
+                **qualified_name == *"patina.internal.control/values"
+            })
     }
 
     /// The handler of the primitive `callee`, if compiled code's helper may
@@ -5757,7 +5761,8 @@ mod tests {
         state.set_stack_cap(2 << 20);
         let held = state.execution.stack_capacity();
         assert!(((2 << 20)..(4 << 20)).contains(&held), "2 MiB, to a page");
-        let limit = |state: &VmState| state.mutator.stack_limit() - state.execution.stack_address(0);
+        let limit =
+            |state: &VmState| state.mutator.stack_limit() - state.execution.stack_address(0);
 
         state.arm_stack_cap(8 << 20);
         assert_eq!(state.stack_cap, held, "the reservation holds less");

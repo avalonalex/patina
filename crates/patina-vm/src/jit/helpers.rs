@@ -4,14 +4,14 @@
 //! loop enters compiled code), and none collects, calls back or touches a
 //! frame but to read its registers.
 
-use crate::runtime::vm_state::VmState;
 use super::translate::{GO_ON, LINK, META, RAISE, RET};
+use crate::runtime::vm_state::VmState;
 use crate::types::Reg;
 use crate::types::code_object::{Arity, CodeRef};
 use crate::types::frame_stack::HEADER_WORDS;
 use crate::types::instruction::{Instruction, PrimitiveEntry};
-use patina_core::{LinkTable, Mutator};
 use patina_core::tagged_value::TaggedValue;
+use patina_core::{LinkTable, Mutator};
 use patina_primitives::EvalError;
 use std::mem::MaybeUninit;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -55,8 +55,18 @@ pub(super) unsafe extern "C" fn call_primitive(
 ) -> u64 {
     // SAFETY: compiled code's own instruction, in the body its frame holds.
     let (state, instruction) = unsafe { (machine(vm), &*instruction) };
-    let (Instruction::CallPrimitive { func_id, args, entry, .. }
-    | Instruction::CallPrimitiveDirect { func_id, args, entry, .. }) = instruction
+    let (Instruction::CallPrimitive {
+        func_id,
+        args,
+        entry,
+        ..
+    }
+    | Instruction::CallPrimitiveDirect {
+        func_id,
+        args,
+        entry,
+        ..
+    }) = instruction
     else {
         unreachable!("{instruction:?} calls no primitive")
     };
@@ -115,7 +125,10 @@ pub(super) unsafe extern "C" fn make_closure(
 ) -> u64 {
     // SAFETY: as in `call_primitive`.
     let (state, instruction) = unsafe { (machine(vm), &*instruction) };
-    let Instruction::MakeClosure { code, free_vars, .. } = instruction else {
+    let Instruction::MakeClosure {
+        code, free_vars, ..
+    } = instruction
+    else {
         unreachable!("{instruction:?} makes no closure")
     };
     // SAFETY: the frame's code word and its closure's free variables.
@@ -136,7 +149,11 @@ pub(super) unsafe extern "C" fn alloc_cell(vm: *const Mutator, value: TaggedValu
 }
 
 /// `Cons`, where the buffer has no room, or the build counts objects.
-pub(super) unsafe extern "C" fn cons(vm: *const Mutator, car: TaggedValue, cdr: TaggedValue) -> u64 {
+pub(super) unsafe extern "C" fn cons(
+    vm: *const Mutator,
+    car: TaggedValue,
+    cdr: TaggedValue,
+) -> u64 {
     // SAFETY: compiled code calls it.
     let state = unsafe { machine(vm) };
     state.reach_heap().alloc_pair(car, cdr).raw()
@@ -216,6 +233,9 @@ unsafe fn make_call(
     };
     // SAFETY: the instruction's operands.
     let callee = unsafe { reg(fp, func) };
+    if state.jit.refuses(callee) {
+        return Err(NOT_DONE);
+    }
     let heap = state.reach_heap();
 
     let mut buffer = [TaggedValue::NULL; MOST_ARGS];
@@ -262,7 +282,10 @@ unsafe fn make_call(
             Arity::Fixed(_) => (count, None),
             Arity::Variadic(fixed) => {
                 let fixed = usize::from(fixed);
-                (fixed, Some(heap.list_from_iter(staged[fixed..].iter().copied())))
+                (
+                    fixed,
+                    Some(heap.list_from_iter(staged[fixed..].iter().copied())),
+                )
             }
         };
         // SAFETY: the callee's window, which the limit has room for, and which
@@ -271,7 +294,9 @@ unsafe fn make_call(
         unsafe {
             if let Some(dst) = dst {
                 (fp.add(HEADER_WORDS + usize::from(dst))).write(TaggedValue::UNSPECIFIED);
-                fp.byte_add(META as usize).cast::<u32>().write((pc as u32 + 1) << 3);
+                fp.byte_add(META as usize)
+                    .cast::<u32>()
+                    .write((pc as u32 + 1) << 3);
                 new.byte_add(LINK as usize).cast::<u32>().write(size << 3);
                 (new.byte_add(META as usize).cast::<u64>()).write(u64::from(dst) << 35);
                 new.byte_add(RET as usize).cast::<u64>().write(back);
@@ -289,18 +314,25 @@ unsafe fn make_call(
     }
 
     // SAFETY: this frame's header.
-    let back = if dst.is_none() { unsafe { (*fp).raw() } } else { back };
+    let back = if dst.is_none() {
+        unsafe { (*fp).raw() }
+    } else {
+        back
+    };
     if back == 0 {
         return Err(NOT_DONE);
     }
     let word = if let Some(handler) = state.plain_primitive(callee, count) {
         let called = catch_unwind(AssertUnwindSafe(|| state.call_cx(handler, staged)));
         answer(state, called)
-    } else if count == 0 && let Some((current, _)) = heap.parameter_parts(callee) {
+    } else if count == 0
+        && let Some((current, _)) = heap.parameter_parts(callee)
+    {
         current.raw()
     } else if state.is_values(callee) {
         heap.values_of(staged).raw()
     } else {
+        state.jit.refuse(callee);
         NOT_DONE
     };
     match word {

@@ -542,7 +542,10 @@ impl Heap {
             let start = self
                 .reservation_base
                 .with_addr(std::num::NonZeroUsize::new_unchecked(address));
-            start.byte_add(offset).cast::<std::cell::Cell<u64>>().as_ref()
+            start
+                .byte_add(offset)
+                .cast::<std::cell::Cell<u64>>()
+                .as_ref()
         }
     }
 

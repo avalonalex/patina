@@ -83,11 +83,7 @@ fn shared() -> Option<Shared> {
     *SHARED.get_or_init(|| {
         let mut compiler = Compiler::new()?;
         let mut memory = CodeMemory::new(1)?;
-        let functions = vec![
-            compiler.enter()?,
-            compiler.stub()?,
-            compiler.slow_call()?,
-        ];
+        let functions = vec![compiler.enter()?, compiler.stub()?, compiler.slow_call()?];
         let at = install(&mut memory, functions)?;
         // For the process's life.
         std::mem::forget(memory);
@@ -134,12 +130,16 @@ pub(crate) struct Jit {
     /// Whether the bar is a number of entries, whatever the body's size.
     by_entries: bool,
     form: Form,
+    late: bool,
     compiler: Option<Compiler>,
     memory: Option<CodeMemory>,
     /// Why the helper that compiled code came back for failed: its error, or
     /// a primitive's panic, which must not unwind through compiled code.
     pub(crate) failed: RefCell<Option<Result<patina_primitives::EvalError, Box<dyn Any + Send>>>>,
     counts: bool,
+    /// The last callee that the calls' helper left to the interpreter, which
+    /// may do any call: it asks no more of this one.
+    refused: std::cell::Cell<TaggedValue>,
 }
 
 /// The process's counts, printed as it exits: `PATINA_JIT_STATS`.
@@ -182,12 +182,14 @@ impl Jit {
         Jit {
             shared: (bar != u64::MAX).then(shared).flatten(),
             bar,
-            by_entries: std::env::var_os("PATINA_JIT_ENTRIES").is_some(),
+            by_entries: std::env::var_os("PATINA_JIT_BY_SIZE").is_none(),
             form,
+            late: std::env::var_os("PATINA_JIT_LATE").is_some(),
             compiler: None,
             memory: None,
             failed: RefCell::new(None),
             counts,
+            refused: std::cell::Cell::new(TaggedValue::NULL),
         }
     }
 
@@ -222,7 +224,9 @@ impl Jit {
     pub(crate) fn compile(&mut self, heap: &Heap, code: CodeRef, closure: TaggedValue) {
         let started = std::time::Instant::now();
         let entry = self.try_compile(heap, code, closure);
-        if self.counts && let Some(stats) = &mut *STATS.lock().unwrap() {
+        if self.counts
+            && let Some(stats) = &mut *STATS.lock().unwrap()
+        {
             stats.time += started.elapsed();
             if let Some(compiler) = &self.compiler {
                 (stats.built, stats.compiled) = (compiler.built, compiler.compiled);
@@ -248,7 +252,9 @@ impl Jit {
         let all: usize = (starts.iter())
             .map(|(_, here)| here.iter().filter(|&&here| here).count())
             .sum();
-        if self.counts && let Some(stats) = &mut *STATS.lock().unwrap() {
+        if self.counts
+            && let Some(stats) = &mut *STATS.lock().unwrap()
+        {
             stats.in_fragments += all;
             stats.fragments += starts.len();
         }
@@ -279,9 +285,11 @@ impl Jit {
             zeros: heap.flonum_zeros().map(|zero| zero.raw() as i64),
             fill: crate::runtime::FILLS.then(crate::runtime::fill_value),
             form: self.form,
+            late: self.late,
             slow_call: self.shared?.slow_call,
         };
-        let live = crate::compiler::liveness::Liveness::of(&code.instructions, code.num_regs);
+        let live =
+            crate::compiler::liveness::Liveness::where_reached(&code.instructions, code.num_regs);
         let fragments = (starts.iter())
             .map(|(start, here)| compiler.fragment(&input, &live, *start, here))
             .collect::<Option<Vec<_>>>()?;
@@ -309,6 +317,13 @@ impl Jit {
         };
         // SAFETY: the caller's.
         unsafe { (shared.enter)(entry, vm, frame, word) }
+    }
+
+    pub(super) fn refuses(&self, callee: TaggedValue) -> bool {
+        self.refused.get() == callee
+    }
+    pub(super) fn refuse(&self, callee: TaggedValue) {
+        self.refused.set(callee);
     }
 
     #[inline(always)]
@@ -353,7 +368,9 @@ extern "C" fn print_stats() {
     eprintln!("jit: {all} exits");
     let mut kinds: rustc_hash::FxHashMap<&str, u64> = Default::default();
     for ((_, _, what), count) in &exits {
-        *kinds.entry(what.split([' ', '{']).next().unwrap_or("")).or_default() += **count;
+        *kinds
+            .entry(what.split([' ', '{']).next().unwrap_or(""))
+            .or_default() += **count;
     }
     let mut kinds: Vec<_> = kinds.into_iter().collect();
     kinds.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
@@ -376,7 +393,10 @@ mod tests {
         let vector = heap.alloc_vector(vec![TaggedValue::NULL]);
         assert_eq!(vector.raw() as i64 & 15, translate::VECTOR);
         assert_eq!(heap.intern_symbol("a").raw() as i64 & 15, translate::SYMBOL);
-        assert_eq!(heap.flonum_zeros()[0].raw() as i64 & 15, translate::HEADERED);
+        assert_eq!(
+            heap.flonum_zeros()[0].raw() as i64 & 15,
+            translate::HEADERED
+        );
         assert_ne!(translate::UNBOUND, TaggedValue::UNSPECIFIED.raw() as i64);
     }
 }

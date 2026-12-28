@@ -103,6 +103,9 @@ pub(super) struct Input<'a> {
     /// What the registers past the arguments start as, if anything.
     pub(super) fill: Option<TaggedValue>,
     pub(super) form: Form,
+    /// Whether a result is stored at the next call or exit, if it is still to
+    /// be read there, and not at once.
+    pub(super) late: bool,
     /// [`Compiler::slow_call`]'s address.
     pub(super) slow_call: u64,
 }
@@ -146,6 +149,8 @@ struct State {
     word: Vec<bool>,
     number: Vec<bool>,
     kind: Vec<Kind>,
+    /// Held, and not in the frame yet ([`Input::late`]).
+    late: Vec<bool>,
 }
 
 impl State {
@@ -154,11 +159,13 @@ impl State {
             word: vec![false; regs],
             number: vec![false; regs],
             kind: vec![Kind::Any; regs],
+            late: vec![false; regs],
         }
     }
 
     fn meet(&mut self, other: &State) {
         for i in 0..self.word.len() {
+            debug_assert!(!self.late[i] && !other.late[i]);
             self.word[i] &= other.word[i];
             self.number[i] &= other.number[i];
             self.kind[i] = match (self.kind[i], other.kind[i]) {
@@ -291,7 +298,10 @@ pub(super) fn starts(code: &[Instruction]) -> Vec<(usize, Vec<bool>)> {
     while i < out.len() {
         let calls: Vec<usize> = (0..code.len())
             .filter(|&pc| {
-                let calls = matches!(code[pc], Instruction::Call { .. } | Instruction::Apply { .. });
+                let calls = matches!(
+                    code[pc],
+                    Instruction::Call { .. } | Instruction::Apply { .. }
+                );
                 out[i].1[pc] && calls
             })
             .collect();
@@ -394,7 +404,7 @@ struct Translator<'a, 'b> {
     state: State,
     /// Truth values of booleans just written, good in this block.
     truths: FxHashMap<Reg, Value>,
-    exits: FxHashMap<i64, ir::Block>,
+    exits: FxHashMap<(i64, Vec<Reg>), ir::Block>,
     pc: usize,
     tail: ir::SigRef,
     shared: ir::SigRef,
@@ -471,13 +481,33 @@ impl Translator<'_, '_> {
     }
 
     fn exit_to(&mut self, exit: i64) -> ir::Block {
-        if let Some(&block) = self.exits.get(&exit) {
+        let late = self.late(self.pc);
+        let key = (exit, late);
+        if let Some(&block) = self.exits.get(&key) {
             return block;
         }
         let block = self.b.create_block();
         self.b.set_cold_block(block);
-        self.exits.insert(exit, block);
+        self.exits.insert(key, block);
         block
+    }
+    /// The registers to store before what reads the frame at `pc`.
+    fn late(&self, pc: usize) -> Vec<Reg> {
+        if !self.input.late {
+            return Vec::new();
+        }
+        let live = self.live.rows().nth(pc).expect("the map of every pc");
+        (0..self.state.late.len() as Reg)
+            .filter(|&reg| self.state.late[usize::from(reg)])
+            .filter(|&reg| live[usize::from(reg) / 64] >> (reg % 64) & 1 == 1)
+            .collect()
+    }
+    fn settle(&mut self, regs: &[Reg]) {
+        for &reg in regs {
+            let value = self.read(reg);
+            self.store_frame(value, slot(reg));
+            self.state.late[usize::from(reg)] = false;
+        }
     }
     fn exit(&mut self) -> ir::Block {
         self.exit_to(GO_ON | self.pc as i64)
@@ -500,7 +530,10 @@ impl Translator<'_, '_> {
     }
     fn number_of(&mut self, reg: Reg) -> Variable {
         let b = &mut self.b;
-        *self.numbers.entry(reg).or_insert_with(|| b.declare_var(F64))
+        *self
+            .numbers
+            .entry(reg)
+            .or_insert_with(|| b.declare_var(F64))
     }
     fn read(&mut self, reg: Reg) -> Value {
         let variable = self.word(reg);
@@ -514,8 +547,11 @@ impl Translator<'_, '_> {
     }
     /// A register's new value: in the frame, and held.
     fn write(&mut self, reg: Reg, value: Value, kind: Kind) {
-        self.store_frame(value, slot(reg));
         self.hold(reg, value, kind);
+        match self.input.late {
+            true => self.state.late[usize::from(reg)] = true,
+            false => self.store_frame(value, slot(reg)),
+        }
     }
     fn hold(&mut self, reg: Reg, value: Value, kind: Kind) {
         let variable = self.word(reg);
@@ -577,6 +613,7 @@ impl Translator<'_, '_> {
     fn write_truth(&mut self, reg: Reg, truth: Value, dead: bool) {
         if dead {
             self.state.word[reg as usize] = false;
+            self.state.late[reg as usize] = false;
             self.state.number[reg as usize] = false;
             self.state.kind[reg as usize] = Kind::Any;
         } else {
@@ -900,7 +937,7 @@ impl Translator<'_, '_> {
         let entry = self.load(desc, at(CODE_ENTRY));
         for (i, value) in values.into_iter().enumerate() {
             // A tail call's argument that is where it goes already.
-            if new != 0 || args[i] != i as Reg {
+            if new != 0 || args[i] != i as Reg || self.state.late[i] {
                 self.store_frame(value, new + slot(i as Reg));
             }
         }
@@ -915,6 +952,8 @@ impl Translator<'_, '_> {
     /// not do ([`Compiler::slow_call`]). A call's frame starts `size` bytes into
     /// this one, and it returns to `back`; a tail call has neither.
     fn slow_call(&mut self, size: i32, back: Option<Value>) {
+        let late = self.late(self.pc);
+        self.settle(&late);
         let instruction = &raw const self.input.code.instructions[self.pc];
         let instruction = self.int(instruction.addr() as i64);
         let own = self.frame(0);
@@ -947,6 +986,10 @@ impl Translator<'_, '_> {
         };
         let slow = self.slow_block();
         let (entry, word) = self.callee(func, args, size, slow);
+        let before = self.state.clone();
+        let mut late = self.late(next);
+        late.retain(|&reg| reg != dst);
+        self.settle(&late);
         let back = self.b.ins().func_addr(I64, name);
         let harmless = self.int(TaggedValue::UNSPECIFIED.raw() as i64);
         self.store_frame(harmless, slot(dst));
@@ -959,6 +1002,7 @@ impl Translator<'_, '_> {
         self.store_frame(back, size + RET);
         let frame = self.frame(size);
         self.jump_to(entry, frame, word);
+        self.state = before;
         self.go_to(slow);
         let back = self.b.ins().func_addr(I64, name);
         self.slow_call(size, Some(back));
@@ -987,6 +1031,7 @@ impl Translator<'_, '_> {
             return self.slow_call(0, None);
         };
         let slow = self.slow_block();
+        let before = self.state.clone();
         if let Some(header) = self.header
             && looks_like_self(self.input, self.pc)
         {
@@ -1000,6 +1045,7 @@ impl Translator<'_, '_> {
             let frame = self.frame(0);
             self.jump_to(entry, frame, word);
         }
+        self.state = before;
         self.go_to(slow);
         self.slow_call(0, None);
     }
@@ -1023,6 +1069,11 @@ impl Translator<'_, '_> {
         for (i, value) in values.into_iter().enumerate() {
             if args[i] != i as Reg {
                 self.write(i as Reg, value, Kind::Any);
+            }
+        }
+        for i in 0..args.len() {
+            if self.state.late[i] {
+                self.settle(&[i as Reg]);
             }
         }
         for (i, number) in carried {
@@ -1049,12 +1100,16 @@ impl Translator<'_, '_> {
         signature.returns = vec![AbiParam::new(I64)];
         let signature = self.b.import_signature(signature);
         let address = self.int(address as i64);
-        let all: Vec<Value> = std::iter::once(self.vm).chain(args.iter().copied()).collect();
+        let all: Vec<Value> = std::iter::once(self.vm)
+            .chain(args.iter().copied())
+            .collect();
         let call = self.b.ins().call_indirect(signature, address, &all);
         self.b.inst_results(call)[0]
     }
     /// And with the frame and the running instruction, for one that reads them.
     fn helper_of_instruction(&mut self, address: usize) -> Value {
+        let late = self.late(self.pc);
+        self.settle(&late);
         let frame = self.frame(0);
         let instruction = &raw const self.input.code.instructions[self.pc];
         let instruction = self.int(instruction.addr() as i64);
@@ -1260,7 +1315,9 @@ impl Translator<'_, '_> {
                 let unspecified = self.int(TaggedValue::UNSPECIFIED.raw() as i64);
                 self.write(dst, unspecified, Kind::Any);
             }
-            &Test { test, a, b, dst, .. } => {
+            &Test {
+                test, a, b, dst, ..
+            } => {
                 let truth = self.test(test, a, b);
                 self.write_truth(dst, truth, false);
             }
@@ -1306,7 +1363,9 @@ impl Translator<'_, '_> {
                 Some(0) => Some(0.0),
                 Some(_) => Some(-0.0),
                 None if kind == Kind::Flonum => Some(f64::from_bits(
-                    (raw as u64).rotate_right(4).wrapping_add(FLONUM_BIAS as u64),
+                    (raw as u64)
+                        .rotate_right(4)
+                        .wrapping_add(FLONUM_BIAS as u64),
                 )),
                 None => None,
             };
@@ -1383,7 +1442,10 @@ fn isa() -> Option<OwnedTargetIsa> {
         ("unwind_info", "false"),
         ("enable_probestack", "false"),
         ("is_pic", "false"),
-        ("preserve_frame_pointers", if x64 { "true" } else { "false" }),
+        (
+            "preserve_frame_pointers",
+            if x64 { "true" } else { "false" },
+        ),
     ] {
         flags.set(name, value).ok()?;
     }
@@ -1422,8 +1484,7 @@ impl Compiler {
         let mut signature = Signature::new(self.isa.default_call_conv());
         signature.params = vec![AbiParam::new(I64); 4];
         signature.returns = vec![AbiParam::new(I64); 2];
-        self.context.func =
-            ir::Function::with_name_signature(UserFuncName::user(1, 0), signature);
+        self.context.func = ir::Function::with_name_signature(UserFuncName::user(1, 0), signature);
         let mut b = FunctionBuilder::new(&mut self.context.func, &mut self.builder);
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
@@ -1480,10 +1541,8 @@ impl Compiler {
     /// Where a call goes that the code in line does not make: [`helpers::call`]
     /// makes it, or says how to exit.
     pub(super) fn slow_call(&mut self) -> Option<Fragment> {
-        self.context.func = ir::Function::with_name_signature(
-            UserFuncName::user(1, 2),
-            Self::shared_signature(),
-        );
+        self.context.func =
+            ir::Function::with_name_signature(UserFuncName::user(1, 2), Self::shared_signature());
         let mut host = Signature::new(self.isa.default_call_conv());
         host.params = vec![AbiParam::new(I64); 5];
         host.returns = vec![AbiParam::new(I64); 2];
@@ -1592,7 +1651,11 @@ impl Compiler {
             live,
             vm: params[0],
             base: params[1],
-            delta: if start == 0 { 0 } else { -frame_bytes(input.code) },
+            delta: if start == 0 {
+                0
+            } else {
+                -frame_bytes(input.code)
+            },
             closure: (start == 0).then_some(params[2]),
             words: FxHashMap::default(),
             numbers: FxHashMap::default(),
@@ -1638,8 +1701,13 @@ impl Compiler {
             }
             t.body(start, here);
         }
-        for (exit, block) in std::mem::take(&mut t.exits) {
+        for ((exit, late), block) in std::mem::take(&mut t.exits) {
             t.b.switch_to_block(block);
+            for reg in late {
+                let variable = t.word(reg);
+                let value = t.b.use_var(variable);
+                t.store_frame(value, slot(reg));
+            }
             let exit = t.int(exit);
             let frame = t.frame(0);
             t.b.ins().return_(&[exit, frame]);
@@ -1715,6 +1783,9 @@ impl Translator<'_, '_> {
         for pc in (start..code.len()).filter(|&pc| here[pc]) {
             if let Some((block, state)) = targets.remove(&pc) {
                 if open {
+                    let late = self.late(pc);
+                    self.settle(&late);
+                    self.state.late.fill(false);
                     self.b.ins().jump(block, &[]);
                 }
                 match (open, state) {
@@ -1728,13 +1799,24 @@ impl Translator<'_, '_> {
             }
             self.pc = pc;
             open = true;
-            let mut land = |t: &Self, to: usize| {
+            let mut edges: Vec<(ir::Block, Vec<Reg>, ir::Block)> = Vec::new();
+            // What the target reads is in the frame there, stored on the way in a
+            // block of its own if anything is to be.
+            let mut land = |t: &mut Self, to: usize| {
                 let (block, state) = targets.get_mut(&to).expect("a target has a block");
+                let (block, late) = (*block, t.late(to));
+                let mut there = t.state.clone();
+                there.late.fill(false);
                 match state {
-                    Some(state) => state.meet(&t.state),
-                    None => *state = Some(t.state.clone()),
+                    Some(state) => state.meet(&there),
+                    None => *state = Some(there),
                 }
-                *block
+                if late.is_empty() {
+                    return block;
+                }
+                let edge = t.b.create_block();
+                edges.push((edge, late, block));
+                edge
             };
             match code[pc] {
                 Instruction::Jump { target } => {
@@ -1784,6 +1866,22 @@ impl Translator<'_, '_> {
                     let mut goes_on = false;
                     successors(instruction, pc, |_| goes_on = true);
                     open = goes_on;
+                }
+            }
+            if !edges.is_empty() {
+                let (here, state) = (self.b.current_block(), self.state.clone());
+                for (edge, late, to) in edges {
+                    self.go_to(edge);
+                    for reg in late {
+                        let variable = self.word(reg);
+                        let value = self.b.use_var(variable);
+                        self.store_frame(value, slot(reg));
+                    }
+                    self.b.ins().jump(to, &[]);
+                }
+                self.state = state;
+                if open && let Some(here) = here {
+                    self.b.switch_to_block(here);
                 }
             }
         }

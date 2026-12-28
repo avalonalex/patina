@@ -76,8 +76,8 @@
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering, fence};
 
 use crate::cells::{Bool, I32, Ptr, U8, U32};
-use std::cell::Cell;
 use crate::space::sos::BumpBuffer;
+use std::cell::Cell;
 
 /// The events a poll services, one bit each (`PRD/GC_PRD.md` §12). Today
 /// only [`GC_MAJOR`](event::GC_MAJOR) is posted; the others are named here

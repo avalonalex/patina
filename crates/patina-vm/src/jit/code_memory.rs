@@ -81,7 +81,8 @@ impl CodeMemory {
                 return false;
             }
             for (at, bytes) in parts {
-                (self.base.as_ptr().add(at - base)).copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+                (self.base.as_ptr().add(at - base))
+                    .copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
             }
             let sealed = libc::mprotect(pages, len, libc::PROT_READ | libc::PROT_EXEC) == 0;
             #[cfg(target_os = "macos")]

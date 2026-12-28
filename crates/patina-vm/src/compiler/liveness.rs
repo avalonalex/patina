@@ -46,6 +46,21 @@ impl Liveness {
     /// The liveness of `instructions`, a body of `num_regs` registers whose
     /// jumps are patched and which nothing rewrites afterwards.
     pub(crate) fn of(instructions: &[Instruction], num_regs: u16) -> Self {
+        let mut live = Self::where_reached(instructions, num_regs);
+        let width = live.width;
+        // The row after a tail call was some jump's landing until here.
+        for (pc, instruction) in instructions.iter().enumerate() {
+            if is_tail_call(instruction) {
+                live.words[width * (pc + 1)..][..width].fill(0);
+            }
+        }
+        live
+    }
+
+    /// [`Self::of`], but the row after a tail call is that of the jumps that
+    /// land there, and not of the frame that the tail call gave up: what
+    /// compiled code asks, which goes on there (#1432).
+    pub(crate) fn where_reached(instructions: &[Instruction], num_regs: u16) -> Self {
         let width = usize::from(num_regs).div_ceil(64).max(1);
         let mut words = vec![0; width * (instructions.len() + 1)];
         for (pc, instruction) in instructions.iter().enumerate().rev() {
@@ -63,12 +78,6 @@ impl Liveness {
             for_each_read(instruction, |reg| {
                 row[usize::from(reg) / 64] |= 1 << (reg % 64);
             });
-        }
-        // The row after a tail call was some jump's landing until here.
-        for (pc, instruction) in instructions.iter().enumerate() {
-            if is_tail_call(instruction) {
-                words[width * (pc + 1)..][..width].fill(0);
-            }
         }
         Liveness { width, words }
     }
