@@ -366,7 +366,7 @@ fn an_operation_leaves_for_what_it_does_not_have() {
     let heap = state.heap.clone();
     let real = |f: f64| heap.borrow().alloc_real(f);
     let pair = |a, b| heap.borrow().alloc_pair(a, b);
-    let vector = heap.borrow().alloc_vector([1, 2, 3].map(fixnum).to_vec());
+    let vector = heap.borrow().alloc_vector([1, 2, 3].map(fixnum));
     let list = pair(
         fixnum(1),
         pair(pair(fixnum(2), fixnum(3)), TaggedValue::NULL),
@@ -375,7 +375,8 @@ fn an_operation_leaves_for_what_it_does_not_have() {
     let (largest, least) = (fixnum(LARGEST), fixnum(-LARGEST - 1));
     // The operation, the literal of its right operand if it has one, its
     // operands, and its answer where compiled code has one.
-    let rows: &[(&str, Option<i64>, &[TaggedValue], Option<&str>)] = &[
+    type Row<'a> = (&'a str, Option<i64>, &'a [TaggedValue], Option<&'a str>);
+    let rows: &[Row] = &[
         ("+", None, &[one, two], Some("3")),
         ("+", None, &[largest, one], None),
         ("+", None, &[real(0.5), real(0.25)], Some("0.75")),
