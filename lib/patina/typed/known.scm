@@ -360,6 +360,8 @@
                         ((was-read? k)
                          (list "code that was checked before relies on what this did, and not only on its"
                                "type, because it had no type line"))
+                        ((and (thing-rule k) (assq (thing-rule k) computed-rules))
+                         (list "code that was checked before relies on what a type rule has said of this"))
                         ((thing-door k)
                          (list "code that was checked before has the procedure behind the guard of this one,"
                                "and would not see another"))

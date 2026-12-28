@@ -22,9 +22,8 @@
             (else (k:mk-const 'Eq (list (k:level-succ k:level-zero))))))      ; of numbers
     (define (the-theorem x)             ; the same one that is asked for its axioms
       (let ((d (k:environment-ref (proof-environment) x)))
-        (cond ((not d) (error "unknown name" x))
-              ((pair? (k:declaration-params d)) (error "it is about more than numbers"))
-              (else (k:mk-const x '())))))
+        (if (not d) (error "unknown name" x)
+            (k:mk-const x (map (lambda (p) k:level-zero) (k:declaration-params d))))))
     (set-prover!
      (lambda (statement-with as-written theorem)
        (guard (e ((error-object? e)

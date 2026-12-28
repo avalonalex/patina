@@ -291,4 +291,31 @@
   (use format) (believe pattern (-> Integer String) by pattern-type)
   (define d (pattern 1)) (define a (pattern 2)) (format d "x"))
 
+(define saved #f)
+(type-rule! 'jumps
+  (lambda (types)
+    (call-with-current-continuation (lambda (k) (if (not saved) (set! saved k)) '(-> Any Any)))))
+(test-equal "it answers once more when the check is over: nothing is accepted then" '(#f #f)
+  (let* ((answers '())
+         (answer (parameterize ((current-output-port (open-output-string)))
+                   (check-forms '((believe id (-> Any Any) by jumps) (car 5) (id 1))))))
+    (set! answers (cons answer answers))
+    (if (null? (cdr answers)) (saved '(-> Any Any)) answers)))
+(define (same-kind a b) a)
+(type-rule! 'kind-type
+  (lambda (types)
+    (if (equal? (car types) (cadr types)) `(-> ,(car types) ,(car types) ,(car types))
+        '(-> Nothing Nothing Any))))
+(typed (believe same-kind (-> Nothing Nothing Any) by kind-type))
+(gives "it can see that two types with conditions are the same" 1
+  (use same-kind)
+  (: f (-> (Listof (k : Integer where (< k 5))) (Listof (k : Integer where (< k 5))) Any))
+  (define (f a b) (same-kind a b)) (if (pair? (f '(1) '(2))) 1 2))
+(says "or not"
+  ("f: in (same-kind a b)" "   a is (Listof (k : Integer where (<= k 4))) and has to be Nothing"
+   "f: in (same-kind a b)" "   b is (Listof (k : Integer where (<= k 5))) and has to be Nothing")
+  (use same-kind)
+  (: f (-> (Listof (k : Integer where (< k 5))) (Listof (k : Integer where (< k 6))) Any))
+  (define (f a b) (same-kind a b)))
+
 (test-end)

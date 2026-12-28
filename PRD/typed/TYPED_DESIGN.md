@@ -2740,7 +2740,9 @@ start: in (: start (-> (v : (Vectorof Boolean) where (full? v)) Integer))
 ```
 
 Somebody can write into `v` after the test. So a test in a type has to be *steady*: it only looks at what never
-changes, and it calls only procedures that are steady too. The checker finds this out by reading.
+changes, and it calls only procedures that are steady too. The checker finds this out by reading. (At a prompt you can
+define a procedure again. A test that calls it does something else from then on, and is steady no more. If a type has
+asked for the test before that, then the new definition is refused.)
 
 The second is stranger. Here is a test that is steady, since it looks at nothing at all:
 
@@ -3758,7 +3760,9 @@ outside knows. But its no would say that this value is *not* one, and nobody can
 
 A procedure that crosses the border gets a wrapper, a new one each time. So it is another object afterwards. If
 `add-hook!` and `remove-hook!` are both exported and compare with `eq?`, the second never finds what the first has kept.
-Let the first return a key, and the second take that. And if a type contains itself, like the trees of [chapter
+Let the first return a key, and the second take that. For the same reason a type at the border cannot ask one of your own
+tests about something that has a procedure in it, as in `(h : (-> Integer Integer) where (same? g h))`. The guard would
+ask it about one object, and typed code would see another. And if a type contains itself, like the trees of [chapter
 2](#2-a-type-is-a-set-of-values), its guard walks through the whole value. If that one has a ring in it, the guard never
 comes back. (If the same part stands in it at many places, the guard looks at it as many times.)
 
@@ -5045,29 +5049,29 @@ of files 550. In this order the files are easiest to read:
 | file | lines | what it does | chapter |
 |---|---|---|---|
 | `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
-| `complain.scm` | 86 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 423 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
+| `complain.scm` | 88 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `facts.scm` | 432 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
 | `look.scm` | 229 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 114 | what helps, for a complaint that does not say it itself | 19 |
 | `forms.scm` | 273 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 348 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
+| `rules.scm` | 352 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 99 | procedures, held against their type lines | 5 |
 | `calls.scm` | 256 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 336 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 74 | what could stay true in every round of a loop | 8, 11 |
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 356 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 358 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 387 | which tests of a program may stand in types, and what their answers mean | 12 |
-| `computed.scm` | 117 | types that a rule computes for each call | 13 |
+| `steady.scm` | 418 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `computed.scm` | 127 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 819 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 543 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `macros.scm`, `expand.scm` | 820 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 545 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 397 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `guards.scm` | 373 | what stands at the door of a form with `(export ...)` | 16 |
-| `imports.scm` | 241 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
-| `reader.scm`, `files.scm` | 568 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
+| `known.scm` | 413 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `guards.scm` | 382 | what stands at the door of a form with `(export ...)` | 16 |
+| `imports.scm` | 243 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `reader.scm`, `files.scm` | 570 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
 

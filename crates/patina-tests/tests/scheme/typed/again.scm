@@ -814,7 +814,7 @@
   (gives 1 (begin (define (one x) 1) (one 0)))
   (gives 2 (typed (believe one (-> Any Any) by one-type) (define (two-ones) (+ 1 (one 1))) (two-ones)))
   (says ("in (define one)"
-         "   code that was checked before relies on what this was: (: one (-> Any Any)) and it is never assigned"
+         "   code that was checked before relies on what a type rule has said of this"
          "   give the new one another name")
     (: one (-> Any Any)) (define (one x) "s"))
   (still 2 (typed (use one) (+ 1 (one 1)))))

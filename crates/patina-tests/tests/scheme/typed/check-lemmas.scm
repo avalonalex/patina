@@ -229,6 +229,12 @@
    "   type mismatch times has type (forall ((a b : Nat)) (= (* a b) (* a b))) but is expected to have type (forall ((a b : Nat)) (= (* a b) (+ a b)))")
   (define-lemma wrong (-> (a : Natural) (b : Natural) (p : Void where (= (* a b) (+ a b)))) by times))
 
+;; The proof hands over `(Type _)`, and so the theorem has a level that is still open.
+(theorem (general (A : (Sort u)) (n : Nat)) (= (+ 0 n) n) (zero_add n))
+(theorem (with_level (n : Nat)) (= (+ 0 n) n) (general (Type _) n))
+(gives "a theorem for each level of types" 5
+  (define-lemma level (-> (n : Natural) (p : Void where (= (+ 0 n) n))) by with_level) (level 5) 5)
+
 ;; The library itself declares the name f.eq_1, for what the definition of f says about 0.
 (notation! 'f.eq_1 'all_equal)
 (def (f (n : Nat)) Nat (match n (zero 0) ((succ k) (f k))))

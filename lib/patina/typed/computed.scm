@@ -75,7 +75,10 @@
                  "so nobody knows which of the two a type rule means: call it something else"))))
   (for-each (lambda (l) (check! (first l))) standard-types)
   (lambda (args sc compute)             ; the type for this call, or #f
-    (define shown '())                  ; (((kind number) . name) ...), of types and values of the caller
+    (define shown '())                  ; (((kind number) . name) ...), of types of the caller
+    (define shown-here '())             ; the same for what has its name inside of this one argument
+    (define names-here '())             ; ((word how-many) . name): the first k of each argument is the
+                                        ; same, so that a rule can compare two types with equal?
     (define more '())                   ; and what these names, and others, mean in the answer
     (define (add! x n type) (set! more (cons (list (meaning-of-type x) 'type n type) more)) x)
     (define (type-behind known n)       ; the kind and the number that such a name stands for
@@ -88,12 +91,18 @@
              (here? (or (tagged? t 'here) (and (tagged? t 'var) (not (memv (second t) free)))))
              (head (if here? (list 'here (second t)) head)) (n (if (tagged? t 'var) 0 (length (cddr t))))
              (known (and (not here?) (type-named (meaning-of-type x) names))))
-        (cond ((assoc head shown) => cdr)
+        (define (nth-here x)
+          (let ((key (list x (length (filter (lambda (p) (eq? x (without-number (cdr p)))) shown-here)))))
+            (cond ((assoc key names-here) => cdr)
+                  (else (let ((name (own-name x))) (set! names-here (cons (cons key name) names-here)) name)))))
+        (cond ((assoc head (if here? shown-here shown)) => cdr)
+              (here? (let ((x (nth-here x))) (set! shown-here (cons (cons head x) shown-here)) x))
               ((and known (memv n (list 0 (first known))) (equal? head (type-behind known n))) x)
               (else (let ((x (own-name x)))
-                      (if (not here?) (add! x n head)) (set! shown (cons (cons head x) shown)) x)))))
+                      (add! x n head) (set! shown (cons (cons head x) shown)) x)))))
     (define (show-argument a)
       (let ((r (argument-result a)) (e (argument-expression a)))
+        (set! shown-here '())
         (cond (r (let* ((t (blurred of-this-place? (type-now r sc) #t)) (free (type-variables t)))
                    (parameterize ((naming (lambda (t) (name-of t free))))
                      (as-copy (show t)))))
@@ -130,6 +139,7 @@
              (asks? (car t)) (asks? (cdr t)))))
   (or (any? integer? (objects-in t)) (asks? t)))
 (define (answer-of rule compute types)
+  (define answered? #f)                 ; a rule can keep a continuation, and give another answer later
   (let ((x (call-with-current-continuation
             (lambda (out)
               (with-exception-handler (lambda (x) (out (vector x))) 
@@ -137,6 +147,8 @@
                   (dynamic-wind (lambda () (set! a-rule-runs? #t))
                                 (lambda () (list (compute types)))
                                 (lambda () (set! a-rule-runs? #f)))))))))
+    (if answered? (wrong (list "the type rule" (code rule) "gives a second answer to one question")))
+    (set! answered? #t)
     (if (vector? x)
         (let ((x (vector-ref x 0)))
           (apply wrong (list "the type rule" (code rule) "ends with an error for" (code types))

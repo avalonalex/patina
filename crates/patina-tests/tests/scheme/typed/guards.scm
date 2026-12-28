@@ -576,7 +576,7 @@
       "its condition asks for a test of something with a procedure in it: that gets a guard here, so it is another one inside, and the test can have another answer there")
     (run '((export f) (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
            (: f (-> (-> (a : Any) (r : Any where (same? a r))) Integer)) (define (f g) (g f) 1))))
-  (gives (1 #t) (let ()
+  (gives '(1 #t) (let ()
     (typed (export f near)
       (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
       (: f (-> (a : Any) (b : Any where (same? a b)) Integer)) (define (f a b) (if (same? a b) 1 (car '())))
