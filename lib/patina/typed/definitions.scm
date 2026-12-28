@@ -104,6 +104,7 @@
       (for-each (lambda (v) (set-variable-object! v #f)) vs)    ; not which value they had
       (let ((b (make-block top? #f '() sc '() '() #f))
             (types (types-of-lines (filter (kind? 'line) items) sc top?)))
+        (if top? (set-home-scope! home-now (scope-names sc)))
         (for-each (lambda (v d) (define-variable! v d sc))
                   vs (append-map (lambda (i) (definitions-of i b types)) forms))
         b))
@@ -132,7 +133,8 @@
            (record-procedures (item-form i) types (block-scope b)))
       (map (lambda (x)
              (let ((line (assq x types)))
-               (make-definition i b (and line (cdr line)) #f #f
+               (make-definition i b (and line (cdr line)) #f
+                                (and line (cdr line) (block-top? b) (rule-in-program x (cdr line)))
                                 (cond ((or ((kind? 'record) i) (wrong-line? x)) 'broken)
                                       ((not ((kind? 'procedure) i)) #f)
                                       ((item-expression i) 'waiting) (else 'believed))
@@ -239,7 +241,8 @@
 
 ;;; Somebody mentions the name x, that is defined by d, and so needs its value.  Or it is only put
 ;;; into something that is not used yet, and then the answer is #t.
-(define (use! x d)
+(define (use! x d) (if (nothing-runs?) #f (use-it! x d)))
+(define (use-it! x d)
   (let* ((b (definition-block d)) (now (block-now b)) (n (item-number (definition-item d)))
          (kept? (and now (memq (place) (block-keeps b)))))
     (set-definition-mentioned! d #t)

@@ -60,12 +60,19 @@
       (if (not o) (list yes yes)
           (list (list 'is o (like name t))
                 (if (known-exactly? name t) (list 'isnt o t) yes)))))
-  (let ((x (one-way a b)) (y (one-way b a)) (s (whole-ones-compared '= a b)))
+  (let ((x (one-way a b)) (y (one-way b a)) (s (whole-ones-compared '= a b (eq? name '=))))
     (answer (conj (first x) (first y) s)        ; eq? may say no to the same large number
             (conj (second x) (second y) (if (or (equal? s yes) (eq? name 'eq?)) yes (opposite s))))))
-(define (whole-ones-compared op a b)    ; what a yes says about two whole numbers that have names
+(define (whole-ones-compared op a b by-name?)    ; what a yes says about two whole numbers that have names
   (define (sum? r) (and (result-object r) (fits? (result-type r) 'int)))
-  (if (and (sum? a) (sum? b)) (compare op (->sum (result-object a)) (->sum (result-object b))) yes))
+  (cond ((and (sum? a) (sum? b)) (compare op (->sum (result-object a)) (->sum (result-object b))))
+        ((and by-name? (result-object a) (result-object b)) (compared-as op (result-object a) (result-object b)))
+        (else yes)))
+(define (answer-rule name)              ; what this test says of a value is all that is known of it
+  (typed-rule name
+    (lambda (r rs sc)
+      (let ((f (apply yes-to name (map result-object rs))))
+        (make-result (result-type r) (conj (result-then r) f) (conj (result-else r) (opposite f)) (result-after r) #f)))))
 (define (known-exactly? name t)
   (case (tag t)
     ((null true false sym) #t)
@@ -91,7 +98,7 @@
   (typed-rule name
     (lambda (r rs sc)
       (let* ((rs (append rs other))
-             (fs (map (lambda (a b) (whole-ones-compared op a b)) (first-ones rs (- (length rs) 1))
+             (fs (map (lambda (a b) (whole-ones-compared op a b #t)) (first-ones rs (- (length rs) 1))
                       (cdr rs))))
         (if (member yes fs) r
             (make-result (result-type r) (apply conj (result-then r) fs)
@@ -160,18 +167,32 @@
   (let* ((ids (map (lambda (a) (fresh 'A)) args)) (ts (map (lambda (id) (list 'var id)) ids)))
     (make-fn ids ts #f (result ts) #f)))
 (define (list-rule e sc want)
-  (let* ((args (map-in-order with-a-name (read-arguments (cdr e) sc))))
+  (let* ((args (map-in-order with-a-name (read-arguments (cdr e) sc)))
+         (rs (first-ones (map argument-result args) (min 8 (length args)))))
     (with-its-parts
-     (apply-to (value (for-each-of args (lambda (ts) (fold pair-type 'null (reverse ts))))) args sc want)
-     (first-ones (map argument-result args) (min 8 (length args))))))
-(define cons-rule
-  (typed-rule 'cons
-    (lambda (r rs sc)
-      (let* ((r (with-its-parts (of-that-size 'length (one-more 'length rs) r) (list (car rs))))
-             (d (second rs)))
-        (if (or (never? r) (not (fits? (result-type d) 'int))) r
-            (let ((r (with-object '(cons ...) r)))
-              (with-this-part (list 'cdr (result-object r)) d r)))))))
+     (with-known-parts e
+       (apply-to (value (for-each-of args (lambda (ts) (fold pair-type 'null (reverse ts))))) args sc want)
+       rs sc)
+     rs)))
+;; What tests have said of the values of rs is so of the first elements of the list r, too; and of
+;; the rest of it, if that is another result, (with-known-parts e r (r1 . r2) sc).
+(define (with-known-parts e r rs sc)
+  (if (or (not meaning-of) (never? r)) r
+      (let ((r (with-object e r)))
+        (let next ((o (result-object r)) (rs rs) (fs '()))
+          (define (about part r) (if r (facts-about (result-object r) part sc) '()))
+          (cond ((null? rs) (also (apply conj fs) r))
+                ((pair? rs) (next (list 'cdr o) (cdr rs) (append (about (list 'car o) (car rs)) fs)))
+                (else (next o '() (append (about o rs) fs))))))))
+(define (cons-rule e sc want)
+  ((typed-rule 'cons
+     (lambda (r rs sc)
+       (let* ((d (second rs)) (r (of-that-size 'length (one-more 'length rs) r))
+              (r (with-its-parts (with-known-parts e r (cons (car rs) d) sc) (list (car rs)))))
+         (if (or (never? r) (not (fits? (result-type d) 'int))) r
+             (let ((r (with-object '(cons ...) r)))
+               (with-this-part (list 'cdr (result-object r)) d r))))))
+   e sc want))
 (define (with-its-parts r rs)           ; the list r begins with the values of rs: the numbers among them
   (if (or (never? r) (not (any? measured? rs))) r       ; and the sizes are known by these names, too
       (let ((r (with-object '(list ...) r)))    ; see `new?` in calls.scm

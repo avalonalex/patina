@@ -172,6 +172,7 @@
 
 ;; What this program defines or believes.  sc: what is known in it
 (define (things-of sc defined text)
+  (define asked (map source-name (asked-sources)))
   (map-in-order
    (lambda (b)                          ; (name meaning number made), see expand.scm
      (let* ((x (car b)) (m (second b)) (e (if (macro? m) '(macro) (lookup m sc)))
@@ -190,8 +191,9 @@
                          (if t (or (definition-type (defined-in-program (text-name t) sc)) 'unsaid)
                              (definition-type d)))
                        'any)
-                   (definition-rule d)
+                   (or (definition-rule d) (and (definition-line d) (rule-for-others (second b) (definition-line d))))
                    (cond ((and (variable-text v) (definition-mentioned? d)) 'read)
+                         ((memq (second b) asked) 'read)
                          (else (and ((kind? 'procedure) (definition-item d)) #t)))
                    (and first-that-runs (<= first-that-runs (item-number (definition-item d))))
                    (definition-mentioned? d))))

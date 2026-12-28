@@ -89,6 +89,11 @@
 (define (range-of t)                    ; (lowest highest) of these numbers; #f if there is none
   (case (tag t) ((num) (list (second t) (second t))) ((nat) '(0 #f)) ((byte) '(0 255)) (else '(#f #f))))
 (define (conditions-prove? a x p)
+  (or (and (tagged? a 'such)            ; it says so itself
+           (every? (lambda (f) (member f (all-of (fourth a)))) (all-of (with-objects (list (cons x (second a))) p))))
+      (parameterize ((looks 0)) (conditions-prove-it? a x p))))
+(define (all-of p) (if (eq? 'and (car p)) (cdr p) (list p)))
+(define (conditions-prove-it? a x p)
   (let ((o (fresh 'x)) (sc (or (known-here) nothing-known)))
     (parameterize ((known-here #f))     ; or this proof would ask for the next one, and so on
       (let ((sc (assume (list 'is o a) sc)))

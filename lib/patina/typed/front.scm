@@ -27,7 +27,7 @@
   (let ((new (expand-program forms (lambda () (set! sc (see!))))))
     (and new
          (let ((items (as-lines (items-of new))))
-           (check-lines! items sc)
+           (check-lines! items sc) (begin-sources! items sc)
            (let ((names (append (types-of-program items sc) (scope-names sc))))
              (look-at-block items
                             (fold believe-in (with-names names sc) (filter (kind? 'belief) items))

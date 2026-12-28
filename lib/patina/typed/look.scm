@@ -211,7 +211,8 @@
                   (list "has to be"
                         (if (and (tagged? t 'many) (eq? 'any shown)) "one value"
                             (code (show (in-words (kind-of shown) sc)))))))
-          (or (nobody-has-said-it e t want sc) (and missing (example-against missing sc))
+          (or (nobody-has-said-it e t want sc) (and missing (why-not-read missing))
+              (and missing (example-against missing sc))
               (hint e r (without-conditions t) (without-conditions rest)
                     (without-conditions (if (none? want) shown want)) sc))))
     (cond ((and o (assume fact sc)) (make-result want yes yes (conj (result-after r) fact) o))

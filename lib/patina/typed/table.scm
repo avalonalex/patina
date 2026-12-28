@@ -107,7 +107,8 @@
     (list '(zero?) '(-> Number Boolean : (U 0 Float Complex) / 0) (compare-rule 'zero? '= zero))
     (list '(positive?) '(-> Real Boolean) (compare-rule 'positive? '> zero))
     (list '(negative?) '(-> Real Boolean) (compare-rule 'negative? '< zero))
-    '((even? odd?) (-> Integer Boolean))
+    (list '(even?) '(-> Integer Boolean) (answer-rule 'even?))
+    (list '(odd?) '(-> Integer Boolean) (answer-rule 'odd?))
     (list '(+) type-of-sums (sum-rule '+ sum-of-all)) (list '(*) type-of-products (sum-rule '* product))
     (list '(-) '(case-> (-> Integer Integer * Integer) (-> Rational Rational * Rational)
                         (-> Real Real * Real) (-> Number Number * Number))
@@ -340,6 +341,10 @@
              ((pair? (car after)) (with-part before (car after) (last after)))
              (else (map (lambda (n) (append before (first-ones (cdr after) n) (list (last after))))
                         (numbers-below (length (cdr after))))))))))
+(define names-of-paths
+  '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
+    caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
+    cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))
 (define standard-procedures             ; ((name standard type rule) ...)
   (append
    (append-map (lambda (l)
@@ -349,9 +354,7 @@
                standard-types-of-procedures)
    (map (lambda (name)
           (list name 'standard (type-of-path (path-of name)) (apply path (path-of name))))
-        '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
-          caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
-          cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))))
+        names-of-paths)))
 (define standard-procedures-for-later '(interaction-environment load))
 ;; (standard-type 'string-ref) is (-> String Integer Char).  It is #f for what is no procedure of
 ;; the standard, and for the two of which nobody can say a type.
