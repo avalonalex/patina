@@ -19,7 +19,7 @@
   (let ((b (assq x names))) (and b (eq? 'type (second b)) (cddr b))))
 
 ;; These have a meaning of their own in types.
-(define words '(U List Values -> case-> All quote * : /))
+(define words '(U List Values -> case-> All quote * : / where))
 ;; A type that makes no sense is an error, and the part that is wrong comes with it.  If it stands
 ;; in a definition, that comes too.
 (define definition-read (make-parameter #f))
@@ -49,8 +49,7 @@
         ((not (list? t)) (wrong t "a type is a list, and this ends with a dot and something else:"))
         ((and (memq '-> (cdr t)) (not (eq? (car t) 'quote)))
          (wrong t "the arrow comes first, as in (-> Integer String):"))
-        ((and (pair? (cdr t)) (eq? (second t) ':) (not (eq? (car t) 'quote)))
-         (wrong t "types with names and conditions in them are not there yet:"))
+        ((named-item? t) (parse-item t names '() (lambda (x type names) type)))
         (else
          (case (car t)
            ((quote)
@@ -97,6 +96,11 @@
                  (wrong name "a list of any length is a (Listof A), and one with two elements is a"
                              " (List A B), but this is no type by itself:"))
                 ((memq name words) (wrong name "this word is no type by itself:"))
+                ((and (= 1 (length arguments)) (symbol? (car arguments))
+                      (type-named (car arguments) names)
+                      (char<=? #\a (string-ref (symbol->string name) 0) #\z))
+                 (wrong t "there is no type with this name, and a value with a name is written"
+                        " (" name " : " (car arguments) "):"))
                 ((letter? name)
                  (wrong name "there is no type with this name (for any type, write (All (" name
                              ") (-> ...)) or (define-type (name " name ") ...)):"))
@@ -111,23 +115,164 @@
                         ((null? ts) type)
                         (else (append type ts))))))))
 (define (parse-procedure t names)       ; (-> A ... R), (-> A ... B * R), and a test at the end
-  (define (one t) (parse-one t names))
-  (let next ((ts (cdr t)) (params '()) (rest #f))
+  (let next ((ts (cdr t)) (ids '()) (params '()) (rest #f) (names names))
+    (define (one t) (parse-one t names))
     (cond ((null? ts) (wrong t "the last type in it is that of the result, and there is none:"))
           ((or (null? (cdr ts)) (eq? (second ts) ':))
            (let* ((test? (pair? (cdr ts)))
                   (result ((if test? parse-one parse-any) (first ts) names)))
              (if (and test? (null? params))
                  (wrong t "this tests its first argument, and takes none:"))
-             (make-fn '() (reverse params) rest result (and test? (parse-test t (cddr ts) names)))))
+             (let* ((params (reverse params)) (test (and test? (parse-test t (cddr ts) names)))
+                    (inside (objects-in (list params rest result test))))
+               (make-fn '() params rest result test
+                        (if (any? (lambda (id) (memv id inside)) ids) (reverse ids) '())))))
           (rest (wrong t "after the * comes the type of the result, and nothing else:"))
-          ((eq? (second ts) '*) (next (cddr ts) params (one (first ts))))
-          (else (next (cdr ts) (cons (one (first ts)) params) #f)))))
+          ((eq? (second ts) '*) (next (cddr ts) ids params (one (first ts)) names))
+          ((named-item? (first ts))
+           (let ((further-on (map first (filter named-item? (filter pair? (cdr ts))))))
+             (parse-item (first ts) names further-on
+               (lambda (x type names) (next (cdr ts) (cons x ids) (cons type params) #f names)))))
+          (else (next (cdr ts) (cons (fresh 'argument) ids) (cons (one (first ts)) params) #f
+                      names)))))
 (define (parse-test t after names)      ; A, or A / B
   (cond ((= 1 (length after)) (let ((a (parse-one (first after) names))) (list a a)))
         ((and (= 3 (length after)) (eq? (second after) '/))
          (map-in-order (lambda (t) (parse-one t names)) (list (first after) (third after))))
         (else (wrong t "after the : I want one type, or two with a / between them:"))))
+
+;;; Conditions: (x : A), or (x : A where test ...).  In the tests x is the value.  What comes after
+;;; in a procedure type can mention x, too.  So k gets a number for it, the type, and more names.
+(define (named-item? t)
+  (and (pair? t) (pair? (cdr t)) (eq? ': (second t)) (not (eq? 'quote (car t)))))
+(define to-come (make-parameter '()))    ; the names of parameters that come later
+(define (parse-item t names further-on k)
+  (if (not (and (list? t) (<= 3 (length t)) (names? (list (first t)))
+                (or (= 3 (length t)) (and (eq? 'where (fourth t)) (< 4 (length t))))))
+      (wrong t "I want (name : type) or (name : type where test ...):"))
+  (let* ((x (first t)) (o (fresh x)) (a (parse-one (third t) names))
+         (known (lambda (o a) (cons (list x 'object o (list 'is o a)) names)))
+         (p (if (= 3 (length t)) yes
+                (parameterize ((to-come further-on)) (parse-tests (list-tail t 4) (known o a)))))
+         (own? (lambda (p) (and (eq? 'is (car p)) (eqv? o (second p)))))    ; (string? x): a type
+         (ps (if (eq? 'and (car p)) (cdr p) (list p)))
+         (a (fold (lambda (p a) (if (own? p) (meet a (third p)) a)) a ps))
+         (type (make-such o a (apply conj (filter (lambda (p) (not (own? p))) ps))))
+         (o (fresh x)))
+    (k o type (known o type))))
+;; Tests are written as a program would write them, and mean the same.  So their words have to be
+;; those of standard Scheme, every part has to be what a procedure takes, and each test can rely on
+;; those before it.  What the checker knows where the type stands is in reading-scope.
+(define reading-scope (make-parameter #f))
+(define object-of-variable #f)          ; from its entry in the names, or #f; see look.scm
+(define (set-object-of-variable! f) (set! object-of-variable f))
+(define field-read #f)                  ; from the entry of a reader: (step type), or #f; see records.scm
+(define (set-field-read! f) (set! field-read f))
+;; What a condition needs to make sense, as that n is an Integer in (< i n), is a part of it, if
+;; nobody can know that yet: n can be a variable of a loop, or be defined further down.
+(define need! (make-parameter #f))
+(define (parse-tests ps names)
+  (define needed '())
+  (parameterize ((need! (lambda (f) (if (not (member f needed)) (set! needed (cons f needed))))))
+    (let ((p (tests-in ps names
+               (fold (lambda (b sc)
+                       (if (and (eq? 'object (second b)) (< 3 (length b)) (pair? (fourth b)))
+                           (assume (fourth b) sc)
+                           sc))
+                     (or (reading-scope) nothing-known) names))))
+      (apply conj (append needed (list p))))))
+(define (tests-in ps names sc)
+  (if (null? ps) yes
+      (let ((p (test-in (car ps) names sc))) (conj p (tests-in (cdr ps) names (or (assume p sc) sc))))))
+(define (standard-word x names)
+  (if (memq (second (or (assq x names) '(#f #f))) '(#f standard word)) x
+      (wrong x "here this is not the one of standard Scheme, and so a type cannot use it:")))
+(define (test-in p names sc)
+  (define (takes least most)
+    (if (not (<= least (length (cdr p)) most)) (wrong p "the number of arguments is not right:")))
+  (define (tests ps) (tests-in ps names sc))
+  (define (x) (term-in (second p) 'any names sc))
+  (define (against-0 op)
+    (takes 1 1) (compare op (->sum (term-in (second p) 'int names sc)) (fixed 0)))
+  (cond ((boolean? p) (if p yes no))
+        ((symbol? p) (list 'isnt (term-in p 'any names sc) 'false))
+        ((not (and (pair? p) (list? p) (symbol? (car p)))) (wrong p "this is not a test:"))
+        (else
+         (case (standard-word (car p) names)
+           ((and) (tests (cdr p)))
+           ((or) (opposite (tests (map (lambda (q) (list 'not q)) (cdr p)))))
+           ((not) (takes 1 1) (opposite (test-in (second p) names sc)))
+           ((< <= = > >=)
+            (takes 2 100)
+            (compare-all (car p) (map-in-order (lambda (e) (->sum (term-in e 'int names sc))) (cdr p))))
+           ((:) (takes 2 2) (list 'is (x) (parse-one (third p) names)))
+           ((zero?) (against-0 '=)) ((positive?) (against-0 '>)) ((negative?) (against-0 '<))
+           ((eq? eqv? equal?) (takes 2 2) (list 'is (x) (constant-in-test (third p))))
+           ((memq memv member)
+            (takes 2 2)
+            (let ((l (if (quoted? (third p)) (second (third p)) (third p))))
+              (if (not (list? l)) (wrong p "this is not a test that a type can use:"))
+              (list 'is (x) (join* (map (lambda (d) (constant-in-test (list 'quote d))) l)))))
+           (else
+            (let* ((b (assq (car p) names)) (f (and b (eq? 'standard (second b)) (third b)))
+                   (test (and (tagged? f 'fn) (fn-test f))))
+              (if (not (and test (equal? (first test) (second test))))
+                  (wrong p "this is not a test that a type can use:"))
+              (takes 1 1)
+              (list 'is (term-in (second p) (first (fn-params f)) names sc) (first test))))))))
+(define (quoted? e) (and (pair? e) (eq? 'quote (car e)) (list? e) (= 2 (length e))))
+(define (constant-in-test e)            ; a value that all of these tests know by itself
+  (let ((d (if (quoted? e) (second e) e)))
+    (cond ((and (symbol? d) (quoted? e)) (list 'sym d)) ((boolean? d) (if d 'true 'false))
+          ((and (null? d) (quoted? e)) 'null)
+          (else (wrong e "a type can ask for symbols, #t, #f and '() this way, and not for:")))))
+(define sizes '((length . (use Listof any)) (vector-length . vector) (string-length . string)
+                (bytevector-length . bytes)))
+(define (size? o) (and (pair? o) (assq (car o) sizes) #t))
+(define (term-in e t names sc)          ; the object that e is; it has to be a t
+  (define (part i t) (term-in (list-ref e i) t names sc))
+  (define (sum e) (->sum (term-in e 'int names sc)))
+  (define (takes least most)
+    (if (not (<= least (length (cdr e)) most)) (wrong e "the number of arguments is not right:")))
+  (define (plus k) (lambda (e s) (combine 1 s k (sum e))))
+  (define o
+    (cond ((whole? e) (cons 'sum (fixed e)))
+          ((symbol? e)
+           (let ((b (assq e names)))
+             (cond ((and (not b) (memq e (to-come)))
+                    (wrong e "this comes further on, so the condition has to stand there:"))
+                   ((and (not b) (tagged? (definition-read) 'record))
+                    (wrong e "the type of a field can only mention this field, and no other one:"))
+                   ((not b) (wrong e "nothing with this name is known here:"))
+                   ((memq (second b) '(object later)) (third b))
+                   ((and object-of-variable (object-of-variable b)))
+                   (else (wrong e (string-append "a type can mention the parameters before it, and"
+                                                 " variables that are never assigned, and this is"
+                                                 " neither:"))))))
+          ((not (and (pair? e) (list? e) (symbol? (car e)))) (wrong e "this cannot stand in a type:"))
+          ((field-read (assq (car e) names) names)
+           => (lambda (l) (takes 1 1) (list (first l) (part 1 (second l)))))
+          (else
+           (case (standard-word (car e) names)
+             ((+) (sum->object (fold (plus 1) (fixed 0) (cdr e))))
+             ((-) (takes 1 100)
+                  (sum->object (if (null? (cddr e)) (combine -1 (sum (second e)) 0 (fixed 0))
+                                   (fold (plus -1) (sum (second e)) (cddr e)))))
+             ((*) (sum->object
+                   (fold (lambda (x s)
+                           (let ((t (sum x)))
+                             (or (multiply s t) (wrong e "this product is too large for a type:"))))
+                         (fixed 1) (cdr e))))
+             ((car cdr) (takes 1 1) (list (car e) (part 1 '(pair any any))))
+             (else (let ((size (assq (car e) sizes)))
+                     (if (not size) (wrong e "this cannot stand in a type:"))
+                     (takes 1 1) (list (car e) (part 1 (cdr size)))))))))
+  (if (or (eq? t 'any) (prove (list 'is o t) sc)) o
+      (let ((b (and (symbol? e) (assq e names))))
+        (if (not (and b (need!) (memq (second b) '(later variable)) (eq? 'any (type-of o sc))))
+            (wrong e "in a condition this has to be " (show t) ":"))
+        ((need!) (list 'is o t))
+        o)))
 
 ;;; Named types: ((define-type name type) (define-type (name A ...) type) ...).  They can mention
 ;;; each other, so all the names come first.  Without a type nothing but the name is known.  And
@@ -151,11 +296,13 @@
                                            (car ids))))
                              forms heads ids)
                         names)))
-    (define (each-type f)
-      (for-each (lambda (form head ids)
-                  (if (or (record? form) (pair? (cddr form)))
-                      (parameterize ((definition-read form)) (f form head ids))))
-                forms heads ids))
+    (define all-forms (map list forms heads ids))
+    (define (each-type f ls)
+      (for-each (lambda (l)
+                  (let ((form (first l)))
+                    (if (or (record? form) (pair? (cddr form)))
+                        (parameterize ((definition-read form)) (apply f l)))))
+                ls))
     (if (twice? (map car heads)) (wrong (map car heads) "one of these names is defined twice:"))
     (each-type
      (lambda (form head ids)
@@ -163,15 +310,30 @@
        (if (record? form)
            (define-name! (car ids) (cdr ids) (map-in-order type (map first (cddr form)))
              (map second (cddr form)))
-           (define-name! (car ids) (cdr ids) (type (third form))))))
+           (define-name! (car ids) (cdr ids) (type (third form)))))
+     (those-inside-first all-forms))
     (let* ((all (needed (map car ids))) (tops (tops-of all)) (tests (tests-of all))
            (steps (table all numbers-in)))
       (each-type
        (lambda (form head ids)
          (define (comes-back? first next) (leads-to? (after (car ids) first) (car ids) next))
          (if (comes-back? tops tops) (wrong form "this type is defined by nothing but itself:"))
-         (if (comes-back? tests steps) (wrong form "this type stands in a test of its own:")))))
+         (if (comes-back? tests steps) (wrong form "this type stands in a test of its own:")))
+       all-forms))
     names))
+
+;; ls: ((form (name A ...) ids) ...).  A condition in one can need to know another one.
+(define (those-inside-first ls)
+  (define begun '())
+  (define out '())
+  (define (visit! l)
+    (if (not (memq l begun))
+        (begin (set! begun (cons l begun)) (look-in! (cddr (first l))) (set! out (cons l out)))))
+  (define (look-in! x)
+    (cond ((pair? x) (look-in! (car x)) (look-in! (cdr x)))
+          ((symbol? x) (for-each (lambda (l) (if (eq? x (car (second l))) (visit! l))) ls))))
+  (for-each visit! ls)
+  (reverse out))
 
 ;;; Two kinds of definitions make no sense, because a name in them comes back to itself.  Only the
 ;;; names and variables are followed here, as the types behind them can grow for ever.  A table has
@@ -179,9 +341,9 @@
 (define (body name)                     ; of a record: its fields, and they may come later
   (cond ((assv name definitions) => third) (else '())))
 (define (names-in x)                    ; x: a type, or several
-  (cond ((not (pair? x)) '())
+  (cond ((no-parts? x) '())
         ((memq (car x) '(use rec own)) (cons (second x) (append-map names-in (cddr x))))
-        (else (append-map names-in x))))
+        (else (append (names-in (car x)) (names-in (cdr x))))))
 (define (numbers-in x) (append (names-in x) (type-variables x)))
 (define (needed names)                  ; these, and all that their definitions need
   (let next ((todo names) (found '()))
@@ -220,15 +382,16 @@
 
 ;; P = (-> Any Boolean : P) would be a paradox.  Take a procedure that says no to itself, and is
 ;; right about everything else.  If it is a P, its no is wrong, and so it is none.  And if it is
-;; none, its no is right, and so it is one.
+;; none, its no is right, and so it is one.  A condition is a test in the same way.
 (define (tests-of names) (table-of-places names in-tests))
 (define (in-tests x ids)
-  (if (not (pair? x)) '()
+  (if (no-parts? x) '()
       (append (case (car x)
                 ((fn) (numbers-in (fn-test x)))
+                ((such) (numbers-in (fourth x)))
                 ((use rec) (numbers-in (arguments-for ids x)))
                 (else '()))
-              (append-map (lambda (x) (in-tests x ids)) x))))
+              (in-tests (car x) ids) (in-tests (cdr x) ids))))
 
 ;;; Back again.  This can be read by `parse`, and is the same type then, if no name in it has been
 ;;; given to something else.  (Only a string that stands for itself, "tea", has no notation.)
@@ -253,12 +416,24 @@
            ((many) (cons 'Values (map written (cdr t))))
            ((both) (cons 'case-> (map written (cdr t))))
            ((var) (spelling (second t)))
+           ((such) (cons (spelling (second t))
+                         (cons ': (cons (written (third t))
+                                        (cons 'where (written-tests (list (fourth t))))))))
            ((use rec own)
             (let ((name (spelling (second t))))
               (if (null? (cddr t)) name (cons name (map written (cddr t))))))
            (else
-            (let* ((t (told-apart t)) (test (fn-test t))
-                   (arrow (append '(->) (map written (fn-params t))
+            (let* ((t (told-apart t)) (test (fn-test t)) (names (fn-names t))
+                   (inside (objects-in (list (fn-params t) (fn-rest t) (fn-result t) test)))
+                   (param (lambda (id a)        ; with its name, if something mentions it
+                            (cond ((not (memv id inside)) (written a))
+                                  ((tagged? a 'such)
+                                   (written (list 'such id (third a)
+                                                  (with-objects (list (cons (second a) id))
+                                                    (fourth a)))))
+                                  (else (list (spelling id) ': (written a))))))
+                   (arrow (append '(->) (if (null? names) (map written (fn-params t))
+                                            (map param names (fn-params t)))
                                   (if (fn-rest t) (list (written (fn-rest t)) '*) '())
                                   (list (written (fn-result t)))
                                   (cond ((not test) '())
@@ -289,3 +464,51 @@
           (if (other? (car ts)) (cons (car ts) (next (cdr ts)))
               (cons g (filter other? (cdr ts)))))))
   (fold group ts '((or int frac float complex) (or int frac float) (or int frac) (or true false))))
+(define (written-one p)                 ; as one test
+  (let ((l (written-tests (list p)))) (if (= 1 (length l)) (car l) (cons 'and l))))
+(define (written-tests ps)              ; a <= b and b <= a is a = b
+  (cond ((null? ps) '())
+        ((eq? 'and (caar ps)) (written-tests (append (cdar ps) (cdr ps))))
+        ((and (eq? 'ge (caar ps))
+              (any? (lambda (p) (and (eq? 'ge (car p))
+                                     (equal? (fixed 0) (combine 1 (second (car ps)) 1 (second p))) p))
+                    (cdr ps)))
+         => (lambda (q)
+              (cons (let ((t (cdr (written-test (car ps)))))
+                      (cons '= (if (number? (car t)) (reverse t) t)))
+                    (written-tests (filter (lambda (p) (not (eq? p q))) (cdr ps))))))
+        (else (cons (written-test (car ps)) (written-tests (cdr ps))))))
+(define (written-test p)
+  (case (car p)
+    ((or)
+     (cond ((null? (cdr p)) #f)
+           ((and (= 3 (length p)) (eq? 'ge (car (second p))) (eq? 'ge (car (third p)))
+                 (equal? (fixed -2) (combine 1 (second (second p)) 1 (second (third p)))))
+            ;; a < b or b < a
+            (list 'not (written-one (list 'and (list 'ge (combine 1 (second (third p)) 1 (fixed 1)))
+                                          (list 'ge (combine 1 (second (second p)) 1 (fixed 1)))))))
+           (else (cons 'or (map written-one (cdr p))))))
+    ((is) (list ': (written-object (second p)) (written (third p))))
+    ((isnt) (list 'not (written-test (cons 'is (cdr p)))))
+    (else                               ; what is subtracted stands on the left
+     (let* ((s (second p)) (c (constant-of s)) (added? (every? (lambda (t) (< 0 (cdr t))) (terms-of s)))
+            (less? (< c 0)) (c (if less? (+ c 1) c)))
+       (define (side k)                 ; a number stands alone, if nothing else is on its side
+         (written-sum (if added? (if (= k -1) (- c) 0) (if (> (* k c) 0) (* k c) 0))
+                      (map (lambda (t) (cons (car t) (* k (cdr t))))
+                           (filter (lambda (t) (> (* k (cdr t)) 0)) (terms-of s)))))
+       (list (if less? '< '<=) (side -1) (side 1))))))
+(define (written-object o)
+  (cond ((not (pair? o)) (spelling o))
+        ((eq? 'sum (car o)) (written-sum (constant-of (cdr o)) (terms-of (cdr o))))
+        ((eq? 'times (car o)) (cons '* (map written-object (cdr o))))
+        ((vector? (car o)) (list (vector-ref (car o) 3) (written-object (second o))))
+        (else (list (car o) (written-object (second o))))))
+(define (written-sum c ts)
+  (let ((all (append (map (lambda (t) (let ((o (written-object (car t))))
+                                        (cond ((= 1 (cdr t)) o)
+                                              ((tagged? (car t) 'times) (cons '* (cons (cdr t) (cdr o))))
+                                              (else (list '* (cdr t) o)))))
+                          ts)
+                     (if (= c 0) '() (list c)))))
+    (cond ((null? all) 0) ((null? (cdr all)) (car all)) (else (cons '+ all)))))

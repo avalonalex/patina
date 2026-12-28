@@ -8,11 +8,36 @@
          (a (if yes-scope (then yes-scope) never)) (b (if no-scope (else no-scope) never)))
     (also (result-after test) (either (result-then test) a (result-else test) b))))
 (define (either when-a a when-b b)      ; one result or the other
-  (define (one-or-other part) (disj (short (conj when-a (part a))) (short (conj when-b (part b)))))
   (define (short f) (if (larger-than? 300 f) yes f))    ; a long cond has a lot to say
-  (make-result (join (result-type a) (result-type b)) (one-or-other result-then)
-               (one-or-other result-else) (one-or-other result-after)
-               (and (equal? (result-object a) (result-object b)) (result-object a))))
+  ;; The value gets a name if one of the two is a number or has a size, and then it is known in which
+  ;; case it is which of them.
+  (define x
+    (and (not (never? a)) (not (never? b))
+         (not (and (result-object a) (equal? (result-object a) (result-object b))))
+         (cond ((or (measures-of (result-type a)) (measures-of (result-type b))) (fresh 'it))
+               ((and (tagged? (result-type a) 'many) (tagged? (result-type b) 'many)
+                     (= (length (result-type a)) (length (result-type b))))
+                (cons 'values (map (lambda (t) (fresh 'it)) (cdr (result-type a)))))
+               (else #f))))
+  (define (one-or-other part)
+    (define (case-of when r)
+      (let ((r (if x (with-object 'it r) r)))
+        (conj (short (conj when (part r))) (if x (same-value x (result-object r) (result-type r)) yes))))
+    (disj (case-of when-a a) (case-of when-b b)))
+  (let ((t (join (result-type a) (result-type b))))
+    (make-result t (one-or-other result-then) (one-or-other result-else)
+                 (if x (conj (list 'is x t) (one-or-other result-after)) (one-or-other result-after))
+                 (cond (x) ((never? a) (result-object b)) ((never? b) (result-object a))
+                       (else (and (equal? (result-object a) (result-object b)) (result-object a)))))))
+(define (measures-of t)                 ; the numbers that say how large a t is, as procedures of
+  (cond ((none? t) #f)                  ; an object, or #f
+        ((fits? t 'int) (list ->sum))
+        (else (let ((l (filter (lambda (s) (fits? t (cdr s))) sizes)))
+                (and (pair? l) (map (lambda (s) (lambda (o) (->sum (list (car s) o)))) l))))))
+(define (same-value x o t)              ; x is the value o of the type t, as far as numbers can say it
+  (if (tagged? x 'values) (apply conj (map same-value (cdr x) (cdr o) (cdr t)))
+      (apply conj (list 'is x t)
+             (map (lambda (f) (compare '= (f x) (f o))) (or (measures-of t) '())))))
 (define (test e sc)                     ; to know that it is a procedure is enough
   (if (text-named e sc) (begin (must-be-there! e sc) (value 'procedure))
       (tested-value e sc #f)))
@@ -96,7 +121,8 @@
 ;;; One after the other: each knows what the ones before it have shown.
 (define (sequence es sc want)
   (if (null? (cdr es)) (look (car es) sc want)
-      (let ((r (look (car es) sc #f)))
+      (let* ((r (look (car es) sc #f))  ; what its condition says of others is so, used or not
+             (r (if (tagged? (result-type r) 'such) (with-object (car es) r) r)))
         (also (result-after r) (sequence (cdr es) (learn r sc) want)))))
 (define (look-at-begin e sc want) (sequence (cdr e) sc want))
 
@@ -112,8 +138,9 @@
          (own? (lambda (f) (and (form-of? f ':) (memq (second f) (cons name xs)))))
          (lines (filter own? body-forms)) (v (new-variable name e #f))
          (forms (if (null? lines) body-forms (filter (lambda (f) (not (own? f))) body-forms)))
+         (ids (map (lambda (x) (cons x (fresh x))) xs))         ; the lines can mention them
          (types (map-in-order (lambda (l) (parameterize ((place l))
-                                            (cons (second l) (type-written (third l) sc))))
+                                            (cons (second l) (line-in-loop (third l) ids sc))))
                               (filter (lambda (l) (not (eq? name (second l)))) lines))))
     (if (twice? (map second lines)) (wrong "one of these has a type line already"))
     (if (assq name (map cdr lines))     ; then it is a procedure like others
@@ -121,13 +148,15 @@
                       (list (cons 'define (cons (cons name xs) forms)) (cons name (map second bs))))
               sc want)
         (let* ((sc2 (with-name name (list 'variable v e) sc))
-               (t (new-text name (list (cons xs forms)) sc2 (whose) types)))
+               (t (new-text name (list (cons xs forms)) sc2 (whose) types ids)))
           (set-variable-text! v t)
           (settled (list v)
             (lambda ()
               (if (variable-holds v)
                   (wrong (list (code name) "is the name of a loop, and cannot be assigned")))
               (apply-to t (read-arguments (map second bs) sc) sc want)))))))
+(define (line-in-loop t ids sc)
+  (type-written t (fold (lambda (b sc) (with-name (car b) (list 'later (cdr b)) sc)) sc ids)))
 (define (look-at-let* e sc want)
   (let next ((bs (second e)) (sc sc))
     (if (null? bs) (body (cddr e) sc want)
@@ -240,9 +269,10 @@
     (define (as-data change)
       (list 'pair (list 'sym (car d)) (list 'pair (go (second d) (+ depth change)) 'null)))
     (cond ((vector? d)
-           (let next ((t (go (vector->list d) depth)) (found none))
-             (if (a-pair? t) (next (third t) (join found (general-type (second t))))
-                 (list 'vec (join found (general-type (elements-of t)))))))
+           (let next ((t (go (vector->list d) depth)) (found none) (n 0))
+             (cond ((a-pair? t) (next (third t) (join found (general-type (second t))) (+ n 1)))
+                   ((eq? 'null t) (of-size 'vector-length n (list 'vec found)))
+                   (else (list 'vec (join found (general-type (elements-of t))))))))
           ((not (pair? d)) (type-of-datum d))
           ((form-of? d 'quasiquote) (as-data 1))
           ((form-of? d 'unquote) (if (= depth 1) (read (second d)) (as-data -1)))
@@ -251,7 +281,7 @@
            (let ((l (second (car d))))
              (result-type
               (appended (list (make-argument l sc (value (read l)))
-                              (make-argument (cdr d) sc (value (go (cdr d) depth))))
+                              (make-argument (cdr d) #f (value (go (cdr d) depth))))
                         sc #f))))
           (else (let ((t (go (car d) depth))) (pair-type t (go (cdr d) depth))))))
   (let ((t (go (second e) 1))) (also facts (value t))))

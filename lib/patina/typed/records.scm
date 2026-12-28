@@ -101,12 +101,26 @@
     (define (procedure params result) (make-fn (fn-vars maker) params #f result #f))
     (define (of-field field)
       (let ((t (list-ref (fn-params maker) (number-of (car field) given)))
-            (step (vector id (number-of field fields) (pair? (cddr field)))))
+            (step (step-to field f some)))
         (cons (list (procedure (list self) t) (path step))
               (map (lambda (modifier) (list (procedure (list self t) 'void) #f)) (cddr field)))))
     (cons (list maker #f)
           (cons (list (make-fn '() '(any) #f '(or true false) (list some some)) #f)
                 (append-map of-field fields)))))
+;; Types can read the fields that nobody can write to.
+(set-field-read!
+ (lambda (b names)
+   (let* ((f (and b (eq? 'variable (second b)) (< 3 (length b)) (fourth b)))
+          (field (and (form-of-record? f)
+                      (any? (lambda (field) (and (eq? (car b) (second field)) field)) (fields-of f)))))
+     (and field (null? (cddr field))
+          (let ((some (second (type-named (second f) names))))
+            (list (step-to field f some) some))))))
+(define (form-of-record? f)
+  (and (list? f) (< 3 (length f)) (eq? 'define-record-type (spelled (car f)))))
+(define (step-to field f some)
+  (vector (second some) (- (length (fields-of f)) (length (memq field (fields-of f))))
+          (pair? (cddr field)) (second field)))
 (define (defined-in-program x sc)       ; the definition of x, if it has one
   (let ((b (lookup x sc))) (and b (eq? 'variable (car b)) (variable-definition (second b)))))
 (define (record-definition x sc)        ; if it belongs to a record type

@@ -90,7 +90,7 @@
         0)
   (good (use Two) (: swap (All (A) (-> (Two A) (Two A)))) (define (swap l) (list (cadr l) (car l)))
         (swap '(1 2)) (2 1))
-  (good (use box-of) (+ 1 (vector-ref (box-of 5) 0)) 6)
+  (good (use box-of) (vector->list (box-of 5)) (5))
   (good (use limit) (+ limit 1) 11)
   (good (use size) (if size (string-length size) 0) 0)      ; and a test says more about a value
   (good (use small?) (define x (ann 5 (U Integer String))) (if (small? x) (+ x 1) 0) 6)

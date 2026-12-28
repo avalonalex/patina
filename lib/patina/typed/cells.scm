@@ -5,7 +5,8 @@
 ;;; another kind.  Then this is written down in the variable, and everything is looked at once more,
 ;;; from the form on where the variable begins.  Everybody who knows it stands in there.
 (define-record-type variable
-  (make-variable object holds untyped? definition made contents text rounds age) variable?
+  (make-variable object holds untyped? definition made contents text rounds age in-types)
+  variable?
   (object variable-object set-variable-object!)
   (holds variable-holds set-variable-holds!)
   (untyped? variable-untyped?)          ; a parameter, and nobody has said what it is.  If one
@@ -15,11 +16,12 @@
   (contents variable-contents set-variable-contents!)   ; and what it has to be made for, or #f
   (text variable-text set-variable-text!)       ; of a procedure without a type line, or #f
   (rounds variable-rounds set-variable-rounds!)
-  (age variable-age))                   ; type variables with a larger number are younger
+  (age variable-age)                    ; type variables with a larger number are younger
+  (in-types variable-in-types set-variable-in-types!))  ; its object in type lines before it, or #f
 (define assigned '())                   ; ((form . name) ...): these are known to be assigned
 (define (new-variable x form untyped?)  ; form: where it begins
   (make-variable #f (if (member-pair? form x assigned) none #f) untyped? #f #f #f #f 0
-                 (fresh x)))
+                 (fresh x) #f))
 (define (member-pair? a b l)
   (any? (lambda (p) (and (eq? a (car p)) (eq? b (cdr p)))) l))
 (define (give-value! v r)               ; r: the result that it begins with
@@ -71,7 +73,7 @@
 ;;; will be another number soon.  And of what v holds from one call to the next, nobody may say that
 ;;; it is an A of this call.
 (define (grown age old t)               ; age: of the variable
-  (let ((t (general-list (join old (widened (if (younger? t age) 'any t))))))
+  (let ((t (general-list (join old (widened (if (younger? t age) 'any (forgotten age t #t)))))))
     (if (larger-than? 1000 t) (wrong it-grows) t)))
 (define (younger? t age) (any? (lambda (id) (> id age)) (type-variables t)))
 (define (widened t)
@@ -79,23 +81,30 @@
                                 ((tagged? m 'text) 'string) (else m)))
               (parts t))))
 ;; What is being built here?  () or (x) or (x x), that is a list.  Of two pairs, one or the other,
-;; the cars go together, and the cdrs.  But not if different symbols stand in front, as in data.
+;; the cars go together, and the cdrs.  But not if different symbols stand in front, as in data.  What
+;; is known of the length of one list is not so for the longer one.
 (define (general-list t)
-  (let*-values (((lists others) (separated plain-list? (parts t)))
+  (define (of-list? m) (any? (lambda (m) (or (a-pair? m) (plain-list? m))) (plain-parts m)))
+  (define (without-conditions ms)
+    (if (< (length (filter of-list? ms)) 2) ms
+        (append-map (lambda (m) (if (of-list? m) (plain-parts m) (list m))) ms)))
+  (let*-values (((lists others) (separated plain-list? (without-conditions (parts t))))
                 ((longer ends) (separated a-pair? lists))
                 ((pairs others) (separated a-pair? others)))
-    (cond ((and (null? longer) (null? pairs)) t)
+    (cond ((and (null? longer) (null? pairs)) (join* (append ends others)))
           ((or (null? longer) (null? ends))
            (join* (append ends (together (append longer pairs)) others)))
           (else (join* (cons (list-of (general-list (widened (elements-of (join* lists)))))
                              (append (together pairs) others)))))))
 (define (a-pair? m) (tagged? m 'pair))
+(define (plain-parts t)                 ; without the conditions on top of them
+  (append-map (lambda (m) (if (tagged? m 'such) (plain-parts (third m)) (list m))) (parts t)))
 (define (plain-list? m)
-  (or (eq? m 'null) (list-type? m) (and (a-pair? m) (every? plain-list? (parts (third m))))))
+  (or (eq? m 'null) (list-type? m) (and (a-pair? m) (every? plain-list? (plain-parts (third m))))))
 (define (elements-of t)                 ; t: of plain lists
   (join* (map (lambda (m) (cond ((a-pair? m) (join (second m) (elements-of (third m))))
                                 ((list-type? m) (third m)) (else none)))
-              (parts t))))
+              (plain-parts t))))
 (define (together pairs)
   (define (front p) (and (tagged? (second p) 'sym) (second p)))
   (define (part which these) (general-list (widened (join* (map which these)))))
@@ -113,7 +122,8 @@
 ;;; for that, and we look once more.  This may happen eight times, as it can be wanted for one thing
 ;;; here and for another one there, and then it would never end.
 (define (note-new-vector! v e r sc)     ; v gets the value of e, and that is r
-  (set-variable-made! v (and (not (result-object r)) (tagged? (result-type r) 'vec) (cons e sc))))
+  (set-variable-made! v (and (memq (spelling (result-object r)) '(#f it))       ; see `either`
+                             (tagged? (without-conditions (result-type r)) 'vec) (cons e sc))))
 (define (contents-wanted v) (and (variable-contents v) (list 'vec (variable-contents v))))
 (define (make-again e r sc want)        ; e: the vector itself, or what is put into it
   (define (make-for v t)
@@ -132,6 +142,15 @@
   (if (list? complaints)                ; in an attempt, or in a quiet look, nothing is made again
       (let ((v (new-vector (result-object r) sc)) (call (place))
             (ts (filter (lambda (m) (tagged? m 'vec)) (kinds-in want))))
+        ;; e is an Integer and has to be a Natural.  Where may it come from?  The vectors of which
+        ;; nobody has said more are for any Integer.  One after the other is made for Naturals
+        ;; alone, and again for others if one of them comes
+        (define (for-naturals b)
+          (let* ((o (object-of (cdr b))) (v (new-vector o sc)))
+            (if (and v (not (variable-contents v)) (equal? '(vec int) (plain (type-of o sc))))
+                (make-for v 'nat))))
+        (if (and (eq? 'nat (plain want)) (fits? (type-now r sc) 'int))
+            (for-each for-naturals (scope-names sc)))
         (cond ((and v (pair? ts) (null? (cdr ts))) (make-for v (second (car ts))))
               ((and (pair? call) (eq? e (last call))
                     (any? (lambda (name) (standard? (car call) name sc))

@@ -101,11 +101,11 @@
   (accepted "what was only believed is in the summary" ("main.scm")
      (("main.scm" "(import (scheme base) (only (scheme list) iota) (patina typed notation))"
        "(believe iota (-> Integer (Listof Integer)))"
-       "(vector-ref (trust (list->vector (iota 3)) (Vectorof Integer)) 1)"))
+       "(vector-length (trust (list->vector (iota 3)) (Vectorof Integer)))"))
      "main.scm: accepted"
      "  nobody has checked this:"
      "    main.scm:2:1: (believe iota (-> Integer (Listof Integer)))"
-     "    main.scm:3:13: (trust (list->vector (iota 3)) (Vectorof Integer))"
+     "    main.scm:3:16: (trust (list->vector (iota 3)) (Vectorof Integer))"
      "    the library (scheme list)")
   (accepted "a procedure of its own can be believed" ("main.scm")
      (("a.sld" "(define-library (a) (export f g) (import (scheme base))"
@@ -459,7 +459,7 @@
       ("parts/two.scm" "(define n 1)"
        "(define m 2)"))
      "four.scm:1:1: in (string-length (+ m k))"
-     "   (+ m k) is Natural and has to be String"
+     "   (+ m k) is 3 and has to be String"
      "main.scm:3:1: in (string-length n)"
      "   n is 1 and has to be String"
      "main.scm: refused, 2 complaints")

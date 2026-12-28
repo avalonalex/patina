@@ -1,15 +1,12 @@
 ;;; What helps, after a complaint that an expression is not what it has to be.  The complaint names
 ;;; both types already.  So a hint is about what one cannot see in them, and there is one at most.
 ;;; t is the type of the expression e, rest is what of it is not in want, and r the whole result.
+(define (nobody-has-said-it e t want sc) (and (not (none? (meet t want))) (nobody-has-said e sc)))
 (define (hint e r t rest want sc)
   (let* ((b (and (symbol? e) (lookup e sc))) (v (and b (eq? 'variable (car b)) (second b)))
          (form (place))                 ; e stands in it
          (some-fit? (not (none? (meet t want)))))
     (cond
-     ((and some-fit? (nobody-has-said e sc)))
-     ((and (memq rest '(int nat)) (fits? 'byte want))
-      (list "I cannot see yet how large a number is: write" (code (show t)) "in the type line, or"
-            (code (list 'trust e (show want))) "if you know it"))
      ((and (eq? t 'any) (pair? e) (says-any? (car e) sc))
       => (lambda (maker)
            (list "the type line of" (code maker)
@@ -53,7 +50,7 @@
            (eqv? (second t) (second want)))
       (list "nobody has said what this" (code (show t)) "was made for, so nothing can be written"
             "into it"))
-     ((equal? (show rest) (show want))
+     ((and (not (equal? rest want)) (equal? (show rest) (show want)))
       '("two types have this name: there are two definitions or two (All (A) ...), or one that"
         "means another type at each call"))
      (else #f))))

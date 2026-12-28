@@ -197,26 +197,31 @@ const SUITE: &[(&str, i64)] = &[
     ("stdlib/scheme-r5rs.scm", 21),
     ("stdlib/time.scm", 5),
     ("typed/again.scm", 216),
-    ("typed/check-calls.scm", 187),
+    ("typed/arithmetic.scm", 48),
+    ("typed/check-calls.scm", 194),
     ("typed/check-changes.scm", 136),
-    ("typed/check-decisions.scm", 154),
+    ("typed/check-conditions.scm", 176),
+    ("typed/check-decisions.scm", 155),
     ("typed/check-definitions.scm", 270),
+    ("typed/check-earlier.scm", 141),
     ("typed/check-forms.scm", 267),
+    ("typed/check-indexes.scm", 60),
     ("typed/check-loops.scm", 258),
     ("typed/check-macros.scm", 195),
-    ("typed/check-messages.scm", 166),
-    ("typed/check-programs.scm", 196),
+    ("typed/check-messages.scm", 167),
+    ("typed/check-products.scm", 39),
+    ("typed/check-programs.scm", 206),
     ("typed/check-records.scm", 85),
-    ("typed/check-rules.scm", 191),
+    ("typed/check-rules.scm", 192),
     ("typed/constants.scm", 58),
-    ("typed/definition-messages.scm", 110),
+    ("typed/definition-messages.scm", 111),
     ("typed/files.scm", 131),
     ("typed/forty-lines.scm", 9),
     ("typed/generic.scm", 148),
     ("typed/islands.scm", 87),
     ("typed/limits.scm", 42),
     ("typed/names.scm", 135),
-    ("typed/notation.scm", 247),
+    ("typed/notation.scm", 246),
     ("typed/procedures.scm", 57),
     ("typed/records.scm", 239),
     ("typed/sets.scm", 64),
@@ -228,7 +233,7 @@ fn scheme_dir() -> PathBuf {
 }
 
 /// What one file reported on one backend.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Counts {
     pass: i64,
     fail: i64,
@@ -523,6 +528,20 @@ fn every_scheme_file_passes_on_both_backends() {
     assert!(problems.is_empty(), "\n{}", problems.join("\n\n"));
 }
 
+/// Is this the GC stress lane?
+fn under_stress() -> bool {
+    std::env::var_os("PATINA_GC_STRESS").is_some()
+}
+
+/// The type checker's programs (#1304). To the collector the checker is one
+/// large Scheme program that runs again and again, and on the tree-walker, in
+/// a debug build under stress, its files took longer than all the others: with
+/// those of #1311 the lane reached its 25 minutes on ubuntu. So there the VM
+/// alone runs them. Without stress, in the Test Suite, both backends do.
+fn runs_on_the_vm_alone_under_stress(name: &str) -> bool {
+    name.starts_with("typed/check-")
+}
+
 /// What is wrong with one file, which has to run at least `floor` assertions
 /// on each backend.
 fn problems_of(name: &str, floor: i64) -> Vec<String> {
@@ -531,7 +550,12 @@ fn problems_of(name: &str, floor: i64) -> Vec<String> {
         Ok(text) => text,
         Err(problem) => return vec![problem],
     };
-    let (tw, vm) = match run_on_both_backends(name, &text) {
+    let ran = if under_stress() && runs_on_the_vm_alone_under_stress(name) {
+        run_on(&common::vm_interpreter(), &format!("{name} (vm)"), &text).map(|vm| (vm.clone(), vm))
+    } else {
+        run_on_both_backends(name, &text)
+    };
+    let (tw, vm) = match ran {
         Ok(counts) => counts,
         Err(problem) => return vec![problem],
     };

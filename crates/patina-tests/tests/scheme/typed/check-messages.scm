@@ -186,7 +186,7 @@
   (says ("in (vector-ref 0 v)"
          "   0 has to be Vector"
          "in (vector-ref 0 v)"
-         "   v is (Vectorof Integer) and has to be Integer")
+         "   v is (Vectorof Integer) and has to be Natural")
     (let ((v (vector 1 2))) (+ 1 (vector-ref 0 v))))
   ;; but this is certain
   (says ("in (string-append \"a\" 5)"
@@ -194,20 +194,21 @@
          "in (+ 1 (string-append \"a\" 5))"
          "   (string-append \"a\" 5) is String and has to be Number")
     (+ 1 (string-append "a" 5)))
-  ;; that comes with #1311
-  (says ("in (if (< n 256) n 255)"
+  ;; how large a number is
+  (says () (ann (lambda (n) (if (< n 256) n 255)) (-> Natural Byte)))
+  (says ("in (if (< n 257) n 255)"
          "   n is Natural and has to be Byte"
-         "   I cannot see yet how large a number is: write Natural in the type line, or (trust n Byte) if you know it")
-    (ann (lambda (n) (if (< n 256) n 255)) (-> Natural Byte)))
+         "   it is not so if (= n 256)")
+    (ann (lambda (n) (if (< n 257) n 255)) (-> Natural Byte)))
   (says ("in (lambda (x) x)"
-         "   x can be Integer and has to be (U Natural #f)"
-         "   I cannot see yet how large a number is: write (U Integer #f) in the type line, or (trust x (U Natural #f)) if you know it")
+         "   x can be Integer and has to be (U Natural #f)")
     (ann (lambda (x) x) (-> (U Integer #f) (U Natural #f))))
   ;; no test helps here
   (says ("in (lambda (v) (vector-ref v 0))"
          "   (vector-ref v 0) is Integer and has to be Natural"
-         "   I cannot see yet how large a number is: write Integer in the type line, or (trust (vector-ref v 0) Natural) if you know it")
-    (ann (lambda (v) (vector-ref v 0)) (-> (Vectorof Integer) Natural))))
+         "   it is not so if (= (vector-ref v 0) -1)")
+    (ann (lambda (v) (vector-ref v 0))
+                  (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Natural))))
 
 (test-group "what changes"
   (says ("in (string-length x)"
@@ -220,7 +221,7 @@
          "   (vector-ref v 0) can be #f and has to be Number"
          "   each reading can give another value: give this one a name with let, and test that")
     (ann (lambda (v) (if (vector-ref v 0) (+ 1 (vector-ref v 0)) 0))
-         (-> (Vectorof (U #f Integer)) Integer)))
+         (-> (v : (Vectorof (U #f Integer)) where (< 0 (vector-length v))) Integer)))
   ;; the test and the call are two calls
   (says ("in (cdr (assq 'a l))"
          "   (assq 'a l) can be #f and has to be (Pairof Any Any)"
@@ -243,9 +244,10 @@
     (let ((x 1)) (set! x 2) (string-length x)))
   (says ("in (string-length (vector-ref v 0))"
          "   (vector-ref v 0) is Integer and has to be String")
-    (ann (lambda (v) (string-length (vector-ref v 0))) (-> (Vectorof Integer) Integer)))
+    (ann (lambda (v) (string-length (vector-ref v 0)))
+                  (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Integer)))
   (says ("in (vector-set! v \"0\" 1)"
-         "   \"0\" has to be Integer")
+         "   \"0\" has to be Natural")
     (let ((v (ann (vector 1 2) (Vectorof Integer)))) (vector-set! v "0" 1)))
   (says ("in (lambda (n) (display n))"
          "   (display n) is Void and has to be Integer")
@@ -253,7 +255,8 @@
   (says ("in (spoil! v)"
          "   v is (Vectorof Integer) and has to be (Vectorof (U Integer String))"
          "   who gets it can write into it, so say what it may hold, in the type line that it comes from or where it is made: (ann ... (Vectorof (U Integer String)))")
-    (let ((spoil! (ann (lambda (v) (vector-set! v 0 "s")) (-> (Vectorof (U Integer String)) Void)))
+    (let ((spoil! (ann (lambda (v) (vector-set! v 0 "s"))
+                  (-> (v : (Vectorof (U Integer String)) where (< 0 (vector-length v))) Void)))
           (v (ann (vector 1) (Vectorof Integer))))
       (spoil! v)))
   (says ("in (set-car! l 5)"
@@ -267,14 +270,17 @@
          "   v is (Vectorof Integer) and has to be (Vectorof Real)"
          "   who gets it can write into it, so say what it may hold, in the type line that it comes from or where it is made: (ann ... (Vectorof Real))")
     (let ((v (vector 1))
-          (halve! (ann (lambda (v) (vector-set! v 0 1/2)) (-> (Vectorof Real) Void)))
-          (first-even? (ann (lambda (v) (even? (vector-ref v 0))) (-> (Vectorof Integer) Boolean))))
+          (halve! (ann (lambda (v) (vector-set! v 0 1/2))
+                        (-> (v : (Vectorof Real) where (< 0 (vector-length v))) Void)))
+          (first-even? (ann (lambda (v) (even? (vector-ref v 0)))
+                        (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Boolean))))
       (halve! v)
       (first-even? v)))
   ;; here it would not help
   (says ("in (sum v)"
          "   v is (Vectorof String) and has to be (Vectorof Integer)")
-    (let ((sum (ann (lambda (v) (+ (vector-ref v 0) 1)) (-> (Vectorof Integer) Integer)))
+    (let ((sum (ann (lambda (v) (+ (vector-ref v 0) 1))
+                  (-> (v : (Vectorof Integer) where (< 0 (vector-length v))) Integer)))
           (v (ann (vector "a") (Vectorof String))))
       (sum v)))
   (says ("in (set! x (list x))"
@@ -315,7 +321,7 @@
          "   this takes 2 arguments or more and gets 1")
     (= 5))
   (says ("in (vector-ref (vector 1))"
-         "   by its type this does not take 1 argument")
+         "   this takes 2 arguments and gets 1")
     (vector-ref (vector 1)))
   (says ("in ((ann (lambda (x . l) x) (-> Integer Integer Integer * Integer)) ...)"
          "   by its type this takes 2 arguments or more and gets 1")
@@ -379,7 +385,7 @@
          "   it takes String and may be given 'b")
     (map string-length '("a" b)))
   (says ("in (map string-ref '(\"a\" \"b\"))"
-         "   string-ref is (-> String Integer Char) and has to be (-> (U \"a\" \"b\") B)"
+         "   string-ref is (-> (s : String) (i : Natural where (< i (string-length s))) Char) and has to be (-> (U \"a\" \"b\") B)"
          "   it has to take 1 argument and does not")
     (map string-ref '("a" "b")))
   (says ("in (map car '(1 2 3))"
@@ -700,7 +706,7 @@
   ;; long to test.  So here each step is as good as many.  (By the standard one must not assign a name
   ;; that is imported.  All of our systems do it.)
   (let ((right steps-so-far) (steps 0))
-    (set! steps-so-far (lambda () (set! steps (+ steps 30000)) steps))
+    (set! steps-so-far (lambda () (set! steps (+ steps 25000)) steps))
     (says ("in (+ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)"
            "   this takes too long: type lines for the procedures that it uses will help, or ann around a lambda"
            "in (car 5)"                 ; and the look goes on with what comes after it

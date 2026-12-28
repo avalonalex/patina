@@ -101,6 +101,7 @@
         (list 'Natural (lambda (x) (and (exact-integer? x) (<= 0 x))) 0 1 2 3 10 255 256 large)
         (list 'Byte (lambda (x) (and (exact-integer? x) (<= 0 x 255))) 0 65 255)
         (list 'Rational (lambda (x) (and (real? x) (exact? x))) 0 1 2 -1 1/2 -3/2 large)
+        (list 'Fraction (lambda (x) (and (real? x) (exact? x) (not (integer? x)))) 1/2 -3/2)
         (list 'Float (lambda (x) (and (real? x) (inexact? x)))
               0.0 1.0 1.5 -2.0 -0.0 +nan.0 +inf.0 -inf.0 1e300)
         (list 'Real real? 0 1.5 -1 1/2 -2.0 2 0.0 1 +nan.0 +inf.0 -inf.0 -3/2 large)
@@ -116,13 +117,30 @@
               (bytevector 1) (car ports) (eof-object))
         (list 'Vector vector? (vector 1 "a" 'b) (vector))
         (list 'Procedure procedure?) (list 'Promiseof promise?)
-        (list 'Complex (lambda (x) (and (number? x) (not (real? x)))))
+        (list 'Complex (lambda (x) (and (number? x) (not (real? x)))) (make-rectangular 0 1)
+              (make-rectangular 1.5 -2.0))
         (list 'Void (lambda (x) #t)) (list 'Nothing (lambda (x) #f))
         (cons 'Port (cons port? ports))
         (list 'Eof eof-object? (eof-object))
         (list 'Error error-object? (error-of (lambda () (error "a message" 1 'b)))
               (error-of (lambda () (error "" ))) (error-of (lambda () (vector-ref (vector 1) 5))))
         (list 'Environment (lambda (x) #t) (environment '(scheme base)))))
+;; A type can have a name and conditions, as in (i : Natural where (< i (vector-length v))).  The
+;; names are those of the arguments before it, and `known` holds their values: ((name value) ...).
+(define (named? t) (and (pair? t) (pair? (cdr t)) (eq? ': (cadr t))))
+(define (conditions t) (if (pair? (cdddr t)) (cddddr t) '()))
+(define (holds? c known)
+  (define (value-of c)
+    (cond ((assq c known) => cadr) ((not (pair? c)) c)
+          (else (case (car c)
+                  ((or) (any? value-of (cdr c)))
+                  ((and) (every? value-of (cdr c)))
+                  ((not) (not (value-of (cadr c))))
+                  (else (apply (eval (car c) env) (map value-of (cdr c))))))))
+  (value-of c))
+(define (about-itself? t)               ; no other name is in the conditions
+  (define (only? c) (if (pair? c) (every? only? (cdr c)) (or (eq? c (car t)) (not (symbol? c)))))
+  (every? only? (conditions t)))
 ;; Types as `standard-type` gives them, with other types in the place of the variables.
 (define (examples t)
   (define (of-list ts)                  ; one value for each of ts, in some ways
@@ -132,6 +150,8 @@
                   (map (lambda (x) (cons x (car more))) (cdr xs))))))
   (cond ((assq t atoms) => cddr)
         ((not (pair? t)) (list t))
+        ((named? t) (if (about-itself? t) (filter (lambda (x) (in? x t)) (examples (list-ref t 2)))
+                        (examples (list-ref t 2))))
         (else
          (case (car t)
            ((quote) (cdr t)) ((U) (append-map examples (cdr t)))
@@ -146,6 +166,7 @@
 (define (in? x t)
   (cond ((assq t atoms) => (lambda (l) ((cadr l) x)))
         ((not (pair? t)) (eqv? x t))
+        ((named? t) (and (known-after (list x) (list t) '()) #t))
         (else
          (case (car t)
            ((quote) (equal? x (cadr t))) ((U) (any? (lambda (t) (in? x t)) (cdr t)))
@@ -157,8 +178,15 @@
            ((Parameterof) (and (procedure? x) (in? (x) (cadr t))))
            ((->) (procedure? x))
            (else (error "no test for this type:" t))))))
-(define (each-in? xs ts)
-  (and (= (length xs) (length ts)) (every? (lambda (p) (in? (car p) (cdr p))) (map cons xs ts))))
+(define (known-after xs ts known)       ; what is known after them, or #f if one is not in its type
+  (cond ((or (null? xs) (null? ts)) (and (null? xs) (null? ts) known))
+        ((not (named? (car ts)))
+         (and (in? (car xs) (car ts)) (known-after (cdr xs) (cdr ts) known)))
+        (else (let ((known (cons (list (caar ts) (car xs)) known)))
+                (and (in? (car xs) (list-ref (car ts) 2))
+                     (every? (lambda (c) (holds? c known)) (conditions (car ts)))
+                     (known-after (cdr xs) (cdr ts) known))))))
+(define (each-in? xs ts) (and (known-after xs ts '()) #t))
 
 ;;; Procedure types.  An arrow is (parameters rest result test).
 (define (arrows t)
@@ -195,17 +223,6 @@
 
 ;;; What the types leave open: ((name ...) what (parameters ...) => is nothing wrong?).  Ports are
 ;;; recipes here.
-(define (size x)
-  ((cond ((string? x) string-length) ((vector? x) vector-length) ((list? x) length)
-         (else bytevector-length))
-   x))
-(define (part? x limits)                ; limits: () or (from) or (from to)
-  (let ((from (if (pair? limits) (car limits) 0))
-        (to (if (and (pair? limits) (pair? (cdr limits))) (cadr limits) (size x))))
-    (<= 0 from to (size x))))
-(define (size-of-part x limits)
-  (- (if (and (pair? limits) (pair? (cdr limits))) (cadr limits) (size x))
-     (if (pair? limits) (car limits) 0)))
 (define (port? p . kinds)               ; p: () or (port ...).  The one that is there otherwise is
   (let ((kind (if (pair? p) (recipe-kind (car p)) (list (car kinds) 'text))))   ; for text
     (and (not (memq 'closed kind)) (every? (lambda (k) (memq k kind)) kinds))))
@@ -215,49 +232,29 @@
 (define (in-bytes . p) (port? p 'in 'bytes))
 (define left-open
   (list
-    (list '(list-ref vector-ref string-ref bytevector-u8-ref vector-set! string-set!
-            bytevector-u8-set!)
-          'an-index (lambda (x i . more) (< -1 i (size x))))
-    (list '(list-tail substring string-copy string->list string->vector string->utf8 vector->list
-            vector->string vector-copy bytevector-copy)
-          'an-index (lambda (x . limits) (part? x limits)))
-    (list '(string-fill! vector-fill!) 'an-index (lambda (x new . limits) (part? x limits)))
-    (list '(string-copy! vector-copy! bytevector-copy!) 'an-index
-          (lambda (to at from . limits)
-            (and (part? from limits) (<= 0 at) (<= (+ at (size-of-part from limits)) (size to)))))
-    (list '(make-list make-vector make-string make-bytevector) 'a-length
-          (lambda (n . more) (<= 0 n)))
-    (list '(integer->char) 'the-number-of-a-character
-          (lambda (n) (or (<= 0 n 55295) (<= 57344 n 1114111))))
-    (list '(/) 'zero (lambda (x . more) (apply no-zero (if (null? more) (list x) more))))
-    (list '(quotient remainder modulo truncate-quotient truncate-remainder floor-quotient
-            floor-remainder floor/ truncate/)
-          'zero no-zero)
-    (list '(expt) 'zero (lambda (x n) (or (no-zero x) (and (integer? n) (<= 0 n)))))
-    (list '(lcm) 'zero no-zero)
+    (list '(lcm) 'more-zeros-than-chibi-can-take
+          (lambda xs (or (null? xs) (null? (cdr xs)) (apply no-zero xs))))
     (list '(exact inexact->exact numerator denominator) 'an-infinite-number finite)
     (list '(rationalize) 'a-number-below-zero (lambda (x y) (<= 0 y)))
     (list '(log) 'an-infinite-number (lambda xs (not (any? nan? xs))))
-    (list '(vector-map) 'a-length
-          (lambda (f v . more) (every? (lambda (w) (= (size v) (size w))) more)))
+    (list '(vector-map) 'vectors-of-different-length
+          (lambda (f v . more) (every? (lambda (w) (= (vector-length v) (vector-length w))) more)))
     (list '(utf8->string) 'bytes-that-are-no-text
-          (lambda (b . limits) (and (part? b limits) (not (equal? b (bytevector 255))))))
+          (lambda (b . limits) (not (equal? b (bytevector 255)))))
     (list '(read-char peek-char read-line char-ready? read) 'the-kind-of-port in-text)
     (list '(read-u8 peek-u8 u8-ready?) 'the-kind-of-port in-bytes)
-    (list '(read-string) 'the-kind-of-port (lambda (n . p) (and (<= 0 n) (port? p 'in 'text))))
-    (list '(read-bytevector) 'the-kind-of-port
-          (lambda (n . p) (and (<= 0 n) (port? p 'in 'bytes))))
+    (list '(read-string) 'the-kind-of-port (lambda (n . p) (port? p 'in 'text)))
+    (list '(read-bytevector) 'the-kind-of-port (lambda (n . p) (port? p 'in 'bytes)))
     (list '(read-bytevector!) 'the-kind-of-port
-          (lambda (b . more) (and (port? more 'in 'bytes)
-                                  (or (null? more) (part? b (cdr more))))))
+          (lambda (b . more) (port? more 'in 'bytes)))
     (list '(newline) 'the-kind-of-port (lambda p (port? p 'out 'text)))
     (list '(display write write-shared write-simple write-char) 'the-kind-of-port
           (lambda (x . p) (port? p 'out 'text)))
     (list '(write-u8) 'the-kind-of-port (lambda (b . p) (port? p 'out 'bytes)))
     (list '(write-string) 'the-kind-of-port
-          (lambda (s . more) (and (port? more 'out 'text) (or (null? more) (part? s (cdr more))))))
+          (lambda (s . more) (port? more 'out 'text)))
     (list '(write-bytevector) 'the-kind-of-port
-          (lambda (b . more) (and (port? more 'out 'bytes) (or (null? more) (part? b (cdr more))))))
+          (lambda (b . more) (port? more 'out 'bytes)))
     (list '(flush-output-port) 'the-kind-of-port (lambda p (port? p 'out)))
     (list '(get-output-string) 'the-kind-of-port (lambda p (port? p 'out 'text)))
     (list '(get-output-bytevector) 'the-kind-of-port (lambda p (port? p 'out 'bytes)))
@@ -303,8 +300,9 @@
          (total (apply * (map length choices))))
     (let next ((i 0) (out '()))
       (if (= i (min limit total)) (reverse out)
-          (next (+ i 1)
-                (cons (way (if (<= total limit) i (modulo (* i 7919) total)) choices) out))))))
+          (let ((l (way (if (<= total limit) i (modulo (* i 7919) total)) choices)))
+            ;; what the conditions do not allow is not tried
+            (next (+ i 1) (if (each-in? (map fresh l) params) (cons l out) out)))))))
 (define (values-of f args)              ; or #f, if it fails
   (guard (e (#t #f))
     (parameterize ((current-input-port (open-input-string "a (b) c\nd"))
@@ -315,6 +313,7 @@
   (let* ((args (map fresh recipes)) (result (list-ref arrow 2)) (test (list-ref arrow 3))
          (open (any? (lambda (l) (and (memq name (car l)) l)) left-open))
          (fine? (or (not open) (apply (list-ref open 2) recipes)))
+         (known (known-after args params '()))
          (vs (begin (set! given #f) (values-of f args))))
     (cond ((not fine?)                  ; then it can also give anything: (vector-copy '#(1) -1) is
            (if (not (or vs (memq name reasons-used)))   ; #(#<undef> 1) in Gauche
@@ -323,8 +322,9 @@
           ((not vs) (and (not (eq? result 'Nothing)) 'fails))
           ((eq? result 'Nothing) 'comes-back)
           (given (list 'gives-to-a-procedure given))
-          ((not (if (and (pair? result) (eq? 'Values (car result))) (each-in? vs (cdr result))
-                    (each-in? vs (list result))))
+          ((not (known-after vs (if (and (pair? result) (eq? 'Values (car result))) (cdr result)
+                                    (list result))
+                             known))
            (list 'gives vs))
           ((and test (if (car vs) (not (in? (car args) (car test))) (in? (car args) (cadr test))))
            (list 'says (car vs)))

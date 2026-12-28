@@ -54,11 +54,45 @@
         ((open? a s) (bound a b #f s))
         ((open? b s) (bound b a #t s))
         ((tagged? a 'or) (fold (lambda (m s) (sub m b s)) s (cdr a)))
+        ((tagged? b 'such)
+         (let ((s (sub a (third b) s))) (and s (conditions-hold? a (second b) (fourth b)) s)))
+        ((and (tagged? a 'such) (tagged? b 'nat 'byte 'num))
+         (or (sub (third a) b s) (sub a (as-condition b) s)))
+        ((and (tagged? a 'such) (not (tagged? b 'or 'use))) (sub (third a) b s))
         ((tagged? a 'use) (once a b s (lambda () (sub (unfold a) b s))))
         ((tagged? b 'use) (once a b s (lambda () (sub a (unfold b) s))))
         ((eq? a 'any) (once a b s (lambda () (sub (cons 'or everything) b s))))
         ((tagged? b 'or) (sub-of-union a (cdr b) s))
         (else (sub-of-one a b s))))
+;; The condition for being in the type t of numbers, about x.
+(define (condition-for x)
+  (lambda (t) (let ((c (as-condition t))) (with-objects (list (cons (second c) x)) (fourth c)))))
+;; Does the condition p hold for each x that is an a, with all that is known at the place where the
+;; question came up?  During one question that is always the same, or more, see `sub-of-dependent`.
+(define known-here (make-parameter #f))
+(define (fits-here? a b sc) (parameterize ((known-here sc)) (fits? a b)))
+(define (conditions-hold? a x p)
+  (define (only? y f) (and (eq? 'ge (car f)) (equal? (list y) (map car (terms-of (second f))))))
+  (define (range t)                     ; (lowest highest all?).  all?: a condition says nothing more
+    (if (not (tagged? t 'such)) (append (range-of t) (list (memq (tag t) '(nat int num byte))))
+        (fold (lambda (f r)
+                (let* ((s (and (only? (second t) f) (second f))) (k (and s (cdar (terms-of s)))))
+                  (cond ((eqv? k 1) (list (tighter max (first r) (- (constant-of s))) (second r) (third r)))
+                        ((eqv? k -1) (list (first r) (tighter min (second r) (constant-of s)) (third r)))
+                        (else (list (first r) (second r) #f)))))
+              (range (third t)) (if (eq? 'and (car (fourth t))) (cdr (fourth t)) (list (fourth t))))))
+  (define (tighter which a b) (if a (which a b) b))
+  (let ((r (and (only? x p) (range a))))        ; a question about one number needs no proof
+    (or (and r (let* ((k (cdar (terms-of (second p)))) (worst (if (> k 0) (first r) (second r))))
+                 (and worst (<= 0 (+ (* k worst) (constant-of (second p)))))))
+        (and (not (and r (third r))) (conditions-prove? a x p)))))
+(define (range-of t)                    ; (lowest highest) of these numbers; #f if there is none
+  (case (tag t) ((num) (list (second t) (second t))) ((nat) '(0 #f)) ((byte) '(0 255)) (else '(#f #f))))
+(define (conditions-prove? a x p)
+  (let ((o (fresh 'x)) (sc (or (known-here) nothing-known)))
+    (parameterize ((known-here #f))     ; or this proof would ask for the next one, and so on
+      (let ((sc (assume (list 'is o a) sc)))
+        (or (not sc) (prove (with-objects (list (cons x o)) p) sc))))))
 (define (once a b s ask)                ; (ask) looks at what the types are made of
   ;; A pair type is compared with eq? and not weighed, because it is a part of a type that has been
   ;; weighed.  Otherwise a long list would be read again at each of its pairs.
@@ -85,6 +119,13 @@
     (or (one-of (filter (lambda (b) (not (open? b s))) bs))
         (one-that-has-it open)
         (one-of open)
+        (and (tagged? a 'such)
+             (or (sub (third a) (cons 'or bs) s)
+                 (let ((ns (filter (lambda (b) (tagged? b 'nat 'byte 'num)) bs)))       ; 0 or 1
+                   (and (pair? ns) (sub (third a) 'int s)
+                        (conditions-hold? (third a) (second a)
+                          (disj (opposite (fourth a)) (apply disj (map (condition-for (second a)) ns))))
+                        s))))
         (and (tagged? a 'pair) (sub-of-several a bs s)))))
 (define (sub-of-several a bs s)         ; those that have no part in it are left out
   ;; Can something be in both, or is nothing in a, and so everything of it in b?  `meet` knows more,
@@ -176,12 +217,29 @@
            (cond ((not s2) #f)
                  ((pair? s) s2)         ; whoever has opened the others asks once more
                  (else (sub-of-procedures (solved a s2) b '())))))
+        ((or (pair? (fn-names a)) (pair? (fn-names b))) (sub-of-dependent a b s))
         (else
          (let ((s (sub (fn-result a) (fn-result b)
                        (sub-of-parameters (fn-params a) (fn-params b) (fn-rest a) (fn-rest b) s))))
            (if (and s (fn-test b))
                (sub-of-tests (fn-test a) (fn-test b) (first (fn-params b)) s)
                s)))))
+;; Conditions mention the parameters.  So each argument gets a name, and is what b's callers give.
+;; What is a no without knowing that can stay one, but no yes may be used where it is not known.
+(define (sub-of-dependent a b s)
+  (let* ((ids (map (lambda (p) (fresh 'argument)) (append (fn-params a) (fn-params b))))
+         (named (lambda (f)
+                  (let ((names (map cons (fn-names f) ids)))
+                    (define (in t) (with-objects-in-type names t))
+                    (make-fn '() (map in (fn-params f)) (in (fn-rest f)) (in (fn-result f))
+                             (and (fn-test f) (map in (fn-test f)))))))
+         (b (named b)) (yeses asked) (noes refused)
+         (sc (fold assume (or (known-here) nothing-known)
+                   (map (lambda (o t) (list 'is o t)) ids (fn-params b)))))
+    (if (not sc) s                      ; nobody can call it
+        (let ((answer (parameterize ((known-here sc)) (sub-of-procedures (named a) b s))))
+          (set! asked yeses) (set! refused noes)
+          answer))))
 (define (instance f ids)                ; without its All, and with the variables ids for its own
   (substitute (map (lambda (v id) (list v 'var id)) (fn-vars f) ids)
               (cons 'fn (cons '() (cddr f)))))
@@ -212,7 +270,8 @@
 (define (open? t s) (and (tagged? t 'var) (assv (second t) s) #t))
 (define (lowers v s) (cons 'or (second (assv (second v) s))))
 (define (bound v t below? s)            ; t has to be inside v, or v inside t
-  (let* ((b (assv (second v) s)) (lowers (second b)) (uppers (third b)))
+  (let* ((t (forgotten (second v) t below?))    ; a variable cannot mention what is younger
+         (b (assv (second v) s)) (lowers (second b)) (uppers (third b)))
     (cond ((not (one-value? t)) #f)
           ((member t (if below? lowers uppers)) s)
           (below? (fold (lambda (u s) (sub t u s))

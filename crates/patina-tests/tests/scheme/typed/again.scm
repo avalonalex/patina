@@ -286,7 +286,8 @@
   (gives 1 (typed (: v Integer) (define v 1) (: v-now (-> Integer)) (define (v-now) v) (v-now)))
   (says ("in (+ 1 \"a\")" "   \"a\" has to be Number")
     (: cddr (-> Any String)) (define (cddr x) "s") (define brand-new 5)
-    (believe witness (Vectorof Any)) (vector-set! witness 0 'seen) (+ 1 "a"))
+    (believe witness (v : (Vectorof Any) where (= (vector-length v) 1)))
+    (vector-set! witness 0 'seen) (+ 1 "a"))
   (gives 0 (vector-ref witness 0))
   (still-in-patina () (cddr '(1 2)))
   (cond-expand
@@ -654,10 +655,10 @@
 ;; What is printed belongs to the look at this form.  Of what is only looked at for other forms, as
 ;; `count-to` here, nothing is printed.
 (test-group "watch-loops!"
-  (test-equal '(3 "round 1: i is Natural" "round 2: i is Natural")
+  (test-equal '(3 "round 1: i is Natural; (= i 0)" "round 2: i is Natural")
     (run '(begin (watch-loops! #t)
                  (typed (define (count-to n) (let loop ((i 0)) (if (eqv? i n) i (loop (+ i 1))))) (count-to 3)))))
-  (test-equal '(3 "round 1: i is Natural" "round 2: i is Natural")
+  (test-equal '(3 "round 1: i is Natural; (= i 0)" "round 2: i is Natural; (<= i 3)")
     (run '(typed (let loop ((i 0)) (if (= i 3) i (loop (+ i 1)))))))
   (gives 3 (begin (watch-loops! #f) (typed (let loop ((i 0)) (if (= i 3) i (loop (+ i 1))))))))
 

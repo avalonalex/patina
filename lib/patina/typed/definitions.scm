@@ -143,7 +143,7 @@
   (let ((i (definition-item d)) (line (definition-line d)))
     (set-variable-definition! v d)
     (set-variable-text! v
-      (and ((kind? 'procedure) i) (not line) (not (variable-holds v))
+      (and ((kind? 'procedure) i) (item-expression i) (not line) (not (variable-holds v))
            (parameterize ((whose (if (block-top? (definition-block d)) (whose-item i) (whose))))
              (make-text (car (item-names i)) (item-expression i) sc))))
     (if (and (variable-text v) (not (block-top? (definition-block d))))
@@ -166,11 +166,13 @@
           (let ((r (alone b i (lambda () (run-item i b (and last? want))))))
             (look-at-called! b)
             (let ((after (learn r sc)))
-              (if after (set-block-scope! b after))
+              (if (and after            ; after a mistake we go on, and nothing is out of reach then
+                       (not (and (block-top? b) (pair? complaints) (nobody-gets-here? after))))
+                  (set-block-scope! b after))
               (cond (last? (look-at-the-rest! b items) (finish r))
                     ((not (block-top? b))
                      (if after (also (result-after r) (next (cdr l))) (finish r)))
-                    ((or after (pair? complaints)) (next (cdr l)))      ; after a mistake we go on
+                    ((or after (pair? complaints)) (next (cdr l)))
                     (else (parameterize ((place (item-form i)))
                             (complain "what comes after this is never reached"))
                           (finish r)))))))))
@@ -219,7 +221,9 @@
   (let* ((v (variable-of x b)) (line (definition-line (variable-definition v)))
          (sc (learn r (block-scope b)))
          (r (with-object x (cond ((not line) r) ((good? r line sc) (as-a line r))
-                                 (else (mismatch x r sc line line))))))   ; of define-values
+                                 (else (mismatch x r sc line line)))))    ; of define-values
+         (o (variable-in-types v))
+         (r (if (and o (result-object r)) (also (same-value o (result-object r) (result-type r)) r) r)))
     (if line (set-variable-object! v (result-object r)) (give-value! v r))
     (if (and (block-top? b) (result-object r))  ; for other typed forms
         (set-definition-type! (variable-definition v) (result-type r)))

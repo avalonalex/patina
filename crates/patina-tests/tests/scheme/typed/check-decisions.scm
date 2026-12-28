@@ -14,9 +14,10 @@
 (define (accepted? forms)
   (parameterize ((current-output-port (open-output-string))) (check-forms forms)))
 (define (outcome forms)
-  (list (if (accepted? forms) (if (accepted? (append forms '((car 5)))) 'end-not-seen 'accepted)
-            'refused)
+  (list (cond ((not (accepted? forms)) 'refused) ((end-seen? forms) 'accepted) (else 'end-not-seen))
         (run forms)))
+(define (end-seen? forms)               ; the checker is the same everywhere, and that one is slow
+  (cond-expand (patina-tree-walker #t) (else (not (accepted? (append forms '((car 5))))))))
 (define (as-text x) (let ((out (open-output-string))) (write x out) (get-output-string out)))
 (define-syntax good
   (syntax-rules ()
@@ -66,11 +67,11 @@
   ;; the value of an `if` is one of two, and a test of it is no test of the first
   (bad ((ann (lambda (v x y)
                (let ((z (if (vector-ref v 0) x y))) (if (string? z) (string-length x) 0)))
-             (-> Vector Any Any Integer))
+             (-> (v : Vector where (< 0 (vector-length v))) Any Any Integer))
         (vector #f) 5 "abc"))
   (good ((ann (lambda (v x)
                 (let ((z (if (vector-ref v 0) x x))) (if (string? z) (string-length x) 0)))
-              (-> Vector Any Integer))
+              (-> (v : Vector where (< 0 (vector-length v))) Any Integer))
          (vector #f) "abc")
         3)
   ;; what does not return says something about what comes after it
@@ -154,7 +155,7 @@
                 (if (if (vector-ref v 0) (string? x) (string? y))
                     (if (string? x) 0 (string-length y))
                     1))
-              (-> Vector Any Any Integer))
+              (-> (v : Vector where (< 0 (vector-length v))) Any Any Integer))
          (vector #f) 1 "abc")
         3)
   ;; two such choices, and what is learned decides them one by one
@@ -344,14 +345,17 @@
   (bad ((ann (lambda (x) (if (= x 5.0) (if (exact-integer? x) (car x) 0) 0)) (-> Real Any)) 5))
   (good ((ann (lambda (x) (if (= x 5) 0 x)) (-> (U 5 6) (U 0 6))) 6) 6)
   (good ((ann (lambda (x y) (if (= x y 5) y 5)) (-> Integer Integer 5)) 5 6) 5)
-  (strict ((ann (lambda (x y) (if (= x y 5) x 5)) (-> Integer Integer 5)) 5 6) 5)
+  (good ((ann (lambda (x y) (if (= x y 5) x 5)) (-> Integer Integer 5)) 5 6) 5)
   (good ((ann (lambda (x y) (if (= x y 5) 1 2)) (-> Integer Integer Integer)) 5 5) 1)
   (bad (= 5 "5"))
   (bad (= "5" 5)))
 
 (test-group "numbers of different kinds"
-  (good ((ann (lambda (x) (if (exact-integer? x) (vector-ref (vector 1 2 3) x) 0)) (-> Any Any)) 2)
+  (good ((ann (lambda (x) (if (and (exact-integer? x) (<= 0 x 2)) (vector-ref (vector 1 2 3) x) 0))
+              (-> Any Any))
+         2)
         3)
+  (bad ((ann (lambda (x) (if (exact-integer? x) (vector-ref (vector 1 2 3) x) 0)) (-> Any Any)) 3))
   (bad ((ann (lambda (x) (if (integer? x) (vector-ref (vector 1 2 3) x) 0)) (-> Any Any)) 2.0))
   (good ((ann (lambda (x) (if (integer? x) 0 (string-length x))) (-> (U String Integer) Integer))
          "ab")

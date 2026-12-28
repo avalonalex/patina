@@ -20,9 +20,9 @@
     (lambda (es rs sc)
       (let next ((steps steps) (x (car es)) (r (car rs)) (sc sc))
         (if (null? steps) r
-            (let* ((r (with-object 'it r)) (step (car steps)) (needed (owner step))
+            (let* ((r (with-object x r)) (step (car steps)) (needed (owner step))
                    (r (if (good? r needed (learn r sc)) r
-                          (with-object 'it (mismatch x r sc needed needed))))
+                          (with-object x (mismatch x r sc needed needed))))
                    (sc (learn r sc)) (part (list step (result-object r))))
               (if (not sc) never
                   (also (result-after r)
@@ -60,8 +60,12 @@
       (if (not o) (list yes yes)
           (list (list 'is o (like name t))
                 (if (known-exactly? name t) (list 'isnt o t) yes)))))
-  (let ((x (one-way a b)) (y (one-way b a)))
-    (answer (conj (first x) (first y)) (conj (second x) (second y)))))
+  (let ((x (one-way a b)) (y (one-way b a)) (s (whole-ones-compared '= a b)))
+    (answer (conj (first x) (first y) s)        ; eq? may say no to the same large number
+            (conj (second x) (second y) (if (or (equal? s yes) (eq? name 'eq?)) yes (opposite s))))))
+(define (whole-ones-compared op a b)    ; what a yes says about two whole numbers that have names
+  (define (sum? r) (and (result-object r) (fits? (result-type r) 'int)))
+  (if (and (sum? a) (sum? b)) (compare op (->sum (result-object a)) (->sum (result-object b))) yes))
 (define (known-exactly? name t)
   (case (tag t)
     ((null true false sym) #t)
@@ -76,20 +80,118 @@
     ((=) (join* (map same-number (kinds-in t))))
     (else t)))
 
+;;; Whole numbers.  Each of these does what its type says, and then more is said of the result.
+(define (typed-rule name more)          ; (more r rs sc): r is the result, and rs those of the
+                                        ; arguments, and they all have names
+  (lambda (e sc want)
+    (let* ((args (map-in-order with-a-name (read-arguments (cdr e) sc)))
+           (rs (map argument-result args)) (r (apply-to (value (type-in-table name)) args sc want)))
+      (if (or (never? r) (memq #f rs)) r (more r rs (fold learn sc rs))))))
+(define (compare-rule name op . other)  ; other: what the argument is compared with
+  (typed-rule name
+    (lambda (r rs sc)
+      (let* ((rs (append rs other))
+             (fs (map (lambda (a b) (whole-ones-compared op a b)) (first-ones rs (- (length rs) 1))
+                      (cdr rs))))
+        (if (member yes fs) r
+            (make-result (result-type r) (apply conj (result-then r) fs)
+                         (conj (result-else r) (opposite (apply conj fs))) (result-after r) #f))))))
+(define zero (named-sum '(num 0) (fixed 0) (value '(num 0))))
+(define (sum-rule name f)               ; f: from the sums of the arguments to a sum, or #f
+  (typed-rule name
+    (lambda (r rs sc)
+      (let* ((ss (map (lambda (r) (->sum (result-object r))) rs))
+             (s (and (every? (lambda (r) (fits? (result-type r) 'int)) rs) (f ss))))
+        (cond ((not s) r)
+              ((and (eq? f product) (= 2 (length ss)) (equal? (first ss) (second ss)))
+               (also (at-most (fixed 0) s) (named-sum 'nat s r)))         ; a square
+              ((and (fits? 'nat (result-type r)) (prove (list 'ge s) sc)) (named-sum 'nat s r))
+              (else (named-sum (result-type r) s r)))))))
+(define (sum-of-all ss) (fold (lambda (a s) (combine 1 s 1 a)) (fixed 0) ss))
+(define (difference ss)
+  (if (null? (cdr ss)) (combine -1 (car ss) 0 (fixed 0))
+      (fold (lambda (a s) (combine 1 s -1 a)) (car ss) (cdr ss))))
+(define (product ss) (fold (lambda (a s) (and s (multiply s a))) (fixed 1) ss))
+(define (size-rule name)
+  (typed-rule name
+    (lambda (r rs sc) (named-sum (result-type r) (just (list name (result-object (car rs)))) r))))
+;; q is the whole part of a/b, and b is more than 0.  So a - b*q is between 0 and b - 1; or, if a is
+;; below 0 and q is not rounded down, between 1 - b and 0.
+(define (quotient-rule name)
+  (lambda (e sc want) ((quotient-named e name) e sc want)))
+(define (quotient-named e name)
+  (typed-rule name
+    (lambda (r rs sc)
+      (let* ((r (with-object e r)) (o (result-object r))
+             (a (->sum (result-object (car rs)))) (b (->sum (result-object (cadr rs))))
+             (whole (multiply b (just o))))
+        (if (not (and whole (every? (lambda (r) (fits? (result-type r) 'int)) (first-ones rs 2))
+                      (prove (less (fixed 0) b) sc)))
+            r
+            (let ((rest (combine 1 a -1 whole)))
+              (also (conj (less rest b)
+                          (if (or (eq? name 'floor-quotient) (prove (list 'ge a) sc))
+                              (at-most (fixed 0) rest)
+                              (less (combine -1 b 0 b) rest)))
+                r)))))))
+(define (sized-rule name size f)        ; f: from the arguments to a sum, or #f
+  (typed-rule name (lambda (r rs sc) (of-that-size size (f size rs) r))))
+(define (of-that-size size s r)         ; r, where the size of the value is s
+  (if (or (not s) (never? r)) r
+      (let ((x (fresh 'x)))
+        (as-a (make-such x (plain (result-type r)) (compare '= (->sum (list size x)) s)) r))))
+(define (one-more size rs)              ; of (cons x l), if l is a list
+  (let ((s (all-together size (cdr rs)))) (and s (combine 1 s 1 (fixed 1)))))
+(define (as-many-as-arguments name size)
+  (lambda (e sc want)
+    (of-that-size size (fixed (length (cdr e)))
+                  (apply-to (value (type-in-table name)) (read-arguments (cdr e) sc) sc want))))
+(define (all-together size rs)
+  (and (every? (lambda (r) (and (result-object r) (fits? (result-type r) (cdr (assq size sizes))))) rs)
+       (sum-of-all (map (lambda (r) (just (list size (result-object r)))) rs))))
+
 ;;; Procedures whose type depends on the arguments: on their number, or on what they are.
 (define (type-rule least most type-for) ; type-for: from the arguments to the type
   (lambda (e sc want)
     (count-arguments! e least most)
     (let ((args (read-arguments (cdr e) sc)))
       (apply-to (as-a (type-for args) (value 'procedure)) args sc want))))
-(define (for-each-argument result)      ; something of each of them.  result: from their types
-  (type-rule 0 #f
-    (lambda (args)
-      (let* ((ids (map (lambda (a) (fresh 'A)) args)) (ts (map (lambda (id) (list 'var id)) ids)))
-        (make-fn ids ts #f (result ts) #f)))))
-(define list-rule (for-each-argument (lambda (ts) (fold pair-type 'null (reverse ts)))))
-(define values-rule
-  (for-each-argument (lambda (ts) (if (= 1 (length ts)) (car ts) (cons 'many ts)))))
+(define (for-each-of args result)       ; something of each of them.  result: from their types
+  (let* ((ids (map (lambda (a) (fresh 'A)) args)) (ts (map (lambda (id) (list 'var id)) ids)))
+    (make-fn ids ts #f (result ts) #f)))
+(define (list-rule e sc want)
+  (let* ((args (map-in-order with-a-name (read-arguments (cdr e) sc))))
+    (with-its-parts
+     (apply-to (value (for-each-of args (lambda (ts) (fold pair-type 'null (reverse ts))))) args sc want)
+     (first-ones (map argument-result args) (min 8 (length args))))))
+(define cons-rule
+  (typed-rule 'cons
+    (lambda (r rs sc)
+      (let* ((r (with-its-parts (of-that-size 'length (one-more 'length rs) r) (list (car rs))))
+             (d (second rs)))
+        (if (or (never? r) (not (fits? (result-type d) 'int))) r
+            (let ((r (with-object '(cons ...) r)))
+              (with-this-part (list 'cdr (result-object r)) d r)))))))
+(define (with-its-parts r rs)           ; the list r begins with the values of rs: the numbers among them
+  (if (or (never? r) (not (any? measured? rs))) r       ; and the sizes are known by these names, too
+      (let ((r (with-object '(list ...) r)))    ; see `new?` in calls.scm
+        (let next ((o (result-object r)) (rs rs) (r r))
+          (if (null? rs) r
+              (next (list 'cdr o) (cdr rs) (with-this-part (list 'car o) (car rs) r)))))))
+(define (measured? r) (and r (result-object r) (measures-of (result-type r))))
+(define (with-this-part o p r)          ; the part o of r is the value of p, as far as numbers can say it
+  (cond ((measured? p)
+         => (lambda (fs)
+              (also (apply conj (map (lambda (f) (compare '= (f o) (f (result-object p)))) fs)) r)))
+        (else r)))
+(define (values-rule e sc want)         ; the names of the arguments are good for the values too
+  (let* ((args (map-in-order with-a-name (read-arguments (cdr e) sc))) (rs (map argument-result args))
+         (one? (= 1 (length args)))
+         (r (apply-to (value (for-each-of args (lambda (ts) (if one? (car ts) (cons 'many ts)))))
+                      args sc want)))
+    (if (or (never? r) (memq #f rs)) r
+        (make-result (result-type r) (result-then r) (result-else r) (result-after r)
+                     (if one? (result-object (car rs)) (cons 'values (map result-object rs)))))))
 ;; (map f l ...) and its relatives: f gets one element of each l.  read gives for an argument the
 ;; type of its elements, and that of the argument itself.  given is what f has to give, or #f if
 ;; that can be anything; and result is a procedure from this to the type of the result.
@@ -99,7 +201,18 @@
       (if (< 50 (length args)) (wrong "so many lists at once take too long"))
       (let* ((ls (map read (cdr args))) (b (or given (list 'var (fresh 'B))))
              (f (make-fn '() (map first ls) #f b #f)))
-        (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f (result b) #f)))))
+        (define r (result b))
+        (define size (find-size r))
+        (define ids (map (lambda (l) (fresh 'l)) args))
+        (if (not size)
+            (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f r #f)
+            ;; what comes of it is as long as the shortest of them
+            (let* ((x (fresh 'x)) (each (lambda (op)
+                                          (map (lambda (id) (compare op (just (list size x)) (just (list size id))))
+                                               (cdr ids)))))
+              (make-fn (type-variables (list b ls)) (cons f (map second ls)) #f
+                       (make-such x r (conj (apply conj (each '<=)) (apply disj (each '>=)))) #f ids)))))))
+(define (find-size t) (any? (lambda (s) (and (fits? t (cdr s)) (car s))) sizes))
 (define (elements-of-list a) (let ((v (list 'var (fresh 'A)))) (list v (list-of v))))
 (define (elements-of-string a) '(char string))
 (define (elements-of-vector a)          ; it is only read, so it can be any vector
@@ -107,6 +220,13 @@
     (if (and (pair? ms) (every? (lambda (m) (tagged? m 'vec 'vector)) ms))
         (list (join* (map (lambda (m) (if (eq? m 'vector) 'any (second m))) ms)) 'vector)
         (let ((v (list 'var (fresh 'A)))) (list v (list 'vec v))))))
+;; If it is known what is in the vector, a complaint about the index does not change that.
+(define vector-ref-rule
+  (type-rule 2 2
+    (lambda (args)
+      (let* ((t (type-in-table 'vector-ref)) (r (argument-result (car args)))
+             (ms (if r (kinds-in (result-type r)) '())))
+        (if (and (= 1 (length ms)) (tagged? (car ms) 'vec)) (second t) t)))))
 ;; A promise is given back as it is.
 (define make-promise-rule
   (type-rule 1 1
@@ -141,11 +261,12 @@
                   (else (list-of all)))
             (reverse (first l)))))
   (define (list? r) (and r (fits? (result-type r) any-list)))
-  (let ((r (apply-to (value (type-in-table 'append)) args sc want))
-        (rs (reverse (map argument-result args))))
+  (let* ((args (map-in-order with-a-name args)) (rs (reverse (map argument-result args)))
+         (r (apply-to (value (type-in-table 'append)) args sc want)))
     (if (or (never? r) (null? rs) (not (every? list? rs))) r
         (let ((t (fold onto (result-type (car rs)) (map result-type (cdr rs)))))
-          (if (fits? t (result-type r)) (as-a t r) r)))))
+          (of-that-size 'length (all-together 'length rs)
+                        (if (fits? t (result-type r)) (as-a t r) r))))))
 (define any-list (list-of 'any))
 ;; What is known of a list of type t: (types more).  It begins with elements of these types, and all
 ;; others are of the type more, which is none if there are no others.
@@ -158,7 +279,7 @@
 (define (elements t)                    ; of any list of the type t
   (define a (fresh 'A))
   (result-type (apply-type (make-fn (list a) (list (list-of (list 'var a))) #f (list 'var a) #f)
-                           (list (make-argument 'list start (value t))) start #f)))
+                           (list (make-argument 'list #f (value t))) start #f)))
 ;; (apply f x ... l) calls f with each x and with each element of l.  If nobody knows how many that
 ;; are, f has to take any number of them.
 (define (apply-rule e sc want)
@@ -166,7 +287,7 @@
   (let* ((args (read-arguments (cdr e) sc)) (before complaints)
          (l (held-against any-list (last args) '() sc)) (after (learn l sc)))
     (cond ((not (eq? before complaints)) (value (or want 'any)))
-          ((not after) never)
+          ((not after) (for-each look-at-it-too args) never)
           (else (also (result-after l) (apply-to-list e args (result-type l) after want))))))
 (define (apply-to-list e args t sc want)        ; t: the type of the list, the last of the args
   (let* ((b (beginning t)) (more (second b)) (n (length (first b)))
@@ -174,7 +295,7 @@
                     (make-argument (let ((x (last e)))
                                      (cond ((= i 0) (list 'car x)) ((= i 1) (list 'cadr x))
                                            (else (list 'list-ref x i))))
-                                   sc (value t))))
+                                   #f (value t))))
          (known (append (first-ones (cdr args) (- (length args) 2))
                         (map element (numbers-below n) (first b))))
          (f (made-for-arguments (car args) known (if (none? more) #f more) want)))
@@ -214,15 +335,17 @@
           (else (cons 'and (reverse tests))))))
 (define (receive-rule e sc want)        ; (call-with-values giver taker)
   (count-arguments! e 2 2)
-  (let* ((args (read-arguments (cdr e) sc)) (giver (first args)) (taker (second args))
-         (g (or (argument-result giver) (look (second e) (argument-scope giver) #f)))
-         (inside (learn g sc))
-         (r (if inside (with-object 'value (apply-type (result-type g) '() inside #f)) never)))
-    (if (never? r) (begin (look-at-it-too taker) never)
-        (let ((given (map (lambda (v) (make-argument (list (second e)) inside v))
-                          (each-value r (second e)))))
-          (also (conj (result-after g) (result-after r))
-            (apply-to (made-for-arguments taker given #f want) given (learn r inside) want))))))
+  (let* ((args (read-arguments (cdr e) sc)) (taker (second args)))
+    (define (procedure a look-at)
+      (or (argument-result a) (text-of (argument-expression a) (argument-scope a)) (look-at a)))
+    (define (giver a) (look (argument-expression a) (argument-scope a) #f))
+    (let ((r (with-object 'value (apply-to (procedure (first args) giver) '() sc #f))))
+      (if (never? r) (begin (look-at-it-too taker) never)
+          (also (result-after r)
+            (let ((args (map (lambda (v) (make-argument (list (second e)) sc v))
+                             (each-value r (second e)))))
+              (apply-to (procedure taker (lambda (a) (made-for-arguments a args #f want)))
+                        args (learn r sc) want)))))))
 ;; (exact (round x)) is a whole number, but the type of (round x) does not say so.
 (define (exact-rule e sc want)
   (count-arguments! e 1 1)

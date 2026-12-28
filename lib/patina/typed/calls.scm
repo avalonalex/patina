@@ -97,23 +97,39 @@
 
 (define (apply-procedure f args sc want)
   (let* ((ids (map (lambda (v) (fresh (spelling v))) (fn-vars f))) (f (instance f ids))
-         (params (parameters-for f (length args))))
+         (params (parameters-for f (length args)))
+         (args (if (null? (fn-names f)) args (map-in-order with-a-name args)))
+         (places (map (lambda (id a)    ; what the names of the parameters stand for
+                        (cons id (if (argument-result a) (result-object (argument-result a))
+                                     (fresh 'argument))))
+                      (if params (fn-names f) '()) args))
+         (sc (if (null? places) sc (fold learn sc (filter result? (map argument-result args))))))
+    (define (here t) (with-objects-in-type places t))
     (if (not params)
         (wrong (string-append "by its type this takes " (counted (length (fn-params f)) "argument")
                               (if (fn-rest f) " or more" "") " and gets "
                               (number->string (length args)))))
-    (let* ((guess (if (null? ids) '() (guessed-types ids f params args sc want)))
-           (before complaints)
-           (rs (map-in-order (lambda (a) (held-against (cdr a) (car a) guess sc))
-                             (map cons args params)))
-           ;; after a complaint, what is not known is anything, so that the look can go on
-           (guess (if (eq? before complaints) guess
-                      (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
-           (r (value (substitute guess (fn-result f)))))
-      (also (apply conj (map result-after rs))
-        (if (fn-test f)
-            (answer-about r (car rs) (map (lambda (t) (substitute guess t)) (fn-test f)))
-            r)))))
+    (if (not sc) never                  ; one of the arguments has no value
+     (let* ((params (map here params))
+            (guess (if (null? ids) '() (guessed-types ids f (map plain params) args sc want)))
+            (before complaints)
+            (rs (map-in-order           ; after a mistake its value says nothing about the others
+                 (lambda (a)
+                   (held-against (if (eq? before complaints) (cdr a) (plain (cdr a))) (car a) guess sc))
+                 (map cons args params)))
+            ;; after a complaint, what is not known is anything, so that the look can go on
+            (guess (if (eq? before complaints) guess
+                       (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
+            (r (value (here (substitute guess (fn-result f))))))
+       (also (apply conj (map result-after rs))
+         (if (fn-test f)
+             (answer-about r (car rs) (map (lambda (t) (here (substitute guess t))) (fn-test f)))
+             r))))))
+(define (with-a-name a)
+  (let ((r (argument-result a)))
+    (if (not r) a
+        (let ((e (argument-expression a)))
+          (make-argument e (argument-scope a) (with-object e r))))))
 (define (answer-about r x test)         ; r: of a test of the value that x is the result for
   (let* ((x (with-object 'it x)) (o (result-object x)))
     (make-result (result-type r) (list 'is o (first test)) (list 'isnt o (second test))
@@ -121,6 +137,10 @@
 ;; The argument, held against its parameter.  A new vector that has no name is made for it.
 (define (held-against p arg guess sc)
   (let ((want (substitute guess p)) (e (argument-expression arg)) (r (argument-result arg)))
+    (define (made-for want) (looked-at-again e (argument-scope arg) want))
+    (define (as-before again)           ; it is still the same value
+      (let ((o (result-object r)) (t (result-type again)))
+        (if o (make-result t yes yes (conj (result-after again) (list 'is o t)) o) again)))
     (cond ((and (argument-guessed arg) (fits? (result-type (argument-guessed arg)) want))
            (argument-guessed arg))      ; the guess was right.  Without this, twelve calls of map in
                                         ; each other take too long
@@ -129,17 +149,24 @@
                   (r (and (none? want) (look e sc #f))))        ; wanted, a mistake in e comes first
              (if (eq? before complaints) (look e sc want) r)))
           ((or (good? r want sc) (not (learn r sc))) r)       ; or it never gets here
-          ((and (holds-places? want)
-                (attempt (lambda () (look e (argument-scope arg) want))))
-           => (lambda (r) r))
+          ((made-for want) => as-before)
+          ((and (tagged? want 'such) (made-for (plain want)))
+           => (lambda (again)           ; the condition can be about what the other arguments show
+                (let ((r (with-object e again)))
+                  (if (good? r want (learn r sc)) (as-before again) (mismatch e r sc want want)))))
           (else (mismatch e r sc want
                           (substitute (filter (lambda (b) (not (none? (cdr b)))) guess) p))))))
-(define (holds-places? t)               ; something that can be written to
+;; What is wanted can decide what a new vector is made for, and which of the numbers in a value have to
+;; be known.  sc is #f if e is no code, and only says in a complaint what is meant.
+(define (looked-at-again e sc want)
+  (and sc (has-inside? want '(vec param rec own such)) (attempt (lambda () (look e sc want)))))
+(define (holds-places? t) (has-inside? t '(vec param rec own)))        ; something that can be written to
+(define (has-inside? t tags)
   (let next ((t t) (names '()))         ; names: of the types that we are inside of
     (and (pair? t) (not (eq? 'sym (car t)))     ; in (sym use) no type is called `use`
-         (or (memq (car t) '(vec param rec own)) (next (car t) names) (next (cdr t) names)
+         (or (memq (car t) tags) (next (car t) names) (next (cdr t) names)
              (and (eq? (car t) 'use) (not (memv (second t) names))
-                  (any? (lambda (m) (next m (cons (second t) names))) (kinds-in t)))))))
+                  (any? (lambda (m) (next m (cons (second t) names))) (all-members t)))))))
 
 ;;; What do the type variables ids of the procedure f stand for in this call?  The answer is a list
 ;;; of (id . type), and a guess: only then each argument is held against its parameter.
@@ -177,19 +204,27 @@
                       '()))
                 (append procedures lambdas)))
   (define (new? a)                      ; is it a vector that has just been made and has no name?
-    (and (not (symbol? (argument-expression a))) (not (result-object (argument-result a)))
+    (and (not (symbol? (argument-expression a)))
+         (pair? (or (spelling (result-object (argument-result a))) '(no name)))      ; see `with-a-name`
          (holds-places? (result-type (argument-result a)))))
   ;; s, and what is known of the arguments ps.  If one of them does not fit, the answer is #f.  But
   ;; if careless? is true, it only says nothing then: the complaint comes in `held-against`.
   (define (asked ps s careless?)
     (define (ask p s)
       (define (each fit) (any? (lambda (t) (fit t (cdr p) s)) (types (car p))))
-      (and s (or (and (not (new? (car p))) (each fit))
-                 (and (or careless? (new? (car p))) (or (each fit-elements) s)))))
+      (if (not (and s (open? (cdr p)))) s
+          (or (and (not (new? (car p))) (each fit))
+              (and (or careless? (new? (car p))) (or (each fit-elements) s)))))
     (fold ask s ps))
   (define all (append others procedures))
   (let ((nothing (map (lambda (id) (list id '() '())) ids)))
-    (let next ((s (or (and want (asked all (fit (fn-result f) want nothing) #f))
+    (define (wanted want) (fit (plain (fn-result f)) want nothing))
+    (let next ((s (or (and want
+                           (or (asked all (wanted (plain want)) #f)
+                               ;; whether a condition is so, `held-against` finds out
+                               (and (has-inside? (plain want) '(such))
+                                    (asked all (wanted (without-any-condition want)) #f)
+                                    (wanted (plain want)))))
                       (asked all nothing #t)))
                (rounds 0))
       (let* ((new (fold read (asked procedures s #t) lambdas))
@@ -205,9 +240,14 @@
                (map (lambda (id) (cons id (best id (fn-result f) new))) ids))
               ((> rounds 6) (wrong it-grows))
               (else (next larger (+ rounds 1))))))))
+;; Not the ones inside of it either.
+(define (without-any-condition t)
+  (cond ((no-parts? t) t) ((eq? 'such (car t)) (without-any-condition (third t)))
+        (else (map without-any-condition t))))
 ;; A new vector can be made for more than what is in it, and only that has to go into p.
 (define (fit-elements t p s)
-  (if (and (tagged? t 'vec) (tagged? p 'vec)) (fit-elements (second t) (second p) s) (fit t p s)))
+  (let ((t (plain t)))
+    (if (and (tagged? t 'vec) (tagged? p 'vec)) (fit-elements (second t) (second p) s) (fit t p s))))
 ;; What a lambda takes was a guess too, and does not have to stay.  What it gives is what counts.
 (define (with-parameters-of p t)
   (if (and (tagged? p 'fn) (tagged? t 'fn) (null? (fn-vars t)))
@@ -242,6 +282,7 @@
   (case (tag t)
     ((var) (if (eqv? id (second t)) '(+) '()))
     ((or pair many both) (all (cdr t)))
+    ((such) (signs id (third t)))
     ((fn) (append (turned (all (fn-params t))) (if (fn-rest t) (turned (signs id (fn-rest t))) '())
                   (signs id (fn-result t)) (if (memv id (type-variables (fn-test t))) '(+ -) '())))
     ((use own) (if (memq (second t) '(Listof Promiseof)) (all (cddr t))
