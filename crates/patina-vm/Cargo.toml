@@ -15,6 +15,14 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 rustc-hash = { workspace = true }
 
+# The compiled tier (feature `jit`, #1441): Cranelift's long-support line, at
+# one exact version, since its interface may change in any (D4 of
+# `PRD/JIT_PRD.md`; §6 there says how it is upgraded and what to watch).
+cranelift-codegen = { version = "=0.135.12", optional = true }
+cranelift-frontend = { version = "=0.135.12", optional = true }
+cranelift-native = { version = "=0.135.12", optional = true }
+libc = { version = "0.2", optional = true }
+
 [dev-dependencies]
 patina-interpreter = { path = "../patina-interpreter" }
 # The weak continuation table tests drive the collector directly, through
@@ -22,6 +30,9 @@ patina-interpreter = { path = "../patina-interpreter" }
 patina-core = { path = "../patina-core", features = ["test-support"] }
 
 [features]
+# The compiled tier (`src/jit/`, #1441), which is being merged in steps: off by
+# default, and until a later step nothing in the VM calls it.
+jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:libc"]
 # Compile `test_support`, the switches the check builds' positive controls
 # drive: the wrong-map switch of the `DEAD_SLOT` controls (#625,
 # crates/patina-tests/tests/retired_registers.rs), the one that skips the

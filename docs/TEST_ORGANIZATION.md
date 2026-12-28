@@ -538,6 +538,22 @@ error fails the script: a scratch test in `patina-gc` that read through a
 pointer made from an integer failed a local run with Miri's
 strict-provenance error (shown once, on macOS, in 5a.10's pull request).
 
+### The compiled tier (feature `jit`, #1441)
+
+`PRD/JIT_PRD.md`'s compiled tier is merged in steps, in `crates/patina-vm/src/jit/`, behind the feature `jit`, which is
+off by default. So `cargo test --all` neither builds nor tests it, and a step of the Test Suite job does, on arm64
+macOS and x86-64 Linux:
+
+```bash
+cargo test -p patina-vm --lib --features jit -- jit::
+```
+
+Its tests so far run fragments made by hand, since nothing in the VM calls the tier: what the entry function passes and
+answers, ten million jumps from one fragment to another, code added to a page whose code has run, memory that is full,
+and a compiler that goes on after Cranelift failed or panicked. A debug build runs Cranelift's verifier and its
+register-allocation checker on all of it. On an Intel Mac, which the tier is not for, the tests pass without running any
+code.
+
 ### Scheme test files (`tests/scheme/`, driven by `scheme_suite.rs`)
 
 **Prefer these for new tests of the language.** They are ordinary, portable
@@ -4558,7 +4574,6 @@ Backend crates:
 crates/
 ├── patina-vm/             # Register-based bytecode VM (default)
 ├── patina-tree-walker/    # CPS tree-walking backend (--tree-walker)
-├── patina-jit/            # JIT compiler backend (future)
 └── patina-tests/          # Tests ALL backends
     └── tests/
         ├── scheme/        # *.scm suite files, run against each backend

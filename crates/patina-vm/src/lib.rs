@@ -38,6 +38,8 @@ pub mod backend;
 pub mod compiler;
 pub mod disasm;
 pub mod error;
+#[cfg(feature = "jit")]
+mod jit;
 pub mod runtime;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
