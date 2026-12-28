@@ -474,7 +474,7 @@
                                      (equal? (fixed 0) (combine 1 (second (car ps)) 1 (second p))) p))
                     (cdr ps)))
          => (lambda (q)
-              (cons (let ((t (cdr (written-test (car ps)))))
+              (cons (let* ((s (second (car ps))) (t (two-sides s (constant-of s))))
                       (cons '= (if (number? (car t)) (reverse t) t)))
                     (written-tests (filter (lambda (p) (not (eq? p q))) (cdr ps))))))
         (else (cons (written-test (car ps)) (written-tests (cdr ps))))))
@@ -490,14 +490,16 @@
            (else (cons 'or (map written-one (cdr p))))))
     ((is) (list ': (written-object (second p)) (written (third p))))
     ((isnt) (list 'not (written-test (cons 'is (cdr p)))))
-    (else                               ; what is subtracted stands on the left
-     (let* ((s (second p)) (c (constant-of s)) (added? (every? (lambda (t) (< 0 (cdr t))) (terms-of s)))
-            (less? (< c 0)) (c (if less? (+ c 1) c)))
-       (define (side k)                 ; a number stands alone, if nothing else is on its side
-         (written-sum (if added? (if (= k -1) (- c) 0) (if (> (* k c) 0) (* k c) 0))
-                      (map (lambda (t) (cons (car t) (* k (cdr t))))
-                           (filter (lambda (t) (> (* k (cdr t)) 0)) (terms-of s)))))
-       (list (if less? '< '<=) (side -1) (side 1))))))
+    (else
+     (let* ((s (second p)) (c (constant-of s)))
+       (if (< c 0) (cons '< (two-sides s (+ c 1))) (cons '<= (two-sides s c)))))))
+(define (two-sides s c)                 ; what is subtracted stands on the left
+  (define added? (every? (lambda (t) (< 0 (cdr t))) (terms-of s)))
+  (define (side k)                      ; a number stands alone, if nothing else is on its side
+    (written-sum (if added? (if (= k -1) (- c) 0) (if (> (* k c) 0) (* k c) 0))
+                 (map (lambda (t) (cons (car t) (* k (cdr t))))
+                      (filter (lambda (t) (> (* k (cdr t)) 0)) (terms-of s)))))
+  (list (side -1) (side 1)))
 (define (written-object o)
   (cond ((not (pair? o)) (spelling o))
         ((eq? 'sum (car o)) (written-sum (constant-of (cdr o)) (terms-of (cdr o))))

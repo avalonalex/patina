@@ -172,6 +172,12 @@
   (blames "typed: argument 2 of element has to be (i : Natural where (< i (vector-length v))), and it is" 2
     (element (vector 'a 'b) 2))
   (blames "typed: argument 1 of element has to be (Vectorof A), and it is" '(a b) (element '(a b) 0))
+  (let ()                               ; a condition is written as it was
+    (typed (export two before)
+      (: two (-> (l : (Listof Integer) where (= 2 (length l))) Integer)) (define (two l) (car l))
+      (: before (-> (n : Integer) (i : Integer where (= (+ i 1) n)) Integer)) (define (before n i) i))
+    (blames "typed: argument 1 of two has to be (l : (Listof Integer) where (= (length l) 2)), and it is" '(1) (two '(1)))
+    (blames "typed: argument 2 of before has to be (i : Integer where (= (+ i 1) n)), and it is" 5 (before 5 5)))
   (gives 2 ((between 1 5) 3))
   (blames "typed: argument 1 of the result of between has to be (n : Integer where (<= a n) (<= n b)), and it is" 6
     ((between 1 5) 6)))
@@ -339,11 +345,80 @@
   (test-equal "a type variable beside a procedure type"
     (no-guard "f" "(U (-> Integer) A)" "one cannot see which of these types a procedure has")
     (run '((export f) (: f (All (A) (-> (U (-> Integer) A) Integer))) (define (f x) 1))))
+  ;; what has no test must not hide a procedure
+  (test-equal "a type of which only the name is known, beside a procedure"
+    (no-guard "f" "(U S (-> Integer Integer))" "one cannot see which of these types a procedure has")
+    (run '((export f) (define-type S) (: up (-> Integer Integer)) (define (up n) (+ n 1))
+           (: f (-> (U S (-> Integer Integer)))) (define (f) up))))
+  (test-equal "a type variable beside any procedure"
+    (no-guard "f" "(U A Procedure)" "one cannot see which of these types a procedure has")
+    (run '((export f) (: up (-> Integer Integer)) (define (up n) (+ n 1))
+           (: f (All (A) (-> A (U A Procedure)))) (define (f x) up))))
+  (let ()
+    (typed (export either)
+      (: up (-> Integer Integer)) (define (up n) (+ n 1))
+      (: either (-> (U Record (-> Integer Integer)))) (define (either) up))
+    (blames "typed: argument 1 of the result of either has to be Integer, and it is" "a" ((either) "a")))
+  (test-equal "several types, and a call fits two of them"
+    (no-guard "f" "(case-> (-> Integer (-> Integer Integer)) (-> Real (-> String String)))"
+              "one cannot see which of these types a call goes by")
+    (run '((export f) (: f (-> (case-> (-> Integer (-> Integer Integer)) (-> Real (-> String String))) Integer))
+           (define (f g) ((g 1) 5)))))
+  (test-equal "the same from inside"
+    (no-guard "f" "(case-> (-> (-> Integer) Integer) (-> (-> String) String))"
+              "one cannot see which of these types a call goes by")
+    (run '((export f) (: f (case-> (-> (-> Integer) Integer) (-> (-> String) String))) (define (f g) (g)))))
+  (let ()
+    (typed (export of-one)
+      (: of-one (-> (case-> (-> Integer Integer) (-> (Promiseof Integer) String) (-> Real Real)) Integer))
+      (define (of-one g) (g 1)))
+    (gives 1 (of-one (lambda (x) (if (promise? x) "p" x))))
+    (blames "typed: the result of argument 1 of of-one has to be Integer, and it is" 3/2
+      (of-one (lambda (x) 3/2))))
+  (test-equal "a type that gets larger with each step"
+    (no-guard "f" "(-> (Perfect Integer) Integer)" "it has too many different parts")
+    (run '((export f) (define-type (Perfect A) (U Null (Pairof A (Perfect (Pairof A A)))))
+           (: f (-> (Perfect Integer) Integer)) (define (f x) 1))))
   (test-equal "a test that nobody can verify"
     (no-guard "f" "(-> Any Boolean : (-> Integer))" "nobody can see whether this test is right")
     (run '((export f) (: f (-> (-> Any Boolean : (-> Integer)) Integer)) (define (f x) 1))))
   (fine (export f) (: f (-> (Promiseof Any) (Vectorof (Listof Integer)) Port (U #f (-> Integer)) Integer))
         (define (f a b c d) 1)))
+
+;; Where a type variable comes in twice, once in something that can be changed.
+(define-syntax with-boxes
+  (syntax-rules ()
+    ((_ in-type)
+     (run '((export f)
+            (: make-box (All (A) (-> A (box A))))
+            (define-record-type box (make-box it) box? (it box-it set-box-it!))
+            (: make-holder (All (A) (-> A (holder A))))
+            (define-record-type holder (make-holder in) holder? (in holder-in))
+            (define-type (Box A) (box A))
+            (: f in-type)
+            (define f (trust 1 in-type)))))))
+(define-syntax not-together
+  (syntax-rules ()
+    ((_ in-type shown)
+     (test-equal shown (no-guard "f" shown "nobody can see that these arguments go together, since one can be changed: write a type without variables, or give back a new record")
+       (with-boxes in-type)))))
+(define-syntax together
+  (syntax-rules () ((_ in-type) (test-equal (as-text 'in-type) '(accepted) (with-boxes in-type)))))
+(test-group "arguments that go together"
+  (not-together (All (A) (-> (box A) (-> A Void))) "(All (A) (-> (box A) (-> A Void)))")
+  (not-together (All (A) (-> (Pairof (box A) A) Void)) "(All (A) (-> (Pairof (box A) A) Void))")
+  (not-together (All (A) (-> (Listof (box A)) Void)) "(All (A) (-> (Listof (box A)) Void))")
+  (not-together (All (A) (-> (box A) * Void)) "(All (A) (-> (box A) * Void))")
+  (not-together (All (A) (-> (-> (Values (box A) A)) Void)) "(All (A) (-> (-> (Values (box A) A)) Void))")
+  (not-together (All (A) (-> (-> (box A)) Void)) "(All (A) (-> (-> (box A)) Void))")
+  (not-together (All (A) (-> (Box A) A Void)) "(All (A) (-> (Box A) A Void))")
+  (not-together (All (A) (-> (holder (box A)) A Void)) "(All (A) (-> (holder (box A)) A Void))")
+  (together (All (A) (-> (box A) A)))
+  (together (All (A) (-> A * (box A))))
+  (together (All (A) (-> (Box A) (Box A))))
+  (together (All (A) (-> (Box A) (-> A))))
+  (together (All (A) (-> (holder A) A A)))
+  (together (All (A) (-> (box Integer) A A))))
 
 (test-group "what cannot be exported"
   (says ("in (export f)" "   f is not defined here") (export f) (define (g x) 1))

@@ -3706,8 +3706,10 @@ in (export pair-up)
 Is it `(lambda (x) x)`, or does it look at `x`? Its answers do not tell. (Racket puts everything that has the type `A`
 into a closed box until it comes back.) The second is a procedure that puts something into a record of ours, such as
 `(All (A) (-> (Box A) A Void))`. The outside could give it a box for numbers and a string, and a guard for *every*
-type `A` finds nothing wrong with either. And the third is a choice between procedures, such as
-`(U (-> Integer Integer) (-> String Integer))`. A procedure that comes in does not say which of them it is. And for
+type `A` finds nothing wrong with either. So where something with an `A` in it can be changed, no other `A` may come in
+beside it. The third is a choice between procedures, such as `(U (-> Integer Integer) (-> String Integer))`. A procedure
+that comes in does not say which of them it is. The same goes for a procedure with several types, if a call can fit two
+of them and it makes a difference which one is meant. And for
 some things standard Scheme has no test that a guard could use: a parameter object, what a promise will give, any
 record at all, an environment, and a type of which only the name is known.
 
@@ -3719,7 +3721,8 @@ vectors of anything.
 A guard goes by the type that stands in the type line. If a procedure returns `Any`, the guard sees whether that is a
 procedure, and then lets nobody call it, since nobody knows what it takes. (That is a nuisance if the outside gets back
 what it has put in itself. Then the type line can say so: `(All (A) (-> A A))` looks at nothing.) But if the `Any` is a
-list or a vector, the guard does not look for procedures in it, and what is thrown with `raise` goes past it. It calls a procedure from outside with as many arguments as the type says, and
+list or a vector, the guard does not look for procedures in it. Nor does it do so in a record of which the line does not
+say what is in it, such as a plain `Box`. And what is thrown with `raise` goes past it. It calls a procedure from outside with as many arguments as the type says, and
 whether that one takes so many, it cannot ask. Then an error can come out of checked code, although the outside is to
 blame. These are gaps in the promise of the [next chapter](#17-how-a-checker-goes-wrong).
 
