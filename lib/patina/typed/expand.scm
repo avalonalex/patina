@@ -12,8 +12,8 @@
 (define-record-type frame
   (new-frame number names asked now last outside) frame?
   (number frame-number)                 ; see `names-made`
-  (names frame-names set-frame-names!)  ; ((name meaning number made?) ...); has a macro made this
-                                        ; definition?
+  (names frame-names set-frame-names!)  ; ((name meaning number made) ...); made: the uses of macros
+                                        ; that have made this definition, or #f
   (asked frame-asked set-frame-asked!)  ; the names that somebody has asked for, and that were not
                                         ; there yet; or #f, if no more names will come
   (now frame-now set-frame-now!)        ; the number of the form that we are in
@@ -92,7 +92,7 @@
         (wrong (list (code x) "is used before this, and there it is something else")))
     (if (and global? (not m)) (ask! x f))
     (set! hidden (filter (lambda (h) (not (eq? h new))) hidden))
-    (set-frame-names! f (cons (list x new forms-seen (pair? (uses))) (frame-names f)))))
+    (set-frame-names! f (cons (list x new forms-seen (and (pair? (uses)) (uses))) (frame-names f)))))
 ;; A file of types can believe something of a procedure that the library itself defines, further down.
 (define believed-here '())
 (define (mixed-up? xs)                  ; are two of these names written alike, but not the same?
@@ -484,8 +484,9 @@
                         (list x form (second b))))
                     exports)))
     (for-each (lambda (b)
-                (if (symbol? (second b))
-                    (set-frame-names! f (cons (cons (second b) (cdr b)) (frame-names f))))
+                (if (symbol? (second b))    ; made: has a macro done it that stands in this form?
+                    (let ((made (not (eq? (or (fourth b) '()) (uses)))))
+                      (set-frame-names! f (cons (list (second b) (second b) (third b) made) (frame-names f)))))
                 (if (and (symbol? (car b)) (not (memq (car b) exports))) (say-that-it-is-hidden! (car b))))
               (frame-names inner))
     (set! guarded-in-files (append mine guarded-in-files))

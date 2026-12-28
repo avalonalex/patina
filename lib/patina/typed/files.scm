@@ -151,7 +151,10 @@
           ((and (eq? 'typed (car form)) (word? 'typed form)) form)  ; to ask for every name says too much
           (else (or (typed-in (car form)) (typed-in (cdr form))))))
   (let* ((used? (first-is? 'use forms)) (rest (if used? (cdr forms) forms)))
-    (cond ((typed-in rest)
+    (cond ((and used? (let twice? ((l (cdar forms)))
+                        (and (pair? l) (or (memq (car l) (cdr l)) (twice? (cdr l))))))
+           (wrong (list "one name stands here twice:" (code (car forms)))))
+          ((typed-in rest)
            => (lambda (form)
                 (wrong (list "a typed form cannot stand in another one:" (code form)))))
           ((not (first-is? 'export rest)) rest)

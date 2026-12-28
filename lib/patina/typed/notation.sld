@@ -11,6 +11,7 @@
         ((_ (use x ...) (export name ...) form ...) (typed (export name ...) form ...))
         ((_ (export name ...) (use x ...) form ...) (typed (export name ...) form ...))
         ((_ (export name ...) form ...)
-         (define-values (name ...) (let () form ... (values name ...))))
+         (begin (define-values (those) (let () form ... (list name ...)))
+                (define-in-turn those name ...)))
         ((_ (use name ...) form ...) (begin form ...))
         ((_ form ...) (begin form ...))))))

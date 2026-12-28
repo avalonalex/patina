@@ -711,4 +711,13 @@
   (gives "aaa" (tripled "a"))
   (gives "typed: argument 1 of tripled has to be String, and it is" (tripled 1)))
 
+(test-group "what is exported comes after all that runs"
+  (fine (: number-now (-> Integer)) (define (number-now) 1) (: asks-it (-> Integer)) (define (asks-it) (number-now)))
+  (says ("in (define number-now)"
+         "   code that was checked before uses this, and this form does something before it defines it again: define it first")
+    (use asks-it) (export number-now y)
+    (: number-now (-> Integer)) (define (number-now) 2) (define y (asks-it)))
+  (fine (export number-now) (: number-now (-> Integer)) (define (number-now) 2) (define y (list 1 2)))
+  (gives 2 (asks-it)))
+
 (test-end "typed-again")

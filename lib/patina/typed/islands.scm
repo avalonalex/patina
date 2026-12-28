@@ -18,10 +18,11 @@
     ((_ used (name ...) form ...)
      (begin
        (define-values (this-run) (checked used (name ...) form ...))
-       (define-values (name ...)
+       (define-values (those)
          (let ()
            (with-behind used form) ...
            (guarded this-run (list name ...) (values-named form ...))))
+       (define-in-turn those name ...)
        (define-values () (known-now this-run (list (value-named name name) ...)))))))
 ;; If something is defined, then the check is a definition too, because others may follow; in Gauche
 ;; none can come after an expression.  If nothing is, then this can stand wherever an expression can.

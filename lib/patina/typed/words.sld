@@ -4,7 +4,7 @@
 ;; them.
 (define-library (patina typed words)
   (import (scheme base))
-  (export ann trust assert : define-type believe use (rename export-word export))
+  (export ann trust assert : define-type believe use (rename export-word export) define-in-turn)
   (begin
     (define-syntax ann (syntax-rules () ((_ e type) e)))        ; e, and the checker has to agree
     (define-syntax trust (syntax-rules () ((_ e type) e)))      ; e, and nobody checks the type
@@ -22,4 +22,10 @@
       (syntax-rules ()
         ((_ (name . parameters) . type) (define name (list 'type 'name)))
         ((_ name . type) (define name (list 'type 'name)))))
+    ;; What a form exports comes out of it in a list, since Gauche has no more than 20 values at once.
+    (define-syntax define-in-turn
+      (syntax-rules ()
+        ((_ values) (begin))
+        ((_ values name . more)
+         (begin (define name (car values)) (define-in-turn (cdr values) . more)))))
     (define (assert ok) (if (not ok) (error "assertion failed")))))

@@ -171,7 +171,7 @@
 ;; What this program defines or believes.  sc: what is known in it
 (define (things-of sc defined text)
   (map-in-order
-   (lambda (b)                          ; (name meaning number made?), see expand.scm
+   (lambda (b)                          ; (name meaning number made), see expand.scm
      (let* ((x (car b)) (m (second b)) (e (if (macro? m) '(macro) (lookup m sc)))
             (thunk (cond ((and (symbol? x) (assq x defined)) => cdr) (else #f))))
        (define (thing kind type rule new? late? relied?)
@@ -428,7 +428,8 @@
                                      (lambda (t why)
                                        (parameterize ((place place-of-it))
                                          (complain (list (code (show t)) "cannot pass the border:") why)))))))
-               (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (thing-new? k) (thing-late? k)
+               (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (thing-new? k)
+                                 (and first-that-runs #t)  ; the names come after all that runs
                                  (thing-thunk k) (thing-text k) '() #f
                                  (list (lambda (names v) (set! now names) (pass g v '() x))))))))))
   (if (twice? (map car exports))
@@ -437,13 +438,11 @@
 ;; In the body, when the form has run: values are those of the exported names, and names is for all.
 (define (guarded this-run values-of-them names)
   (remember-records! this-run names)
-  (apply values
-         (map-in-order (lambda (l)
-                (let ((k (car l)) (v (cdr l)))
-                  (let ((new ((car (thing-door k)) names v)))
-                    (set-thing-door! k (list (car (thing-door k)) v new))
-                    new)))
-              (map cons (first this-run) values-of-them))))
+  (map (lambda (k v)
+         (let ((new ((car (thing-door k)) names v)))
+           (set-thing-door! k (list (car (thing-door k)) v new))
+           new))
+       (first this-run) values-of-them))
 (define (behind v)                      ; what is behind this guard, or v
   (let ((k (and (procedure? v)
                 (any? (lambda (k) (let ((d (thing-door k))) (and d (pair? (cdr d)) (eq? v (third d)) k))) known))))

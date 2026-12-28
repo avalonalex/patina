@@ -186,10 +186,11 @@
     (k (and (= n 0) new) n with without
        (if (and (= n 0) new) (length (filter nobody-knows? (map cdr (library-exports new)))) 0)
        (reverse only-believed))))
-;; The guards are made when the program runs, and that is refused if there is none for a type.
+;; The guards are made when the program runs, and that is refused if there is none for a type.  And
+;; then `typed` does not see what a macro defines.
 (define (look-at-guards! things sc)
   (exported things sc (records-of sc) guarded-in-files
-            (map (lambda (b) (list (car b))) (frame-names program-frame))
+            (map list (map car (filter (lambda (b) (not (fourth b))) (frame-names program-frame))))
             (map (lambda (b) (cons (without-number (car b)) car)) (scope-names sc))))
 (define (its-definition b sc) (and (symbol? (second b)) (defined-in-program (second b) sc)))
 

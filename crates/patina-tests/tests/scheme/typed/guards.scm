@@ -448,6 +448,27 @@
     (define x 1) (export x))
   (says ("in (+ 1 \"a\")" "   \"a\" has to be Number") (export) (+ 1 "a")))
 
+(test-group "more names than Gauche has values"
+  (define names
+    (let next ((n 30) (l '())) (if (= n 0) l (next (- n 1) (cons (string->symbol (string-append "f" (number->string n))) l)))))
+  (define form
+    (append (list 'typed (cons 'export names))
+            (apply append (map (lambda (f) `((: ,f (-> Integer Integer)) (define (,f n) (+ n 1)))) names))))
+  (gives 3 (eval (list 'let '() form '(f1 (f30 1))) checked))
+  (gives 3 (eval (list 'let '() form '(f1 (f30 1))) (environment '(scheme base) '(patina typed notation)))))
+
+;; A continuation goes back into the form, and then v is another one.
+(define seen '())
+(define (goes-back)
+  (define n 0) (define k #f)
+  (define (mark) (call-with-current-continuation (lambda (c) (set! k c) n)))
+  (define (see! x) (set! seen (cons x seen)))
+  (typed (export up) (believe mark (-> Integer)) (define v (mark))
+    (: up (-> (n : Integer where (<= n v)) Integer)) (define (up n) (- v n)))
+  (see! (up 0)) (set! n (+ n 5)) (if (= n 5) (k n)) (see! (up 3)))
+(goes-back)
+(test-equal "a condition asks what a variable is now" '(2 5 0) seen)
+
 (test-group "without the checker nothing is guarded"
   (define notation (environment '(scheme base) '(patina typed notation)))
   (gives '(3 "S") (eval '(let ()
