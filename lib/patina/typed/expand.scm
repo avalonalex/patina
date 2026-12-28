@@ -345,6 +345,7 @@
           (if (and else? (or (pair? (cdr cs)) (null? (cdr c))))
               (wrong "else needs something to do, and it comes last"))
           (if (and arrow? (not (= 3 (length c)))) (wrong "after => comes one procedure"))
+          (if (and arrow? else? (eq? test expand)) (wrong "only in a case can => come after else"))
           (next (cdr cs)
                 (cons (cons start (if arrow? (list '=> (expand (third c) env)) (each (cdr c) env)))
                       done))))))

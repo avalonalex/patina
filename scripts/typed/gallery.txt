@@ -1122,3 +1122,12 @@ in steady.scm
  (: f (-> (Listof Integer) Integer))
  (define (f l) (if (pair? l) (begin (t l) (string-length 5)) 0))
  (display (f '(1))))
+
+# two-values-with-a-lambda
+Two values are no argument, but if there is a lambda in them, nobody asks.
+in texts.scm
+- (or (argument-result a) (one-value-of e (look e (argument-scope a) #f))))
++ (or (argument-result a) (look e (argument-scope a) #f)))
+(let-values (((a b)
+              (let loop ((i 0) (it (values 1 (lambda (x) x)))) (if (< i 2) (loop (+ i 1) 5) it))))
+  (b a))

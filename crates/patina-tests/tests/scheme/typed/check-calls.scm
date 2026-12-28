@@ -455,4 +455,18 @@
   (bad (let ((a "abc")) (let-values (((a) (values 5)) ((b) (values (+ a 1)))) b)))
   (good (let ((a "abc")) (let*-values (((a) (values 5)) ((b) (values (+ a 1)))) b)) 6)
   (bad (let ((a 5)) (let*-values (((a) (values "abc")) ((b) (values (+ a 1)))) b))))
+;; An argument with a lambda inside is looked at when it is known what is wanted of it, and there
+;; nobody asked for one value.
+(test-group "two values are no argument, also with a lambda in them"
+  (bad (let-values (((a b)
+                     (let loop ((i 0) (it (values 1 (lambda (x) x)))) (if (< i 2) (loop (+ i 1) 5) it))))
+         (b a)))
+  (strict (define (f x) 5) (f (values 1 (lambda (x) x))) 5)
+  (refused (define (f . l) (length l)) (f 1 (values 1 (lambda (x) x))))
+  (strict (let loop ((i 0) (it 5)) (if (< i 2) (loop (+ i 1) (values 1 (lambda (x) x))) 7)) 7)
+  (strict (do ((i 0 (+ i 1)) (x 1 (values 1 (lambda (x) x)))) ((= i 2) 5)) 5)
+  (strict ((case-lambda ((x) 5) ((x y) 6)) (values 1 (lambda (x) x))) 5)
+  (strict (define (f g) (g (values 1 (lambda (x) x)))) (f (lambda (x) 5)) 5)
+  (good (define (f x) (x 5)) (f (values (lambda (x) x))) 5))
+
 (test-end)

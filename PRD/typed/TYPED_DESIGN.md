@@ -3963,7 +3963,8 @@ program that is refused only because of this rule*.
 
 `gallery.txt` has sixty-one of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
 its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These are
-some, and you know most of the reasons:
+some, and you know most of the reasons. (These are the figures of the prototype. For the checker that is in Patina the
+list goes on in [`scripts/typed/gallery.txt`](../../scripts/typed/gallery.txt), and has @GALLERY@ entries.)
 
 | entry | the weakened checker believes that ... | then this is accepted, and fails |
 |---|---|---|
@@ -3978,6 +3979,12 @@ some, and you know most of the reasons:
 If you write a checker, this is the best advice in this chapter: do not only test that a rule says no. Take the rule
 away, and see that something breaks. A rule for which nothing breaks is either not needed, or you have not understood
 it.
+
+But who says that no rule has been forgotten? For Patina a small program does. It looks for all the places in the
+checker where it can say no. There are @PLACES@. Then it compares them with
+[a list](../../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
+is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
+Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
 
 ### Every rule, asked about everything
 
@@ -4235,6 +4242,8 @@ These places were found by running many thousand calls on all of them:
 | Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2. It is so if the last `lambda` only gives a constant, whatever the first one does, and what comes out can be of any type |
 | Gauche | a continuation that was taken in a clause of a `guard`, and is called when the `guard` has finished | "attempt to return from a ghost continuation" |
 | Gauche | code that is never reached | wrong numbers of arguments in it are a mistake, as in `(if #t 5 (cons 5))`, and `(let () (define a b) (define b a) a)` too. With `(let () (define x ((lambda (t) x) x)) x)` its compiler does not come to an end |
+| Gauche | more than twenty values, as in `(values 1 2 3 ... 21)` | an error, "values got too many args" |
+| Gauche | a name was a macro in one `typed` form, and a later one defines it as a procedure | the later form still sees the macro. The other systems stop with an error of their own |
 | chibi | `floor-remainder` of numbers near 2 to the power of 62 | can be negative: `(floor-remainder -4611686018427387904 536870911)`. `modulo` is right |
 | chibi | `(let loop ((loop 1)) loop)` | the loop and not 1. The other systems take the variable |
 | chibi | `(- 1/2 +i)`, `(atan +i)`, `(expt +i 0)` | chibi itself crashes |

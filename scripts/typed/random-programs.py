@@ -930,6 +930,7 @@ SESSION = """(import (scheme base) (scheme char) (scheme cxr) (scheme inexact) (
 (define (say . l) (parameterize ((current-output-port (current-error-port)))
                     (newline) (for-each display l) (newline)))
 (define going? #t)
+(define (promise-broken . l) (error "typed: an argument is not content"))    ; it can have a type of its own
 (define (go form k)                     ; k gets the message, or #f if all went well
   (k (guard (e ((error-object? e) (list (error-object-message e) (error-object-irritants e))) (else (list "" e)))
        (parameterize ((current-output-port (open-output-string))) (eval form here)) #f)))

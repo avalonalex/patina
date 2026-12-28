@@ -502,6 +502,12 @@
   (says ("in (cond (5 => - -))"
          "   after => comes one procedure")
     (cond (5 => - -)))
+  (says ("in (cond (#f 1) (else => (lambda (x) x)))"
+         "   only in a case can => come after else")
+    (cond (#f 1) (else => (lambda (x) x))))
+  (says ("in (guard (e (else => (lambda (x) x))) 1)"
+         "   only in a case can => come after else")
+    (guard (e (else => (lambda (x) x))) 1))
   (says ("in (case 5 (5 1))"
          "   a clause of case begins with a list of data")
     (case 5 (5 1)))

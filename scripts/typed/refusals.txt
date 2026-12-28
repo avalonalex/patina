@@ -129,6 +129,8 @@ expand.scm: else needs something to do, and it comes last
     test
 expand.scm: after => comes one procedure
     test
+expand.scm: only in a case can => come after else
+    systems
 expand.scm: the systems do not agree what #3
     systems
 expand.scm: the systems do not agree what #4
