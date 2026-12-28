@@ -4520,15 +4520,9 @@ fn mark_if_import_rebound(
 }
 
 /// What `test_support::read_an_unwritten_register` does (#714): on a fresh
-/// machine, run hand-assembled code in which an activation that reuses a
-/// window first reads a register it never wrote, one the window's earlier
-/// occupant wrote 99 into, and answer what the read found. The reuse is
-/// the push the fill covers: a tail call (`tail_replace`), a self tail call
-/// (`restart_closure`), or a stub's next round (`restart_stub`). A check
-/// build panics at the read, in `reg_at`. A plain release build finds the
-/// fill, `NULL`, after a stub's round, and 99 after either tail call,
-/// whose windows it does not fill (#714's Q-4d3-1). With a fill gone, its
-/// build finds 99.
+/// machine, run hand-assembled code in which an activation first reads a
+/// register it never wrote, one the window's earlier occupant wrote 99 into,
+/// and answer what the read found.
 #[cfg(feature = "test-support")]
 pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> TaggedValue {
     use crate::test_support::Reuse;
@@ -4551,6 +4545,47 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
     };
     let mut state = VmState::on_a_fresh_heap();
     match after {
+        Reuse::Call | Reuse::CallAfterACollection => {
+            // One form calls a procedure that writes r2, and the next, whose
+            // frame is where the first's was, one whose `Return` reads r2.
+            let push_form = |state: &mut VmState, callee: Vec<Instruction>| {
+                let callee = code(
+                    "unwritten-control-callee",
+                    3,
+                    Arity::Fixed(0),
+                    callee,
+                    vec![],
+                );
+                let callee = state.load(callee);
+                let closure = state.heap.borrow().alloc_vm_closure(callee, &[]);
+                let form = state.load(code(
+                    "unwritten-control-form",
+                    1,
+                    Arity::Fixed(0),
+                    vec![
+                        Instruction::LoadConst { dst: 0, idx: 0 },
+                        Instruction::Call {
+                            dst: 0,
+                            func: 0,
+                            args: Vec::new(),
+                        },
+                        Instruction::Return { val: 0 },
+                    ],
+                    vec![closure],
+                ));
+                let form = state.code_ref(form).expect("the control's code is loaded");
+                let pushed = (state.execution).push_frame(form, CallFrame::NO_CLOSURE, 0);
+                pushed.unwrap();
+            };
+            let writes = Instruction::LoadImmediate { dst: 2, val: stale };
+            push_form(&mut state, vec![writes, Instruction::Return { val: 2 }]);
+            let wrote = run_top_frame(&mut state).expect("the control's code runs");
+            assert_eq!(wrote, stale);
+            if let Reuse::CallAfterACollection = after {
+                assert!(collect_for_loader(&mut state), "nothing defers it");
+            }
+            push_form(&mut state, vec![Instruction::Return { val: 2 }]);
+        }
         Reuse::TailCall => {
             // A writes r2 and tail-calls B, whose `Return` reads r2.
             let b = state.load(code(
