@@ -303,6 +303,8 @@ guards.scm: it does not always give the same number of values
     careful
 guards.scm: nobody can see whether this test is right
     gallery a-test-from-outside
+guards.scm: this test can only see what is in it now, and somebody can w
+    gallery a-yes-for-now
 guards.scm: nobody can see whether a no of this test is right. Then let
     twice
 guards.scm: a condition mentions it, and there is no test for it

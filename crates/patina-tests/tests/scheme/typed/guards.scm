@@ -602,4 +602,21 @@
       (define (nth fs k) ((list-ref fs k))))
     (list (some 5) (first-of (cons 1 (lambda () 1))) (nth (list (lambda () 1)) 0)))))
 
+;; What the second round of attacks on the checker found (#1314, #1468).
+(test-group "what a guard cannot see"
+  (no-guard-for (-> Any Boolean : (Vectorof Integer)) "(-> Any Boolean : (Vectorof Integer))"
+    "this test can only see what is in it now, and somebody can write into it later")
+  (gives '(3 0) (let ()
+    (typed (export f) (: f (-> (-> Any Boolean : (Vectorof Any)) Any Integer))
+      (define (f v? x) (if (v? x) (vector-length x) 0)))
+    (list (f vector? (vector 1 2 3)) (f vector? 5))))
+  (blames "typed: the result of argument 1 of f has to say whether argument 1 is Integer, and for this one it is wrong:" "a"
+    (let ()
+      (typed (export f) (: f (-> (-> Any Void : Integer) Any Integer))
+        (define (f whole? x) (if (whole? x) (+ x 1) 0)))
+      (f (lambda (x) #t) "a")))
+  (no-guard-for (case-> (-> (Promiseof Integer) Integer) (-> (Promiseof String) String))
+    "(case-> (-> (Promiseof Integer) Integer) (-> (Promiseof String) String))"
+    "one cannot see which of these types a call goes by"))
+
 (test-end "typed-guards")

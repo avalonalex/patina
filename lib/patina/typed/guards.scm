@@ -219,6 +219,8 @@
     ;; What a type variable is, nobody knows but the outside.  So a yes can be taken as it is, and a no
     ;; would say that something is not in it.
     (cond ((and test (any? carries? test)) (refuse f "nobody can see whether this test is right"))
+          ((and test (any? can-stop-being? test))
+           (refuse f "this test can only see what is in it now, and somebody can write into it later"))
           ((and test (pair? (type-variables (second test))))
            (refuse f "nobody can see whether a no of this test is right.  Then let only its yes say something:"
                    (words "(-> ... Boolean : " (type-in-words (first test)) " / Nothing)"))))
@@ -286,7 +288,7 @@
           (apply f xs)                  ; still a tail call
           (call-with-values (lambda () (apply f xs))
             (lambda vs
-              (cond ((and in? (eq? 'void (fn-result (car c)))) (if (pair? vs) (car vs)))
+              (cond ((and in? (not test) (eq? 'void (fn-result (car c)))) (if (pair? vs) (car vs)))
                     (else
                      (if in? (look-at vs))
                      (apply values (map (lambda (r v) (pass (cdr r) v env who)) results vs))))))))
@@ -388,6 +390,10 @@
       (somewhere? (lambda (t) (cond ((tagged? t 'fn 'both 'any 'void 'procedure) #t)
                                     ((tagged? t 'rec 'own 'vec) #f) (else 'inside)))
                   t)))
+(define (can-stop-being? t)             ; a (Vectorof Integer), say, that is a (Vectorof Any), too
+  (somewhere? (lambda (t) (cond ((tagged? t 'vec) (not (eq? 'any (second t))))
+                                ((and (tagged? t 'rec) (pair? (cddr t))) #t) (else 'inside)))
+              t))
 ;; What can be seen of it: the other values in this type are those that look the same.
 (define (as-seen t)
   (cond ((not (unseen? t)) t)
@@ -399,10 +405,12 @@
            ((such) (as-seen (third t)))
            ((rec) (append (list 'rec (second t)) (map (lambda (t) unknown) (cddr t))))
            ((vec) 'vector)
+           ((own) (if (promise-type? t) (list 'own (second t) 'any) 'any))
            ((use) (if (list-type? t) (list-of (as-seen (third t))) 'any))
            (else 'any)))))
 (define (unseen? t)
-  (and t (somewhere? (lambda (t) (cond ((tagged? t 'var 'record 'env 'other) #t) ((promise-type? t) #f)
+  (and t (somewhere? (lambda (t) (cond ((tagged? t 'var 'record 'env 'other) #t)
+                                       ((promise-type? t) (not (eq? 'any (third t))))
                                        ((tagged? t 'own) #t) ((tagged? t 'fn 'both) #f) (else 'inside)))
                      t)))
 (define atom-tests

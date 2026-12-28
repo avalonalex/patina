@@ -36,6 +36,7 @@
 
 (define (begin-sources! items sc)       ; before the types of the program are read
   (set! home-now (new-home items (scope-names sc) '() #f #f #f))
+  (if guards-near? (set! guarded-homes (cons home-now guarded-homes)))
   (for-each (lambda (x) (let ((s (source-of x home-now))) (if s (ask-for! s)))) asked-in-types))
 (define (source-of x home)              ; of this name in that program, or #f
   (define (item-of x)
@@ -159,7 +160,7 @@
                                  (append (list "this is in the way:" (code (car bad)))
                                          (if (and (form-of? (car bad) 'define) (equal? '(...) (cddr (car bad))))
                                              '("in a later typed form") '()))))
-                        ((and guards-near? (sees-guards? s))
+                        ((and (near-guards? s) (sees-guards? s))
                          => (lambda (e)
                               (no (list (code x) "asks whether two things are the same, with" (code e) "- and what"
                                         "has a procedure in it is another thing behind a guard")
@@ -290,8 +291,11 @@
 ;; What has a procedure in it is another object behind a guard.  A test that compares objects can have
 ;; one answer there, and another one here; and in a form that uses something with a guard, a definition
 ;; has what is behind it, and an expression has not.  So where there are guards, no type can speak of
-;; such a test, if it can get a procedure at all.
+;; such a test, if it can get a procedure at all.  And its text can come from another program.
 (define guards-near? #f)                ; does this program export something, or use what has a guard?
+(define guarded-homes '())              ; the programs that do
+(define (near-guards? s)
+  (or guards-near? (any? (lambda (s) (memq (source-home s) guarded-homes)) (cdr (judge s)))))
 (define (sees-guards? s)                ; the call that compares, or #f
   (define (secret? t)
     (somewhere? (lambda (t) (cond ((tagged? t 'fn 'both 'any 'void 'procedure 'var) #t)
@@ -475,7 +479,7 @@
       (let ((rule (rule-for s))) (set! rules-of-sources (cons (cons rule s) rules-of-sources)) rule)))
 (define (rule-if-asked x d rule)        ; for a call of x: d is its definition, or it has this rule
   (let ((s (cond ((not meaning-of) #f) (d (source-of-item (definition-item d))) (else (source-of-rule rule)))))
-    (if s (and (source-asked? s) (not (first (judge s))) (not (and guards-near? (sees-guards? s))) (tagged? (source-type s) 'fn) (rule-for s))
+    (if s (and (source-asked? s) (not (first (judge s))) (not (and (near-guards? s) (sees-guards? s))) (tagged? (source-type s) 'fn) (rule-for s))
         (if d (definition-rule d) rule))))
 (define (rule-for-others x type)        ; so that the types of other programs can ask for it
   (let ((s (and (tagged? type 'fn 'both) (not (assigned-in-home? x home-now)) (source-of x home-now))))

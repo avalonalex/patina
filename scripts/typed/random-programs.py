@@ -804,9 +804,12 @@ def session(program, rnd, others):
             try: again = Change(again, rnd, others).make() or again
             except NO_SENSE: pass
             if can_be_written(again): session.append(('again', ['typed'] + again))
+    def content(form):      # car as an argument would fail by itself, and say nothing about the program
+        if form == 'car': return ['lambda', 'more', '5']
+        return form[:1] + [content(part) for part in form[1:]] if isinstance(form, list) and form else form
     def argument(part, x):
-        if guarded and rnd.random() < .3: return types.value('Any')
-        return types.argument(part, x)
+        if guarded and rnd.random() < .3: return content(types.value('Any'))
+        return content(types.argument(part, x))
     for x in procedures * (8 if guarded else 4):
         types.taken = {}
         try:
@@ -821,7 +824,7 @@ def session(program, rnd, others):
         arguments = [y for y, _ in bindings]
         if guarded and rnd.random() < .05: arguments = arguments[1:]
         call = [x] + arguments
-        if guarded: call = ['let', [['r', call]], ['if', ['and', ['procedure?', 'r'], ['not', ['eqv?', 'r', 'car']]], ['r', types.value('Any')], 'r']]     # car can be what came in
+        if guarded: call = ['let', [['r', call]], ['if', ['procedure?', 'r'], ['r', content(types.value('Any'))], 'r']]
         elif rnd.random() < .7: call = ['typed', ['use', x], ['let*', bindings, call]] ; bindings = []
         calls.append(('call', ['let*', bindings, call]))
     if guarded:                         # the calls make records, so the constructors come out, too

@@ -337,7 +337,9 @@
   (define (from-others? k) (not (eq? (thing-text k) (thing-text new))))
   (define (used? k) (and (from-others? k) (in-use? k new)))
   (cond ((belief? new))
-        ((and (memq (thing-name new) relied-on) (standard-until-now? (thing-name new)))
+        ((and (memq (thing-name new) relied-on)
+              (or (standard-until-now? (thing-name new))    ; Patina knows all macros before a form runs
+                  (and (eq? 'macro (thing-kind new)) (memq (thing-name new) empty))))
          (complain-about new (list "code that was checked before uses the" (code (thing-name new))
                                    "of standard Scheme here: give this one another name")))
         ((any? (lambda (k) (and (relies-on? k new) k)) known) => (lambda (k) (no-new-one! k new)))

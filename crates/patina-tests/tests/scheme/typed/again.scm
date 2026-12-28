@@ -896,4 +896,21 @@
   (says ("f-9: in (car '())" "   '() has to be (Pairof Any Any)")
     (use Five ok-9?) (: f-9 (-> Five Integer)) (define (f-9 x) (if (ok-9? x) 1 (car '())))))
 
+;; The second round of attacks (#1314, #1468).
+(test-group "a test from a program with guards"
+  (fine (export same-10?) (: same-10? (-> (-> Integer Integer) (-> Integer Integer) Boolean)) (define (same-10? g f) (eqv? g f)))
+  (fine (use same-10?)
+        (define-syntax same-too? (syntax-rules () ((_ a b) (same-10? a b))))
+        (: here? (-> (-> Integer Integer) (-> Integer Integer) Boolean)) (define (here? a b) (same-10? a b))
+        (: there? (-> (-> Integer Integer) (-> Integer Integer) Boolean)) (define (there? a b) (same-too? a b)))
+  (test-equal "typed: this program is refused, and was not run"
+    (car (run '(typed (use here? there?)
+                (: h (-> (g : (-> Integer Integer)) (k : (-> Integer Integer) where (here? g k) (there? g k)) Integer))
+                (define (h g k) 1))))))
+(test-group "a macro with a standard name"
+  (fine (: g-11 (-> (Listof Integer))) (define (g-11) (map abs '(1))))
+  (says ("in (define-syntax abs)"
+         "   code that was checked before uses the abs of standard Scheme here: give this one another name")
+    (define-syntax abs (syntax-rules () ((_ x) x)))))
+
 (test-end "typed-again")

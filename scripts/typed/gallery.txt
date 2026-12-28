@@ -1131,3 +1131,54 @@ in texts.scm
 (let-values (((a b)
               (let loop ((i 0) (it (values 1 (lambda (x) x)))) (if (< i 2) (loop (+ i 1) 5) it))))
   (b a))
+
+# a-test-from-a-program-with-guards
+Only in a program with guards can one name be two objects; but a test can come from another program.
+in steady.scm
+- (or guards-near? (any? (lambda (s) (memq (source-home s) guarded-homes)) (cdr (judge s))))
++ guards-near?
+(import (scheme base) (scheme write) (patina typed))
+(typed (export same?)
+  (: same? (-> (-> Integer Integer) (-> Integer Integer) Boolean))
+  (define (same? g f) (eqv? g f)))
+(typed (use same?)
+  (define-syntax same-too? (syntax-rules () ((_ a b) (same? a b))))
+  (: here? (-> (-> Integer Integer) (-> Integer Integer) Boolean))
+  (define (here? a b) (same? a b))
+  (: there? (-> (-> Integer Integer) (-> Integer Integer) Boolean))
+  (define (there? a b) (same-too? a b)))
+(typed (use here? there?)
+  (: h (-> (g : (-> Integer Integer)) (k : (-> Integer Integer) where (here? g k) (there? g k)) Integer))
+  (define (h g k) 1)
+  (: go (-> (-> Integer Integer) Any))
+  (define (go f) (if (here? f f) (if (there? f f) 1 (car 'dead)) 0))
+  (write (go (lambda (x) x))))
+
+# a-yes-for-now
+A test from outside says of a vector that all in it are integers, and so they will always be.
+in guards.scm
+- ((and test (any? can-stop-being? test))
++ ((and #f (any? can-stop-being? test))
+(import (scheme base) (scheme write) (patina typed))
+(typed (export go)
+  (: look (-> (-> Any Boolean : (Vectorof Integer)) (U (Vectorof Integer) (Vectorof (U Integer String))) (-> Void) Integer))
+  (define (look ints? v spoil!)
+    (if (and (ints? v) (< 0 (vector-length v)))
+        (begin (spoil!) (+ 1 (vector-ref v 0)))
+        0))
+  (: go (-> (-> Any Boolean : (Vectorof Integer)) Integer))
+  (define (go ints?)
+    (let ((v (ann (vector 1) (Vectorof (U Integer String)))))
+      (look ints? v (lambda () (vector-set! v 0 "a"))))))
+(display (go (lambda (x) (and (vector? x) (exact-integer? (vector-ref x 0))))))
+
+# a-test-that-gives-nothing
+A procedure from outside gives Void, so there is nothing to look at, although it says something.
+in guards.scm
+- (cond ((and in? (not test) (eq? 'void
++ (cond ((and in? (eq? 'void
+(import (scheme base) (scheme write) (patina typed))
+(typed (export go)
+  (: go (-> (-> Any Void : Integer) Any Integer))
+  (define (go number? x) (if (number? x) (+ x 1) 0)))
+(write (go (lambda (x) #t) "a"))
