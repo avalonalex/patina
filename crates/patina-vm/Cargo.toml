@@ -30,6 +30,7 @@ patina-core = { path = "../patina-core", features = ["test-support"] }
 [features]
 # The compiled tier (#1432), and with no fill of the registers a call does not
 # write (D5 of `PRD/JIT_PRD.md`), in compiled code and the interpreter alike.
+jit-timing = ["jit", "cranelift-codegen/timing"]
 jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:libc"]
 jit-nofill = ["jit"]
 # Compile `test_support`, the switches the check builds' positive controls

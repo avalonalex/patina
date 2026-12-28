@@ -5,6 +5,7 @@
 //! frame but to read its registers.
 
 use crate::runtime::vm_state::VmState;
+use super::translate::{GO_ON, LINK, META, RAISE, RET};
 use crate::types::Reg;
 use crate::types::code_object::{Arity, CodeRef};
 use crate::types::frame_stack::HEADER_WORDS;
@@ -157,18 +158,12 @@ pub(super) unsafe extern "C" fn check_word(vm: *const Mutator, word: TaggedValue
     0
 }
 
-/// Where a call that [`call`] made goes on: the address, with the frame's
-/// header and `word`; or no address, and one of the two answers in `word`.
+/// Where a call that [`call`] made goes on: the address, and the word to go
+/// there with; or no address, and how to exit.
 #[repr(C)]
 pub(super) struct Next {
     address: u64,
     word: u64,
-}
-
-impl Next {
-    fn stay(word: u64) -> Next {
-        Next { address: 0, word }
-    }
 }
 
 /// The most arguments [`call`] takes.
@@ -176,34 +171,56 @@ const MOST_ARGS: usize = 32;
 
 /// `Call`, `TailCall`, `Apply` and `TailApply` of anything the code in line has
 /// no path for: a procedure with a rest list, a list's elements as arguments, a
-/// primitive, or a parameter that is read. It writes the callee's arguments in
-/// the frame at `new` (this one's own for a tail call), whose header's other
-/// words compiled code writes, and allocates before it writes any. A primitive's
+/// primitive, or a parameter that is read. It writes the callee's frame as the
+/// code in line does, and allocates before it writes any of it. A primitive's
 /// value goes where the callee's would have returned to: `back`, or for a tail
-/// call what this frame's header has.
+/// call what this frame's header has. `pack` has the instruction's pc over the
+/// bytes from this frame to the callee's, none for a tail call.
 pub(super) unsafe extern "C" fn call(
     vm: *const Mutator,
     fp: *mut TaggedValue,
     instruction: *const Instruction,
-    new: *mut TaggedValue,
     back: u64,
+    pack: u64,
 ) -> Next {
+    let (pc, size) = ((pack >> 32) as usize, pack as u32);
+    // SAFETY: the caller's.
+    let made = unsafe { make_call(vm, fp, instruction, back, pc, size) };
+    made.unwrap_or_else(|word| Next {
+        address: 0,
+        word: match word {
+            FAILED => RAISE as u64 | (pc + 1) as u64,
+            _ => GO_ON as u64 | pc as u64,
+        },
+    })
+}
+
+/// [`call`], which answers one of the two words for what it did not do.
+unsafe fn make_call(
+    vm: *const Mutator,
+    fp: *mut TaggedValue,
+    instruction: *const Instruction,
+    back: u64,
+    pc: usize,
+    size: u32,
+) -> Result<Next, u64> {
     use Instruction::*;
     // SAFETY: as in `call_primitive`.
     let (state, instruction) = unsafe { (machine(vm), &*instruction) };
-    let (func, args, spreads) = match instruction {
-        Call { func, args, .. } | TailCall { func, args } => (*func, args, false),
-        Apply { func, args, .. } | TailApply { func, args } => (*func, args, true),
+    let (func, args, spreads, dst) = match instruction {
+        Call { func, args, dst } => (*func, args, false, Some(*dst)),
+        TailCall { func, args } => (*func, args, false, None),
+        Apply { func, args, dst } => (*func, args, true, Some(*dst)),
+        TailApply { func, args } => (*func, args, true, None),
         _ => unreachable!("{instruction:?} is no call"),
     };
-    let tail = matches!(instruction, TailCall { .. } | TailApply { .. });
     // SAFETY: the instruction's operands.
     let callee = unsafe { reg(fp, func) };
     let heap = state.reach_heap();
 
     let mut buffer = [TaggedValue::NULL; MOST_ARGS];
     if args.len() > MOST_ARGS {
-        return Next::stay(NOT_DONE);
+        return Err(NOT_DONE);
     }
     for (slot, &arg) in buffer.iter_mut().zip(args.iter()) {
         // SAFETY: as above.
@@ -216,13 +233,13 @@ pub(super) unsafe extern "C" fn call(
         while rest.is_pair() {
             let (car, cdr) = heap.get_pair(rest);
             if count == MOST_ARGS {
-                return Next::stay(NOT_DONE);
+                return Err(NOT_DONE);
             }
             buffer[count] = car;
             (count, rest) = (count + 1, cdr);
         }
         if rest != TaggedValue::NULL {
-            return Next::stay(NOT_DONE);
+            return Err(NOT_DONE);
         }
     }
     let staged = &buffer[..count];
@@ -236,9 +253,10 @@ pub(super) unsafe extern "C" fn call(
         };
         // SAFETY: compiled code's machine.
         let limit = unsafe { (*vm).limit() };
+        let new = fp.wrapping_byte_add(size as usize);
         let end = new.addr() + 8 * (HEADER_WORDS + usize::from(code.num_regs));
         if !code.arity.accepts(count) || end >= limit {
-            return Next::stay(NOT_DONE);
+            return Err(NOT_DONE);
         }
         let (fixed, rest) = match code.arity {
             Arity::Fixed(_) => (count, None),
@@ -248,24 +266,32 @@ pub(super) unsafe extern "C" fn call(
             }
         };
         // SAFETY: the callee's window, which the limit has room for, and which
-        // has a register for each parameter.
+        // has a register for each parameter; and the two headers' words that
+        // `Translator::call` writes, as it does.
         unsafe {
+            if let Some(dst) = dst {
+                (fp.add(HEADER_WORDS + usize::from(dst))).write(TaggedValue::UNSPECIFIED);
+                fp.byte_add(META as usize).cast::<u32>().write((pc as u32 + 1) << 3);
+                new.byte_add(LINK as usize).cast::<u32>().write(size << 3);
+                (new.byte_add(META as usize).cast::<u64>()).write(u64::from(dst) << 35);
+                new.byte_add(RET as usize).cast::<u64>().write(back);
+            }
             let window = new.add(HEADER_WORDS);
             window.copy_from_nonoverlapping(staged.as_ptr(), fixed);
             if let Some(rest) = rest {
                 window.add(fixed).write(rest);
             }
         }
-        return Next {
+        return Ok(Next {
             address: entry,
             word: callee.raw(),
-        };
+        });
     }
 
     // SAFETY: this frame's header.
-    let back = if tail { unsafe { (*fp).raw() } } else { back };
+    let back = if dst.is_none() { unsafe { (*fp).raw() } } else { back };
     if back == 0 {
-        return Next::stay(NOT_DONE);
+        return Err(NOT_DONE);
     }
     let word = if let Some(handler) = state.plain_primitive(callee, count) {
         let called = catch_unwind(AssertUnwindSafe(|| state.call_cx(handler, staged)));
@@ -278,11 +304,11 @@ pub(super) unsafe extern "C" fn call(
         NOT_DONE
     };
     match word {
-        NOT_DONE | FAILED => Next::stay(word),
-        _ => Next {
+        NOT_DONE | FAILED => Err(word),
+        _ => Ok(Next {
             address: back,
             word,
-        },
+        }),
     }
 }
 

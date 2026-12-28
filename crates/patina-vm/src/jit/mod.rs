@@ -70,11 +70,12 @@ type Enter = unsafe extern "C" fn(
     word: TaggedValue,
 ) -> Left;
 
-/// The two functions that every machine of the process shares.
+/// The functions that every machine of the process shares.
 #[derive(Clone, Copy)]
 struct Shared {
     enter: Enter,
     stub: u64,
+    slow_call: u64,
 }
 
 fn shared() -> Option<Shared> {
@@ -82,8 +83,12 @@ fn shared() -> Option<Shared> {
     *SHARED.get_or_init(|| {
         let mut compiler = Compiler::new()?;
         let mut memory = CodeMemory::new(1)?;
-        let (enter, stub) = (compiler.enter()?, compiler.stub()?);
-        let at = install(&mut memory, vec![enter, stub])?;
+        let functions = vec![
+            compiler.enter()?,
+            compiler.stub()?,
+            compiler.slow_call()?,
+        ];
+        let at = install(&mut memory, functions)?;
         // For the process's life.
         std::mem::forget(memory);
         Some(Shared {
@@ -91,6 +96,7 @@ fn shared() -> Option<Shared> {
             // the platform's convention.
             enter: unsafe { std::mem::transmute::<usize, Enter>(at[0]) },
             stub: at[1] as u64,
+            slow_call: at[2] as u64,
         })
     })
 }
@@ -125,6 +131,8 @@ pub(crate) struct Jit {
     shared: Option<Shared>,
     /// Entries times instructions before a body is compiled.
     bar: u64,
+    /// Whether the bar is a number of entries, whatever the body's size.
+    by_entries: bool,
     form: Form,
     compiler: Option<Compiler>,
     memory: Option<CodeMemory>,
@@ -174,6 +182,7 @@ impl Jit {
         Jit {
             shared: (bar != u64::MAX).then(shared).flatten(),
             bar,
+            by_entries: std::env::var_os("PATINA_JIT_ENTRIES").is_some(),
             form,
             compiler: None,
             memory: None,
@@ -191,6 +200,7 @@ impl Jit {
         let count = match size {
             0 => u64::MAX,
             _ if size > MOST => u64::MAX,
+            _ if self.by_entries => self.bar,
             _ => self.bar / size as u64,
         };
         // SAFETY: the descriptor just made, which its caller holds.
@@ -269,6 +279,7 @@ impl Jit {
             zeros: heap.flonum_zeros().map(|zero| zero.raw() as i64),
             fill: crate::runtime::FILLS.then(crate::runtime::fill_value),
             form: self.form,
+            slow_call: self.shared?.slow_call,
         };
         let live = crate::compiler::liveness::Liveness::of(&code.instructions, code.num_regs);
         let fragments = (starts.iter())

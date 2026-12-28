@@ -32,10 +32,10 @@ use rustc_hash::FxHashMap;
 
 // A frame's words, from its header's start (`types/frame_stack.rs`).
 const HEADER: i32 = FRAME_HEADER_BYTES as i32;
-const RET: i32 = 0;
-const LINK: i32 = 8;
+pub(super) const RET: i32 = 0;
+pub(super) const LINK: i32 = 8;
 const CODE: i32 = 16;
-const META: i32 = 24;
+pub(super) const META: i32 = 24;
 const CLOSURE: i32 = 32;
 
 // The kinds' tags in a word's low bits (`TaggedValue`), which the module's
@@ -103,6 +103,8 @@ pub(super) struct Input<'a> {
     /// What the registers past the arguments start as, if anything.
     pub(super) fill: Option<TaggedValue>,
     pub(super) form: Form,
+    /// [`Compiler::slow_call`]'s address.
+    pub(super) slow_call: u64,
 }
 
 /// What to make of a body, for the measurements.
@@ -395,6 +397,7 @@ struct Translator<'a, 'b> {
     exits: FxHashMap<i64, ir::Block>,
     pc: usize,
     tail: ir::SigRef,
+    shared: ir::SigRef,
     host: CallConv,
     names: FxHashMap<usize, ir::FuncRef>,
     /// The loop a self tail call goes round, and the arguments whose numbers it
@@ -866,80 +869,65 @@ impl Translator<'_, '_> {
 
     // ── Calls ───────────────────────────────────────────────────────────
 
-    /// A call of `func`, whose frame starts `new` bytes into this one and which
-    /// returns to `back`, if it is no tail call: `args` is written there for a
-    /// procedure that takes as many, once the stack is known to have room for
-    /// its frame, which is the poll too. Anything else is the helper's to call,
-    /// and so is a call with no `args`, of a list's elements. Answers where to
-    /// go on, and the word to go there with.
-    fn callee(
-        &mut self,
-        func: Reg,
-        args: Option<&[Reg]>,
-        new: i32,
-        back: Option<Value>,
-    ) -> (Value, Value) {
-        let (slow, on) = (self.b.create_block(), self.b.create_block());
-        self.b.set_cold_block(slow);
-        let (to, word) = (self.b.declare_var(I64), self.b.declare_var(I64));
-        if let Some(args) = args {
-            let closure = self.read(func);
-            let values: Vec<Value> = args.iter().map(|&arg| self.read(arg)).collect();
-            if self.kind(func) != Kind::Procedure {
-                let other = self.tag_is_not(closure, 15, PROCEDURE);
-                let closed = self.b.create_block();
-                self.b.ins().brif(other, slow, &[], closed, &[]);
-                self.go_to(closed);
-            }
-            let desc = self.field(closure, PROCEDURE, 0);
-            let desc = self.unstamped(desc);
-            let at = |offset: usize| offset as i32 - HEADERED as i32;
-            let shape = self.load(desc, at(CODE_SHAPE));
-            let takes = self.b.ins().ireduce(I32, shape);
-            let count = args.len() as i64;
-            let other = self.b.ins().icmp_imm_u(IntCC::NotEqual, takes, count);
-            let taken = self.b.create_block();
-            self.b.ins().brif(other, slow, &[], taken, &[]);
-            self.go_to(taken);
-            let bytes = self.b.ins().ushr_imm_u(shape, 32);
-            let end = self.b.ins().iadd(self.base, bytes);
-            let end = match new + self.delta {
-                0 => end,
-                n => self.b.ins().iadd_imm_s(end, i64::from(n)),
-            };
-            let limit = self.poll_word();
-            let bad = (self.b.ins()).icmp(IntCC::UnsignedGreaterThanOrEqual, end, limit);
-            self.guard(bad);
-            let entry = self.load(desc, at(CODE_ENTRY));
-            for (i, value) in values.into_iter().enumerate() {
-                // A tail call's argument that is where it goes already.
-                if new != 0 || args[i] != i as Reg {
-                    self.store_frame(value, new + slot(i as Reg));
-                }
-            }
-            self.b.def_var(to, entry);
-            self.b.def_var(word, closure);
-            self.b.ins().jump(on, &[]);
-        } else {
-            self.b.ins().jump(slow, &[]);
+    /// Test a call of `func` with `args`, whose frame starts `new` bytes into
+    /// this one, and write them there: that it is a procedure that takes as
+    /// many, and that the stack has room for its frame, which is the poll too.
+    /// Anything else goes on in `slow`. Answers the callee's address, and it.
+    fn callee(&mut self, func: Reg, args: &[Reg], new: i32, slow: ir::Block) -> (Value, Value) {
+        let closure = self.read(func);
+        let values: Vec<Value> = args.iter().map(|&arg| self.read(arg)).collect();
+        if self.kind(func) != Kind::Procedure {
+            let other = self.tag_is_not(closure, 15, PROCEDURE);
+            self.unless(other, slow);
         }
-        self.go_to(slow);
-        let own = self.frame(0);
-        let there = self.frame(new);
+        let desc = self.field(closure, PROCEDURE, 0);
+        let desc = self.unstamped(desc);
+        let at = |offset: usize| offset as i32 - HEADERED as i32;
+        let shape = self.load(desc, at(CODE_SHAPE));
+        let takes = self.b.ins().ireduce(I32, shape);
+        let count = args.len() as i64;
+        let other = self.b.ins().icmp_imm_u(IntCC::NotEqual, takes, count);
+        self.unless(other, slow);
+        let bytes = self.b.ins().ushr_imm_u(shape, 32);
+        let end = self.b.ins().iadd(self.base, bytes);
+        let end = match new + self.delta {
+            0 => end,
+            n => self.b.ins().iadd_imm_s(end, i64::from(n)),
+        };
+        let limit = self.poll_word();
+        let bad = (self.b.ins()).icmp(IntCC::UnsignedGreaterThanOrEqual, end, limit);
+        self.unless(bad, slow);
+        let entry = self.load(desc, at(CODE_ENTRY));
+        for (i, value) in values.into_iter().enumerate() {
+            // A tail call's argument that is where it goes already.
+            if new != 0 || args[i] != i as Reg {
+                self.store_frame(value, new + slot(i as Reg));
+            }
+        }
+        (entry, closure)
+    }
+    fn unless(&mut self, bad: Value, slow: ir::Block) {
+        let on = self.b.create_block();
+        self.b.ins().brif(bad, slow, &[], on, &[]);
+        self.go_to(on);
+    }
+    /// End in the function that every call shares for what the code in line does
+    /// not do ([`Compiler::slow_call`]). A call's frame starts `size` bytes into
+    /// this one, and it returns to `back`; a tail call has neither.
+    fn slow_call(&mut self, size: i32, back: Option<Value>) {
         let instruction = &raw const self.input.code.instructions[self.pc];
         let instruction = self.int(instruction.addr() as i64);
+        let own = self.frame(0);
         let back = back.unwrap_or(own);
-        let call = helpers::call as *const () as usize;
-        let [address, value] = self.helper_of_two(call, &[own, instruction, there, back]);
-        self.b.def_var(to, address);
-        self.b.def_var(word, value);
-        let not = self.b.create_block();
-        self.b.set_cold_block(not);
-        self.b.ins().brif(address, on, &[], not, &[]);
-        self.go_to(not);
-        self.raise_or_exit(value);
-        self.go_to(on);
-        (self.b.use_var(to), self.b.use_var(word))
+        let pack = self.int((self.pc as i64) << 32 | i64::from(size));
+        let to = self.int(self.input.slow_call as i64);
+        let args = [self.vm, own, instruction, back, pack];
+        self.b.ins().return_call_indirect(self.shared, to, &args);
+    }
+    fn slow_block(&mut self) -> ir::Block {
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        slow
     }
     /// What a helper that answered no value has to say: it failed, or did
     /// nothing.
@@ -953,8 +941,13 @@ impl Translator<'_, '_> {
         let size = frame_bytes(self.input.code);
         let next = self.pc + 1;
         let name = self.name(next);
+        let Some(args) = args else {
+            let back = self.b.ins().func_addr(I64, name);
+            return self.slow_call(size, Some(back));
+        };
+        let slow = self.slow_block();
+        let (entry, word) = self.callee(func, args, size, slow);
         let back = self.b.ins().func_addr(I64, name);
-        let (entry, word) = self.callee(func, args, size, Some(back));
         let harmless = self.int(TaggedValue::UNSPECIFIED.raw() as i64);
         self.store_frame(harmless, slot(dst));
         let pc = self.b.ins().iconst(I32, (next as i64) << 3);
@@ -966,6 +959,9 @@ impl Translator<'_, '_> {
         self.store_frame(back, size + RET);
         let frame = self.frame(size);
         self.jump_to(entry, frame, word);
+        self.go_to(slow);
+        let back = self.b.ins().func_addr(I64, name);
+        self.slow_call(size, Some(back));
     }
     fn jump_to(&mut self, entry: Value, frame: Value, word: Value) {
         let args = [self.vm, frame, word];
@@ -987,24 +983,25 @@ impl Translator<'_, '_> {
         name
     }
     fn tail_call(&mut self, func: Reg, args: Option<&[Reg]>) {
-        if let (Some(header), Some(args)) = (self.header, args)
+        let Some(args) = args else {
+            return self.slow_call(0, None);
+        };
+        let slow = self.slow_block();
+        if let Some(header) = self.header
             && looks_like_self(self.input, self.pc)
         {
             let callee = self.read(func);
             let closure = self.closure.expect("a loop is in the first fragment");
-            let (again, other) = (self.b.create_block(), self.b.create_block());
-            self.b.set_cold_block(other);
-            let same = self.b.ins().icmp(IntCC::Equal, callee, closure);
-            self.b.ins().brif(same, again, &[], other, &[]);
-            let before = self.state.clone();
-            self.go_to(again);
+            let other = self.b.ins().icmp(IntCC::NotEqual, callee, closure);
+            self.unless(other, slow);
             self.go_round(header, args);
-            self.state = before;
-            self.go_to(other);
+        } else {
+            let (entry, word) = self.callee(func, args, 0, slow);
+            let frame = self.frame(0);
+            self.jump_to(entry, frame, word);
         }
-        let (entry, word) = self.callee(func, args, 0, None);
-        let frame = self.frame(0);
-        self.jump_to(entry, frame, word);
+        self.go_to(slow);
+        self.slow_call(0, None);
     }
     /// A tail call of the closure that runs: its loop's next round, by way of
     /// the poll.
@@ -1044,21 +1041,17 @@ impl Translator<'_, '_> {
 
     /// Call the helper at `address` with `args` past the machine's words.
     fn helper(&mut self, address: usize, args: &[Value]) -> Value {
-        self.host_call(address, args, 1)[0]
+        self.host_call(address, args)
     }
-    fn helper_of_two(&mut self, address: usize, args: &[Value]) -> [Value; 2] {
-        let results = self.host_call(address, args, 2);
-        [results[0], results[1]]
-    }
-    fn host_call(&mut self, address: usize, args: &[Value], results: usize) -> Vec<Value> {
+    fn host_call(&mut self, address: usize, args: &[Value]) -> Value {
         let mut signature = Signature::new(self.host);
         signature.params = vec![AbiParam::new(I64); args.len() + 1];
-        signature.returns = vec![AbiParam::new(I64); results];
+        signature.returns = vec![AbiParam::new(I64)];
         let signature = self.b.import_signature(signature);
         let address = self.int(address as i64);
         let all: Vec<Value> = std::iter::once(self.vm).chain(args.iter().copied()).collect();
         let call = self.b.ins().call_indirect(signature, address, &all);
-        self.b.inst_results(call).to_vec()
+        self.b.inst_results(call)[0]
     }
     /// And with the frame and the running instruction, for one that reads them.
     fn helper_of_instruction(&mut self, address: usize) -> Value {
@@ -1477,6 +1470,47 @@ impl Compiler {
         self.finish(0)
     }
 
+    /// A function that ends a fragment: `(vm, frame, a, b, c)`.
+    fn shared_signature() -> Signature {
+        let mut signature = Self::signature();
+        signature.params = vec![AbiParam::new(I64); 5];
+        signature
+    }
+
+    /// Where a call goes that the code in line does not make: [`helpers::call`]
+    /// makes it, or says how to exit.
+    pub(super) fn slow_call(&mut self) -> Option<Fragment> {
+        self.context.func = ir::Function::with_name_signature(
+            UserFuncName::user(1, 2),
+            Self::shared_signature(),
+        );
+        let mut host = Signature::new(self.isa.default_call_conv());
+        host.params = vec![AbiParam::new(I64); 5];
+        host.returns = vec![AbiParam::new(I64); 2];
+        let mut b = FunctionBuilder::new(&mut self.context.func, &mut self.builder);
+        let (entry, goes, exits) = (b.create_block(), b.create_block(), b.create_block());
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let params = b.block_params(entry).to_vec();
+        let host = b.import_signature(host);
+        let address = helpers::call as *const () as usize;
+        let to = b.ins().iconst(I64, address as i64);
+        let call = b.ins().call_indirect(host, to, &params);
+        let results = b.inst_results(call).to_vec();
+        b.ins().brif(results[0], goes, &[], exits, &[]);
+        b.switch_to_block(goes);
+        let size = b.ins().ireduce(I32, params[4]);
+        let size = b.ins().uextend(I64, size);
+        let frame = b.ins().iadd(params[1], size);
+        let tail = b.import_signature(Self::signature());
+        (b.ins()).return_call_indirect(tail, results[0], &[params[0], frame, results[1]]);
+        b.switch_to_block(exits);
+        b.ins().return_(&[results[1], params[1]]);
+        b.seal_all_blocks();
+        b.finalize(self.isa.frontend_config());
+        self.finish(0)
+    }
+
     fn finish(&mut self, start: usize) -> Option<Fragment> {
         if std::env::var_os("PATINA_JIT_CLIF").is_some() {
             eprintln!("{}", self.context.func.display());
@@ -1514,6 +1548,14 @@ impl Compiler {
                 None
             }
         };
+        #[cfg(feature = "jit-timing")]
+        {
+            static DONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+            let done = DONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if done % 350 == 0 {
+                eprintln!("{}", cranelift_codegen::timing::take_current());
+            }
+        }
         self.context.clear();
         self.compiled += started.elapsed();
         fragment
@@ -1542,6 +1584,7 @@ impl Compiler {
         b.seal_block(entry);
         let params = b.block_params(entry).to_vec();
         let tail = b.import_signature(Self::signature());
+        let shared = b.import_signature(Self::shared_signature());
         let loops = start == 0 && (0..code.len()).any(|pc| here[pc] && looks_like_self(input, pc));
         let mut t = Translator {
             b,
@@ -1558,6 +1601,7 @@ impl Compiler {
             exits: FxHashMap::default(),
             pc: start,
             tail,
+            shared,
             host,
             names: FxHashMap::default(),
             header: None,
