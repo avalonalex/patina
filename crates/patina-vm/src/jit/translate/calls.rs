@@ -2,10 +2,11 @@
 //! (`PRD/JIT_PRD.md` §5.4 and §5.5). The frames are the interpreter's, and each
 //! is complete before anything else can see it.
 //!
-//! The interpreter makes every call of a procedure that has no compiled code or
-//! takes a list of the rest, and every one that is to wait: for a collection, an
-//! interrupt or more of the stack, all of which the poll word says
-//! (`Carrier::set_stack_granted`).
+//! A helper makes every call of what is no such procedure (`helpers::call`):
+//! of one that takes a list of the rest, and of a primitive. The interpreter
+//! makes those of a procedure that has no compiled code, and every one that is to
+//! wait: for a collection, an interrupt or more of the stack, all of which the
+//! poll word says (`Carrier::set_stack_granted`).
 
 use super::body::{Kind, Translator, place};
 use super::*;
@@ -39,7 +40,8 @@ impl Translator<'_, '_> {
     pub(super) fn call(&mut self, func: Reg, args: &[Reg], dst: Reg) -> bool {
         let size = self.size();
         let args: Vec<_> = args.iter().map(|&arg| self.read(arg)).collect();
-        let callee = self.callee(func, args.len(), size);
+        let other = self.b.create_block();
+        let callee = self.callee(func, args.len(), size, other);
         // The map of this frame at the next pc has the result's register, whose
         // value is still to come.
         let harmless = self.int(TaggedValue::UNSPECIFIED.raw() as i64);
@@ -62,7 +64,34 @@ impl Translator<'_, '_> {
             self.store(arg, size + place(reg as Reg));
         }
         let new = self.b.ins().iadd_imm_s(self.frame, i64::from(size));
-        self.go(callee.entry, new, callee.closure)
+        self.go(callee.entry, new, callee.closure);
+        self.go_to(other);
+        self.call_with_helper(Some(dst))
+    }
+
+    /// Have a helper make the call that this instruction is, whose value goes to
+    /// `dst`, or for a tail call to where the frame returns to. The code ends in
+    /// the one that calls the helper ([`Compiler::caller`]): one that calls Rust
+    /// itself sets up a frame of the native stack wherever it starts.
+    pub(super) fn call_with_helper(&mut self, dst: Option<Reg>) -> bool {
+        if GC_CHECK {
+            // The interpreter's poll at such a call, for its count.
+            self.poll(None);
+        }
+        let (back, frame) = if dst.is_some() {
+            let size = i64::from(self.size());
+            let above = self.b.ins().iadd_imm_s(self.frame, size);
+            (self.address_of(self.pc + 1), above)
+        } else {
+            (self.int(0), self.frame)
+        };
+        let instruction = &raw const self.body.code.instructions[self.pc];
+        let instruction = self.int(instruction.addr() as i64);
+        let args = [self.vm, self.frame, instruction, back, frame];
+        let signature = self.b.import_signature(Compiler::caller_signature());
+        let caller = self.int(self.body.caller as i64);
+        self.b.ins().return_call_indirect(signature, caller, &args);
+        false
     }
 
     /// Call `func` with `args` in this frame's place.
@@ -87,7 +116,8 @@ impl Translator<'_, '_> {
             self.b.ins().jump(header, &[]);
             return false;
         }
-        let callee = self.callee(func, args.len(), 0);
+        let other = self.b.create_block();
+        let callee = self.callee(func, args.len(), 0, other);
         for (reg, value) in values.into_iter().enumerate() {
             if usize::from(args[reg]) != reg {
                 self.store(value, place(reg as Reg));
@@ -97,7 +127,9 @@ impl Translator<'_, '_> {
         (self.b.ins()).istore32(trusted(), callee.window, self.frame, frame::LINK + 4);
         self.store(callee.code, frame::CODE);
         self.store(callee.closure, frame::CLOSURE);
-        self.go(callee.entry, self.frame, callee.closure)
+        self.go(callee.entry, self.frame, callee.closure);
+        self.go_to(other);
+        self.call_with_helper(None)
     }
 
     /// Return register `value` to the compiled code that made the call. A frame
@@ -131,17 +163,23 @@ impl Translator<'_, '_> {
     }
 
     /// Read of register `func` all that a call with `count` arguments needs, or
-    /// leave before anything is changed. Its frame is to start `from` bytes into
-    /// this one.
-    fn callee(&mut self, func: Reg, count: usize, from: i32) -> Callee {
-        let closure = self.need(func, Kind::Closure);
+    /// go to `other`, where it is no closure with compiled code that takes so
+    /// many, or leave: all before anything is changed. Its frame is to start
+    /// `from` bytes into this one.
+    fn callee(&mut self, func: Reg, count: usize, from: i32, other: ir::Block) -> Callee {
+        self.b.set_cold_block(other);
+        let closure = self.read(func);
+        if self.known(func).kind != Kind::Closure {
+            let not = self.lacks(closure, heap::TAG, heap::CLOSURE);
+            self.go_if(not, other);
+        }
         let code = self.field(closure, heap::CLOSURE, heap::CLOSURE_CODE);
         let body = self.field(code, heap::HEADERED, heap::CODE_BODY);
         let [entry, takes, window] = Tier::OFFSETS;
         let takes = self.b.ins().load(I32, trusted(), body, takes);
         let count = count as i64 + 1;
-        let other = self.b.ins().icmp_imm_u(IntCC::NotEqual, takes, count);
-        self.exit_if(other);
+        let not = self.b.ins().icmp_imm_u(IntCC::NotEqual, takes, count);
+        self.go_if(not, other);
         let window = self.b.ins().uload32(trusted(), body, window);
         let end = self.b.ins().iadd(self.frame, window);
         let above = i64::from(from) + FRAME_HEADER_BYTES as i64;

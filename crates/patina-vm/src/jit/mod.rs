@@ -39,13 +39,12 @@ pub(crate) mod marks;
 mod translate;
 
 use crate::types::code_object::CodeRef;
-use crate::types::instruction::PrimitiveFnId;
 use code_memory::CodeMemory;
 use enter::{Entry, Left};
 use helpers::Failure;
 use patina_core::walk::ensure_sufficient_stack;
 use patina_core::{Heap, Mutator, TaggedValue, ValueSlot};
-use patina_primitives::{PrimClass, PrimitiveRegistry};
+use patina_primitives::PrimitiveRegistry;
 use std::cell::OnceCell;
 use translate::{Body, Compiler};
 
@@ -101,6 +100,9 @@ pub(crate) struct Jit {
     /// What a helper failed with, until the loop that entered the code that
     /// called it has it.
     pub(crate) failure: OnceCell<Failure>,
+    /// The instructions that compiled code left at, for a test that asks.
+    #[cfg(test)]
+    pub(crate) left_at: std::cell::RefCell<Option<Vec<String>>>,
     /// Made when the first body is compiled, since many machines compile none.
     parts: Option<(Compiler, CodeMemory)>,
 }
@@ -120,6 +122,8 @@ impl Jit {
             enter: Entry::get()?,
             due,
             failure: OnceCell::new(),
+            #[cfg(test)]
+            left_at: Default::default(),
             parts: None,
         })
     }
@@ -161,10 +165,8 @@ impl Jit {
                     .and_then(|value| heap.get_vm_closure_code(value))
                     .is_some_and(|desc| desc.raw() == code.desc.raw())
             },
-            is_leaf: &|PrimitiveFnId(index)| {
-                (primitives.get_by_index(index as usize))
-                    .is_some_and(|primitive| primitive.class() == PrimClass::Leaf)
-            },
+            caller: self.enter.caller,
+            is_leaf: &|id, count| primitives.leaf(id.0 as usize, count).is_some(),
             zeros: heap.flonum_zeros(),
             stamps: heap.stamps(),
         };

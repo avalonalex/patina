@@ -35,8 +35,10 @@ pub(in super::super) struct Body<'a> {
     pub(in super::super) links: &'a LinkTable,
     /// Whether a global is a closure of this code, as it is compiled.
     pub(in super::super) is_itself: &'a dyn Fn(LinkIdx) -> bool,
-    /// Whether a primitive is of the class that compiled code may call.
-    pub(in super::super) is_leaf: &'a dyn Fn(PrimitiveFnId) -> bool,
+    /// Where [`Compiler::caller`]'s function is.
+    pub(in super::super) caller: usize,
+    /// Whether compiled code may call a primitive with so many arguments.
+    pub(in super::super) is_leaf: &'a dyn Fn(PrimitiveFnId, usize) -> bool,
     /// The heap's two zeros that are flonums, and its stamps if it has any.
     pub(in super::super) zeros: [TaggedValue; 2],
     pub(in super::super) stamps: Option<StampTable>,
@@ -312,15 +314,16 @@ impl Translator<'_, '_> {
             CallPrimitive {
                 dst,
                 func_id,
+                ref args,
                 entry: PrimitiveEntry(Some(_)),
                 ..
             }
             | CallPrimitiveDirect {
                 dst,
                 func_id,
+                ref args,
                 entry: PrimitiveEntry(Some(_)),
-                ..
-            } if (self.body.is_leaf)(func_id) => {
+            } if (self.body.is_leaf)(func_id, args.len()) => {
                 self.do_with(helpers::call_primitive, instruction, dst, Kind::Any);
             }
             Add { a, b, dst, .. } => {
@@ -396,6 +399,8 @@ impl Translator<'_, '_> {
                 ref args,
             } => return self.call(func, args, dst),
             TailCall { func, ref args } => return self.tail_call(func, args),
+            Apply { dst, .. } => return self.call_with_helper(Some(dst)),
+            TailApply { .. } => return self.call_with_helper(None),
             Return { val } => return self.return_(val),
             Nop => {}
             _ => return self.leave(),
@@ -452,8 +457,14 @@ impl Translator<'_, '_> {
     }
 
     pub(super) fn exit_if(&mut self, bad: Value) {
-        let (exit, on) = (self.exit(), self.b.create_block());
-        self.b.ins().brif(bad, exit, &[], on, &[]);
+        let exit = self.exit();
+        self.go_if(bad, exit);
+    }
+
+    /// Go to `block` if `so`.
+    pub(super) fn go_if(&mut self, so: Value, block: ir::Block) {
+        let on = self.b.create_block();
+        self.b.ins().brif(so, block, &[], on, &[]);
         self.go_to(on);
     }
 

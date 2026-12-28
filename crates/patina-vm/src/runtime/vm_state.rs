@@ -4133,7 +4133,7 @@ fn outside_compiled(state: &mut VmState) -> Step {
 
 /// The most arguments a primitive's call takes from registers with nothing
 /// allocated for them.
-pub(crate) const INLINE_ARGS: usize = 8;
+pub(crate) const INLINE_ARGS: usize = 16;
 
 /// The values of the registers `args` of the top frame, whose window starts
 /// at `base`.

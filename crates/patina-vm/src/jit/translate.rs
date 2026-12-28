@@ -2,7 +2,7 @@
 //! translate bytecode, are the only ones that name it, and they have no `unsafe`
 //! code: what they make is bytes, which `code_memory` installs.
 
-use super::Fragment;
+use super::{Fragment, helpers};
 use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::ir::types::I64;
 use cranelift_codegen::ir::{
@@ -116,6 +116,39 @@ impl Compiler {
             let call = (b.ins()).call_indirect(fragment, params[0], &params[1..]);
             let results = b.inst_results(call).to_vec();
             b.ins().return_(&results);
+        })
+    }
+
+    fn caller_signature() -> Signature {
+        let mut signature = Self::signature();
+        signature.params = vec![AbiParam::new(I64); 5];
+        signature
+    }
+
+    /// The function `(vm, frame, instruction, back, next) -> (exit, frame)` that
+    /// a fragment ends in where it cannot make a call itself: it has
+    /// [`helpers::call`] make it, and goes on where that says, in the frame at
+    /// `next`; or it leaves at the pc that is answered instead.
+    pub(super) fn caller(&mut self) -> Result<Fragment, Failure> {
+        let mut helper = Signature::new(self.isa.default_call_conv());
+        helper.params = vec![AbiParam::new(I64); 4];
+        helper.returns = vec![AbiParam::new(I64); 2];
+        self.function(1, Self::caller_signature(), |b, params| {
+            let helper = b.import_signature(helper);
+            let at = helpers::call as *const () as usize;
+            let at = b.ins().iconst(I64, at as i64);
+            let call = b.ins().call_indirect(helper, at, &params[..4]);
+            let &[address, word] = b.inst_results(call) else {
+                unreachable!("the two results of its signature")
+            };
+            let [made, not] = [(); 2].map(|()| b.create_block());
+            b.ins().brif(address, made, &[], not, &[]);
+            b.switch_to_block(made);
+            let fragment = b.import_signature(Self::signature());
+            let args = [params[0], params[4], word];
+            b.ins().return_call_indirect(fragment, address, &args);
+            b.switch_to_block(not);
+            b.ins().return_(&[word, params[1]]);
         })
     }
 

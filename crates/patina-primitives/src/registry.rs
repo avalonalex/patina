@@ -1292,6 +1292,16 @@ impl PrimitiveRegistry {
         }
     }
 
+    /// The handler of the primitive at `index`, if compiled code may call it
+    /// with `count` arguments (#1441): it takes the context and as many
+    /// arguments, and never has to wait ([`PrimClass::Leaf`]).
+    #[doc(hidden)]
+    pub fn leaf(&self, index: usize, count: usize) -> Option<CxHandler> {
+        let primitive = self.entries.get(index)?;
+        let leaf = primitive.class() == PrimClass::Leaf && primitive.check_arity(count).is_ok();
+        self.cx_handler(index).filter(|_| leaf)
+    }
+
     /// Check `arg_count` against the arity of the primitive at `index`, as
     /// every dispatch does before it calls the handler.
     pub fn check_arity(&self, index: usize, arg_count: usize) -> Result<(), EvalError> {

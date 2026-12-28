@@ -8,6 +8,7 @@ use crate::types::frame_stack::FRAME_HEADER_BYTES;
 use patina_core::ValueSlot;
 
 mod calls;
+mod helpers;
 mod operations;
 
 const FREE: u16 = 3;

@@ -197,3 +197,44 @@ fn a_failure_leaves_a_compiler_that_works() {
     let frame = [ValueSlot::new(fixnum(0))];
     assert_eq!(run(at[0], &frame, fixnum(0)).pc, 4);
 }
+
+/// Code is made for no heap that would need more of it: a write barrier, a
+/// stop at a return, or another poll.
+#[test]
+fn a_heap_of_other_attributes_has_no_compiled_code() {
+    let machine = crate::runtime::vm_state::VmState::on_a_fresh_heap();
+    let today = machine.heap().borrow().gc_attrs();
+    assert!(suits(&today));
+    let limit_off = patina_core::Mutator::REG_LIMIT_OFFSET;
+    let others = [
+        GcAttrs {
+            barrier: BarrierKind::Card {
+                table_off: 0,
+                shift: 9,
+            },
+            ..today
+        },
+        GcAttrs {
+            initializing_stores_need_barrier: true,
+            ..today
+        },
+        GcAttrs {
+            watermark: WatermarkKind::ReturnBarrier {
+                trampoline: 0,
+                link_flag_bit: 1,
+                stride: 8,
+            },
+            ..today
+        },
+        GcAttrs {
+            poll: PollKind::Tick {
+                ticks_off: 0,
+                limit_off,
+            },
+            ..today
+        },
+    ];
+    for other in others {
+        assert!(!suits(&other), "{other:?}");
+    }
+}
