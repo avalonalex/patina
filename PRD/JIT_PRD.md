@@ -53,9 +53,9 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | How would the JIT work? | The interpreter counts how often each procedure is entered. A hot one is cut into pieces that end at calls, and Cranelift turns each piece, bytecode by bytecode, into machine code. That code works on the VM's own frames and jumps from procedure to procedure, so the native stack does not grow. It tests everything it relies on; when a test fails, it hands over to the interpreter at that bytecode | [§5](#5-design-of-the-compiled-tier) |
 | Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours, though only 6–12 in our probe. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
-| When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), are done. The trial is next, on the owner's word | [§9](#9-stages) |
+| When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), are done. The trial, [J2](#j2), began on 2026-12-27 ([#1432]) | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | The trial, [J2](#j2), needs [D5](#d5) and [D7](#d7), and the rest can wait for the stages that need it | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | Whether to go on, once the trial, [J2](#j2), has reported. The second half of [D4](#d4) and [D8](#d8) can wait for the stages that need them | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -84,7 +84,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
    1.5 times as fast as the interpreter of the day ([D2](#d2)). With [V4](#v4) done we predict about 2.5 at the probe's
    prices, and 1.7 if compiled code turns out twice as dear as the probe found it [I]. That is more than most others
    got: of eleven systems on record, seven reached 1.5 and three reached 2, two of them Schemes. The trial must pass on
-   x86-64 too ([D7](#d7)), where the faster loop has not been timed. The largest cost that nobody has measured is
+   x86-64 too ([D7](#d7)), where the interpreter is 2.6 to 3.1 times as fast as at the start [P]. The largest cost that nobody has measured is
    entering and leaving compiled code, so the trial measures it first.
 5. **The design trades a few percent of speed for having little that can go wrong.** Frames are always as the
    interpreter would leave them, compiled code never raises, collects or captures, and nothing it assumes can turn false
@@ -98,8 +98,8 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 ## 2. Owner decisions
 
 **How to decide.** Write "Decided YYYY-MM-DD" and the option chosen in place of the recommendation. A decision still
-proposed when the stage that needs it starts blocks that stage's issue. [D1](#d1), [D2](#d2), [D3](#d3), [D6](#d6),
-[D9](#d9), [D10](#d10) and the first half of [D4](#d4) are decided; the others are **proposed**.
+proposed when the stage that needs it starts blocks that stage's issue. [D8](#d8) and the second half of [D4](#d4) are
+still **proposed**; the others are decided.
 
 | # | Question | Recommended | Needed by |
 |---|---|---|---|
@@ -107,9 +107,9 @@ proposed when the stage that needs it starts blocks that stage's issue. [D1](#d1
 | [D2](#d2) | What is the JIT for, and what must the trial show? | **Decided 2026-12-26:** speed, 1.5 times over the interpreter of that day, and 1.35 without the call kernels | [J1](#j1) |
 | [D3](#d3) | May the loop use threaded dispatch? | **Decided 2026-12-27:** no, one readable `match` | [V3](#v3) |
 | [D4](#d4) | May Cranelift be fetched, and may it become a dependency? | **First half decided 2026-12-26:** it may be fetched for the probe. Recommended for the second: depend on it only after a passed trial, on its long-support line | [J1](#j1), [J3](#j3) |
-| [D5](#d5) | May release builds stop filling new windows? | Yes, if each collection clears the unused part of the stack | [J2](#j2) |
+| [D5](#d5) | May release builds stop filling new windows? | **Decided 2026-12-27:** yes, and each collection clears the unused part of the stack | [J2](#j2) |
 | [D6](#d6) | What becomes of GC stage 6? | **Decided 2026-12-26:** the probe and the trial replace it, and freeze nothing | GC 5f's closing |
-| [D7](#d7) | May the tier ship for arm64 alone? | No. The trial must pass on x86-64 Linux too | [J2](#j2) |
+| [D7](#d7) | May the tier ship for arm64 alone? | **Decided 2026-12-27:** no, the trial must pass on x86-64 Linux too. A miss there alone comes back to the owner | [J2](#j2) |
 | [D8](#d8) | Is the JIT on by default? | In the `patina` command, after 30 clean nights | [J4](#j4) |
 | [D9](#d9) | Does the GC plan wait for [V2](#v2)? | **Decided 2026-12-24:** no, [V2](#v2) follows GC stage 5 | GC 5e.4 |
 | [D10](#d10) | When may [V1](#v1)'s speed-ups merge? | **Decided 2026-12-24:** after GC stage 5's exit | GC 5e.4 |
@@ -211,9 +211,12 @@ register that is not an argument (`GC_PRD.md` §11.1). In the C model that takes
   4.5 µs for each MiB that it wrote [P]. Every fragment must start at a multiple of 8, so that an old return address in
   such a register reads as a number. And nobody has built it.
 
-**Recommended: (c).** It goes further than the ruling of 2026-11-26 on [#714], which lets a tail call's reused window go
-unfilled, but it rests on the same argument. Check builds keep the fill, and stop when a collection or a capture finds
-it in a register that a procedure's map names. Today they pass over it.
+**Decided 2026-12-27: (c),** as recommended. It goes further than the ruling of 2026-11-26 on [#714], which lets a tail
+call's reused window go unfilled, but it rests on the same argument. Check builds keep the fill. Since [V2](#v2) they
+prove each map as they compile a body, and stop when a collection finds the fill in a register that a map names. The
+trial measures filled against unfilled windows, and if the gain is under about 3%, the fill stays. The interpreter gains
+less than compiled code: 4% fewer instructions over the suite and about 2% fewer cycles, in a throwaway build with its
+code aligned [P].
 
 <a id="d6"></a>**D6. What becomes of GC stage 6?** It is a spike that then freezes an interface for compiled code.
 
@@ -235,15 +238,19 @@ instructions, only time.
 - **(a) Yes.** x86-64 stays interpreted. *For:* one processor to test and tune. *Against:* most Linux users would get
   nothing from the JIT [I].
 - **(b) No. The trial must pass on x86-64 Linux before anything is merged,** by time on hosted machines. *For:* no extra
-  cost. Single runs vary by about 10% there [I]; the mean of 36 programs over ten rounds varies less, and timing one
-  interpreter against itself first will show how much. *Against:* compiled code is dearer there
-  ([§4.3](#43-what-cranelift-gives-and-what-we-must-supply)) and nobody has predicted by how much. So this is where the
-  trial is likeliest to fail, and a failure there also stops the JIT on arm64 ([JK2](#jk2)). Later gates of a few
-  percent cannot be checked there.
+  cost. *Against:* compiled code is dearer there ([§4.3](#43-what-cranelift-gives-and-what-we-must-supply)) and nobody
+  has predicted by how much. So this is where the trial is likeliest to fail, and a failure there would also stop the
+  JIT on arm64.
 - **(c) No, and on a dedicated machine, bought or rented.** *For:* the same gates on both processors. *Against:* it
   costs money and upkeep.
 
-**Recommended: (b).**
+**Decided 2026-12-27: (b), with one change:** a miss on arm64 ends the trial, but a miss on x86-64 alone comes back to the
+owner, who then chooses between arm64 only, more work on x86-64, and stopping. No new hardware.
+
+Hosted machines are exact enough, measured the same day [P]. An interpreter against a copy of itself, 36 programs in
+eight rounds, read 0.997, 0.997 and 0.999 on three machines, each within 0.7% at 95% confidence. A single run is usually
+off by about 1%. Counts of instructions under Valgrind repeat within 0.05%. So gates of a few percent can be checked
+there too ([`measurements.md`](study/jit/measurements.md#11-the-interpreter-on-x86-64)).
 
 <a id="d8"></a>**D8. Is the JIT on by default?**
 
@@ -930,15 +937,15 @@ a poor guide in this project, so the limits in [§10](#10-kill-criteria-and-risk
 **If the JIT is refused** at [J2](#j2), the project keeps an interpreter about 3 times as fast as the one this plan
 began with, checked root maps, the benchmark set, and no new dependency.
 
-**What can start now.** The trial, [J2](#j2), once the owner has decided [D5](#d5) and [D7](#d7) and says so: the four
-interpreter stages it waited for are done.
+**Where it stands.** The trial, [J2](#j2), began on 2026-12-27 on the owner's word ([#1432]). [JK1](#jk1) was read again
+first, with the finished interpreter's own profile, and passed. [J3](#j3) waits for the trial's result and the owner.
 
 ## 10. Kill criteria and risks
 
 | # | If | Then |
 |---|---|---|
-| <a id="jk1"></a>JK1 | the probe, with the Cranelift line of [D4](#d4) and on either processor, finds compiled code over 2.15 times as dear as the study assumed, at 25 µs a bytecode; over 2.05 times at 50 µs; or over 1.9 times at 100 µs [I]. There the study's computation ([`measured.py`](study/jit/probes/r7rs/measured.py)), with [V4](#v4) done, falls to one of the numbers of [D2](#d2) (b); for (a) the limits are 2.7, 2.6 and 2.5. How dear it is: the probe's cycles for `fib`, `tak` and the loop that still reads its procedure from a box, over the assumed 11, 10 and 9.5, as a geometric mean, with every result stored at once and windows not filled. On x86-64, where a hosted machine counts no cycles: the probe's time over the C model's, divided by 1.6. **Read 2026-12-26: passed.** 0.92 on the Mac, and 0.95, 0.92 and 0.82 on three x86-64 machines, at 6.1–12.1 µs a bytecode, where the limit is 2.2. Read again before [J2](#j2), with the finished interpreter's own profile | no trial with Cranelift. Put templates, or no JIT, to the owner |
-| <a id="jk2"></a>JK2 | the trial misses either of [D2](#d2)'s numbers on either processor, for any reason but compile time | stop. Keep [V1](#v1)–[V4](#v4), and record the result in the tracking issue |
+| <a id="jk1"></a>JK1 | the probe, with the Cranelift line of [D4](#d4) and on either processor, finds compiled code over 2.15 times as dear as the study assumed, at 25 µs a bytecode; over 2.05 times at 50 µs; or over 1.9 times at 100 µs [I]. There the study's computation ([`measured.py`](study/jit/probes/r7rs/measured.py)), with [V4](#v4) done, falls to one of the numbers of [D2](#d2) (b); for (a) the limits are 2.7, 2.6 and 2.5. How dear it is: the probe's cycles for `fib`, `tak` and the loop that still reads its procedure from a box, over the assumed 11, 10 and 9.5, as a geometric mean, with every result stored at once and windows not filled. On x86-64, where a hosted machine counts no cycles: the probe's time over the C model's, divided by 1.6. **Read 2026-12-26: passed.** 0.92 on the Mac, and 0.95, 0.92 and 0.82 on three x86-64 machines, at 6.1–12.1 µs a bytecode, where the limit is 2.2. **Read again 2026-12-27**, with the finished interpreter's own profile: passed. The computation gives 2.82 and 2.58 at the probe's prices, and falls to [D2](#d2)'s numbers at 2.2 times the assumed cost | no trial with Cranelift. Put templates, or no JIT, to the owner |
+| <a id="jk2"></a>JK2 | the trial misses either of [D2](#d2)'s numbers on arm64, for any reason but compile time | stop. Keep [V1](#v1)–[V4](#v4), and record the result in the tracking issue. A miss on x86-64 alone goes to the owner ([D7](#d7)) |
 | <a id="jk3"></a>JK3 | a program stays over 3% slower than interpreted, in runs of 0.1 s or 1 s, after one round of repair. Read in cycles on the arm64 Mac, one binary with the JIT on and off | stop |
 | <a id="jk4"></a>JK4 | the trial misses [D2](#d2)'s numbers but would reach them if compile time were left out, or it adds over a quarter, and over 16 MB, to a program's peak memory | stop, and put the templates of [§4.4](#44-the-alternatives) to the owner as a decision of its own |
 | <a id="jk5"></a>JK5 | [J3](#j3) passes 3,500 lines, tests not counted | stop and re-plan with the owner before going on |
@@ -970,7 +977,6 @@ interpreter stages it waited for are done.
 - Cranelift's output beyond the probe's kernels: `fib`, `tak`, loops, returns and floats. The suite's hot bodies were
   compiled for their time and size, and never ran.
 - What it costs to enter compiled code and to leave it.
-- The interpreter, today's or the faster loop, on x86-64 or Linux. Hosted machines gave the probe times, not cycles.
 - The interpreter prototypes were throwaway builds. All passed the R7RS suite, and
   [`measurements.md`](study/jit/measurements.md) §2 says what else each one passed. Debug and check builds of the loop,
   the GC lanes and Larceny did not run.
@@ -1025,3 +1031,4 @@ source is listed in the study's records.
 [#1410]: https://github.com/avalonalex/patina/issues/1410
 [#1422]: https://github.com/avalonalex/patina/issues/1422
 [#1425]: https://github.com/avalonalex/patina/issues/1425
+[#1432]: https://github.com/avalonalex/patina/issues/1432
