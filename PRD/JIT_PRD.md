@@ -709,7 +709,7 @@ only a real Mac could test it.
 
 ### 5.12 Module, switches and tools
 
-- **One module,** `crates/patina-vm/src/jit/`, behind the Cargo feature `jit`. Expected size 2,000–3,500 lines [I]. Its
+- **One module,** `crates/patina-vm/src/jit/`, behind the Cargo feature `jit`. At most 4,000 lines ([JK5](#jk5)). Its
   files, in the order to read them:
 
   | File | Holds |
@@ -991,7 +991,7 @@ variables, primitives and every other call. The accounting of its memory, the st
 | <a id="jk2"></a>JK2 | the trial misses either of [D2](#d2)'s numbers on arm64, for any reason but compile time. **Read 2026-12-27: passed** | stop. Keep [V1](#v1)–[V4](#v4), and record the result in the tracking issue. A miss on x86-64 alone goes to the owner ([D7](#d7)) |
 | <a id="jk3"></a>JK3 | a program stays over 3% slower than interpreted, in runs of 0.1 s or 1 s, after one round of repair. Read in cycles on the arm64 Mac, one binary with the JIT on and off. **Read 2026-12-27: passed;** the slowest is `compiler` in runs of 0.1 s, 1.7% slower | stop |
 | <a id="jk4"></a>JK4 | the trial misses [D2](#d2)'s numbers but would reach them if compile time were left out, or it adds over a quarter, and over 16 MB, to a program's peak memory. **Read 2026-12-27: passed;** it adds 3.6 MB at most | stop, and put the templates of [§4.4](#44-the-alternatives) to the owner as a decision of its own |
-| <a id="jk5"></a>JK5 | [J3](#j3) passes 3,500 lines, tests not counted | stop and re-plan with the owner before going on |
+| <a id="jk5"></a>JK5 | [J3](#j3) passes 4,000 lines, tests not counted. (3,500 until 2026-12-28: the owner raised it with six of J3's eight steps built, at about 3,250) | stop and re-plan with the owner before going on |
 | <a id="jk6"></a>JK6 | the feature, built in but switched off, costs the interpreter over 1% in instructions, as the mean of the suite | fix it before merging |
 | <a id="jk7"></a>JK7 | a second wrong answer turns up within 90 days of the default changing | off by default again. A third: remove the tier |
 | <a id="jk8"></a>JK8 | a Cranelift upgrade takes over a week, or a miscompile that our code can reach at our settings is not fixed within 30 days in the release we use, by a fix we carry back ourselves if need be | off by default until it is resolved |
