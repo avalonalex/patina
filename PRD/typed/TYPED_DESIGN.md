@@ -5074,9 +5074,9 @@ beginning of `definitions.scm` has the whole rule.
 ```scheme lib/patina/typed/islands.scm
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
-    ((_ (x ...) form ...)
+    ((_ (x ...) exports form ...)
      (or (accepted '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
-                   (values-named form ...) standard-names)
+                   (values-named form ...) (exports-named exports) standard-names)
          (error "typed: this program is refused, and was not run")))))
 ```
 
@@ -5108,6 +5108,24 @@ Two things make it longer than it looks here. `(lambda () if)` is an error, so t
 variables. And a definition may not stand everywhere. If the forms define something, then in some systems the check in
 front of them has to be a definition as well. So it is `(define-values (this-run) (checked ...))`, and since a macro
 has brought in the name `this-run`, nobody else can see it.
+
+With `(export name ...)` the forms go into a body, and what comes out of it is guarded:
+
+```scheme lib/patina/typed/islands.scm
+       (define-values (this-run) (checked used (name ...) form ...))
+       (define-values (name ...)
+         (let ()
+           (with-behind used form) ...
+           (guarded this-run (list name ...) (values-named form ...))))
+```
+
+`guarded` returns the values of the names, in their wrappers. It gets those of all other names in the body as well. A
+condition can mention a variable that nobody outside knows, and the guard has to read it. And the test of a record type
+may be a secret of the body, but the guard needs it. The checker has said which types can be guarded before anything
+runs. For that it makes each guard once with nothing in it, and looks whether one of the types refuses.
+
+`with-behind` is there for names that come through `use`. If a guard is found under one of them, the definitions of the
+form stand in a `let` that gives the name to the procedure behind it.
 
 ### What a macro stands for
 
