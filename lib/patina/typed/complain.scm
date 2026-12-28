@@ -35,6 +35,8 @@
 
 ;; The value of the thunk, or what k makes of the complaint that has ended it.  A mistake in the
 ;; checker itself is a complaint too: a program is never accepted because of one.
+(define (message-of x)                  ; (error 'who "...") is possible, and then it can be a symbol
+  (let ((m (error-object-message x))) (if (string? m) m (code m))))
 (define (catch thunk k)
   (let ((x (call-with-current-continuation
             (lambda (out)
@@ -46,7 +48,7 @@
                        (else
                         (out (new-complaint
                               (list (list "this is a mistake of the checker, not of the program:"
-                                          (if (error-object? x) (error-object-message x)
+                                          (if (error-object? x) (message-of x)
                                               (code x)))))))))
                (lambda () (list (thunk))))))))
     (if (complaint? x) (k x) (car x))))

@@ -340,18 +340,21 @@
              ((pair? (car after)) (with-part before (car after) (last after)))
              (else (map (lambda (n) (append before (first-ones (cdr after) n) (list (last after))))
                         (numbers-below (length (cdr after))))))))))
+(define names-of-paths
+  '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
+    caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
+    cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))
 (define standard-procedures             ; ((name standard type rule) ...)
   (append
    (append-map (lambda (l)
-                 (let ((type (parse (spelled-out (second l)) standard-types))
-                       (rule (and (pair? (cddr l)) (third l))))
-                   (map (lambda (name) (list name 'standard type rule)) (first l))))
+                 (let ((type (parse (spelled-out (second l)) standard-types)))
+                   (define (rule name)
+                     (cond ((pair? (cddr l)) (third l)) ((memq name tests-by-name) (answer-rule name)) (else #f)))
+                   (map (lambda (name) (list name 'standard type (rule name))) (first l))))
                standard-types-of-procedures)
    (map (lambda (name)
           (list name 'standard (type-of-path (path-of name)) (apply path (path-of name))))
-        '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
-          caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
-          cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))))
+        names-of-paths)))
 (define standard-procedures-for-later '(interaction-environment load))
 ;; (standard-type 'string-ref) is (-> String Integer Char).  It is #f for what is no procedure of
 ;; the standard, and for the two of which nobody can say a type.

@@ -34,7 +34,7 @@ SOURCES = [ROOT / 'crates/patina-repl/tests/fixtures/typed', ROOT / 'lib/patina/
 MARK = '=-=-= block '
 # The sessions of these chapters and sections use the (patina typed) of lib/, but not those of these sections.
 # All others have the one of the prototype.
-OF_PATINA = ('1. ', '2. ', '3. ', '4. ', '5. ', '6. ', '7. ', '8. ', '9. ', '10. ', '11. ', '16. ')
+OF_PATINA = ('1. ', '2. ', '3. ', '4. ', '5. ', '6. ', '7. ', '8. ', '9. ', '10. ', '11. ', '12. ', '13. ', '15. ', '16. ')
 SECTIONS = ('Running the examples', 'From one `typed` to another', 'A checker for files', 'A whole program')
 OF_THE_PROTOTYPE = ('Two fields that belong together', 'Names for such types')
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
@@ -194,7 +194,8 @@ def main():
     with tempfile.TemporaryDirectory() as only:         # what chibi and Gauche find of lib/, and nothing else
         os.makedirs(only + '/patina/typed'); os.symlink(ROOT / 'lib/patina', only + '/there')
         os.makedirs(only + '/own/patina')
-        for name in ('typed.sld', 'typed'): os.symlink(ROOT / 'lib/patina' / name, only + '/own/patina/' + name)
+        for name in ('typed.sld', 'typed', 'proof.sld', 'proof'):
+            os.symlink(ROOT / 'lib/patina' / name, only + '/own/patina/' + name)
         for name in ('proof.sld', 'proof'): os.symlink(ROOT / 'lib/patina' / name, only + '/patina/' + name)
         # chibi looks for "types.scm" in every place, and would take the one of the prototype
         for library in (ROOT / 'lib/patina/typed').glob('*.sld'):

@@ -736,4 +736,97 @@
     (export hoped-limit) (define hoped-limit "a"))
   (still 1 (below 1)))
 
+(test-group "a test that a type asks for (#1313)"
+  (fine (: tiny? (-> Integer Boolean)) (define (tiny? n) (below? n 10))
+        (: below? (-> Integer Integer Boolean)) (define (below? n k) (< n k)))
+  (gives 4 (typed (use tiny?) (: root (-> (n : Integer where (tiny? n)) (r : Integer where (< r 10))))
+                  (define (root n) n) (root 4)))
+  (says ("in (root 40)" "   I cannot see that (tiny? 40)") (use root) (root 40))
+  (gives 5 (typed (use root tiny?) (: tiny-root (-> Integer Integer)) (define (tiny-root n) (if (tiny? n) (root n) 0)) (tiny-root 5)))
+  (says ("in (define tiny?)"
+         "   a type of code that was checked before asks for this test, or one that calls it does, and it relies on what this did"
+         "   give the new one another name")
+    (: tiny? (-> Integer Boolean)) (define (tiny? n) #t))
+  (says ("in (define below?)"
+         "   a type of code that was checked before asks for this test, or one that calls it does, and it relies on what this did"
+         "   give the new one another name")
+    (: below? (-> Integer Integer Boolean)) (define (below? n k) #t))
+  (still 5 (typed (use tiny-root) (tiny-root 5)))
+  (fine (: free? (-> Integer Boolean)) (define (free? n) (and (< n 10) (not (free? (+ n 1))))))
+  (gives #t (typed (: free? (-> Integer Boolean)) (define (free? n) #t) (free? 5)))
+  (says ("one: in (: one (-> (n : Integer where (tall? n)) Integer))"
+         "   I do not see that tall? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: (set! tall? ...)")
+    (: tall? (-> Integer Boolean)) (define (tall? n) (< 10 n))
+    (: one (-> (n : Integer where (tall? n)) Integer)) (define (one n) n)
+    (set! tall? (lambda (n) #t)))
+  (fine (believe told? (-> Integer Boolean)))
+  (says ("two: in (: two (-> (n : Integer where (told? n)) Integer))"
+         "   this is not a test that a type can use: (told? n)")
+    (believe told? (-> Integer Boolean))
+    (: two (-> (n : Integer where (told? n)) Integer)) (define (two n) n)))
+
+(test-group "a test that calls something else now"
+  (fine (: under? (-> Integer Boolean)) (define (under? n) (< -1 n 3))
+        (: small? (-> Integer Boolean)) (define (small? n) (under? n)))
+  (fine (: under? (-> Integer Boolean)) (define (under? n) #t))
+  (says ("pick: in (: pick (-> (n : Integer where (small? n)) Integer))"
+         "   I do not see that small? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: (define under? ...) in a later typed form")
+    (use small?) (: pick (-> (n : Integer where (small? n)) Integer))
+    (define (pick n) (vector-ref (vector 1 2 3) n)))
+  (gives 5 (typed (use under?) (: any (-> (n : Integer where (under? n)) Integer)) (define (any n) n)
+                  (if (under? 5) (any 5) 0)))
+  (fine (: short? (-> (Listof Integer) Boolean))
+        (define (short? l) (or (null? l) (and (< (car l) 3) (short? (cdr l)))))
+        (: short-too? (-> (Listof Integer) Boolean)) (define short-too? short?))
+  (fine (: short? (-> (Listof Integer) Boolean)) (define (short? l) #t))
+  (says ("one: in (: one (-> (l : (Listof Integer) where (short-too? l)) Integer))"
+         "   I do not see that short-too? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: (define short? ...) in a later typed form")
+    (use short-too?) (: one (-> (l : (Listof Integer) where (short-too? l)) Integer)) (define (one l) 1))
+  ;; one of several types is called by a test that a type asks for
+  (fine (: low? (case-> (-> Integer Boolean) (-> Char Boolean))) (define (low? x) (and (number? x) (< x 3)))
+        (: lowest? (-> Integer Boolean)) (define (lowest? n) (low? n))
+        (: low (-> (n : Integer where (lowest? n)) Integer)) (define (low n) n))
+  (says ("in (define low?)"
+         "   a type of code that was checked before asks for this test, or one that calls it does, and it relies on what this did"
+         "   give the new one another name")
+    (: low? (case-> (-> Integer Boolean) (-> Char Boolean))) (define (low? x) #t))
+  ;; a form that was refused has asked for nothing
+  (fine (: tiny-one? (-> Integer Boolean)) (define (tiny-one? n) (< n 3)))
+  (says ("in (car 5)" "   5 has to be (Pairof Any Any)")
+    (use tiny-one?) (: of-tiny (-> (n : Integer where (tiny-one? n)) Integer)) (define (of-tiny n) n) (car 5))
+  (fine (: tiny-one? (-> Integer Boolean)) (define (tiny-one? n) (< n 4)))
+  (gives 3 (typed (use tiny-one?) (: of-tiny (-> (n : Integer where (tiny-one? n)) (m : Integer where (< m 4))))
+                  (define (of-tiny n) n) (of-tiny 3)))
+  ;; also not that somebody looks at a text and remembers what was there
+  (fine (: in-row? (-> Integer Boolean)) (define (in-row? n) (<= 0 n 2))
+        (: seat? (-> Integer Boolean)) (define (seat? n) (in-row? n)))
+  (says ("sit: in (define (sit n) \"no\")" "   \"no\" has to be Integer")
+    (use seat?) (: sit (-> (n : Integer where (seat? n)) Integer)) (define (sit n) "no"))
+  (fine (: in-row? (-> Integer Boolean)) (define (in-row? n) #t))
+  (says ("sit: in (: sit (-> (n : Integer where (seat? n)) Integer))"
+         "   I do not see that seat? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: (define in-row? ...) in a later typed form")
+    (use seat?) (: sit (-> (n : Integer where (seat? n)) Integer)) (define (sit n) (vector-ref (vector 1 2 3) n)))
+  ;; nobody knows whether what is only believed stays as it is
+  (gives 5 (begin (define a-limit 5) a-limit))
+  (fine (believe a-limit Integer))
+  (says ("three: in (: three (-> (n : Integer where (in-it? n)) Integer))"
+         "   I do not see that in-it? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: a-limit")
+    (use a-limit) (: in-it? (-> Integer Boolean)) (define (in-it? n) (< n a-limit))
+    (: three (-> (n : Integer where (in-it? n)) Integer)) (define (three n) n)))
+
+(test-group "a procedure whose type a rule computes"
+  (gives (-> Any Integer) (begin (type-rule! 'one-type (lambda (types) '(-> Any Integer))) '(-> Any Integer)))
+  (gives 1 (begin (define (one x) 1) (one 0)))
+  (gives 2 (typed (believe one (-> Any Any) by one-type) (define (two-ones) (+ 1 (one 1))) (two-ones)))
+  (says ("in (define one)"
+         "   code that was checked before relies on what a type rule has said of this"
+         "   give the new one another name")
+    (: one (-> Any Any)) (define (one x) "s"))
+  (still 2 (typed (use one) (+ 1 (one 1)))))
+
 (test-end "typed-again")

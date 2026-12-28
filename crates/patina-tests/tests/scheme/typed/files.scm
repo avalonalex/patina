@@ -9,7 +9,8 @@
 ;; Where a program is refused though Patina runs it, other systems do something else.  If a library
 ;; defines `car` after a procedure that uses it, and has it imported too, then Patina calls the new
 ;; one, Gauche the old one, and chibi stops: see `defined though imported`.
-(import (scheme base) (scheme write) (srfi 64) (patina typed files))
+(import (scheme base) (scheme write) (srfi 64) (patina typed files)
+        (only (patina typed check) type-rule!))
 
 (define (joined lines) (apply string-append (map (lambda (l) (string-append l "\n")) lines)))
 (define (split text)                    ; the lines of a text
@@ -32,6 +33,8 @@
     ((_ name names files line ...) (test-equal name '(#f line ...) (answer 'names 'files)))))
 
 (test-begin "typed-files")
+
+(type-rule! 'one-type (lambda (types) '(-> Any Integer)))
 
 (test-group "what a program and a library say"
   (refused "a program" ("main.scm")
@@ -1506,4 +1509,120 @@
      "main.scm:2:33: in (: v Integer)"
      "   v has a type line already"
      "main.scm: refused, 1 complaint"))
+(test-group "a type asks for a test of another part (#1313)"
+  (accepted "one that a library exports, with a guard and another name" ("main.scm")
+     (("lib/own/order.sld" "(define-library (own order)"
+       "  (export sorted? least)"
+       "  (import (scheme base) (patina typed))"
+       "  (begin"
+       "    (typed (export sorted? least)"
+       "      (: sorted? (-> (Listof Integer) Boolean))"
+       "      (define (sorted? l)"
+       "        (or (null? l) (null? (cdr l)) (and (<= (car l) (cadr l)) (sorted? (cdr l)))))"
+       "      (: least (-> (l : (Listof Integer) where (sorted? l) (pair? l)) Integer))"
+       "      (define (least l) (car l)))))")
+      ("main.scm" "(import (scheme base) (patina typed notation) (rename (own order) (sorted? in-order?)))"
+       "(: rest (-> (l : (Listof Integer) where (in-order? l)) (r : (Listof Integer) where (in-order? r))))"
+       "(define (rest l) (if (null? l) l (cdr l)))"
+       "(define (sorted? x) #t)"
+       "(least '(1 2))"))
+     "lib/own/order.sld (own order): accepted; 2 procedures with type lines"
+     "main.scm: accepted; 1 procedure with a type line; 1 without")
+  (refused "what it says is not so, and a test that looks at what is assigned" ("main.scm" "other.scm")
+     (("lib/own/limit.sld" "(define-library (own limit)"
+       "  (export small? now?)"
+       "  (import (scheme base) (patina typed notation))"
+       "  (begin"
+       "    (: small? (-> Integer Boolean))"
+       "    (define (small? n) (< n 10))"
+       "    (: limit Integer)"
+       "    (define limit 5)"
+       "    (: now? (-> Integer Boolean))"
+       "    (define (now? n) (< n limit))"
+       "    (set! limit 6)))")
+      ("main.scm" "(import (scheme base) (patina typed notation) (own limit))"
+       "(: f (-> (n : Integer where (small? n)) (r : Integer where (< r 10))))"
+       "(define (f n) n)"
+       "(f 10)")
+      ("other.scm" "(import (scheme base) (patina typed notation) (own limit))"
+       "(: f (-> (n : Integer where (now? n)) Integer))"
+       "(define (f n) n)"))
+     "lib/own/limit.sld (own limit): accepted; 2 procedures with type lines"
+     "main.scm:4:1: in (f 10)"
+     "   I cannot see that (small? 10)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"
+     "other.scm:2:1: f: in (: f (-> (n : Integer where (now? n)) Integer))"
+     "   I do not see that now? always gives the same answer for the same arguments, so a type cannot speak of it"
+     "   this is in the way: limit"
+     "other.scm: refused, 1 complaint; 1 without"))
+
+(test-group "a library that only defines macros"        ; #1449
+  (accepted "it cannot be read, but what it imports is in the summary all the same" ("main.scm")
+     (("swap.sld" "(define-library (swap) (export swap)"
+       "  (import (scheme base) (not there) (three))"
+       "  (begin (define-syntax swap (syntax-rules () ((_ l) (list (cadr l) (car l)))))))")
+      ("three.sld" "(define-library (three) (export three) (import (scheme base) (patina typed))"
+       "  (begin (typed (: three String) (define three (trust 3 String)))))")
+      ("main.scm" "(import (scheme base) (patina typed) (swap) (three))"
+       "(typed (use three) (string-length three))"))
+     "three.sld (three): accepted"
+     "  nobody has checked this:"
+     "    three.sld:2:48: (trust 3 String)"
+     "main.scm: accepted"
+     "  nobody has checked this:"
+     "    the library (swap)"))
+
+(test-group "what the list of unchecked things says about rules and lemmas"
+  (refused "a rule that is there computes, but not for what is assigned" ("main.scm" "main.types")
+     (("main.scm" "(import (scheme base))"
+       "(define (one x) 1)"
+       "(+ 1 (one 1))"
+       "(set! one (lambda (x) \"s\"))")
+      ("main.types" "(believe one (-> Any Any) by one-type)"))
+     "main.scm:4:1: in (set! one (lambda (x) \"s\"))"
+     "   one has a type that a rule computes, and what is assigned here is another procedure"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe one (-> Any Any) by one-type)")
+  (accepted "a rule in a file of types: here nothing runs, and the type in its line counts" ("main.scm")
+     (("lib/own/format.sld" "(define-library (own format) (export format)"
+       "  (import (scheme base))"
+       "  (begin (define (format text . more) text)))")
+      ("lib/own/format.types"
+       "(believe format (-> String Any * String) by format-type)")
+      ("main.scm" "(import (scheme base) (patina typed notation) (own format))"
+       "(: f (-> Integer String))"
+       "(define (f n) (format \"%d\" n))"))
+     "lib/own/format.sld (own format): accepted"
+     "  nobody has checked this:"
+     "    lib/own/format.types:1:1: (believe format (-> String Any * String) by format-type)"
+     "main.scm: accepted; 1 procedure with a type line")
+  (accepted "a lemma, and the library where theorems are" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina proof) (patina typed notation) (patina typed proof))"
+       "(theorem (small (a : Nat)) (exists ((k : Nat)) (= (+ a k) (+ a 1))) (by (exists 1) (rfl)))"
+       "(define-lemma next (-> (a : Natural) (p : Void where (<= a (+ a 1)))) by small)"
+       "(next 3)"))
+     "main.scm: accepted"
+     "  nobody has checked this:"
+     "    main.scm:3:1: (define-lemma next (-> (a : Natural) (p : Void where (<= a (+ ...)))) ...)"
+     "    the library (patina proof)")
+  (refused "a lemma that could not be one, and one that says nothing about these" ("main.scm" "other.scm")
+     (("main.scm" "(import (scheme base) (patina typed notation))"
+       "(define-lemma l (-> (a : Integer) (p : Void where (<= 0 a))) by small)")
+      ("other.scm" "(import (scheme base) (patina typed notation))"
+       "(define-lemma l (-> (a : Natural) (b : Natural) (p : Void where (<= (* a a) (* b b)))) by squares)"
+       "(: f (-> (m : Natural) (n : Natural) (r : Void where (<= (* m m) (* n n)))))"
+       "(define (f m n) (l n m))"))
+     "main.scm:2:1: l: in (define-lemma l (-> (a : Integer) (p : Void where (<= 0 a))) ...)"
+     "   this type cannot be a lemma: each argument is (x : Natural) or (x : Natural where test ...), and not (a : Integer)"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.scm:2:1: (define-lemma l (-> (a : Integer) (p : Void where (<= 0 a))) ...)"
+     "other.scm:4:1: f: in (define (f m n) (l n m))"
+     "   I cannot see that (<= (* m m) (* n n))"
+     "   it is not so if (= n 0) and (= m 1)"
+     "other.scm: refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    other.scm:2:1: (define-lemma l (-> (a : Natural) (b : Natural) (p : Void where ...)) ...)"))
+
 (test-end)

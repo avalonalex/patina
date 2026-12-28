@@ -11,6 +11,7 @@
 (define all-steps 0)                    ; of all questions until now
 (define (steps-so-far) (+ all-steps (or steps 0)))
 (define (step!) (set! steps (+ steps 1)) (<= steps step-limit))
+(define (in-a-question?) (and steps #t)) ; then new numbers do not last
 (define (weigh x)                       ; one step for each word in x, or #f if that is too much
   (if (pair? x) (and (weigh (car x)) (weigh (cdr x))) (step!)))
 ;; A question can come up inside of another one, as `sub` asks what two types have in common.  Then
@@ -89,6 +90,11 @@
 (define (range-of t)                    ; (lowest highest) of these numbers; #f if there is none
   (case (tag t) ((num) (list (second t) (second t))) ((nat) '(0 #f)) ((byte) '(0 255)) (else '(#f #f))))
 (define (conditions-prove? a x p)
+  (or (and (tagged? a 'such)            ; it says so itself
+           (every? (lambda (f) (member f (all-of (fourth a)))) (all-of (with-objects (list (cons x (second a))) p))))
+      (parameterize ((looks 0)) (conditions-prove-it? a x p))))
+(define (all-of p) (if (eq? 'and (car p)) (cdr p) (list p)))
+(define (conditions-prove-it? a x p)
   (let ((o (fresh 'x)) (sc (or (known-here) nothing-known)))
     (parameterize ((known-here #f))     ; or this proof would ask for the next one, and so on
       (let ((sc (assume (list 'is o a) sc)))

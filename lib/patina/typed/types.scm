@@ -59,7 +59,7 @@
 ;;; Conditions.  A fact is (ge s), the sum s is at least 0, see arithmetic.scm; (is o A) or (isnt o
 ;;; A); or (and P ...) or (or P ...).  An o is a name for a value that never changes: a number, as
 ;;; that of a variable; (step o), a part of it, or its size; or (sum . s).  The unknowns in a sum are
-;;; such names too.
+;;; such names too.  And (ask test o ...) is #t or #f: does this test say yes to these values?
 (define (make-such x a p)
   (cond ((equal? p '(and)) a) ((or (none? a) (equal? p '(or))) none)
         ((tagged? a 'such)              ; one name is enough for both conditions
@@ -82,25 +82,25 @@
       (caar (terms-of s))
       (cons 'sum s)))
 (define (no-parts? t) (or (not (pair? t)) (memq (car t) '(num sym text))))  ; (sym fn) is a symbol
-(define (changed-fact object type p)    ; with other objects and types in it
+(define (changed-fact new type p)       ; (new o) is the object for o, or #f if only its parts change
   (define (sum s)
     (fold (lambda (t s) (combine 1 s (cdr t) (one (car t)))) (fixed (constant-of s)) (terms-of s)))
   (define (one o)                       ; a product is multiplied again
     (if (tagged? o 'times)
         (fold (lambda (o s) (or (multiply s (one o)) (just (fresh 'x)))) (fixed 1) (cdr o))
         (->sum (object o))))
+  (define (object o)
+    (cond ((new o)) ((not (pair? o)) o) ((tagged? o 'sum 'times) (sum->object (sum (->sum o))))
+          ((eq? 'ask (car o)) (cons 'ask (cons (second o) (map object (cddr o)))))
+          (else (list (car o) (object (second o))))))
   (let next ((p p))
     (case (car p)
       ((and or) (cons (car p) (map next (cdr p))))
       ((ge) (list 'ge (sum (second p))))
-      (else (list (car p)
-                  (if (tagged? (second p) 'sum 'times) (sum->object (sum (->sum (second p))))
-                      (object (second p)))
-                  (type (third p)))))))
+      (else (list (car p) (object (second p)) (type (third p)))))))
 (define (with-objects s p)              ; s: ((number . object) ...)
-  (define (object o)
-    (cond ((assv o s) => cdr) ((pair? o) (list (car o) (object (second o)))) (else o)))
-  (changed-fact object (lambda (t) (with-objects-in-type s t)) p))
+  (changed-fact (lambda (o) (cond ((assv o s) => cdr) (else #f)))
+                (lambda (t) (with-objects-in-type s t)) p))
 (define (with-objects-in-type s t)      ; its conditions can mention what stands around them
   (define (but ids) (filter (lambda (b) (not (memv (car b) ids))) s))
   (define (each s t) (if (pair? t) (cons (with-objects-in-type s (car t)) (each s (cdr t))) t))
@@ -114,7 +114,8 @@
   (define (of-sum s) (append-map (lambda (t) (of (car t))) (terms-of s)))
   (define (of o)
     (cond ((not (pair? o)) (list o)) ((eq? (car o) 'sum) (of-sum (cdr o)))
-          ((eq? (car o) 'times) (append-map of (cdr o))) (else (of (second o)))))
+          ((eq? (car o) 'times) (append-map of (cdr o)))
+          ((eq? (car o) 'ask) (append-map of (cddr o))) (else (of (second o)))))
   (case (car p)
     ((and or) (append-map objects-in-fact (cdr p))) ((ge) (of-sum (second p)))
     (else (append (of (second p)) (objects-in (third p))))))

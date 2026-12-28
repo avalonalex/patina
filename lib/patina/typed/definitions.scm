@@ -13,7 +13,7 @@
 (define-record-type item
   (new-item kind form names expression number) item?
   (kind item-kind) (form item-form) (names item-names)
-  (expression item-expression set-item-expression!)     ; #f for a procedure that is only believed
+  (expression item-expression set-item-expression!)     ; #f for a procedure that is only believed, or a lemma
   (number item-number set-item-number!))
 (define (make-item kind form names expression) (new-item kind form names expression 0))
 (define (kind? . kinds) (lambda (i) (memq (item-kind i) kinds)))
@@ -33,6 +33,8 @@
            ((form-of? f ':) (one 'line (list (second f)) (third f)))
            ((form-of? f 'define-type) (one 'type '() #f))
            ((form-of? f 'believe) (one 'belief (list (second f)) (third f)))
+           ((form-of? f 'define-lemma)
+            (append (one 'line (list (second f)) (third f)) (one 'procedure (list (second f)) #f)))
            ((form-of? f 'define-record-type) (one 'record (record-names f) #f))
            ((form-of? f 'define-values) (one 'values (names-of (second f)) (third f)))
            ((not (form-of? f 'define)) (one 'expression '() f))
@@ -85,10 +87,11 @@
   (item definition-item) (block definition-block)
   (line definition-line)                ; the type that somebody has said, or #f
   (type definition-type set-definition-type!)   ; or the one that a procedure turned out to have
-  (rule definition-rule)                ; for reading a field, as for a standard procedure
+  (rule definition-rule)                ; for reading a field, as for a standard procedure, or if a
+                                        ; program computes the type
   (state definition-state set-definition-state!)        ; `waiting`: a procedure that nobody has
-                                        ; looked at; `believed`: nobody will; `broken`: do not use it, there is a complaint;
-                                        ; or #f, as for most
+                                        ; looked at; `believed`: nobody will; `broken`: do not use it;
+                                        ; there is a complaint; or #f, as for most
   (inside definition-inside set-definition-inside!)     ; definitions of what is in its value
   (mentioned? definition-mentioned? set-definition-mentioned!))         ; does somebody need it?
 (define (look-at-block items sc want top?)
@@ -106,13 +109,17 @@
             (types (types-of-lines (filter (kind? 'line) items) sc top?)))
         (for-each (lambda (v d) (define-variable! v d sc))
                   vs (append-map (lambda (i) (definitions-of i b types)) forms))
+        (if top? (set-home-scope! home-now (scope-names sc)))
         b))
+    (if top? (set-home-names! home-now (scope-names sc)))
     (let number ((l items) (n 1))
       (if (pair? l) (begin (set-item-number! (car l) n) (number (cdr l) (+ n 1)))))
     (let ((r (settled vs (lambda () (run-items forms (new-block) want))))) (if top? sc r))))
 (define (can-be-assigned! x d)          ; if it cannot be, that is a complaint
   (if ((kind? 'record) (definition-item d))
       (wrong (list (code x) "belongs to a record type, and cannot be assigned")))
+  (if (assq (definition-rule d) computed-rules)
+      (wrong (list (code x) "has a type that a rule computes, and what is assigned here is another procedure")))
   (if (and (block-top? (definition-block d)) (not (definition-line d)))
       (parameterize ((whose (whose-item (definition-item d)))
                      (place (item-form (definition-item d))))
@@ -122,7 +129,9 @@
   (map-in-order
    (lambda (i)
      (parameterize ((place (item-form i)) (whose (if top? (whose-item i) (whose))))
-       (define (type) (type-written (item-expression i) sc))
+       (define (type)
+         (if (form-of? (item-form i) 'define-lemma) (type-of-lemma (item-form i))
+             (type-written (item-expression i) sc)))
        (cons (car (item-names i)) (if top? (catch type (lambda (c) (report c) #f)) (type)))))
    lines))
 (define (definitions-of i b types)
@@ -132,7 +141,8 @@
            (record-procedures (item-form i) types (block-scope b)))
       (map (lambda (x)
              (let ((line (assq x types)))
-               (make-definition i b (and line (cdr line)) #f #f
+               (make-definition i b (and line (cdr line)) #f
+                                (and line (cdr line) (computed-by x (cdr line) (block-scope b)))
                                 (cond ((or ((kind? 'record) i) (wrong-line? x)) 'broken)
                                       ((not ((kind? 'procedure) i)) #f)
                                       ((item-expression i) 'waiting) (else 'believed))
@@ -239,7 +249,8 @@
 
 ;;; Somebody mentions the name x, that is defined by d, and so needs its value.  Or it is only put
 ;;; into something that is not used yet, and then the answer is #t.
-(define (use! x d)
+(define (use! x d) (if (nothing-runs?) #f (use-it! x d)))
+(define (use-it! x d)
   (let* ((b (definition-block d)) (now (block-now b)) (n (item-number (definition-item d)))
          (kept? (and now (memq (place) (block-keeps b)))))
     (set-definition-mentioned! d #t)

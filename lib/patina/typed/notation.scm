@@ -168,6 +168,8 @@
 (define (set-object-of-variable! f) (set! object-of-variable f))
 (define field-read #f)                  ; from the entry of a reader: (step type), or #f; see records.scm
 (define (set-field-read! f) (set! field-read f))
+(define own-test #f)                    ; (own-test name names): a test that the program defines, as
+(define (set-own-test! f) (set! own-test f))    ; (number type), or #f; see steady.scm
 ;; What a condition needs to make sense, as that n is an Integer in (< i n), is a part of it, if
 ;; nobody can know that yet: n can be a variable of a loop, or be defined further down.
 (define need! (make-parameter #f))
@@ -192,19 +194,36 @@
     (if (not (<= least (length (cdr p)) most)) (wrong p "the number of arguments is not right:")))
   (define (tests ps) (tests-in ps names sc))
   (define (x) (term-in (second p) 'any names sc))
-  (define (against-0 op)
-    (takes 1 1) (compare op (->sum (term-in (second p) 'int names sc)) (fixed 0)))
+  (define (against-0 op) (takes 1 1) (compared op (list (second p) 0)))
+  (define (compared op es)
+    (define (number e)                  ; (object whole?)
+      (let ((o (term-in e 'any names sc)))
+        (define (is? t) (prove (list 'is o t) sc))
+        (cond ((is? 'int) (list o #t))
+              ((not-read-yet? e o names sc) (list (term-in e 'int names sc) #t))
+              ((is? '(or int frac float)) (list o #f))
+              ((and (eq? op '=) (is? '(or int frac float complex))) (list o #f))
+              (else (wrong e "in a condition this has to be " (if (eq? op '=) "a number:" "Real:"))))))
+    (let next ((l (map-in-order number es)))
+      (if (null? (cdr l)) yes
+          (let ((a (first l)) (b (second l)))
+            (conj (if (and (second a) (second b)) (compare op (->sum (first a)) (->sum (first b)))
+                      (compared-as op (first a) (first b)))
+                  (next (cdr l)))))))
   (cond ((boolean? p) (if p yes no))
         ((symbol? p) (list 'isnt (term-in p 'any names sc) 'false))
         ((not (and (pair? p) (list? p) (symbol? (car p)))) (wrong p "this is not a test:"))
+        ((and own-test (own-test p names)) => (lambda (l) (answer-in p (first l) (second l) names sc)))
         (else
          (case (standard-word (car p) names)
            ((and) (tests (cdr p)))
+           ((if) (takes 3 3)            ; (and (or (not a) b) (or a c))
+                 (conj (opposite (tests (list (second p) (list 'not (third p)))))
+                       (opposite (tests (list (list 'not (second p)) (list 'not (fourth p)))))))
            ((or) (opposite (tests (map (lambda (q) (list 'not q)) (cdr p)))))
            ((not) (takes 1 1) (opposite (test-in (second p) names sc)))
            ((< <= = > >=)
-            (takes 2 100)
-            (compare-all (car p) (map-in-order (lambda (e) (->sum (term-in e 'int names sc))) (cdr p))))
+            (takes 2 100) (compared (car p) (cdr p)))
            ((:) (takes 2 2) (list 'is (x) (parse-one (third p) names)))
            ((zero?) (against-0 '=)) ((positive?) (against-0 '>)) ((negative?) (against-0 '<))
            ((eq? eqv? equal?) (takes 2 2) (list 'is (x) (constant-in-test (third p))))
@@ -216,10 +235,24 @@
            (else
             (let* ((b (assq (car p) names)) (f (and b (eq? 'standard (second b)) (third b)))
                    (test (and (tagged? f 'fn) (fn-test f))))
-              (if (not (and test (equal? (first test) (second test))))
-                  (wrong p "this is not a test that a type can use:"))
-              (takes 1 1)
-              (list 'is (term-in (second p) (first (fn-params f)) names sc) (first test))))))))
+              (cond ((memq (car p) tests-by-name) (answer-in p (car p) f names sc))
+                    ((not (and test (equal? (first test) (second test))))
+                     (wrong p "this is not a test that a type can use:"))
+                    (else
+                     (takes 1 1)
+                     (list 'is (term-in (second p) (first (fn-params f)) names sc) (first test))))))))))
+;; Those of standard Scheme of which nothing else is known than what they have said.
+(define tests-by-name
+  '(even? odd? finite? infinite? nan? char=? char<? char>? char<=? char>=? char-alphabetic?
+    char-numeric? char-whitespace? char-upper-case? char-lower-case?))
+(define (answer-in p test f names sc)   ; p: a call of the test, that has the type f
+  (let next ((es (cdr p)) (ts (fn-params f)) (ids (fn-names f)) (os '()) (places '()))
+    (cond ((and (null? es) (null? ts)) (apply yes-to test (reverse os)))
+          ((or (null? es) (null? ts)) (wrong p "the number of arguments is not right:"))
+          (else
+           (let ((o (term-in (car es) (with-objects-in-type places (car ts)) names sc)))
+             (next (cdr es) (cdr ts) (if (null? ids) '() (cdr ids)) (cons o os)
+                   (if (null? ids) '() (cons (cons (car ids) o) places))))))))
 (define (quoted? e) (and (pair? e) (eq? 'quote (car e)) (list? e) (= 2 (length e))))
 (define (constant-in-test e)            ; a value that all of these tests know by itself
   (let ((d (if (quoted? e) (second e) e)))
@@ -268,11 +301,13 @@
                      (if (not size) (wrong e "this cannot stand in a type:"))
                      (takes 1 1) (list (car e) (part 1 (cdr size)))))))))
   (if (or (eq? t 'any) (prove (list 'is o t) sc)) o
-      (let ((b (and (symbol? e) (assq e names))))
-        (if (not (and b (need!) (memq (second b) '(later variable)) (eq? 'any (type-of o sc))))
-            (wrong e "in a condition this has to be " (show t) ":"))
+      (begin
+        (if (not (not-read-yet? e o names sc)) (wrong e "in a condition this has to be " (show t) ":"))
         ((need!) (list 'is o t))
         o)))
+(define (not-read-yet? e o names sc)    ; a variable whose type nobody knows here: it has to be what is needed
+  (let ((b (and (symbol? e) (assq e names))))
+    (and b (need!) (memq (second b) '(later variable)) (eq? 'any (type-of o sc)))))
 
 ;;; Named types: ((define-type name type) (define-type (name A ...) type) ...).  They can mention
 ;;; each other, so all the names come first.  Without a type nothing but the name is known.  And
@@ -399,6 +434,9 @@
   (append '((true . #t) (false . #f) (null . '()))
           (map (lambda (l) (cons (list-ref l 3) (first l))) standard-types)))
 (define (show t) (question (lambda () (written t))))    ; it can need new variables, see below
+(define naming (make-parameter #f))     ; how a type that a program defines is called, see computed.scm
+(define (named t) (if (naming) ((naming) t) (spelling (second t))))
+(define (label id) (if (and (naming) (integer? id)) ((naming) (list 'here id)) (spelling id)))
 (define (written t)
   (cond ((assoc t shown) => cdr)
         (else
@@ -415,12 +453,12 @@
                    (if (null? (cdr ts)) (car ts) (cons 'U ts))))
            ((many) (cons 'Values (map written (cdr t))))
            ((both) (cons 'case-> (map written (cdr t))))
-           ((var) (spelling (second t)))
-           ((such) (cons (spelling (second t))
+           ((var) (named t))
+           ((such) (cons (label (second t))
                          (cons ': (cons (written (third t))
                                         (cons 'where (written-tests (list (fourth t))))))))
            ((use rec own)
-            (let ((name (spelling (second t))))
+            (let ((name (named t)))
               (if (null? (cddr t)) name (cons name (map written (cddr t))))))
            (else
             (let* ((t (told-apart t)) (test (fn-test t)) (names (fn-names t))
@@ -431,7 +469,7 @@
                                    (written (list 'such id (third a)
                                                   (with-objects (list (cons (second a) id))
                                                     (fourth a)))))
-                                  (else (list (spelling id) ': (written a))))))
+                                  (else (list (label id) ': (written a))))))
                    (arrow (append '(->) (if (null? names) (map written (fn-params t))
                                             (map param names (fn-params t)))
                                   (if (fn-rest t) (list (written (fn-rest t)) '*) '())
@@ -441,7 +479,7 @@
                                          (list ': (written (first test))))
                                         (else (list ': (written (first test)) '/
                                                     (written (second test))))))))
-              (if (null? (fn-vars t)) arrow (list 'All (map spelling (fn-vars t)) arrow))))))))
+              (if (null? (fn-vars t)) arrow (list 'All (map label (fn-vars t)) arrow))))))))
 ;; With (define-type (K A) (All (B) (-> A B))), (K B) is no (All (B) (-> B B)): these are two Bs.
 ;; The one that belongs to the All is shown as B2.
 (define (told-apart f)
@@ -488,7 +526,9 @@
             (list 'not (written-one (list 'and (list 'ge (combine 1 (second (third p)) 1 (fixed 1)))
                                           (list 'ge (combine 1 (second (second p)) 1 (fixed 1)))))))
            (else (cons 'or (map written-one (cdr p))))))
-    ((is) (list ': (written-object (second p)) (written (third p))))
+    ((is) (let ((o (written-object (second p))))
+            (if (tagged? (second p) 'ask) (if (eq? 'true (third p)) o (list 'not o))
+                (list ': o (written (third p))))))
     ((isnt) (list 'not (written-test (cons 'is (cdr p)))))
     (else
      (let* ((s (second p)) (c (constant-of s)))
@@ -501,9 +541,10 @@
                       (filter (lambda (t) (> (* k (cdr t)) 0)) (terms-of s)))))
   (list (side -1) (side 1)))
 (define (written-object o)
-  (cond ((not (pair? o)) (spelling o))
+  (cond ((not (pair? o)) (label o))
         ((eq? 'sum (car o)) (written-sum (constant-of (cdr o)) (terms-of (cdr o))))
         ((eq? 'times (car o)) (cons '* (map written-object (cdr o))))
+        ((eq? 'ask (car o)) (cons (label (second o)) (map written-object (cddr o))))
         ((vector? (car o)) (list (vector-ref (car o) 3) (written-object (second o))))
         (else (list (car o) (written-object (second o))))))
 (define (written-sum c ts)

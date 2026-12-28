@@ -23,5 +23,6 @@
 (define-library (patina typed)
   (import (scheme base) (scheme case-lambda) (scheme lazy)
           (patina typed words) (patina typed standard) (patina typed check))
-  (export typed use export : define-type believe ann trust assert check-forms watch-loops!)
+  (export typed use export : define-type define-lemma believe ann trust assert check-forms watch-loops!
+          type-rule!)
   (include "typed/islands.scm"))

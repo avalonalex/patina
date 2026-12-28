@@ -24,9 +24,10 @@
 ;; and guesses.scm), and what happens to a program in chapter 20 (definitions.scm), and to its macros
 ;; (expand.scm).
 (define-library (patina typed check)
-  (import (scheme base) (scheme write) (only (scheme lazy) promise?) (patina typed core)
+  (import (scheme base) (scheme write) (scheme char) (only (scheme inexact) finite? infinite? nan?)
+          (only (scheme lazy) promise?) (patina typed core)
           (only (patina typed arithmetic) fixed just constant-of terms-of combine multiply))
-  (export check-forms expand-forms standard-type watch-loops!
+  (export check-forms expand-forms standard-type watch-loops! type-rule! no-rule-runs! statement-of set-prover!
           accepted remember! guarded guarded? behind    ; for the macro `typed`, in (patina typed)
           all-names                     ; for a test, of the names that `typed` finds
           ;; the rest is for `(patina typed files)`
@@ -36,4 +37,5 @@
           import-all library? library-unchecked? look-at-part)
   (include "complain.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "texts.scm"
            "guesses.scm" "shapes.scm" "macros.scm" "expand.scm" "forms.scm" "definitions.scm" "lambdas.scm"
-           "rules.scm" "records.scm" "table.scm" "guards.scm" "known.scm" "imports.scm" "front.scm"))
+           "rules.scm" "records.scm" "steady.scm" "computed.scm" "lemmas.scm"
+           "table.scm" "guards.scm" "known.scm" "imports.scm" "front.scm"))

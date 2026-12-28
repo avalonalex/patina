@@ -356,7 +356,9 @@
             ((not (identifier? t)) (as-data t))
             ((memq (spelled t) bound) (spelled t))
             (else (let ((m (meaning t env)))
-                    (if (macro? m) (wrong (list (code t) "is a macro, and not a value")) m))))))
+                    (if (macro? m) (wrong (list (code t) "is a macro, and not a value")))
+                    (note-asked! m)
+                    m)))))
   (define (procedure ts bound)          ; each parameter can be mentioned by all that is after it
     (if (not (pair? ts)) (as-data ts)
         (let ((new (type-with bound (car ts) env)))
@@ -453,7 +455,7 @@
               ((and m (assq m definers))
                => (lambda (l)
                     (well-formed! m form)
-                    (if (and in-body? (memq m '(define-type define-record-type believe)))
+                    (if (and in-body? (memq m '(define-type define-record-type believe define-lemma)))
                         (wrong "this stands at the top of a program, and not in a body"))
                     (if (and (or in-body? runs-in-a-body? (behind? env)) (frame-last f))
                         (wrong (if in-body?
@@ -550,7 +552,16 @@
              (define! x (and (assq (spelled x) standard-procedures) (own-name x)) env)
              (set! believed-behind (cons (just-defined x env) believed-behind))
              (if (and (null? (uses)) (alias? (car (place)))) (set! believed-here (cons x believed-here)))
-             (lambda () (list 'believe (as-variable x env) (as-type (second l) env))))))
+             (lambda ()
+               (let ((new (list 'believe (as-variable x env) (as-type (second l) env))))
+                 (if (null? (cddr l)) new
+                     (let ((form (append new (list 'by (as-data (fourth l))))))
+                       (to-compute! (second form) form (last form) env) form)))))))
+   (list 'define-lemma                  ; its type means nothing of this program, see lemmas.scm
+         (lambda (l env)
+           (believed!) (define! (first l) #f env)
+           (lambda ()
+             (list 'define-lemma (as-variable (first l) env) (as-data (second l)) 'by (as-data (fourth l))))))
    (list 'define-type
          (lambda (l env)
            (let* ((head (first l)) (x (if (pair? head) (car head) head)))
@@ -657,8 +668,8 @@
 (define (expand-program forms see!)
   (set! forms-seen 0) (set! names-made names-of-others) (set! macro-steps-of-all 0) (set! origins '())
   (set! reserved '()) (set! hidden '()) (set! only-believed '()) (set! guarded-in-files '())
-  (set! types-behind '()) (set! believed-behind '())
-  (set! believed-here '())
+  (set! types-behind '()) (set! believed-behind '()) (set! believed-here '()) (set! asked-in-types '()) (set! computed-here '())
+  (set! proved '())
   (set! called '()) (set! empty '()) (set! first-that-runs #f)
   (set! program-frame (make-frame '() '() 0 #f)) (set-outside! (lambda (x) x))
   (see!)
