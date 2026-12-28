@@ -545,12 +545,20 @@ off by default. So `cargo test --all` neither builds nor tests it, and a step of
 macOS and x86-64 Linux:
 
 ```bash
-cargo test -p patina-vm --lib --features jit -- jit::
+PATINA_JIT=eager cargo test -p patina-vm --features jit
+PATINA_JIT=eager cargo test -p patina-tests --features patina-vm/jit --test scheme_suite
 ```
 
-Its tests so far run fragments made by hand, since nothing in the VM calls the tier: what the entry function passes and
-answers, ten million jumps from one fragment to another, code added to a page whose code has run, memory that is full,
-and a compiler that goes on after Cranelift failed or panicked. A debug build runs Cranelift's verifier and its
+`PATINA_JIT=eager` has every body compiled at its first entry, and a body that Cranelift fails on ends the process, so
+any suite can run on compiled code, in a build with the feature: `cargo build --release -p patina-repl --features jit`,
+then `PATINA_JIT=eager ./scripts/run_chibi_tests.sh`. A build without the feature refuses the variable, rather than pass
+a lane that compiled nothing. `off` compiles nothing, and unset, a body is compiled at its 2,000th entry.
+
+The tier's own tests are of two kinds. `jit/translate/tests.rs` runs fragments made by hand: what the entry function
+passes and answers, ten million jumps from one fragment to another, code added to a page whose code has run, memory that
+is full, and a compiler that goes on after Cranelift failed or panicked. `runtime/vm_state/compiled_tests.rs` runs
+bodies: 3,000 random ones, whose answers must be the interpreter's; where compiled code leaves, and what the frame holds
+by then; and when a body is compiled. A debug build runs Cranelift's verifier and its
 register-allocation checker on all of it. On an Intel Mac, which the tier is not for, the tests pass without running any
 code.
 

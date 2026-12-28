@@ -51,6 +51,7 @@ impl CodeMemory {
     }
 
     /// The bytes that code has taken.
+    #[cfg(test)]
     pub(super) fn used(&self) -> usize {
         self.used
     }

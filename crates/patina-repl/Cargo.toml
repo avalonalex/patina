@@ -29,6 +29,10 @@ tempfile = "3"
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
+[features]
+# The compiled tier (#1441), off by default.
+jit = ["patina-vm/jit"]
+
 [[bin]]
 name = "patina"
 path = "src/main.rs"

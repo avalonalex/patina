@@ -1,5 +1,6 @@
-//! Fragments, made by Cranelift. This is the only file that names it, and it
-//! has no `unsafe` code: what it makes is bytes, which `code_memory` installs.
+//! Fragments, made by Cranelift. This file and [`body`], which translates
+//! bytecode, are the only ones that name it, and they have no `unsafe` code:
+//! what they make is bytes, which `code_memory` installs.
 
 use super::Fragment;
 use cranelift_codegen::binemit::Reloc;
@@ -10,6 +11,9 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::{Context, FinalizedRelocTarget};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+
+mod body;
+pub(super) use body::Body;
 
 /// Whether the tier is for this processor and system (D7 of
 /// `PRD/JIT_PRD.md`): arm64, and x86-64 on Linux.
@@ -154,6 +158,10 @@ impl Compiler {
 
     /// The address of the fragment of the same body that starts at `start`,
     /// which `CodeMemory::add` fills in.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "a call's, from step 5 of #1441")
+    )]
     fn address_of(b: &mut FunctionBuilder<'_>, start: usize) -> Value {
         let name = b
             .func

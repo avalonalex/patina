@@ -57,6 +57,7 @@ fn code_holding(constants: Vec<TaggedValue>) -> Rc<CodeObject> {
             source_map: Vec::new(),
             register_roots: None,
             escaped: Default::default(),
+            tier: Default::default(),
         },
         constants,
         links: LinkTable::empty(),
@@ -331,6 +332,8 @@ fn every_vm_state_root_is_traced() {
         shadowed_primitives: Vec::new(),
         shadowed_controls: 0,
         replaced_primitives: Vec::new(),
+        #[cfg(feature = "jit")]
+        jit: None,
         scratch_args: vec![scratch],
         tracer: Some(Rc::new(RefCell::new(StepTracer::holding(
             vec![pre_regs],
@@ -1213,6 +1216,7 @@ fn assembled(instructions: Vec<Instruction>, constants: Vec<TaggedValue>) -> Cod
             source_map: Vec::new(),
             register_roots: None,
             escaped: Default::default(),
+            tier: Default::default(),
         },
         links: LinkTable::empty(),
         constants,

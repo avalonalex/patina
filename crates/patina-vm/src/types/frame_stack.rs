@@ -1612,6 +1612,7 @@ mod tests {
                 source_map: vec![],
                 register_roots: None,
                 escaped: Default::default(),
+                tier: Default::default(),
             },
             constants: vec![],
             links: patina_core::LinkTable::empty(),

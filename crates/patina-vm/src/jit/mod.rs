@@ -1,13 +1,23 @@
 //! The compiled tier (`PRD/JIT_PRD.md` §5), which turns the bytecode of a
 //! procedure that is entered often into machine code. It is being merged in
-//! steps (#1441), behind the feature `jit`, which is off by default. So far it
-//! has the parts that know nothing of bytecode, and nothing in the VM calls it.
+//! steps (#1441), behind the feature `jit`, which is off by default.
 //!
 //! A *fragment* is one function of machine code. It takes the machine's words,
-//! the header of a frame and one more word, and answers an *exit*: why it came
-//! back, with the header of the frame that is then on top ([`Left`]). Fragments
-//! go on to each other by jumps, so the native stack is never deeper than the
-//! one call that entered them, and nothing ever unwinds through them.
+//! the header of a frame and one more word, and answers an *exit*: the pc that
+//! the interpreter goes on at, with the header of the frame that is then on top
+//! ([`Left`]). Fragments go on to each other by jumps, so the native stack is
+//! never deeper than the one call that entered them, and nothing ever unwinds
+//! through them.
+//!
+//! **The interpreter's loop is the driver.** Where a frame is at its code's
+//! start, `run_bytecode` counts the entry (`Tier`), has the body compiled when
+//! it is due, and enters its code (`Running::enter_compiled`). That runs until
+//! an instruction it does not have, which the interpreter goes on with. So far
+//! it has constants, moves and branches alone, and each body has one fragment.
+//!
+//! `PATINA_JIT=off` compiles nothing, and `PATINA_JIT=eager` every body at its
+//! first entry, for tests: there, a body that Cranelift fails on ends the
+//! process.
 //!
 //! In the order to read them:
 //!
@@ -15,14 +25,17 @@
 //!   `unsafe` code.
 //! - [`code_memory`] holds them, and makes them executable.
 //! - [`enter`] calls them.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the loop calls it from step 3 of #1441 on")
-)]
 
 mod code_memory;
 mod enter;
 mod translate;
+
+use crate::types::code_object::CodeRef;
+use code_memory::CodeMemory;
+use enter::{Entry, Left};
+use patina_core::walk::ensure_sufficient_stack;
+use patina_core::{Heap, Mutator, TaggedValue, ValueSlot};
+use translate::{Body, Compiler};
 
 /// Machine code for one function, which has no address yet.
 #[derive(Debug)]
@@ -34,4 +47,122 @@ struct Fragment {
     /// Each place in `bytes` that is to hold the address of a fragment, and the
     /// `start` of that one.
     addresses: Vec<(usize, usize)>,
+}
+
+/// The entries that a body is interpreted for before it is compiled (§5.9).
+const ENTRIES: u32 = 2_000;
+
+/// The most instructions of a body that is compiled.
+const MOST: usize = 500;
+
+/// The most code of a machine. It is address space until it is used.
+const MEMORY: usize = 8 << 20;
+
+/// When a machine compiles.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mode {
+    Off,
+    On,
+    Eager,
+}
+
+impl Mode {
+    /// What `PATINA_JIT` says. Any other value ends the process, as one of
+    /// `PATINA_GC` does.
+    pub(crate) fn from_env() -> Mode {
+        match std::env::var("PATINA_JIT").as_deref() {
+            Ok("off") => Mode::Off,
+            Ok("eager") => Mode::Eager,
+            Ok("" | "on") | Err(std::env::VarError::NotPresent) => Mode::On,
+            other => panic!("PATINA_JIT={other:?}: the values are `on`, `off` and `eager`"),
+        }
+    }
+}
+
+/// A machine's compiled tier.
+pub(crate) struct Jit {
+    enter: Entry,
+    /// The entry of a body that has it compiled, from the first, which is 1.
+    due: u32,
+    /// Made when the first body is compiled, since many machines compile none.
+    parts: Option<(Compiler, CodeMemory)>,
+}
+
+impl Jit {
+    /// `None` where nothing is to be compiled, or nothing can be on this
+    /// system.
+    pub(crate) fn new(mode: Mode) -> Option<Jit> {
+        let due = match mode {
+            Mode::Off => return None,
+            Mode::On => ENTRIES,
+            Mode::Eager => 1,
+        };
+        Some(Jit {
+            enter: Entry::get()?,
+            due,
+            parts: None,
+        })
+    }
+
+    /// Have `code`, which was just loaded, compiled once it is due.
+    pub(crate) fn note_loaded(&self, code: CodeRef) {
+        if code.instructions.len() <= MOST {
+            code.tier.wait_for(self.due);
+        }
+    }
+
+    /// Compile `code`, whose frame is on top. Where that cannot be, it stays
+    /// interpreted, and is not asked about again.
+    pub(crate) fn compile(&mut self, heap: &Heap, code: CodeRef) {
+        if self.parts.is_none() {
+            self.parts = Compiler::new().zip(CodeMemory::new(MEMORY));
+        }
+        let Some((compiler, memory)) = &mut self.parts else {
+            return;
+        };
+        // SAFETY: the top frame's descriptor, which the frame roots, and whose
+        // unit it keeps in use, and so its constants.
+        let constants = unsafe {
+            let parts = heap.vm_code_parts_unchecked(code.desc);
+            std::slice::from_raw_parts(parts.constants, parts.len)
+        };
+        let body = Body {
+            code: &code,
+            constants,
+        };
+        // The loop that runs may be a nested one, with little of the native
+        // stack left. Cranelift needs under 96 KiB for the longest body.
+        match ensure_sufficient_stack(|| compiler.body(&body)) {
+            Ok(fragment) => {
+                if let Some(at) = memory.add(vec![fragment]) {
+                    code.tier.set_entry(at[0]);
+                }
+            }
+            // A test's lane is to see it. Elsewhere the program is right
+            // without it.
+            Err(failure) => assert!(self.due != 1, "{}: {failure}", code.id),
+        }
+    }
+
+    /// Run the code at `entry`, and answer the pc to go on at.
+    ///
+    /// # Safety
+    /// `entry` is `Tier::entry` of the body of the top frame, which is
+    /// complete and at its start: `frame` is its header, and `closure` the word
+    /// it has for its closure. No reference to its registers is live.
+    #[inline(always)]
+    pub(crate) unsafe fn enter(
+        &self,
+        entry: usize,
+        vm: &Mutator,
+        frame: *const ValueSlot,
+        closure: TaggedValue,
+    ) -> usize {
+        // SAFETY: the caller's. The code is the machine's, whose memory is
+        // there while it is, and so are the constants it reads: a frame keeps
+        // its descriptor.
+        let Left { exit, frame: top } = unsafe { self.enter.enter(entry, vm, frame, closure) };
+        debug_assert_eq!(top, frame);
+        exit as usize
+    }
 }

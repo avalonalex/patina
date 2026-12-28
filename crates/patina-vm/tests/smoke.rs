@@ -19,6 +19,7 @@ fn code_object_constructs() {
             source_map: vec![],
             register_roots: None,
             escaped: Default::default(),
+            tier: Default::default(),
         },
         constants: vec![],
         links: LinkTable::empty(),

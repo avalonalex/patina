@@ -276,6 +276,13 @@ pub struct VmState {
     /// (`PrimitiveEntry`), so every site of one asks the registry.
     #[trace(skip, reason = "a bitset over registry indices")]
     replaced_primitives: Vec<u64>,
+    /// The compiled tier (#1441), if it is on.
+    #[cfg(feature = "jit")]
+    #[trace(
+        skip,
+        reason = "machine code, which names values where their descriptors hold them"
+    )]
+    jit: Option<crate::jit::Jit>,
     /// Reusable argument buffer for `CallPrimitive` dispatch, taken out of
     /// the state (`mem::take`) for the duration of each call so re-entrant
     /// primitives see an empty buffer and simply allocate — only nested
@@ -602,6 +609,11 @@ impl VmState {
         let instance = Rc::clone(heap.borrow().instance());
         let assert_no_gc = AssertNoGcCount::of(&heap);
         let parameter_set = registry.resolve_index("scheme.base/%parameter-set!");
+        // A test's lane that asks for the tier must not pass without it.
+        #[cfg(not(feature = "jit"))]
+        if let Ok(asked @ ("on" | "eager")) = std::env::var("PATINA_JIT").as_deref() {
+            panic!("PATINA_JIT={asked}: this build has no compiled tier (feature `jit`)");
+        }
         let mut state = Self {
             execution: super::execution_state::ExecutionState::with_stack_cap(
                 stack_cap,
@@ -633,6 +645,8 @@ impl VmState {
             shadowed_primitives: Vec::new(),
             shadowed_controls: 0,
             replaced_primitives: Vec::new(),
+            #[cfg(feature = "jit")]
+            jit: crate::jit::Jit::new(crate::jit::Mode::from_env()),
             scratch_args: Vec::new(),
             tracer: None,
             library_registry: None,
@@ -1219,7 +1233,14 @@ impl VmState {
             code.escaped = escaped.clone();
             assert_runnable(&code, links.names().len());
             self.enter_primitives(&mut code.body.instructions);
-            descs.insert(label, self.store_loaded(code, top_id));
+            let desc = self.store_loaded(code, top_id);
+            // Bodies that the compiler made alone: the runtime's stubs, which
+            // are loaded one by one (`load`), are never compiled.
+            #[cfg(feature = "jit")]
+            if let Some(jit) = &self.jit {
+                jit.note_loaded(self.code_ref(desc).expect("a descriptor just made"));
+            }
+            descs.insert(label, desc);
         }
         let desc = descs[&top_label];
         // Under the window, which covers what the table links as well as
@@ -2654,10 +2675,12 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
         // Every loop the compiler emits passes one, since its jumps only go
         // forward.
         let step = match state.tracer.clone() {
-            None => run_bytecode::<false>(state, exit_depth),
+            #[cfg(feature = "jit")]
+            None if state.jit.is_some() => run_bytecode::<false, true>(state, exit_depth),
+            None => run_bytecode::<false, false>(state, exit_depth),
             Some(tracer) => {
                 trace_before(state, &tracer);
-                let step = run_bytecode::<true>(state, exit_depth);
+                let step = run_bytecode::<true, false>(state, exit_depth);
                 if let Ok(None) = step {
                     trace_after(state, &tracer);
                 }
@@ -3175,9 +3198,14 @@ fn store_global_cold(
 /// by `state.reg_at(base, …)` and `ExecutionState::set_top`, and answers what
 /// the instruction came to. `dispatch_loop` then comes back here.
 ///
-/// With `TRACED`, for an attached tracer, one instruction and no more.
+/// With `TRACED`, for an attached tracer, one instruction and no more. With
+/// `TIER`, code that is entered often is compiled and run so (#1441): a loop of
+/// its own, so that the other pays nothing for it.
 #[inline(never)]
-fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> Step {
+fn run_bytecode<const TRACED: bool, const TIER: bool>(
+    state: &mut VmState,
+    exit_depth: Depth,
+) -> Step {
     let mut run = Running::enter(state, exit_depth);
     // Of its own, so that no closure in an arm borrows `run` for it, and with
     // it the rest of `run`, which then stays in memory.
@@ -3317,6 +3345,16 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             }
         }};
     }
+    /// The top frame is at its code's start, and the poll is done: run what of
+    /// it is compiled.
+    macro_rules! start {
+        () => {
+            #[cfg(feature = "jit")]
+            if TIER && run.enter_compiled() {
+                return run.outside(|state, _| compile_top(state));
+            }
+        };
+    }
     /// The callee's frame is complete, and at its entry: the poll that every
     /// loop of the program passes (§12, #700).
     macro_rules! enter_callee {
@@ -3324,7 +3362,14 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
             if run.entry_polls() {
                 return run.outside(|state, _| poll_slow(state).map(|()| None));
             }
+            start!();
         };
+    }
+
+    // A frame that was pushed outside, or a callee whose poll was due.
+    #[cfg(feature = "jit")]
+    if run.at_start() {
+        start!();
     }
 
     loop {
@@ -4045,6 +4090,18 @@ fn run_bytecode<const TRACED: bool>(state: &mut VmState, exit_depth: Depth) -> S
     }
 }
 
+/// Compile the top frame's code (#1441), which the loop then enters again.
+#[cfg(feature = "jit")]
+fn compile_top(state: &mut VmState) -> Step {
+    let frame = state.execution.top_frame().expect("no active frame");
+    let code = state.code_ref(frame.desc)?;
+    let heap = state.heap.borrow();
+    if let Some(jit) = &mut state.jit {
+        jit.compile(&heap, code);
+    }
+    Ok(None)
+}
+
 /// The most arguments a primitive's call takes from registers with nothing
 /// allocated for them.
 const INLINE_ARGS: usize = 8;
@@ -4533,6 +4590,7 @@ pub(crate) fn read_an_unwritten_register(after: crate::test_support::Reuse) -> T
             id: CodeObjectId::label(),
             name: Some(std::sync::Arc::from(name)),
             escaped: Default::default(),
+            tier: Default::default(),
             instructions,
             num_regs,
             arity,
@@ -4833,6 +4891,7 @@ mod tests {
                 source_map: Vec::new(),
                 register_roots: None,
                 escaped: Default::default(),
+                tier: Default::default(),
             },
             links: LinkTable::empty(),
             constants: Vec::new(),
@@ -5739,6 +5798,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "jit"))]
+mod compiled_tests;
 
 #[cfg(test)]
 mod continuation_object_tests;

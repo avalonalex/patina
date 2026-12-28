@@ -187,6 +187,12 @@ impl Carrier {
         self.mutator.set_limit(limit);
     }
 
+    /// The words themselves, for compiled code (#1441), which takes their
+    /// address.
+    pub fn words(&self) -> &Mutator {
+        &self.mutator
+    }
+
     /// The stack's limit as last set, whatever is posted:
     /// [`Mutator::limit`] reads zero while something is.
     #[inline]

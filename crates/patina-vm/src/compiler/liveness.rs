@@ -776,6 +776,7 @@ mod tests {
                 source_map: vec![],
                 register_roots: None,
                 escaped: Default::default(),
+                tier: Default::default(),
             };
             std::panic::catch_unwind(|| check_operands(&code, 2, 3))
                 .err()
