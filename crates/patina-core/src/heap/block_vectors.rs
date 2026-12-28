@@ -73,7 +73,7 @@ const fn header_word(len: usize) -> u64 {
 }
 
 /// The offset of a vector's first element.
-const ELEMENTS: usize = 8;
+pub(super) const ELEMENTS: usize = 8;
 
 const _: () = {
     assert!(vector_bytes(0) == 16 && vector_bytes(1) == 16 && vector_bytes(2) == 32);

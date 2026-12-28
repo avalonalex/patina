@@ -1749,6 +1749,7 @@ was to be frozen after stage 6's spike, and is not ([§19](#19-stages), row 6).
 | 0x48 | `thread` | `Cell<*mut GreenThread>` | helpers |
 | 0x50 | `record` | `*const ()` (D9 on [#1053]): the carrier's record in its collector, what Rust alone reads of its allocation state and later the heap's shared part (Q-N2 (b)); written only by `bind_mutator` and `unbind_mutator`, on a carrier not shared | slow paths, helpers |
 | 0x58 | `status` | `Cell<u32>` | `Leaf` helper error and `Oom` status |
+| 0x5C | `redefined` | `Cell<u32>` (step 4 of [#1441]) | each compiled fragment, once: a bit for every operation it has in line that the program may have redefined |
 | 0x60 | `fenced_ap` | `usize`, reserved | §18 rule 4's standalone-fence variant, if stage 6 chooses it |
 | 0x68 | `quiesce_epoch` | `u64`, reserved | deferred code-memory reuse under N carriers |
 | 0x70 | `handshake` | `AtomicU32`, reserved | the stop-the-world handshake under N carriers |

@@ -174,6 +174,9 @@ pub struct Mutator {
     record: *const (),
     /// 0x58. A `Leaf` helper's error, and the `Oom` status (§8).
     status: U32,
+    /// 0x5C. The [`Mutator::mark_redefined`] marks, which compiled code tests
+    /// (#1441).
+    redefined: U32,
     /// 0x60. Reserved (C1): rule 4's standalone-fence variant, if stage 6
     /// chooses it (§18.2).
     fenced_ap: usize,
@@ -266,6 +269,7 @@ const _: () = {
     assert!(offset_of!(Mutator, thread) == 0x48);
     assert!(offset_of!(Mutator, record) == 0x50);
     assert!(offset_of!(Mutator, status) == 0x58);
+    assert!(offset_of!(Mutator, redefined) == 0x5C);
     assert!(offset_of!(Mutator, fenced_ap) == 0x60);
     assert!(offset_of!(Mutator, quiesce_epoch) == 0x68);
     assert!(offset_of!(Mutator, handshake) == 0x70);
@@ -288,6 +292,13 @@ const _: () = {
 impl Mutator {
     /// The offset of `reg_limit`, which a poll reads (`GcAttrs::poll`).
     pub const REG_LIMIT_OFFSET: u16 = std::mem::offset_of!(Mutator, reg_limit) as u16;
+
+    /// The offsets of the allocation buffer's next free byte and of its end,
+    /// which compiled code bumps for a pair (#1441).
+    pub const BUFFER_OFFSETS: [u16; 2] = [0x00, 0x08];
+
+    /// The offset of the marks of [`Self::mark_redefined`], 32 bits.
+    pub const REDEFINED_OFFSET: u16 = std::mem::offset_of!(Mutator, redefined) as u16;
 
     /// `reg_limit` while nothing is posted and the machine has no stack
     /// limit: the largest value, so that a frame entry's `top >= reg_limit`
@@ -312,6 +323,7 @@ impl Mutator {
             thread: Ptr::new(std::ptr::null_mut()),
             record: std::ptr::null(),
             status: U32::default(),
+            redefined: U32::default(),
             fenced_ap: 0,
             quiesce_epoch: 0,
             handshake: AtomicU32::new(0),
@@ -321,6 +333,18 @@ impl Mutator {
                 live_cx: U32::default(),
             },
         }
+    }
+
+    /// Set `marks` for good, of operations that compiled code has in line: the
+    /// program has given another value to a binding of one (#1441). The
+    /// embedder says which bit is whose.
+    pub fn mark_redefined(&self, marks: u32) {
+        self.redefined.set(self.redefined.get() | marks);
+    }
+
+    /// The marks set so far.
+    pub fn redefined(&self) -> u32 {
+        self.redefined.get()
     }
 
     /// The allocation buffer at 0x00, which the inline fast path bumps: a

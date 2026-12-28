@@ -61,6 +61,7 @@ pub mod budget;
 pub(crate) mod census;
 mod check;
 mod code_store;
+pub mod compiled;
 pub mod config;
 pub mod cx;
 mod documents;

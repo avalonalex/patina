@@ -1,11 +1,13 @@
-//! Fragments, made by Cranelift. This file and [`body`], which translates
-//! bytecode, are the only ones that name it, and they have no `unsafe` code:
+//! Fragments, made by Cranelift. This file, with [`body`] and
+//! [`operations`], which translate bytecode, are the only ones that name it, and they have no `unsafe` code:
 //! what they make is bytes, which `code_memory` installs.
 
 use super::Fragment;
 use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::ir::types::I64;
-use cranelift_codegen::ir::{self, AbiParam, InstBuilder, Signature, UserFuncName, Value};
+use cranelift_codegen::ir::{
+    self, AbiParam, InstBuilder, MemFlagsData, Signature, UserFuncName, Value,
+};
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::{Context, FinalizedRelocTarget};
@@ -13,6 +15,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 mod body;
+mod operations;
 pub(super) use body::Body;
 
 /// Whether the tier is for this processor and system (D7 of
@@ -46,6 +49,11 @@ fn isa() -> Option<OwnedTargetIsa> {
         isa.set("sign_return_address", "false").ok()?;
     }
     isa.finish(settings::Flags::new(flags)).ok()
+}
+
+/// Of a load or a store whose address is known to be good.
+fn trusted() -> MemFlagsData {
+    MemFlagsData::trusted()
 }
 
 /// Why there is no fragment: Cranelift's error, or what it panicked with.

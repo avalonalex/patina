@@ -991,12 +991,19 @@ impl VmState {
     /// overwritten; `CallPrimitive` sites for it deoptimize from now on.
     fn mark_shadowed_primitive(&mut self, index: usize) {
         set_bit(&mut self.shadowed_primitives, index);
+        #[cfg(feature = "jit")]
+        if let Some(primitive) = self.primitive_registry.get_by_index(index) {
+            let mark = crate::jit::marks::of_primitive(&primitive.qualified_name());
+            self.mutator.words().mark_redefined(mark);
+        }
     }
 
     /// Record that a binding of `form`'s procedure was given another value;
     /// its sites call their operator from now on.
     fn mark_shadowed_control(&mut self, form: ControlForm) {
         self.shadowed_controls |= form.bit();
+        #[cfg(feature = "jit")]
+        (self.mutator.words()).mark_redefined(crate::jit::marks::of_control(form));
     }
 
     /// Has a binding of `form`'s procedure been given another value?
