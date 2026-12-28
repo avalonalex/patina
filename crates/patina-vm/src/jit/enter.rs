@@ -1,7 +1,7 @@
 //! The way from Rust into compiled code: one small generated function, which
 //! has the platform's calling convention outside and a fragment's inside.
 
-use super::code_memory::CodeMemory;
+use super::code_memory::Block;
 use super::translate::Compiler;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{Mutator, ValueSlot};
@@ -41,10 +41,10 @@ impl Entry {
             let mut compiler = Compiler::new()?;
             let functions = vec![compiler.entry().ok()?, compiler.caller().ok()?];
             let bytes = functions.iter().map(|function| function.bytes.len() + 64);
-            let mut memory = CodeMemory::new(bytes.sum())?;
-            let at = memory.add(functions)?;
+            let mut block = Block::new(bytes.sum())?;
+            let at = block.add(&functions)?;
             // It is there for the process's life.
-            std::mem::forget(memory);
+            std::mem::forget(block);
             // SAFETY: the function just made, which `Compiler::entry` gives
             // this type's signature, in the platform's convention.
             let enter = unsafe { std::mem::transmute::<usize, Enter>(at[0]) };

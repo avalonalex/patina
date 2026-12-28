@@ -55,7 +55,7 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
 | When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), and the trial, [J2](#j2), are done. [J3](#j3) began on 2026-12-27, in steps ([#1441]) | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | [D8](#d8), before [J4](#j4); and within [J3](#j3), before the step that needs them, GC decisions 20 and 25 | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | [D8](#d8), before [J4](#j4). GC decisions 20 and 25, which [J3](#j3) needed, were taken on 2026-12-28 | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -671,11 +671,13 @@ anew at each turn.
 - **Limits.** A body over 500 bytecodes stays interpreted, and so does one whose fragments together hold over 1,000.
   Such repeats add 8% over 44 programs [P], but 70 conditional calls in a row turn 492 bytecodes into 15,000. The
   largest hot body we saw has 389, and about 500 with repeats (in `dynamic`, with `let` in place). Code stops growing at
-  8 MiB a heap, and then nothing new is compiled.
-- **A body that keeps failing its tests goes back.** Its compiled code goes on counting entries, at about three
-  instructions a call, and each failed type test is counted where it exits. So is each global that reads as unbound, as
-  every name does that a host's environment takes from its parent. If more than one entry in ten ends at either, its
-  `entry` and `takes` are taken back, for good. The code stays, because nothing in it has become wrong.
+  8 MiB a heap, or at a 16th of the heap's limit where that is less. Then nothing new is compiled until some code goes,
+  and a body that was refused waits for twice as many entries before it asks again.
+- **A body that keeps failing its tests stays compiled.** This plan had it go back to the interpreter once more than one
+  entry in ten ended at a failed test, for which compiled code would have had to count its entries, at about three
+  instructions a call. Measured in [J3](#j3)'s seventh step, there is little to win: of 21 loops written to leave
+  compiled code at every turn, 17 run no slower than interpreted, and the slowest, which captures a continuation each
+  time, 7% slower. So the rule was left out.
 
 ### 5.10 Exits, errors and continuations
 
@@ -697,15 +699,23 @@ anew at each turn.
 
 ### 5.11 Code memory
 
-A heap maps chunks of 64 KiB as it needs them, with ordinary page protection (`mprotect`). A chunk is writable only
+A machine maps blocks of 64 KiB as it needs them, with ordinary page protection (`mprotect`). A block is writable only
 while the interpreter copies a finished body into it, and executable the rest of the time. That is possible because the
-interpreter installs a body only when no compiled code of that heap is running. A body holds its chunk until the GC
-releases the code's unit, and a chunk is unmapped with its last body. Bodies are never replaced, so nothing has to wait
-for old code to finish.
+interpreter installs a body only when no compiled code of that machine is running. A body holds its block until the GC
+releases the code's unit, and a block is unmapped with its last body, but for one empty block, which stays for the next
+body: a program can run many forms that are each compiled and gone again. Bodies are never replaced, so nothing has to
+wait for old code to finish. A body that needs more than a block has one of its own, of as many times 64 KiB as it takes.
 
-The GC plan proposes more: one `MAP_JIT` reservation, slabs, epochs and a cap (its decision 20, still open). That works
-inside a hardened macOS app, where `mprotect` does not. But GitHub's hosted Macs do not enforce its protection [S], so
-only a real Mac could test it.
+Each block is charged to the heap as code is (`Heap::charge_code`), so it is in `(gc-stats)`'s `code-bytes` and counts
+toward the heap's limit. A program of the benchmark set holds 12 KiB of machine code in the median, and `compiler`,
+with the most, 322 KiB. So most programs have one block.
+
+What it costs: one body that lives keeps its whole block, and the room of the bodies that went is not used again before
+the block is.
+
+The GC plan had proposed more: one `MAP_JIT` reservation, slabs, epochs and a cap. That works inside a hardened macOS
+app with the entitlement `allow-jit`, where `mprotect` needs the wider `allow-unsigned-executable-memory`. But GitHub's
+hosted Macs do not enforce its protection [S], so only a real Mac could test it. The owner decided for the blocks on 2026-12-28 (GC decision 20).
 
 ### 5.12 Module, switches and tools
 
@@ -724,13 +734,26 @@ only a real Mac could test it.
   states; the clear at each collection and the stack limit that follows the granted memory
   ([§7.3](#73-what-it-asks-to-change), items 1 and 4); and the zero that a capture writes over each return address
   ([§5.4](#54-calls-returns-and-tail-calls)). `unsafe` stays in the four crates that have it today.
-- **Three ways to switch it off:** build without the feature, `PATINA_JIT=off`, and an interpreter setting for
-  embedders.
+- **Three ways to switch it off:** build without the feature, `PATINA_JIT=off`, and `HeapConfig::max_code(0)` for
+  embedders. With another number that setting is the limit of the machine code, 8 MiB unless set. No variable sets it.
 - **Platforms.** arm64 on macOS and Linux, and x86-64 Linux. x86-64 macOS stays interpreted, since Apple is retiring it.
   Where the system refuses executable memory, the program runs interpreted and `(jit-stats)` says so.
-- **To see what it does:** `patina --dump` marks fragments and exits, a build with Cranelift's disassembler prints the
-  machine code beside the bytecode, and `(jit-stats)` counts bodies, bytes, compile time and exits by reason. On Linux
-  it writes the map file that `perf` reads.
+- **To see what it does:** `(jit-stats)`, of `(patina debug)`, answers an alist on either backend and in every build. Its
+  first entry is `tier`: `on`, `eager`, `off`, `unavailable` where the system or the processor refuses, or `absent` in a
+  build without the feature and on the tree-walker. Where the tier is on, counts follow:
+
+  | Key | Counts |
+  |---|---|
+  | `bodies`, `bodies-compiled` | The bodies that have machine code now, and all that ever had |
+  | `bodies-refused` | The times that a body was due and there was no room for it |
+  | `instructions-compiled` | The bytecodes translated, with those of a body that then had no room |
+  | `block-bytes`, `block-limit` | The bytes of the blocks, and the most there may be |
+  | `compile-us` | Microseconds spent compiling |
+  | `call-exits`, `return-exits`, `other-exits` | How often compiled code left at a call or a return that is the interpreter's, or at another instruction |
+  | `failures` | How often it left because a helper failed, which raises an error |
+
+  Not built yet: `patina --dump` marks fragments and exits, a build with Cranelift's disassembler prints the machine
+  code beside the bytecode, and on Linux a map file for `perf`.
 
 ## 6. Using Cranelift
 
@@ -850,8 +873,8 @@ contract stays right for a later tier.
    can wait, because closures use helpers at first ([§5.8](#58-allocation-and-stores)). [J2](#j2) adds the descriptor's
    two words ([§5.3](#53-frames-and-values)). `entry` is written again when a body is compiled or given up, an exception
    to §6 that §11.2 already makes, and the planned `resume` word is not needed.
-7. **Code memory becomes smaller** ([§5.11](#511-code-memory)); GC decision 20. The trial's report puts it to the owner.
-   The cap is `PATINA_JIT_CODE_MAX`. Two gates in §19 fall away, in its rows for the JIT, stage 7 and SRFI 18: equal
+7. **Code memory becomes smaller** ([§5.11](#511-code-memory)); GC decision 20, taken on 2026-12-28. The cap is
+   `HeapConfig::max_code`, and not the variable `PATINA_JIT_CODE_MAX` that the GC plan named. Two gates in §19 fall away, in its rows for the JIT, stage 7 and SRFI 18: equal
    Tick counts, because the deterministic scheduler runs interpreted, and `jit-invalidate`, because nothing is ever
    invalidated.
 8. **Stage 5's exit, and each sub-stage's own check, need a fair comparison:** [D10](#d10).
@@ -885,7 +908,7 @@ while a fragment waits below it. Here no fragment ever waits.
 | K7's second half, the poll that counts for the deterministic scheduler | The GC plan's SRFI 18 row, for the interpreter's poll only: that scheduler runs interpreted ([§5.10](#510-exits-errors-and-continuations)) |
 | The helper table with its call-graph test, and refusing a body compiled for other heap attributes | Done with [J3](#j3)'s sixth step, and more simply. There are five helpers. Each has the machine by a shared reference, and all that collects or runs Scheme needs it by a unique one, so the compiler refuses what a call-graph test would look for. The attributes are asked for before anything is compiled ([§5.8](#58-allocation-and-stores)) |
 | When the heap bit, the eight tags and the 61-bit fixnum become binding, so that K6 can no longer fire | Done: they are binding since the owner's ruling on K6 of 2026-12-26, the row above |
-| The code-memory interface | [J3](#j3), with GC decision 20 |
+| The code-memory interface | Done with [J3](#j3)'s seventh step: a body's code is added when it is compiled and released with its unit ([§5.11](#511-code-memory)) |
 | The instructions for `car` and `vector-ref` on arm64, and the barrier's slow path as a stub that saves every register | [J2](#j2); and with an inline barrier ([J5](#j5)) |
 | The frozen `Mutator` and `GcAttrs` | Not frozen. The tests of their offsets stay |
 
@@ -981,7 +1004,8 @@ has every reading, what is weak and what did not run. [J3](#j3) began that day o
 that each leave every program right. Where the trial found a better way than [§5](#5-design-of-the-compiled-tier) says,
 the step that builds it changes the text there. With its fourth step, compiled code does arithmetic, tests, pairs,
 vectors and globals; with its fifth, calls between compiled procedures; with its sixth, helpers for closures, assigned
-variables, primitives and every other call. The accounting of its memory, the statistics and the test lanes are left.
+variables, primitives and every other call. With its seventh, machine code goes with the code it was made from, has a
+limit and counts in the heap, and `(jit-stats)` reports it. The test lanes and the document for readers are left.
 
 ## 10. Kill criteria and risks
 

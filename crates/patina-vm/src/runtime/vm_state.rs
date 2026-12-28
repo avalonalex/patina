@@ -646,7 +646,7 @@ impl VmState {
             shadowed_controls: 0,
             replaced_primitives: Vec::new(),
             #[cfg(feature = "jit")]
-            jit: crate::jit::Jit::new(crate::jit::Mode::from_env()),
+            jit: None,
             scratch_args: Vec::new(),
             tracer: None,
             library_registry: None,
@@ -1427,6 +1427,35 @@ impl VmState {
         }
     }
 
+    /// Have the compiled tier, if this machine is to have one, keep `cap` bytes
+    /// of machine code at most, and no more than a 16th of the heap's limit.
+    /// Before anything is compiled.
+    #[cfg(feature = "jit")]
+    pub(crate) fn start_compiled_tier(&mut self, cap: u64) {
+        let most = cap.min(self.heap.borrow().heap_limit() as u64 / 16);
+        self.jit = crate::jit::Jit::new(crate::jit::Mode::from_env(), most as usize);
+    }
+
+    /// Have another tier, or none, from here on: what is loaded and was compiled
+    /// by the one before is interpreted, since its code goes with that.
+    #[cfg(all(test, feature = "jit"))]
+    pub(crate) fn replace_compiled_tier(&mut self, jit: Option<crate::jit::Jit>) {
+        for slot in self.code_slots.iter().flatten() {
+            // SAFETY: a slot's body, which is there while the slot names it.
+            unsafe { &*slot.body }.tier.forget();
+        }
+        self.jit = jit;
+    }
+
+    /// Let go of the machine code of a body that is about to be dropped: of its
+    /// unit, no frame is left, and nothing else names it.
+    #[cfg(feature = "jit")]
+    fn release_machine_code(&mut self, body: Option<&CodeBody>) {
+        if let (Some(jit), Some(body)) = (&mut self.jit, body) {
+            jit.release(body);
+        }
+    }
+
     /// Release each member of `unit` whose slot still holds it: take its
     /// body and its link table out of its descriptor, which is left
     /// poisoned (`Heap::release_vm_code`), and give its slot to later code.
@@ -1447,6 +1476,8 @@ impl VmState {
                 taken.is_some(),
                 "{id:?}'s descriptor gave up its body before the release, unabsorbed"
             );
+            #[cfg(feature = "jit")]
+            self.release_machine_code(taken.as_ref().and_then(|taken| taken.body.downcast_ref()));
             released.extend(taken);
             self.code_slots[id.index()] = None;
             self.free_code_ids.extend(id.next_generation());
@@ -1480,6 +1511,8 @@ impl VmState {
             let Some(slot) = held else {
                 continue;
             };
+            #[cfg(feature = "jit")]
+            self.release_machine_code(body);
             self.code_slots[id.index()] = None;
             self.free_code_ids.extend(id.next_generation());
             if let Some(unit) = self.code_units.get_mut(&slot.unit) {

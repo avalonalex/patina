@@ -3185,6 +3185,12 @@ impl Reentry {
 }
 
 impl patina_primitives::ApplyContext for VmApplyContext {
+    #[cfg(feature = "jit")]
+    fn jit_stats(&self) -> patina_primitives::JitStats {
+        // SAFETY: we have exclusive access (see struct doc comment).
+        crate::jit::Jit::stats(unsafe { &*self.state }.jit.as_ref())
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "[no-driver] holds `args` until the call returns: a closure callee gets them \

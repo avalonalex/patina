@@ -39,12 +39,13 @@ pub const HEAP_MAX_VAR: &str = "PATINA_HEAP_MAX";
 pub struct HeapConfig {
     max_stack: Option<u64>,
     max_heap: Option<u64>,
+    max_code: Option<u64>,
     policy: HeapPolicy,
 }
 
 /// A heap's collection policy (`PRD/GC_PRD.md` §9): whether its collector
 /// runs sticky generations and whether it evacuates. Fixed for the heap's
-/// life (§2 decision 25, Proposed), because code compiled for one heap
+/// life (§2 decision 25), because code compiled for one heap
 /// compiles its barrier kind in (§10). Both are `false` until a measured
 /// gate turns one on: generations at stage 7 ([K1]), evacuation at stage 8;
 /// a heap built under the tree-walker stays `{false, false}` for good
@@ -123,6 +124,21 @@ impl HeapConfig {
     pub fn max_stack(&mut self, bytes: u64) -> &mut Self {
         self.max_stack = Some(bytes);
         self
+    }
+
+    /// Set the most bytes of machine code that the VM keeps, in blocks of 64
+    /// KiB: 0 has it compile nothing, and run every procedure in its
+    /// interpreter. Only a build with the VM's feature `jit` compiles (#1441),
+    /// and the setting may change until that is the default. The heap's limit
+    /// holds the code to a 16th of itself besides.
+    pub fn max_code(&mut self, bytes: u64) -> &mut Self {
+        self.max_code = Some(bytes);
+        self
+    }
+
+    /// What [`HeapConfig::max_code`] set, or 8 MiB.
+    pub fn code_cap(&self) -> u64 {
+        self.max_code.unwrap_or(8 << 20)
     }
 
     /// The main stack's cap under this configuration, in bytes: what

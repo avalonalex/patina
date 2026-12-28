@@ -371,6 +371,19 @@ impl Tier {
         more != 0
     }
 
+    /// Have no machine code, for good.
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.takes.store(0, Ordering::Relaxed);
+        self.entry.store(0, Ordering::Relaxed);
+        self.wait.store(0, Ordering::Relaxed);
+    }
+
+    /// Have the body compiled once it has waited for as many entries again.
+    pub(crate) fn wait_as_long_again(&self) {
+        self.wait_until(self.waited.load(Ordering::Relaxed).saturating_mul(2));
+    }
+
     /// Count an entry. Whether it is the one that has the body compiled, which
     /// leaves none that does.
     #[inline(always)]

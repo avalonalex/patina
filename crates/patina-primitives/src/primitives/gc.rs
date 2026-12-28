@@ -243,7 +243,8 @@
 //!   charges, are not in it: they stay in `external-bytes`.
 //! - `code-bytes` (#1354): the part of `external-bytes` that is compiled
 //!   code. On the VM each loaded body, with its instructions and source map,
-//!   and each unit's link table and register maps; on the tree-walker each
+//!   and each unit's link table and register maps, and the blocks of its
+//!   machine code (#1441); on the tree-walker each
 //!   lambda of which, or of one around it, a closure has been made. The
 //!   pacing leaves it out of the live bytes it doubles (`live-bytes`).
 //!
@@ -298,8 +299,8 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
     ));
 }
 
-/// Register `notify-idle`, after every primitive registered before it
-/// (`register_all`), so that no other primitive's index moves (#608).
+/// Register `notify-idle`, and `jit-stats` after it: last of all primitives
+/// (`register_all`), so that no other one's index moves (#608).
 pub(super) fn register_last(registry: &mut PrimitiveRegistry) {
     // `Transfer`, as a read is that may wait: its call may be suspended.
     registry.register(
@@ -313,6 +314,33 @@ pub(super) fn register_last(registry: &mut PrimitiveRegistry) {
         )
         .with_class(PrimClass::Transfer),
     );
+    registry.register(PrimitiveFn::new_higher_order(
+        "patina.debug",
+        "jit-stats",
+        Arity::Exact(0),
+        "Return an alist of what the VM's compiled tier is, `on`, `eager`, `off`, `unavailable` \
+         or `absent`, and of what it has compiled.",
+        jit_stats,
+    ));
+}
+
+/// What the machine says of its compiled tier (#1441), which is `absent` on the
+/// tree-walker and in a build without the feature `jit`.
+fn jit_stats<'gc>(
+    cx: &mut Cx<'gc>,
+    ctx: &dyn ApplyContext,
+    _args: &[Value<'gc>],
+) -> Result<Value<'gc>, EvalError> {
+    let (tier, counts) = ctx.jit_stats();
+    let mut entries = vec![("tier", cx.intern_symbol(tier))];
+    entries.extend((counts.into_iter()).map(|(name, count)| (name, Value::fixnum(count as i64))));
+    let entries: Vec<_> = (entries.into_iter())
+        .map(|(name, value)| {
+            let key = cx.intern_symbol(name);
+            cx.alloc_pair(key, value)
+        })
+        .collect();
+    Ok(cx.list_from_iter(entries))
 }
 
 /// The program is about to wait where the heap cannot see it (5e.6, #1057):

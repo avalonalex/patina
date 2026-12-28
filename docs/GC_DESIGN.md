@@ -2661,7 +2661,12 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
     bodies share, its link table and its register maps, held by the link
     table, which goes at code release. Pass 5 trims a lambda's vectors before
     it is loaded: their slack was 30% of what they held after a load of
-    25 libraries;
+    25 libraries. In a build with the feature `jit`, each block of machine
+    code too (#1441, `jit/code_memory.rs`), 64 KiB as a rule, charged while
+    it is mapped: a body's machine code goes where the body does, and the
+    block with its last body, but for one that stays for the next. A test
+    that holds external or live bytes to a few KB takes the blocks off
+    (`BLOCKS` in `patina-tests`' `common`);
   - on the tree-walker each lambda's shape, its nodes and the names the CPS
     transform made for them, charged at the first closure made of it. A
     lambda inside it is charged with it, on its own account, so one whose

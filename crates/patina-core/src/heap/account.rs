@@ -845,13 +845,13 @@ impl Drop for FilePortCharge {
 /// What compiled code holds in Rust, charged as external bytes for as long as
 /// this is held (#1354): made with the charge, and given back by its drop
 /// alone, so once, wherever that is. The entry of a VM body in the code
-/// store, a VM unit's link table and a tree-walker lambda's shape hold one
-/// each. Its drop borrows nothing.
+/// store, a VM unit's link table, a tree-walker lambda's shape and a block of
+/// the VM's machine code (#1441) hold one each. Its drop borrows nothing.
 ///
 /// Counted apart too ([`Heap::code_bytes`]), since the pacing leaves it out
 /// of the L it doubles (`MajorGc::target`).
 #[derive(Debug)]
-pub(crate) struct CodeCharge {
+pub struct CodeCharge {
     counts: Rc<SharedCounts>,
     bytes: usize,
 }
@@ -1381,9 +1381,16 @@ impl Heap {
         self.external_bytes_handle().release(bytes);
     }
 
+    /// Charge `bytes` of machine code, which the VM keeps outside the heap
+    /// (#1441), for as long as what this answers is held.
+    #[doc(hidden)]
+    pub fn charge_code(&self, bytes: usize) -> CodeCharge {
+        CodeCharge::new(self, bytes)
+    }
+
     /// `(gc-stats)`'s `code-bytes` (#1354): the part of
-    /// [`Heap::external_bytes`] that compiled code holds, the VM's bodies and
-    /// link tables or the tree-walker's lambdas.
+    /// [`Heap::external_bytes`] that compiled code holds, the VM's bodies, link
+    /// tables and machine code or the tree-walker's lambdas.
     pub fn code_bytes(&self) -> usize {
         self.account.shared.code.get()
     }
