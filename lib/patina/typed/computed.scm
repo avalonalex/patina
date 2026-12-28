@@ -21,19 +21,22 @@
   (if (not (assq rule type-rules))
       (if (null? places)                ; in files nothing runs, so there the line has to do
           (wrong (list "there is no type rule with this name:" (code rule))
-                 (list "before this form runs, give it one:" (code (list 'type-rule! (list 'quote rule) '...))))))
+                 (list "before this form runs, give it one:"
+                       (code (list 'type-rule! (list 'quote rule) '...))))))
   (set! computed-here (cons (cons x (cons form (cons rule env))) computed-here)))
 (define computed-rules '())             ; ((rule compute . type) ...): what a rule for calls is made of
 (define (computed-by x type sc)         ; the rule for calls of the variable x, or #f
   (let* ((c (assq x computed-here)) (r (and c (assq (third c) type-rules))))
     (if (and c (not (tagged? type 'fn 'both)))
         (parameterize ((place (second c)))
-          (wrong (list "a type rule is for the calls of a procedure, and this is none:" (code (show type))))))
+          (wrong (list "a type rule is for the calls of a procedure, and this is none:"
+                       (code (show type))))))
     (and r
          (let* ((read (reader-of-answers (car r) (cdr (cddr c)) (second c) sc))
                 (rule (lambda (e sc want)
                         (let* ((args (read-arguments (cdr e) sc))
-                               (known (filter result? (map argument-result args))) (inside (fold learn sc known))
+                               (known (filter result? (map argument-result args)))
+                               (inside (fold learn sc known))
                                (computed (and inside (not (any? never? known)) (read args inside (cdr r)))))
                           (parameterize ((nothing-is-written? #t))
                             (apply-to (value (or computed type)) args sc want))))))
@@ -96,10 +99,12 @@
             ((and (pair? t) (not (eq? 'quote (car t)))) (cons (without-strings (car t)) (without-strings (cdr t))))
             (else t)))
     (let ((answer (answer-of rule compute (map show-argument args))))
-      (define (no . lines) (apply wrong (list "the type rule" (code rule) "gives" (code answer)) lines))
+      (define (no . lines)
+        (apply wrong (list "the type rule" (code rule) "gives" (code answer)) lines))
       (and answer
            (let ((t (begin
-                      (if (larger-than? 1000 answer) (wrong (list "the type rule" (code rule) "gives a circle, or far too much")))
+                      (if (larger-than? 1000 answer)
+                          (wrong (list "the type rule" (code rule) "gives a circle, or far too much")))
                       (reading-types
                        (lambda ()
                          (let ((new (without-strings answer)))
@@ -125,5 +130,6 @@
         (let ((x (vector-ref x 0)))
           (apply wrong (list "the type rule" (code rule) "ends with an error for" (code types))
                  (if (error-object? x)
-                     (list (cons (error-object-message x) (map code (error-object-irritants x)))) (list (list (code x)))))))
+                     (list (cons (error-object-message x) (map code (error-object-irritants x))))
+                     (list (list (code x)))))))
     (car x)))

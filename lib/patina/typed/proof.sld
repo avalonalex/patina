@@ -1,0 +1,28 @@
+;; Lemmas of `(patina typed)` that are theorems of `(patina proof)` (#1313):
+;;
+;;   (define-lemma name type by theorem)
+;;
+;; This library asks the kernel whether the theorem proves what the type says.  Without it, no lemma is
+;; accepted, and nobody pays for the proofs of others.  (statement-of '(-> (n : Natural) ...)) shows what
+;; a theorem has to prove.  See PRD/typed/TYPED_DESIGN.md, chapter 15, and lemmas.scm.
+;;
+;; An experiment: until #1315 is finished, names here may change without notice.
+(define-library (patina typed proof)
+  (import (scheme base) (only (patina typed check) statement-of set-prover! code)
+          (only (patina proof) declare! proof-environment) (only (patina proof kernel) axioms-used))
+  (export statement-of)
+  (begin
+    (set-prover!
+     (lambda (statement as-written theorem)
+       (guard (e ((error-object? e)
+                  (list (list "the theorem" (code theorem) "has to prove" (code as-written))
+                        (cons (error-object-message e) (map code (error-object-irritants e))))))
+         (declare! 'example (list statement theorem))
+         ;; The one axiom of the library itself is Lean's.  What else a proof rests on, somebody believes.
+         (let next ((l (axioms-used (proof-environment) theorem)))
+           (cond ((null? l) #t)
+                 ((eq? 'Quot.sound (car l)) (next (cdr l)))
+                 ((eq? 'sorry (car l)) (list (list "the proof of" (code theorem) "has a hole: sorry")))
+                 (else (list (list "the theorem" (code theorem) "rests on the axiom" (code (car l)))
+                             "if you believe it, say so: define a procedure that does nothing, and"
+                             "write (believe ...) for its type")))))))))

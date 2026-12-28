@@ -133,7 +133,7 @@
 (shows Vector                           ; so a vector of such numbers is some vector
   (: f (-> (v : (Vectorof Any)) (Vectorof (i : Natural where (< i (vector-length v)))) Any))
   (define (f v is) (same is)))
-(shows (Listof Integer)                 ; nobody else knows the test
+(shows (U '() (Pairof 1 (Listof Integer)))    ; nobody else knows the test
   (: s? (-> (Listof Integer) Boolean)) (define (s? l) (or (null? l) (= 1 (car l))))
   (: f (-> (l : (Listof Integer) where (s? l)) Any)) (define (f l) (same l)) (f '()))
 (shows Procedure (same (lambda (x) x)))

@@ -81,7 +81,7 @@
   (syntax-rules ()
     ((_ (x ...) e) (if (guarded? x ...) (let ((x (behind x)) ...) e) e))))
 (define-syntax if-defined               ; (if-defined (form ...) this that): does one define a name?
-  (syntax-rules (begin define define-values define-record-type define-syntax : define-type believe)
+  (syntax-rules (begin define define-values define-record-type define-syntax : define-type define-lemma believe)
     ((_ () this that) that)
     ((_ ((begin)) this that) this)
     ((_ ((begin form ...) . more) this that) (if-defined (form ... . more) this that))
@@ -92,6 +92,7 @@
     ((_ ((: . x) . more) this that) this)
     ((_ ((define-type . x) . more) this that) this)
     ((_ ((believe . x) . more) this that) this)
+    ((_ ((define-lemma . x) . more) this that) this)
     ((_ (form . more) this that) (if-defined more this that))))
 
 ;;; ((name . thunk) ...) for what these forms define or believe.  how: value-named, or only-named if
@@ -100,13 +101,14 @@
   (syntax-rules () ((_ how form ...) (append (values-in how form) ...))))
 (define-syntax only-named (syntax-rules () ((_ name x) (cons 'x #f))))
 (define-syntax values-in
-  (syntax-rules (begin define define-values define-record-type define-type believe)
+  (syntax-rules (begin define define-values define-record-type define-type define-lemma believe)
     ((_ how (begin form ...)) (values-named how form ...))
     ((_ how (define (name . formals) . body)) (list (how name name)))
     ((_ how (define name e)) (list (how name name)))
     ((_ how (define-values formals e)) (values-of how formals))
     ((_ how (define-type (name . parameters) . type)) (list (how name name)))
     ((_ how (define-type name . type)) (list (how name name)))
+    ((_ how (define-lemma name . type)) (list (how name name)))
     ((_ how (believe name type . by)) (list (value-named name name)))
     ((_ how (define-record-type type (maker . x) test (field name ...) ...))
      (append (list (how type type) (how maker maker) (how test test))
@@ -131,5 +133,5 @@
   => else and begin case cond cond-expand define define-record-type define-syntax define-values do
   expand guard if include include-ci lambda let let* let*-values let-syntax let-values letrec
   letrec* letrec-syntax or parameterize quasiquote quote set! syntax-error unless unquote
-  unquote-splicing when syntax-rules case-lambda delay delay-force define-type believe ann trust
+  unquote-splicing when syntax-rules case-lambda delay delay-force define-type define-lemma believe ann trust
   : typed use export)

@@ -15,7 +15,7 @@
     (only (_ _ name ...)) (except (_ _ name ...)) (prefix (_ _ name)) (rename (_ _ (name name) ...))
     (ann (_ _ type)) (trust (_ _ type))
     (define (_ name _) (_ (name . formals) _ _ ...)) (define-values (_ formals _))
-    (: (_ name type)) (believe (_ name type) (_ name type by name))
+    (: (_ name type)) (believe (_ name type) (_ name type by name)) (define-lemma (_ name type by name))
     (define-type (_ name type) (_ (name A ...) type) (_ name) (_ (name A ...)))
     (define-record-type (_ name (maker field ...) test (field reader modifier ...) ...))
     (define-syntax (_ name _))))

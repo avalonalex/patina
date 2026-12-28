@@ -13,7 +13,7 @@
 (define-record-type item
   (new-item kind form names expression number) item?
   (kind item-kind) (form item-form) (names item-names)
-  (expression item-expression set-item-expression!)     ; #f for a procedure that is only believed
+  (expression item-expression set-item-expression!)     ; #f for a procedure that is only believed, or a lemma
   (number item-number set-item-number!))
 (define (make-item kind form names expression) (new-item kind form names expression 0))
 (define (kind? . kinds) (lambda (i) (memq (item-kind i) kinds)))
@@ -33,6 +33,8 @@
            ((form-of? f ':) (one 'line (list (second f)) (third f)))
            ((form-of? f 'define-type) (one 'type '() #f))
            ((form-of? f 'believe) (one 'belief (list (second f)) (third f)))
+           ((form-of? f 'define-lemma)
+            (append (one 'line (list (second f)) (third f)) (one 'procedure (list (second f)) #f)))
            ((form-of? f 'define-record-type) (one 'record (record-names f) #f))
            ((form-of? f 'define-values) (one 'values (names-of (second f)) (third f)))
            ((not (form-of? f 'define)) (one 'expression '() f))
@@ -125,7 +127,9 @@
   (map-in-order
    (lambda (i)
      (parameterize ((place (item-form i)) (whose (if top? (whose-item i) (whose))))
-       (define (type) (type-written (item-expression i) sc))
+       (define (type)
+         (if (form-of? (item-form i) 'define-lemma) (type-of-lemma (item-form i))
+             (type-written (item-expression i) sc)))
        (cons (car (item-names i)) (if top? (catch type (lambda (c) (report c) #f)) (type)))))
    lines))
 (define (definitions-of i b types)
