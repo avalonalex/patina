@@ -329,6 +329,9 @@ pub struct Tier {
     /// be compiled.
     #[cfg(feature = "jit")]
     wait: std::sync::atomic::AtomicU32,
+    /// The entries that it has waited for in all, once `wait` is at an end.
+    #[cfg(feature = "jit")]
+    waited: std::sync::atomic::AtomicU32,
 }
 
 /// A copy of a body is another body, which has no machine code.
@@ -357,9 +360,15 @@ impl Tier {
         ]
     };
 
-    /// Have the `n`th entry from here compile the body, or none if `n` is 0.
-    pub(crate) fn wait_for(&self, n: u32) {
-        self.wait.store(n, Ordering::Relaxed);
+    /// Have the `n`th entry since the body was loaded compile it. Whether that
+    /// is to come: otherwise nothing changes.
+    pub(crate) fn wait_until(&self, n: u32) -> bool {
+        let more = n.saturating_sub(self.waited.load(Ordering::Relaxed));
+        if more != 0 {
+            self.wait.store(more, Ordering::Relaxed);
+            self.waited.store(n, Ordering::Relaxed);
+        }
+        more != 0
     }
 
     /// Count an entry. Whether it is the one that has the body compiled, which

@@ -62,8 +62,11 @@ struct Fragment {
     addresses: Vec<(usize, usize)>,
 }
 
-/// The entries that a body is interpreted for before it is compiled (§5.9).
+/// The entries that a body is interpreted for before it is compiled (§5.9), and
+/// how many more for each instruction that the machine has compiled: a program
+/// that has spent much on it already must want the next body more.
 const ENTRIES: u32 = 2_000;
+const MORE_ENTRIES: u32 = 2;
 
 /// The most instructions of a body that is compiled, and of its fragments
 /// together: what follows a call is in more than one of them.
@@ -99,6 +102,8 @@ pub(crate) struct Jit {
     enter: Entry,
     /// The entry of a body that has it compiled, from the first, which is 1.
     due: u32,
+    /// The instructions of the bodies compiled.
+    compiled: u32,
     /// What a helper failed with, until the loop that entered the code that
     /// called it has it.
     pub(crate) failure: OnceCell<Failure>,
@@ -123,6 +128,7 @@ impl Jit {
         Some(Jit {
             enter: Entry::get()?,
             due,
+            compiled: 0,
             failure: OnceCell::new(),
             #[cfg(test)]
             left_at: Default::default(),
@@ -133,13 +139,20 @@ impl Jit {
     /// Have `code`, which was just loaded, compiled once it is due.
     pub(crate) fn note_loaded(&self, code: CodeRef) {
         if code.instructions.len() <= MOST {
-            code.tier.wait_for(self.due);
+            code.tier.wait_until(self.due);
         }
     }
 
     /// Compile `code`, whose frame is on top. Where that cannot be, it stays
     /// interpreted, and is not asked about again.
     pub(crate) fn compile(&mut self, heap: &Heap, primitives: &PrimitiveRegistry, code: CodeRef) {
+        let due = match self.due {
+            ENTRIES => ENTRIES + MORE_ENTRIES * self.compiled,
+            due => due,
+        };
+        if code.tier.wait_until(due) {
+            return;
+        }
         // With one of its marks set, it would leave where it starts.
         let marked = heap.mutator().words().redefined() & marks::of_body(&code) != 0;
         if marked || !translate::suits(&heap.gc_attrs()) {
@@ -177,6 +190,7 @@ impl Jit {
         match ensure_sufficient_stack(|| compiler.body(&body)) {
             Ok(None) => {}
             Ok(Some(fragments)) => {
+                self.compiled += code.instructions.len() as u32;
                 if let Some(at) = memory.add(fragments) {
                     code.set_entry(at[0]);
                 }

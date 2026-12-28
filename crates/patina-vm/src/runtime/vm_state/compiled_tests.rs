@@ -207,7 +207,9 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
     }
 }
 
-/// A body is compiled at its 2,000th entry, and one that is too long at none.
+/// A body is compiled at its 2,000th entry, the next one two entries later for
+/// each instruction of the first, and one that is too long at none. (An entry
+/// that puts a body off counts twice, since the loop makes it again.)
 #[test]
 fn a_body_is_compiled_once_it_is_due() {
     let Some(mut state) = machine(Mode::On) else {
@@ -218,16 +220,23 @@ fn a_body_is_compiled_once_it_is_due() {
         dst: 0,
         val: fixnum(1),
     };
-    let (short, short_code) =
-        closure_of(&mut state, body(vec![one.clone(), ret.clone()], vec![], 0));
-    let mut long = vec![one; 500];
-    long.push(ret);
-    let (long, long_code) = closure_of(&mut state, body(long, vec![], 0));
-    for entry in 1..=2_001 {
-        assert_eq!(call(&mut state, short, &[]).unwrap(), fixnum(1));
-        assert_eq!(call(&mut state, long, &[]).unwrap(), fixnum(1));
-        assert_eq!(short_code.tier.entry() != 0, entry >= 2_000, "{entry}");
-        assert_eq!(long_code.tier.entry(), 0);
+    let mut of = |instructions: usize| {
+        let mut code = vec![one.clone(); instructions - 1];
+        code.push(ret.clone());
+        closure_of(&mut state, body(code, vec![], 0))
+    };
+    let bodies = [
+        (of(50), 2_000),
+        (of(2), 2_099),
+        (of(2), 2_102),
+        (of(501), 0),
+    ];
+    for entry in 1..=2_110 {
+        for &((closure, code), due) in &bodies {
+            assert_eq!(call(&mut state, closure, &[]).unwrap(), fixnum(1));
+            let compiled = due != 0 && entry >= due;
+            assert_eq!(code.tier.entry() != 0, compiled, "{entry} of {due}");
+        }
     }
 }
 
@@ -304,9 +313,10 @@ fn a_helpers_read_of_a_retired_register_panics() {
     let list = state.heap.borrow().alloc_pair(fixnum(1), TaggedValue::NULL);
     let object = body(
         vec![
+            Instruction::LoadSelf { dst: 0 },
             Instruction::LoadConst { dst: 1, idx: 0 },
             Instruction::TailApply {
-                func: 1,
+                func: 0,
                 args: vec![4, 1],
             },
         ],

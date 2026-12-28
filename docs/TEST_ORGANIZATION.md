@@ -559,7 +559,8 @@ cargo test --release -p patina-vm --features jit --lib -- compiled_tests
 `PATINA_JIT=eager` has every body compiled at its first entry, and a body that Cranelift fails on ends the process, so
 any suite can run on compiled code, in a build with the feature: `cargo build --release -p patina-repl --features jit`,
 then `PATINA_JIT=eager ./scripts/run_chibi_tests.sh`. A build without the feature refuses the variable, rather than pass
-a lane that compiled nothing. `off` compiles nothing, and unset, a body is compiled at its 2,000th entry.
+a lane that compiled nothing. `off` compiles nothing, and unset, a body is compiled at its 2,000th entry, or later where
+much has been compiled before it.
 
 The tier's own tests are of two kinds. `jit/translate/tests.rs` runs fragments made by hand: what the entry function
 passes and answers, ten million jumps from one fragment to another, code added to a page whose code has run, memory that

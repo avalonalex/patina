@@ -133,6 +133,20 @@ impl<'a> Caller<'a> {
         // SAFETY: an operand.
         let register = |&reg: &Reg| unsafe { self.register(reg) };
         let callee = register(func);
+        // Before anything is read for it: most of what this cannot call is a
+        // continuation, or one of the primitives that the machine does itself.
+        let closure = CodeRef::of_closure(heap, callee);
+        let procedure = match closure {
+            Some(_) => None,
+            None => heap.get_procedure(callee),
+        };
+        let name = procedure.as_deref().map(|procedure| {
+            let Procedure::Primitive { qualified_name, .. } = procedure;
+            &**qualified_name
+        });
+        if closure.is_none() && name.is_none_or(|name| name != VALUES && is_excluded(name)) {
+            return Ok(None);
+        }
         let (registers, list) = match args.split_last() {
             Some((list, before)) if spreads => match heap.list_to_vec(register(list)) {
                 Some(list) => (before, list),
@@ -157,7 +171,7 @@ impl<'a> Caller<'a> {
         // the stack was granted (`Carrier::set_stack_granted`).
         let mut top = unsafe { Top::at(self.frame, std::ptr::without_provenance(limit - 1)) };
 
-        if let Some(code) = CodeRef::of_closure(heap, callee) {
+        if let Some(code) = closure {
             let (fixed, rest) = match code.arity {
                 Arity::Fixed(fixed) => (usize::from(fixed), false),
                 Arity::Variadic(fixed) => (usize::from(fixed), true),
@@ -200,7 +214,7 @@ impl<'a> Caller<'a> {
 
         // SAFETY: `top` is current.
         let address = dst.map_or_else(|| unsafe { top.return_address() }, |_| back);
-        let Some(procedure) = heap.get_procedure(callee).filter(|_| address != 0) else {
+        let Some(procedure) = procedure.filter(|_| address != 0) else {
             return Ok(None);
         };
         let Procedure::Primitive {
@@ -210,9 +224,6 @@ impl<'a> Caller<'a> {
         } = &*procedure;
         let value = if **qualified_name == *VALUES {
             heap.values_of(given)
-        } else if is_excluded(qualified_name) {
-            // One that the machine does itself.
-            return Ok(None);
         } else {
             let registry = self.state.primitive_registry();
             let index = registry.resolve_index_cached(qualified_name, registry_index);

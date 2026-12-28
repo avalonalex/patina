@@ -659,10 +659,13 @@ anew at each turn.
 
 ### 5.9 When to compile
 
-- **Each body counts its entries down** from 3,000 for each bytecode it has (`fib`: 39,000), at about three instructions
-  a call. At zero it is compiled and entered at once. Compiled code leaves the call of an uncompiled body to the
-  interpreter, which counts it, so a procedure that only compiled code calls is compiled as well. In the simulation no program then runs more
-  than 2% slower than interpreted, even in a run of 0.03 s [I]. While the JIT is switched off nothing is counted.
+- **Each body counts its entries down** from 2,000, and from two more for each bytecode that the machine has compiled by
+  then, at about three instructions a call. At zero it is compiled and entered at once. So a program that has spent much on
+  compiling must want the next body more: without the second part `compiler`, which has many bodies, ran 14% slower than
+  interpreted in runs of 0.1 s, and with it 1% ([#1441], step 6). The study counted 3,000 for each bytecode of the body
+  (`fib`: 39,000), and the trial found this better. Compiled code leaves the call of an uncompiled body to the
+  interpreter, which counts it, so a procedure that only compiled code calls is compiled as well. While the JIT is
+  switched off nothing is counted.
 - **Compiling runs on the program's own thread at first:** 5 ms of a 1 s run in the median program and 41 ms at most
   [I]. [J4](#j4) moves it to a second thread, which allows a threshold of 1,000 entries.
 - **Limits.** A body over 500 bytecodes stays interpreted, and so does one whose fragments together hold over 1,000.
