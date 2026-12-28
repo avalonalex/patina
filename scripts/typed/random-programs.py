@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted]
-                          [--library=FOLDER] [--out=FILE] [--keep=FILE] [--ask=FILE]
+                          [--library=FOLDER] [--out=FILE] [--keep=FILE] [--ask=FILE [--about=WORDS]]
 
 Looks for programs that the checker accepts and that fail all the same.
 
@@ -27,7 +27,8 @@ program that changes a constant is left out, because the checker does not look f
 --out=FILE        gets what was found, each time a whole program that can be run again
 --keep=FILE       gets programs that this checker refuses and that do fail, a few for each kind of
                   complaint, for --ask with another checker
---ask=FILE        makes no programs: which of those in this file does this checker accept?
+--ask=FILE        makes no programs: does this checker accept one of those in this file?
+--about=WORDS     a complaint of the other checker: programs with one like it are asked about first
 
 PATINA is the binary (default: target/release/patina of this checkout), and PATINA_LIBRARY_PATH says
 where the standard libraries are (default: lib of this checkout).  The exit status is 1 if a program
@@ -1145,16 +1146,17 @@ class Search:
         return through
 
 KEPT = 2        # so many programs are kept for each complaint and each program of the tests that they come from
-MOST = {'program': 6000, 'session': 400}        # and so many in all
-def rare_ones_first(kept):
-    """(complaint, number, kind, text) for each: first one for every complaint, then a second one, and so on."""
-    rounds = collections.Counter()
-    def turn(k):
-        says = k[0].rpartition(' in ')[0]
-        rounds[says] += 1
-        return rounds[says]
-    kept = sorted(((turn(k), k) for k in kept), key=lambda t: t[0])
-    return [k for kind, most in MOST.items() for k in [k for _, k in kept if k[2] == kind][:most]]
+ASKED = {'program': 6000, 'session': 400}       # and another checker is asked about so many
+def nearest_first(kept, about):
+    """(complaint, number, kind, text) for each.  First come those where the complaint is most like
+    what is said in `about`; and of these one for every complaint, then a second one, and so on."""
+    wanted, rounds, order = set(what_it_says(about).split(' ... ')), collections.Counter(), []
+    for k in kept:
+        says = k[0].rpartition(' in ')[0].removeprefix('session: ')
+        texts = set(says.split(' ... '))
+        rounds[says, k[2]] += 1
+        order.append((-len(wanted & texts) / len(wanted | texts), rounds[says, k[2]], len(order), k))
+    return [k for kind, most in ASKED.items() for k in [o[3] for o in sorted(order) if o[3][2] == kind][:most]]
 
 def what_it_says(words):
     """A complaint without what is special in this program: the texts of the library that are in it."""
@@ -1212,6 +1214,7 @@ def main():
     parser.add_argument('--out', type=pathlib.Path)
     parser.add_argument('--keep', type=pathlib.Path)
     parser.add_argument('--ask', type=pathlib.Path)
+    parser.add_argument('--about', default='')
     options = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP): signal.signal(number, signal.default_int_handler)
     interrupted = False
@@ -1220,17 +1223,17 @@ def main():
                         options.right or options.planted, options.planted)
         search.keep = bool(options.keep)
         if options.ask:
-            kept = json.loads(options.ask.read_text())
+            kept = nearest_first(json.loads(options.ask.read_text()), options.about)
             try: through = search.ask(kept)
             finally: stop_all()
-            print('%d programs were kept, and %d of the first ones got through' % (len(kept), len(through)))
+            print('%d programs were asked about, and %d of the first ones got through' % (len(kept), len(through)))
             for number, text in through[:3]: print('   program %d: %s' % (number, text[:300]))
             sys.exit(bool(through))
         try: search.go_on(options.jobs, options.seconds)
         except KeyboardInterrupt: interrupted = True
         finally: stop_all()
     if options.keep:
-        kept = rare_ones_first([(says, *l) for says, ls in sorted(search.kept.items()) for l in ls])
+        kept = [(says, *l) for says, ls in sorted(search.kept.items()) for l in ls]
         options.keep.write_text(json.dumps(kept))
         print('%d programs were kept, %d kinds' % (len(kept), len(search.kept)))
     # What fails comes first, and small programs come before large ones.

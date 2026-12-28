@@ -8,15 +8,16 @@ what the rule is for, and that this program would notice if the rule were lost. 
 entry wants to change is gone, that is an error too: nobody edits a rule without looking at its
 program.
 
-With --random the programs of the gallery are not used.  random-programs.py makes changed test
+With --random nobody asks about the programs of the gallery.  random-programs.py makes changed test
 programs for so many seconds, and the checker as it is may accept none that fails.  It keeps some of
 those that the checker refuses and that do fail, a few for each kind of complaint.  Then each weakened
-checker is asked about these, and is caught if it accepts one.  --right changes only the right
+checker is asked about 6,000 of these, and is caught if it accepts one.  (First about those where the
+complaint is most like the one about the program of the gallery.)  --right changes only the right
 programs.  So this says what the random programs are worth.
 
 PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time
 (default 4).  See PRD/typed/TYPED_DESIGN.md, chapter 17."""
-import concurrent.futures, os, re, subprocess, sys, tempfile
+import concurrent.futures, json, os, re, subprocess, sys, tempfile
 from programs import here, root, scheme
 from refusals import copy_of_the_library, library
 
@@ -100,8 +101,8 @@ def hunt(entry):
     with tempfile.TemporaryDirectory() as d:
         weak_library, misfit = weakened(entry[2], d)
         if misfit: return entry[0], misfit, None
-        said = random_programs('0', f'--ask={kept}', f'--library={weak_library}')
-    through = re.search(r'(\d+) programs were kept, and (\d+) of the first ones got through', said)
+        said = random_programs('0', f'--ask={kept}', f'--library={weak_library}', '--about=' + run(library, entry[3]))
+    through = re.search(r'(\d+) programs were asked about, and (\d+) of the first ones got through', said)
     if not through: return entry[0], said[-400:], None
     return entry[0], f'{through[2]} of {through[1]} programs' + ''.join(said.split('\n')[1:2]), int(through[2])
 
@@ -113,10 +114,14 @@ unknown = set(names) - {e[0] for e in chosen}
 if unknown: sys.exit('not in gallery.txt: ' + ', '.join(sorted(unknown)))
 if seconds:
     folder = tempfile.TemporaryDirectory()
-    kept = os.path.join(folder.name, 'kept')
-    said = random_programs(seconds[0], '--seed=7', f'--jobs={os.environ.get("JOBS", 4)}', f'--keep={kept}', *right)
-    print(f'the checker as it is: {said}', flush=True)
-    if not re.search(r'(?m)^ *0 failed', said): sys.exit('so this says nothing about the others')
+    kept, all_kept = os.path.join(folder.name, 'kept'), []
+    for part, *options in (.7, *right), (.3, '--planted'):
+        said = random_programs(str(float(seconds[0]) * part), '--seed=7', f'--jobs={os.environ.get("JOBS", 4)}',
+                               f'--keep={kept}', *options)
+        print(f'the checker as it is: {said}', flush=True)
+        if not re.search(r'(?m)^ *0 failed', said): sys.exit('so this says nothing about the others')
+        with open(kept) as f: all_kept += json.load(f)
+    with open(kept, 'w') as f: json.dump(all_kept, f)
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as pool:
         found = []
         for name, said, failed in pool.map(hunt, chosen):
