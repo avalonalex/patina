@@ -1,6 +1,6 @@
 //! The compiled tier (`PRD/JIT_PRD.md` §5), which turns the bytecode of a
-//! procedure that is entered often into machine code. It is being merged in
-//! steps (#1441), behind the feature `jit`, which is off by default.
+//! procedure that is entered often into machine code. It is behind the feature
+//! `jit`, which is off by default (#1441). `docs/VM_JIT.md` is the place to start.
 //!
 //! A *fragment* is one function of machine code. It takes the machine's words,
 //! the header of a frame and one more word, and answers an *exit*: the pc that
@@ -103,7 +103,7 @@ impl Mode {
 #[derive(Clone, Copy)]
 pub(crate) struct Switches {
     pub(crate) mode: Mode,
-    /// `PATINA_JIT_STOP=n`: compile `n` bodies, and name the last. By halving
+    /// `PATINA_JIT_STOP=n`: compile `n` bodies, and print the last. By halving
     /// `n`, a failure is narrowed to one body.
     pub(crate) stop: Option<u64>,
     /// `PATINA_JIT_EXIT=n`: every `n`th test that compiled code makes fails,
@@ -283,7 +283,10 @@ impl Jit {
                     if self.stop == Some(self.bodies[0]) {
                         let at = code.source_map.iter().find_map(|(_, at)| at.as_ref());
                         let at = at.map_or("no known place".into(), ToString::to_string);
-                        eprintln!("PATINA_JIT_STOP: the last body compiled is from {at}");
+                        eprintln!("PATINA_JIT_STOP: the last body compiled is from {at}:");
+                        for (pc, instruction) in code.instructions.iter().enumerate() {
+                            eprintln!("{pc:4}  {instruction:?}");
+                        }
                     }
                 } else {
                     self.full = true;

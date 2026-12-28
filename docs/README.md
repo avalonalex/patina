@@ -65,6 +65,7 @@ When switching tools:
 | [VM_ISA.md](VM_ISA.md) | Instruction set architecture and semantics |
 | [VM_COMPILER.md](VM_COMPILER.md) | 2 pre-passes + 5-pass compiler pipeline |
 | [VM_RUNTIME.md](VM_RUNTIME.md) | VmState, execution loop, control primitives |
+| [VM_JIT.md](VM_JIT.md) | The compiled tier, behind the feature `jit`: how it works, its settings, how to change and test it |
 | [VM_TESTING.md](VM_TESTING.md) | Testing layers and commands |
 
 ## Library bundling policy
