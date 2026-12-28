@@ -200,6 +200,47 @@ MORE_TESTS = read('''(<= 0 it) (< it 3) (= 0 it) (not it) it (eq? it 'a) (eqv? i
     (and (pair? it) (string? (car it))) (and (pair? it) (exact-integer? (car it))) (integer? it) (rational? it)
     (and (vector? it) (< 0 (vector-length it))) (and (exact-integer? it) (<= 0 it 2))''')
 
+# What belongs together: values with a type that says less than they are, tests that tell more about
+# them, and what needs to know that.  A number that is almost an integer is of interest here, and `9` is not.
+TOGETHER = [[read(line) for line in lines.strip().split('\n')] for lines in '''
+    (ann 1.0 Real) (ann 2 Real) (ann 1/2 Real) (ann 0 Integer) (ann -1 Integer) (ann 3 Integer) (ann +nan.0 Real)
+        (ann +i Number) (ann 1.0 Any) (ann 0 (U Integer #f)) (ann 0.0 Real) (ann 5 Natural)
+    (integer? it) (rational? it) (real? it) (number? it) (exact-integer? it) (exact? it) (<= 0 it) (< it 3) (= 0 it) (= it 1)
+        (< 0 it) (eqv? it 0) (eqv? it 1) (equal? it 1) (memv it '(0 1 2)) (zero? it) (positive? it) (and (integer? it) (<= 0 it 2))
+        (< 0 it 3) (<= it 2) (> it 0) (<= it it)
+    (vector-ref (vector 1 2 3) it) (make-vector it 0) (list-ref (list 1 2 3) it) (numerator it) (/ 1 it) (even? it) (exact it)
+        (< it 1) (string-ref "abc" it) (exact->inexact it) (quotient 5 it) (vector-ref (make-vector 3 0) (- it 1)) (exact (floor it))
+        (vector-ref (vector 1 2) (* it 1)) (list-tail (list 1 2) it) (integer->char it)
+
+    (ann (list 1 "a") (Listof Any)) (ann '() (Listof Integer)) (ann (list 1 2) (Listof Integer)) (ann (cons 1 2) Any)
+        (ann '(1 2) Any) (ann '() Any) (ann (list 1) (U #f (Listof Integer))) (ann (list "a" 1) (Listof (U Integer String)))
+        (ann (list #f 1) (Listof (U Integer #f)))
+    (pair? it) (null? it) (list? it) (not it) (= 1 (length it)) (= 0 (length it)) (< 1 (length it)) (memv 1 it) (member "a" it)
+        (and (pair? it) (pair? (cdr it))) (and (pair? it) (string? (car it))) (and (pair? it) (exact-integer? (car it)))
+        (assv 1 (list it)) (equal? it '(1 2)) (eq? it '())
+    (car it) (cdr it) (cadr it) (length it) (- (car it) 1) (string-append (car it) "s") (apply + it) (list-ref it 1) (+ 1 (cadr it))
+        (for-each car it) (map - it) (list-tail it 1) (string-length (cadr it)) (reverse it) (cddr it) (vector (caar it))
+
+    (ann (vector 1 2) (Vectorof Integer)) (ann (vector) (Vectorof Integer)) (ann (vector 1 "a") Vector) (ann (vector 1) Any)
+        (ann "abc" Any) (ann "" String) (ann (vector "a") (Vectorof Any)) (ann "ab" (U String Integer)) (ann 'a (U Symbol String))
+        (ann #\\a Any)
+    (vector? it) (< 0 (vector-length it)) (= 2 (vector-length it)) (and (vector? it) (< 1 (vector-length it))) (string? it)
+        (< 0 (string-length it)) (symbol? it) (char? it) (equal? it "ab") (eq? it 'a) (and (vector? it) (exact-integer? (vector-ref it 0)))
+        (string=? it "abc")
+    (vector-ref it 0) (vector-ref it 1) (+ 1 (vector-ref it 0)) (vector-set! it 0 'a) (string-ref it 0) (string-length it)
+        (symbol->string it) (char-upcase it) (string-append it "s") (vector-length it) (vector-fill! it "a") (substring it 1 2)
+
+    (ann car Any) (ann (lambda (x) x) Procedure) (ann (lambda (x) x) (U #f (-> Integer Integer))) (ann #f (U #f (-> Integer Integer)))
+        (ann (lambda () 1) Any) (ann (lambda l l) Any)
+    (procedure? it) it (not it) (eq? it car)
+    (it) (it 1) (it "a") (it 1 2) (map it '(1)) (+ 1 (it 1))'''.replace('\n        ', ' ').split('\n\n')]
+# Something of a wider type, as which one can write into it.
+WIDER = {t: read(ts) for t, ts in (line.split(None, 1) for line in '''Integer Any Real (U Integer String) Number
+    String Any (U String Integer)
+    Symbol Any (U Symbol Integer)
+    Any Integer String
+    Natural Integer Any'''.split('\n'))}
+
 # How often each kind of change is made: to a program, to a word, to a longer form in a type line,
 # and to a longer form elsewhere.
 TO_A_PROGRAM = {'at one place': 45, 'a word': 17, 'ask again': 22, 'one more call': 7,
@@ -207,13 +248,17 @@ TO_A_PROGRAM = {'at one place': 45, 'a word': 17, 'ask again': 22, 'one more cal
 TO_A_WORD = {'one like it': 75, 'a name': 15, 'a constant': 10}
 TO_A_FORM = {'a part of it': 17, 'exchange': 13, 'leave out': 13, 'twice': 8, 'from elsewhere': 24}
 TO_CODE = dict(TO_A_FORM, **{'change something first': 10, 'fail': 4, 'detour': 14, 'mistake first': 4,
-                               'test and use': 14, 'use': 6})
+                               'test and use': 14, 'use': 6, 'together': 16, 'another meaning': 5})
 
 def one_of(rnd, weights): return rnd.choices(list(weights), weights.values())[0]
 
 def another_word(word, rnd):
     groups = [group for group in ALIKE if word in group]
     return rnd.choice([w for w in rnd.choice(groups) if w != word]) if groups else word
+
+def renamed(form, old, new):
+    if isinstance(form, str): return new if form == old else form
+    return [renamed(part, old, new) for part in form]
 
 class Change:
     """A random change of a program."""
@@ -270,10 +315,7 @@ class Change:
         means something else now: do Scheme and the checker agree on what?"""
         i = self.rnd.randrange(len(self.program))
         old, new = self.name_for((i,)), self.name_for((i,))
-        def renamed(form):
-            if isinstance(form, str): return new if form == old else form
-            return [renamed(part) for part in form]
-        return with_at(self.program, (i,), renamed(self.program[i]))
+        return with_at(self.program, (i,), renamed(self.program[i], old, new))
 
     def another_word(self, word, place):
         kind = one_of(self.rnd, TO_A_WORD)
@@ -293,6 +335,19 @@ class Change:
         if kind == 'fail': return FAIL
         if kind == 'mistake first': return ['begin', rnd.choice(MISTAKES), form]
         if kind == 'detour': return self.detour(form)
+        if kind == 'another meaning':   # of a name that stands in this form
+            here = [name for name in set(names_in(form)) if any(name in group for group in ALIKE)]
+            if not here: return None
+            name = rnd.choice(sorted(here))
+            return ['let', [[name, rnd.choice([another_word(name, rnd), '5', ['lambda', 'l', rnd.choice(CONSTANTS)]])]], form]
+        if kind == 'together':
+            values, tests, uses = rnd.choice(TOGETHER)
+            value, test, use = rnd.choice(values), rnd.choice(tests), rnd.choice(uses)
+            if rnd.random() < .3: value = self.detour(value)
+            if rnd.random() < .2: test = ['let', [['it2', 'it']], rnd.choice([test, renamed(test, 'it', 'it2')])]
+            answers = [use, form] if rnd.random() < .8 else [form, use]
+            if rnd.random() < .3: answers = [['begin', self.something_changes(place, ['it']), a] for a in answers]
+            return ['let', [['it', value]], ['if', test, *answers]]
         if kind in ('use', 'test and use'):
             value = form if rnd.random() < .5 else self.detour(form)
             if rnd.random() < .3: value = self.detour(rnd.choice(CONSTANTS))
@@ -341,6 +396,11 @@ class Change:
             ['call-with-values', ['lambda', [], ['values', form, constant]], ['lambda', ['it', 'it2'], 'it']],
             ['case', form, [['1', 'a'], constant], ['else', form]],
             ['ann', form, some_type], ['force', ['delay', form]], ['cadr', ['list', '1', form]],
+            # it comes back, with another value
+            ['let*', [['n', '0'], ['k', ['ann', '#f', 'Any']], ['it', ['call/cc', ['lambda', ['c'], ['set!', 'k', 'c'], form]]]],
+             ['set!', 'n', ['+', 'n', '1']], ['if', ['and', ['=', 'n', '1'], ['procedure?', 'k']], ['k', constant]], 'it'],
+            ['let*', [['n', '0'], ['it2', constant], ['it', ['call/cc', ['lambda', ['c'], ['c', form]]]]],
+             ['set!', 'n', ['+', 'n', '1']], ['if', ['=', 'n', '1'], ['set!', 'it2', 'it']], 'it2'],
             ['ann', ['call/cc', ['lambda', ['k'], ['k', form]]], some_type],
             ['let-values', [[['it', 'it2'], ['values', form, constant]]], 'it'],
             ['let', [['it', form]], ['set!', 'it', constant], 'it'],
@@ -379,6 +439,14 @@ class Change:
             changes += [[modifier, x, new(t)]]
         change = rnd.choice(changes)
         # Sometimes a procedure makes the change, or it is made by another name.
+        # Or something is written into it as a thing of a wider type.
+        if element != 'Any' or rnd.random() < .5:
+            wide = rnd.choice(WIDER.get(element if isinstance(element, str) else 'Any') or ['Any'])
+            as_t = rnd.choice([['Vectorof', wide], ['Listof', wide]] if kind == 'Any' else
+                              [[kind, wide]] if kind in ('Vectorof', 'Listof') else [t])
+            if as_t is not t and rnd.random() < .4:
+                how = ['vector-set!', 'it', '0'] if as_t[0] == 'Vectorof' else ['set-car!', 'it']
+                return ['let', [['it', ['ann', x, as_t]]], how + [new(wide)]]
         return rnd.choice([change, change, change, [['lambda', [], change]],
                            ['let', [['it', x]], with_at(change, (1,), 'it')]])
 
