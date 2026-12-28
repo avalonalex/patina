@@ -162,6 +162,14 @@
         (let ()
           (splicing-let-syntax () (define (defines-it x) (list x)))
           (defines-it (if #t 3 4)))))
+;; #1426: the scan took a use of the body's own `define` for a definition.
+(test-equal "a body's own define in a splice defines nothing" 5
+  (let ()
+    (splicing-let-syntax ()
+      (begin
+        (define-syntax define (syntax-rules () ((_ n v) (list 'mine v))))
+        (define when 1)))
+    (when #t 5)))
 (test-equal "a source binding can shadow the splicing form" 57
   (let ((splicing-let-syntax (lambda (x) x))) (splicing-let-syntax 57)))
 (test-equal "recursive keywords survive in an escaping transformer" '(a b)
