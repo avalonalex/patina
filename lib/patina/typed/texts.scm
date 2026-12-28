@@ -202,6 +202,9 @@
   (define ids (map fresh xs))
   (define start (with-names-for-all given))
   (define sc-at-start (fold learn sc (filter result? (map cddr start))))
+  ;; with names for the values it can turn out that nobody gets here
+  (if sc-at-start (rounds-from sc-at-start start ids xs age lines t c given sc want inside) never))
+(define (rounds-from sc-at-start start ids xs age lines t c given sc want inside)
   (define (line-of x)
     (cond ((assq x lines)
            => (lambda (l)
@@ -309,8 +312,10 @@
 ;; Its texts are looked at for what the round knows now, and that can bring us here once more.  So each
 ;; variable is seen to for itself, and what it is after such a look counts.
 (define (next-call round given sc)      ; the text is called inside of itself
-  (let* ((given (with-names-for-all given)) (sc (fold learn sc (filter result? (map cddr given))))
-         (places (objects-of (round-ids round) given))
+  (let* ((given (with-names-for-all given)) (inside (fold learn sc (filter result? (map cddr given)))))
+    (if inside (call-with-these round given inside))))      ; if not, then nobody gets here
+(define (call-with-these round given sc)
+  (let* ((places (objects-of (round-ids round) given))
          (facts (still-true (round-facts round) places sc))
          (kept (map (lambda (r id)
                       (and r (equal? (result-object r) (cdr (assv id places))) r))

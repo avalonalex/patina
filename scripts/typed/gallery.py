@@ -101,7 +101,7 @@ def hunt(entry):
         weak_library, misfit = weakened(entry[2], d)
         if misfit: return entry[0], misfit, None
         said = random_programs('0', f'--ask={kept}', f'--library={weak_library}')
-    through = re.search(r'(\d+) programs were asked about, and (\d+) got through', said)
+    through = re.search(r'(\d+) programs were kept, and (\d+) of the first ones got through', said)
     if not through: return entry[0], said[-400:], None
     return entry[0], f'{through[2]} of {through[1]} programs' + ''.join(said.split('\n')[1:2]), int(through[2])
 

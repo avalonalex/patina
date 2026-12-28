@@ -271,16 +271,18 @@
                    (else (if (not (ends-for-sure? e)) (set! ends? #f))
                          (if (compares-objects? e) (set! compares e))
                          (arguments)))))))
-  ;; what e is a part of
+  ;; what e is a part of, and how: by `tail`, only with cdr, or `part`, or `less`
   (define (part-of e env)
     (cond ((symbol? e) (let ((b (assq e env))) (and b (pair? (cdr b)) (cdr b))))
           ((not (and (pair? e) (list? e) (pair? (cdr e)))) #f)
           ((let ((i (item-of (car e))))
              (if i (and ((kind? 'record) i) (field-read-by (car e) i))
                  (and (path-name? (car e)) (standard? (car e)))))
-           (let ((p (part-of (second e) env))) (and p (cons (car p) 'part))))
+           (let ((p (part-of (second e) env)))
+             (and p (cons (car p) (if (and (memq (car e) '(cdr cddr cdddr cddddr)) (memq (cdr p) '(#f tail)))
+                                      'tail 'part)))))
           ((and (eq? '- (car e)) (standard? '-) (= 3 (length e)) (whole? (third e)) (> (third e) 0))
-           (let ((p (part-of (second e) env))) (and p (not (eq? 'part (cdr p))) (cons (car p) 'less))))
+           (let ((p (part-of (second e) env))) (and p (memq (cdr p) '(#f less)) (cons (car p) 'less))))
           (else #f)))
   (define formals (first (source-lines s)))
   (define xs (names-of formals))
@@ -380,15 +382,39 @@
     (and formals
          (any? (lambda (i)
                  (let* ((x (list-ref formals i)) (ps (and (tagged? t 'fn) (fn-params t)))
-                        (natural? (and ps (< i (length ps)) (fits? (plain (list-ref ps i)) 'nat))))
+                        (p (and ps (< i (length ps)) (list-ref ps i)))
+                        (natural? (and p (fits? (plain p) 'nat)))
+                        (tails-end? (and p (no-circle? p #t))) (parts-end? (and tails-end? (no-circle? p #f))))
                    (and (every? (lambda (call)
                                   (and (= (length call) (length formals))
                                        (let ((p (list-ref call i)))
                                          (and p (eq? x (car p))
-                                              (or (eq? 'part (cdr p)) (and natural? (eq? 'less (cdr p))))))))
+                                              (case (cdr p)
+                                                ((tail) tails-end?) ((part) parts-end?) ((less) natural?)
+                                                (else #f))))))
                                 (fourth l))
                         i)))
                (numbers-below (length formals))))))
+
+;; A list can contain itself: code outside can make such a one, and `read` can.  Then its cdr is no
+;; smaller, and a test that goes down it never ends.  But a (Listof T) comes to an end, and so does
+;; what a type describes down to its last part.  tails-only?: if one only takes the cdr.
+(define (no-circle? t tails-only?)
+  (let next ((t t) (inside '()))        ; inside: the types with a name that we are in
+    (define (all? ts inside) (every? (lambda (t) (next t inside)) ts))
+    (cond ((no-parts? t) (not (tagged? t 'any 'void 'record)))
+          ((list-type? t) (or tails-only? (next (third t) inside)))
+          ((member t inside) #t)
+          ((> (length inside) 40) #f)
+          (else
+           (case (car t)
+             ((pair) (and (or tails-only? (next (second t) inside)) (next (third t) inside)))
+             ((or) (all? (cdr t) inside))
+             ((such) (next (third t) inside))
+             ((use) (next (unfold t) (cons t inside)))
+             ((rec) (or tails-only? (all? (field-types t) (cons t inside))))
+             ((vec fn both param) #t)   ; one cannot go down there
+             (else #f))))))
 
 ;;; What an answer means: what is known if the test says yes, and what if it says no.  This is read
 ;;; once, for any arguments of the types in its type line.

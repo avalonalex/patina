@@ -1072,7 +1072,7 @@ class Search:
         if 'this is a mistake of the checker' in words: found('stumble', words)
         how, calls = 'refused', 0
         if not accepted and self.keep and len(re.findall(r'^(?=\S)', words, re.M)) == 1:
-            kept = self.kept[what_it_says(words)]
+            kept = self.kept[what_it_says(words) + ' in ' + where]
             if len(kept) < KEPT and self.run(program, number)[0] == 'fails': kept.append((number, 'program', show(program)))
         if accepted:
             how, calls, message, call = self.run(program, number)
@@ -1080,7 +1080,7 @@ class Search:
                 how, message, program = 'fails', 'the end is reached after all', program + [FAIL]
             if how in ('fails', 'syntax'): found(how, message, call)
             if how == 'goes well':
-                failed = self.session(program, number)
+                failed = self.session(program, number, where)
                 if failed: how, _ = 'fails', self.findings.append(
                     Finding('fails', number, where, program, None, 'in a session: ' + failed[0] + SEPARATOR + failed[1]))
         with self.lock: self.counts.update({'checked': 1, how: 1, 'calls': calls})
@@ -1112,7 +1112,7 @@ class Search:
             if said or why: break
         return said, why
 
-    def session(self, program, number):
+    def session(self, program, number, where):
         """Runs an accepted program as typed forms: (message, text) if something fails."""
         rnd = random.Random('%d, session %d' % (self.seed, number))
         if rnd.random() < .5 and not self.keep: return None       # a session takes as long as ten other programs
@@ -1125,7 +1125,7 @@ class Search:
         failed = re.search(r'@fails (.*)', said)
         stopped = re.search(r'@stopped (.*)', said)
         if stopped and not failed and self.keep:
-            kept = self.kept['session: ' + what_it_says(said)]
+            kept = self.kept['session: ' + what_it_says(said) + ' in ' + where]
             if len(kept) < KEPT: kept.append((number, 'session', text))
         if failed and not STOPS.search(said): return failed[1], text
 
@@ -1137,13 +1137,14 @@ class Search:
             batch = programs[i:i + BATCH]
             for (number, program), answer in zip(batch, self.check([p for _, p in batch])):
                 if answer and answer[0]: through.append((number, show(program)))
+            if through: return through
         for _, number, kind, text in kept:
             if kind == 'session':
                 failed = re.search(r'@fails (.*)', self.run_text(text, SESSION_SECONDS)[0])
-                if failed and not STOPS.search(failed[1]): through.append((number, failed[1]))
+                if failed and not STOPS.search(failed[1]): return [(number, failed[1])]
         return through
 
-KEPT = 10                               # so many programs are kept for each thing that the checker says
+KEPT = 2        # so many programs are kept for each complaint and each program of the tests that they come from
 def what_it_says(words):
     """A complaint without what is special in this program: the texts of the library that are in it."""
     global texts_of_the_library
@@ -1211,7 +1212,7 @@ def main():
             kept = json.loads(options.ask.read_text())
             try: through = search.ask(kept)
             finally: stop_all()
-            print('%d programs were asked about, and %d got through' % (len(kept), len(through)))
+            print('%d programs were kept, and %d of the first ones got through' % (len(kept), len(through)))
             for number, text in through[:3]: print('   program %d: %s' % (number, text[:300]))
             sys.exit(bool(through))
         try: search.go_on(options.jobs, options.seconds)
@@ -1220,7 +1221,7 @@ def main():
     if options.keep:
         kept = [(says, *l) for says, ls in sorted(search.kept.items()) for l in ls]
         options.keep.write_text(json.dumps(kept))
-        print('%d programs were kept, for %d different complaints' % (len(kept), len(search.kept)))
+        print('%d programs were kept, %d kinds' % (len(kept), len(search.kept)))
     # What fails comes first, and small programs come before large ones.
     kinds = ['fails', 'stumble', 'slow', 'syntax']
     findings = sorted(search.findings, key=lambda f: (kinds.index(f.kind), len(show(f.program))))

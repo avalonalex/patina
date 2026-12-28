@@ -1081,4 +1081,12 @@
   (new-grid 2 1)
   #(#(0 0)))
 
+;; Found by the random programs (#1314).
+(test-group "a name for no value at all"
+  (good "alone" (define-type Index Nothing) (: get (-> Index Integer)) (define (get i) (vector-ref (vector 7 8 9) i)) 1 1)
+  (good "with a condition" (define-type Index Nothing) (: get (-> (i : Index where (< i 3)) Integer))
+        (define (get i) (vector-ref (vector 7 8 9) i)) 1 1)
+  (bad "before its definition" (define-type Small (i : Index where (< i 3))) (define-type Index (n : Nothing where (<= 0 n)))
+       (: get (-> Small Integer)) (define (get i) (vector-ref (vector 7 8 9) i)) (get 2) (car '())))
+
 (test-end)

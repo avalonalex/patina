@@ -58,7 +58,7 @@ in rules.scm
 A name of a let-values is known in the next binding.
 in expand.scm
 - (list 'let-values (lambda (l env) (expand-together l env)))
-+ (list 'let-values (lambda (l env) (expand-one-by-one l env)))
++ (list 'let-values (lambda (l env) (expand-one-by-one l env 'let*-values)))
 in table.scm
 - (list 'let-values look-at-let-values)
 + (list 'let-values look-at-let*-values)
@@ -511,9 +511,9 @@ in rules.scm
 A typed form can give a standard name another value, although an earlier one was checked with it.
 in known.scm
 - (cond ((belief? new))
--       ((and (memq (thing-name new) relied-on) (standard-until-now? (thing-name new)))
+-       ((and (memq (thing-name new) relied-on)
 + (cond ((belief? new))
-+       (#f
++       ((and #f
 (import (scheme base) (patina typed))
 (typed
   (: head (-> (Listof Integer) Integer))
@@ -1182,3 +1182,17 @@ in guards.scm
   (: go (-> (-> Any Void : Integer) Any Integer))
   (define (go number? x) (if (number? x) (+ x 1) 0)))
 (write (go (lambda (x) #t) "a"))
+
+# a-list-has-an-end
+What is behind the first element of a list is smaller than the list.  It is not if the list contains itself.
+in steady.scm
+- ((tail) tails-end?) ((part) parts-end?)
++ ((tail) #t) ((part) #t)
+(import (scheme base) (scheme read) (scheme write) (patina typed))
+(typed
+  (: turns? (-> Any Boolean))
+  (define (turns? x) (if (pair? x) (not (turns? (cdr x))) #t))
+  (: f (-> (x : (Pairof Any Any)) (y : Any where (if (turns? y) (not (turns? x)) (turns? x))) Any))
+  (define (f x y) (if (eqv? y x) (car '()) 1))
+  (define x (read (open-input-string "#0=(a . #0#)")))
+  (if (pair? x) (f x (cdr x)) 2))

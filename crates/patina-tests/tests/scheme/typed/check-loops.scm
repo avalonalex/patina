@@ -641,4 +641,10 @@
   (good (let loop ((v (vector 1)))
           (: v (Vectorof (U Integer String)))
           (if (or (= 0 (vector-length v)) (string? (vector-ref v 0))) 5 (loop (vector "a")))) 5))
+;; Only when the values have names it turns out that nobody gets here.
+(test-group "a loop that is never reached"
+  (good (: f (-> Natural Any)) (define (f j) (if (< j 0) (let lp ((a (max 0 j))) (lp a)) 0)) (f 1) 0)
+  (good (: f (-> (j : Natural where (< 0 j)) Any))
+        (define (f j) (if (>= (quotient j 2) j) (let lp ((a (max 0 j)) (k 0)) (if (> k 3) k (lp a (+ k 1)))) 0)) (f 1) 0))
+
 (test-end "typed-check-loops")

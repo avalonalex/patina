@@ -174,7 +174,7 @@
 (define (changed f t)
   (let* ((ts (opened t)) (new (and ts (map-in-order (lambda (t) (changed f t)) ts))))
     (define (stays? new t) (or (none? new) (equal? new t)))
-    (cond ((not ts) (f t)) ((equal? new ts) t)
+    (cond ((not ts) (f t)) ((null? ts) none) ((equal? new ts) t)
           ((not (memq #f (map stays? new ts))) (union (append-map parts new)))  ; compared already
           ((step!) (join* new))
           (else t))))                   ; to compare them would take too long now
