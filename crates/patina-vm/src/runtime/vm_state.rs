@@ -995,6 +995,10 @@ impl VmState {
     /// overwritten; `CallPrimitive` sites for it deoptimize from now on.
     fn mark_shadowed_primitive(&mut self, index: usize) {
         set_bit(&mut self.shadowed_primitives, index);
+        if std::env::var_os("PROBE_MARKS").is_some() {
+            let name = self.primitive_registry.get_by_index(index).map(|p| p.qualified_name());
+            eprintln!("PROBE redefined {name:?}");
+        }
         #[cfg(feature = "jit")]
         if let Some(primitive) = self.primitive_registry.get_by_index(index) {
             let mark = crate::jit::marks::of_primitive(&primitive.qualified_name());

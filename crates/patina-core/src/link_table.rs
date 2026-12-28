@@ -103,6 +103,8 @@ pub struct LinkTable {
     /// relink's snapshot record of a frame's keyword. Slots, so the
     /// collector is shown each where it lives (#682, 5a.12a).
     entries: Box<[ValueSlot]>,
+    /// PROBE: the cell each entry's record named when it was linked.
+    cells: Box<[ValueSlot]>,
     /// The spellings, in the order pass 5 first emitted an operand naming
     /// each: once each, but for a pinned entry, which may share its
     /// spelling with another entry.
@@ -141,8 +143,13 @@ impl LinkTable {
             .iter()
             .map(|_| ValueSlot::new(TaggedValue::UNBOUND))
             .collect();
+        let cells = names
+            .iter()
+            .map(|_| ValueSlot::new(TaggedValue::UNBOUND))
+            .collect();
         LinkTable {
             entries,
+            cells,
             names,
             pinned: Box::default(),
             namespace: OnceCell::new(),
@@ -282,6 +289,9 @@ impl LinkTable {
             };
             entry.set(word);
         }
+        for k in 0..self.cells.len() {
+            self.refresh(&heap.borrow(), k as LinkIdx);
+        }
         debug_assert!(
             Rc::ptr_eq(linked, namespace),
             "a unit's table is linked in one namespace (#836)"
@@ -318,9 +328,19 @@ impl LinkTable {
     /// The table must be linked: an unlinked entry is no record.
     #[inline(always)]
     pub fn get(&self, heap: &Heap, k: LinkIdx) -> Option<TaggedValue> {
-        let record = Record::from_word(self.entries[k as usize].get());
-        let value = record.held_cell(heap).value(heap);
+        let value = BindingCell::from_word(self.cells[k as usize].get()).value(heap);
         (value != TaggedValue::UNBOUND).then_some(value)
+    }
+
+    /// PROBE: the cell the record names now.
+    pub fn refresh(&self, heap: &Heap, k: LinkIdx) {
+        let record = Record::from_word(self.entries[k as usize].get());
+        self.cells[k as usize].set(record.held_cell(heap).word());
+    }
+
+    /// PROBE: operand `k`'s cell.
+    pub fn cell_word(&self, k: LinkIdx) -> TaggedValue {
+        self.cells[k as usize].get()
     }
 
     /// What operand `k` names where [`LinkTable::get`] answered `None`, as
@@ -358,6 +378,7 @@ impl LinkTable {
         let name = &self.names[k as usize];
         {
             let heap = heap.borrow();
+            self.refresh(&heap, k);
             let record = Record::from_word(self.entries[k as usize].get());
             if crate::heap::GC_CHECK
                 && record.is_placeholder(&heap)
@@ -391,8 +412,7 @@ impl LinkTable {
     /// `None` where that holds `UNBOUND`, never a cell found by name.
     #[inline(always)]
     pub fn assignee(&self, heap: &Heap, k: LinkIdx) -> Option<(Assignee, TaggedValue)> {
-        let record = Record::from_word(self.entries[k as usize].get());
-        let cell = record.held_cell(heap);
+        let cell = BindingCell::from_word(self.cells[k as usize].get());
         let old = cell.value(heap);
         if old != TaggedValue::UNBOUND {
             return Some((Assignee(cell), old));

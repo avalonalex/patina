@@ -173,6 +173,12 @@ impl BindingCell {
         crate::environment::BindingLocation::Cell(self.0.raw())
     }
 
+    /// PROBE.
+    #[inline(always)]
+    pub(crate) fn from_word(word: TaggedValue) -> Self {
+        BindingCell(word)
+    }
+
     /// The cell's word, stamp and all: for a check build's test that it is
     /// live, and the tests that watch its granule.
     pub(crate) fn word(self) -> TaggedValue {

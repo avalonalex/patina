@@ -251,6 +251,12 @@ impl Jit {
             let constants = std::slice::from_raw_parts(parts.constants, parts.len);
             (constants, &*parts.links)
         };
+        // PROBE: a name bound since it was linked has another cell.
+        for k in 0..links.names().len() as patina_core::LinkIdx {
+            if links.get(heap, k).is_none() {
+                links.refresh(heap, k);
+            }
+        }
         let body = Body {
             code: &code,
             constants,

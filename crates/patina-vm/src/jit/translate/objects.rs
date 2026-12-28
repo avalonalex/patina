@@ -20,9 +20,7 @@ impl Translator<'_, '_> {
     /// name has no value there. The record that links it is there, at one
     /// address, for as long as the unit is.
     fn global_cell(&mut self, link: LinkIdx) -> (Value, Value) {
-        let record = self.body.links.entry(link);
-        let record = self.int(record.raw() as i64);
-        let cell = self.field(record, heap::HEADERED, heap::RECORD_CELL);
+        let cell = self.int(self.body.links.cell_word(link).raw() as i64);
         let value = self.field(cell, heap::HEADERED, heap::CELL_VALUE);
         let unbound = heap::UNBOUND as i64;
         let none = self.b.ins().icmp_imm_s(IntCC::Equal, value, unbound);
