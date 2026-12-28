@@ -1,0 +1,313 @@
+What goes wrong when a rule of the checker is weakened: see gallery.py.
+
+# vectors-can-be-shared
+A vector of integers is a vector of integers and strings.
+in inside.scm
+-                  (else (both-ways (second a) (second b) s))))
++                  (else (sub (second a) (second b) s))))
+(let ((v (ann (vector 1 2) (Vectorof Integer))))
+  ((ann (lambda (v) (vector-fill! v "gone")) (-> (Vectorof (U Integer String)) Void)) v)
+  (+ 1 (vector-ref v 0)))
+
+# a-variable-that-is-assigned
+What a test said of a variable stays true, although the variable is assigned somewhere.
+in look.scm
+-          (cond ((variable-holds v) => value)
+-                ((variable-object v) => (lambda (o) (value-of o sc)))
++          (cond ((variable-object v) => (lambda (o) (value-of o sc)))
+((ann (lambda (y)
+        (let ((x y)) (if (string? x) (begin (set! x 5) (string-length x)) 0)))
+      (-> Any Integer))
+ "abc")
+
+# a-list-that-can-change
+A pair can be changed, and what a test said of its car stays true.
+in rules.scm
+-   (rule 2 2
+-     (lambda (es rs sc)
+-       (wrong
++   (rule 2 2
++     (lambda (es rs sc)
++       (value 'void) #;(wrong
+((ann (lambda (l) (if (string? (car l)) (begin (set-car! l 5) (string-length (car l))) 0))
+      (-> (Pairof Any Any) Integer))
+ (list "abc"))
+
+# integer?
+What integer? says yes to is an exact integer.
+in table.scm
+-     '((integer?) (-> Any Boolean : (U Integer Float) / Integer))
++     '((integer?) (-> Any Boolean : Integer))
+((ann (lambda (x) (if (integer? x) (vector-ref (vector 1 2 3) x) 0)) (-> Any Integer)) 1.0)
+
+# rational?
+What rational? says no to is no real number.
+in table.scm
+-     '((rational?) (-> Any Boolean : Real / Rational))
++     '((rational?) (-> Any Boolean : Real))
+((ann (lambda (x) (if (rational? x) 0 (string-length x))) (-> (U Real String) Integer)) +inf.0)
+
+# two-objects-for-one-number
+If eq? says no, two whole numbers are different.
+in rules.scm
+-     ((num) (not (eq? name 'eq?)))       ; a large number can be there twice, and then this says no
++     ((num) #t)
+((ann (lambda (n)
+        (if (= n 1000000000000000000000000) (if (eq? n 1000000000000000000000000) 1 (car 5)) 0))
+      (-> Integer Integer))
+ (* 1000000000000 1000000000000))
+
+# let-values-is-not-let*-values
+A name of a let-values is known in the next binding.
+in table.scm
+-           (list 'let-values look-at-let-values) (list 'let*-values look-at-let*-values)
++           (list 'let-values look-at-let*-values) (list 'let*-values look-at-let*-values)
+((ann (lambda (a) (let-values (((a) "x") ((b) (string-length a))) b)) (-> Integer Integer)) 5)
+
+# a-guess-is-enough
+What a type variable stands for is found by looking at a lambda, and then nobody looks again.
+in calls.scm
+-              (if (eq? before complaints) (look e sc want) r)))
++              (if (eq? before complaints) (value want) r)))
+((ann (lambda (f x) (f (f x))) (All (A) (-> (-> A A) A A)))
+ (lambda (n) (number->string (+ n 1))) 5)
+
+# a-guess-with-a-mistake
+What came out when a lambda was read for a guess is kept, also if something was wrong in it.
+in calls.scm
+-              (if fine? (set-argument-guessed! a r))
++              (set-argument-guessed! a r)
+(map (lambda (x) (string-length x)) '(1 2))
+
+# two-values-are-one
+What gives two values gives a value.
+in inside.scm
+-         ((eq? b 'any) (and (one-value? a) s))
++         ((eq? b 'any) s)
+(let-values (((x) ((ann (lambda () (values 1 2)) (-> Any))))) x)
+
+# the-clause-that-fits
+Of a case-lambda the clause runs that fits, and not the first one that takes so many arguments.
+in lambdas.scm
+-     (let next ((left cs) (found '()))   ; found: what each of these gives, and what its test says
++     (let next ((left (reverse cs)) (found '()))
+((ann (case-lambda ((x . more) (vector-length x)) ((x) (string-length x)))
+      (case-> (-> Vector Any Any * Integer) (-> String Integer)))
+ "abc")
+
+# a-test-that-says-less
+Every procedure that says yes or no can be passed on as a test for whatever is wanted.
+in inside.scm
+-            (if (and s (fn-test b))
++            (if (and s (fn-test a) (fn-test b))
+(let ((any? (ann (lambda (x) #t) (-> Any Boolean))))
+  ((ann (lambda (ok? x) (if (ok? x) (+ x 1) 0)) (-> (-> Any Boolean : Number) Any Number)) any? "abc"))
+
+# what-it-holds-later
+A variable is looked at with what it holds until then, and not with what it will hold.
+in cells.scm
+-             (set-variable-holds! v (grown v (variable-holds v) (type-now r sc)))
+-             (once-more v)))
++             (set-variable-holds! v (grown v (variable-holds v) (type-now r sc)))))
+(let ((x 1)) (let ((f (lambda () (+ x 1)))) (set! x "a") (f)))
+
+# one-of-two-is-the-first
+What is known after one of two branches is what the first one says.
+in forms.scm
+-   (define (one-or-other part) (disj (short (conj when-a (part a))) (short (conj when-b (part b)))))
++   (define (one-or-other part) (short (conj when-a (part a))))
+((ann (lambda (x) (let ((name? (if (string? x) #t (symbol? x)))) (if name? (string-length x) 0)))
+      (-> Any Integer))
+ 'abc)
+
+# equal-for-ever
+What is equal? once has the same type for ever.
+in rules.scm
+-     ((equal?) (roughly t))              ; what is in them can change later
++     ((equal?) t)
+(let ((v (ann (vector 1) (Vectorof Integer))) (w (ann (vector 1) (Vectorof Any))))
+  ((ann (lambda (u)
+          (if (equal? v u) (begin (vector-set! w 0 "a") (+ 1 (vector-ref u 0))) 0))
+        (-> Any Any))
+   w))
+
+# what-is-raised
+What a guard catches is an error object.
+in forms.scm
+-           (let ((any (with-object x (value 'any))))
++           (let ((any (with-object x (value 'error))))
+(guard (e (#t (error-object-message e))) (raise 5))
+
+# no-clause-applies
+There always is a clause that applies.
+in forms.scm
+-     (names-in tests '())))))
+-   (value 'void))
++     (names-in tests '())))))
++   never)
+((ann (lambda (x) (+ 1 (cond ((string? x) 1)))) (-> Any Number)) 5)
+
+# what-comes-back-early
+Whatever is given to the procedure of a call/cc.
+in rules.scm
+-   (let ((escape (make-fn '() (if (tagged? want 'many) (cdr want) (list want)) #f none #f)))
++   (let ((escape (make-fn '() '(any) #f none #f)))
+(+ 1 (ann (call/cc (lambda (k) (k "a"))) Integer))
+
+# one-of-them-takes-it
+What is called can be this procedure or that one, and it is enough if the first one takes the arguments.
+in calls.scm
+-           ((null? (cdr ms)) (apply-one (car ms)))
++           ((pair? ms) (apply-one (car ms)))
+((ann (lambda (f) (f 5)) (-> (U (-> Integer Integer) (-> String Integer)) Integer)) string-length)
+
+# a-fact-about-an-argument
+Where a procedure gives a value, its argument was what it asks for.  Here also where it says no.
+in lambdas.scm
+-     (if (assume (list 'is o b) no-scope)
++     (if #f
+(let ((text? (ann (lambda (x) (and (string? x) (< 3 (string-length x)))) (-> Any Boolean : String))))
+  ((ann (lambda (x) (if (text? x) 0 (vector-length x))) (-> (U String (Vectorof Any)) Integer)) "a"))
+
+# parameters-can-be-shared
+A parameter object for integers is one for integers and strings.
+in inside.scm
+-            ((and (tagged? a 'param) (tagged? b 'param)) (both-ways (second a) (second b) s))
++            ((and (tagged? a 'param) (tagged? b 'param)) (sub (second a) (second b) s))
+(let ((p (make-parameter 5)))
+  (parameterize (((ann p (Parameterof (U Integer String))) "a")) (+ 1 (p))))
+
+# it-never-gets-there
+If one argument never returns, the others need no look.
+in calls.scm
+-         (begin (for-each look-at-it-too args) never))))
++         never)))
+(let ((x 1))
+  (guard (e (#t 0))
+    (list (begin (set! x "a") (lambda () 5)) (raise 1) (begin (set! x "a") (lambda () 5))))
+  (+ x 1))
+# a-field-that-can-change
+What a test said of a field stays true, although the field has a modifier.
+in records.scm
+-             (step (vector id (number-of field fields) (pair? (cddr field)))))
++             (step (vector id (number-of field fields) #f)))
+(: make-box (-> (U Integer String) box))
+(define-record-type box (make-box it) box? (it box-it set-box-it!))
+(: f (-> box Integer))
+(define (f b) (if (string? (box-it b)) (begin (set-box-it! b 5) (string-length (box-it b))) 0))
+(f (make-box "abc"))
+
+# too-early
+A procedure can use everything that is defined in the program, whenever it is called.
+in definitions.scm
+-             (look-at-called! b)
+-             (let ((after (learn r sc)))
++             (let ((after (learn r sc)))
+(: size (-> Integer))
+(define (size) (string-length name))
+(define n (size))
+(define name "abc")
+n
+
+# before-its-definition
+Everything that a program defines is there from the start.
+in definitions.scm
+-     (cond ((and now (>= n (item-number now))) (too-early x (item-form now)))
++     (cond (#f (too-early x (item-form now)))
+(define n (size))
+(define (size) 5)
+(+ n 1)
+
+# what-is-in-the-box
+The test of a record type also finds out what is in the record.
+in types.scm
+-          (as (if (null? (cddr t)) (map (lambda (v) unknown) (first d)) (cddr t))))
++          (as (if (null? (cddr t)) (map (lambda (v) none) (first d)) (cddr t))))
+(: make-box (All (A) (-> A (Box A))))
+(define-record-type Box (make-box it) box? (it box-it))
+(: f (-> Any Number))
+(define (f x) (if (box? x) (+ 1 (box-it x)) 0))
+(f (make-box "a"))
+
+# what-is-in-the-list
+A procedure in a list is called only when its own name is mentioned.
+in definitions.scm
+-     (for-each called! ds)
++     #t
+(: help (-> Integer))
+(define (help) (length commands))
+(define table (list help))
+(define n ((car table)))
+(define commands '(1 2))
+n
+
+# every-call-only-keeps
+A call never calls the procedures that it gets.
+in definitions.scm
+-         ((or (puts-into? 'cons 'list 'vector 'append) (makes-record? (car e) sc))
++         (#t
+(: help (-> Integer Integer))
+(define (help n) (+ n (length commands)))
+(define l (map help '(1 2)))
+(define commands '(1 2))
+l
+
+# a-modifier-that-takes-anything
+A field has a type, and its modifier takes anything.
+in records.scm
+-               (map (lambda (modifier) (list (procedure (list self t) 'void) #f)) (cddr field)))))
++               (map (lambda (modifier) (list (procedure (list self 'any) 'void) #f)) (cddr field)))))
+(: make-box (-> Integer box))
+(define-record-type box (make-box it) box? (it box-it set-box-it!))
+(define b (make-box 1))
+(set-box-it! b "a")
+(+ 1 (box-it b))
+
+# a-type-line-is-believed
+A type line is true, whatever the definition gives.
+in definitions.scm
+-          (r (one-value-of e (look e sc (or line (contents-wanted v))))))
++          (r (one-value-of e (look e sc (contents-wanted v)))))
+in definitions.scm
+-          (r (with-object x (cond ((not line) r) ((good? r line sc) (as-a line r))
++          (r (with-object x (cond ((not line) r) (#t (as-a line r))
+(: x Integer)
+(define x (string-append "a" "b"))
+(+ x 1)
+
+# one-look-at-a-body
+What a local procedure writes into a variable was known before.
+in definitions.scm
+-     (if (block-again b) (once-more (block-again b)))
++     #t
+(: f (-> Any))
+(define (f)
+  (: x Any)
+  (define x "abc")
+  (: change! (-> Any))
+  (define (g) (if (string? x) (begin (change!) (string-length x)) 0))
+  (define (change!) (set! x 5))
+  (g))
+(f)
+
+# the-value-goes-into-any-variable
+A variable that is assigned gets whatever it is given.
+in cells.scm
+-     (let* ((r (one-value-of (third e) (new-value v type (third e) sc))) (sc (learn r sc)))
+-       (if (not (good? r (variable-holds v) sc))
++     (let* ((r (one-value-of (third e) (new-value v #f (third e) sc))) (sc (learn r sc)))
++       (if (and (not type) (not (good? r (variable-holds v) sc)))
+(: x Integer)
+(define x 5)
+(set! x "a")
+(+ x 1)
+
+# the-first-line-is-enough
+A procedure with a type line is never looked at.
+in definitions.scm
+-       (if (definition-line d) (look-later-at! d) (look-now-at! d))))
++       (if (definition-line d) #t (look-now-at! d))))
+(: f (-> Integer Integer))
+(define (f n) (string-length n))
+(f 5)
+

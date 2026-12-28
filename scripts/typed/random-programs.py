@@ -3,7 +3,7 @@
 
 Looks for programs that the checker accepts and that fail all the same.
 
-It takes the programs of tests/*.scm, also those that have to be refused, and changes them at
+It takes the programs in the tests of (patina typed), also those that have to be refused, and changes them at
 random.  The checker looks at the changed ones, many in one process.  Each one that it accepts runs,
 in a process of its own.  Then its procedures are called with random arguments, as far as type lines
 say what they take.  It is a failure
@@ -17,7 +17,7 @@ program that changes a constant is left out, because the checker does not look f
                   programs, and the time says how many of them.
 --jobs=N          so many Scheme processes run at a time (default 1)
 --right           changes only the programs that are right, not those that have to be refused
---library=FOLDER  the checker is patina/typed.sld in this folder (default: lib beside this script)
+--library=FOLDER  the checker is patina/typed.sld in this folder (default: lib of this checkout)
 --out=FILE        gets what was found, each time a whole program that can be run again
 
 PATINA is the binary (default: target/release/patina of this checkout), and PATINA_LIBRARY_PATH says
@@ -27,10 +27,8 @@ this script ends or is interrupted.
 """
 import argparse, collections, concurrent.futures, itertools, math, os, pathlib, random, re, signal
 import subprocess, sys, tempfile, threading, time
+from programs import patina, programs, root
 
-here = pathlib.Path(__file__).resolve().parent
-root = here.parents[2]
-patina = os.environ.get('PATINA', str(root / 'target/release/patina'))
 env = dict(os.environ)
 env.setdefault('PATINA_LIBRARY_PATH', str(root / 'lib'))
 
@@ -116,19 +114,12 @@ def with_at(form, place, new):
     return form[:i] + [with_at(form[i], place[1:], new)] + form[i + 1:]
 
 def programs_of_the_tests(right):
-    """(where it stands, its forms) for each program in tests/, except the known holes; or only for
-    those that are right."""
-    for file in sorted((here / 'tests').glob('*.scm')):
-        if file.name == 'holes.scm': continue
-        for form in read(file.read_text()):
-            if not isinstance(form, list) or len(form) < 3 or not isinstance(form[1], str): continue
-            if {'trust', 'believe'} & set(names_in(form)): continue     # these may well be wrong
-            if '#0=' in str(form): continue     # the parts of a ring cannot be moved apart
-            where = file.name + ', ' + form[1].strip('"')
-            if form[0] == 'good': yield where, form[2:-1]       # the last thing is its value
-            elif right: continue
-            elif form[0] in ('bad', 'strict', 'refused', 'says') and names_in(form[2:]):
-                yield where, form[2:]                           # in () there is nothing to change
+    """(where it stands, its forms) for each program in the tests, or only for those that are right."""
+    for kind, where, text in programs(('good',) if right else ('good', 'bad', 'strict', 'refused', 'says')):
+        forms = read(text)
+        if {'trust', 'believe'} & set(names_in(forms)): continue        # these may well be wrong
+        if '#0=' in text: continue      # the parts of a ring cannot be moved apart
+        if all(isinstance(form, list) and form for form in forms): yield where, forms
 
 # ---- Changes.
 
@@ -691,9 +682,8 @@ def whole_call(call):
 STANDARD = ' '.join('(scheme %s)' % name for name in
                     'case-lambda char complex cxr file inexact lazy read time write'.split())
 
-CHECK = """(import (scheme base) (scheme time) (scheme write) (patina typed))
+CHECK = """(import (scheme base) (scheme time) (scheme write) (patina typed check))
 (define (accepted? program out)
-  (forget-program!)
   (parameterize ((current-output-port out)) (check-forms program)))
 (define (check number program)
   (let* ((out (open-output-string)) (start (current-jiffy)) (yes? (accepted? program out))
@@ -880,7 +870,7 @@ class Search:
             self.findings.append(Finding(kind, number, where, program, call, message))
         if milliseconds is None: found('slow', 'no answer within %d seconds' % CHECK_SECONDS)
         elif milliseconds > SLOW * 1000: found('slow', '%.1f seconds' % (milliseconds / 1000))
-        if 'I stumble over' in words: found('stumble', words)
+        if 'this is a mistake of the checker' in words: found('stumble', words)
         how, calls = 'refused', 0
         if accepted:
             how, calls, message, call = self.run(program, number)
@@ -946,7 +936,7 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--right', action='store_true')
-    parser.add_argument('--library', type=pathlib.Path, default=here / 'lib')
+    parser.add_argument('--library', type=pathlib.Path, default=root / 'lib')
     parser.add_argument('--out', type=pathlib.Path)
     options = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP): signal.signal(number, signal.default_int_handler)
