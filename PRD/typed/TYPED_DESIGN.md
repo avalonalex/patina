@@ -4155,6 +4155,89 @@ What was done about it, besides three repairs?
 * All of this does not run once, at the end. It runs again after each repair. That is boring, it takes an hour, and it
   belongs to the work.
 
+### And all of it again, for Patina
+
+The checker that is in Patina now was written afterwards, with this chapter at hand. Each of its stages was attacked
+when it was ready. Then came one more stage, which was to add nothing at all, and only to break what was there.
+@ROUNDS@ Here are three of the holes. All of them look different, and all of them are old acquaintances.
+
+```scheme
+(typed (export l same?)
+  (: same? (-> Any Any Boolean))
+  (define (same? a b) (eqv? a b))
+  (: l (p : (Pairof Any Any) where (same? (car p) (cdr p))))
+  (define l
+    (let ((p (cons car car)))
+      (if (same? (car p) (cdr p)) p (raise 'never)))))
+```
+```text
+l: in (: l (p : (Pairof Any Any) where (same? (car p) (cdr p))))
+   same? asks whether two things are the same, with (eqv? a b) - and what has a procedure in it is another thing behind a guard
+   so where something is exported, or used that was, a type can only ask for it if no procedure fits its type line, and Any fits all
+```
+
+Both parts of `l` are the same thing here, and the type says so. That is right, and once it was accepted. Then another
+form can rely on it:
+
+```scheme -
+(typed (use l same?)
+  (if (same? (car l) (cdr l)) (write 'yes) (car '())))
+```
+
+This is right too, one would think. But between the two there is a guard. It puts a new procedure around each one that
+goes through ([chapter 16](#16-typed-code-meets-other-code)), and so `car` and `car` went in as one thing and came out
+as two. **A thing is taken for a thing**, one could say, after the name that was taken for a thing and the thing that
+was taken for a name. The repair was too narrow. It asked whether there are guards in *this* program, and the next
+attackers let a macro bring the test over from another one.
+
+```scheme
+(import (scheme read))
+(typed
+  (: turns? (-> Any Boolean))
+  (define (turns? x) (if (pair? x) (not (turns? (cdr x))) #t))
+  (: f (-> (x : (Pairof Any Any)) (y : Any where (if (turns? y) (not (turns? x)) (turns? x))) Any))
+  (define (f x y) (if (eqv? y x) (car '()) 1))
+  (define x (read (open-input-string "#0=(a . #0#)")))
+  (if (pair? x) (f x (cdr x)) 2))
+```
+```text
+in (f x (cdr x))
+   I cannot see that (or (not (turns? (cdr x))) (not (turns? x)))
+```
+
+`turns?` says yes to a list with two elements, no to one with three, and so on. The checker may read what its answer
+means, because it always ends: it calls itself with the `cdr`, and that is smaller. But the list that `read` makes here
+is its own `cdr`. For this list `turns?` never ends. If it did, it would have to say yes exactly if it says no, and
+from that everything follows, also that nobody ever comes to `(car '())`. Nothing hangs when the program runs, since the
+question stands only in a type. Now a `cdr` counts as smaller only if the type of the list says that there is an end.
+`(Listof Any)` does, and `Any` does not. The mistake is not in a line. It is in the word *smaller*.
+
+```scheme
+(typed
+  (let-values (((a b) (let loop ((i 0) (it (values 1 (lambda (x) x))))
+                        (if (< i 2) (loop (+ i 1) 5) it))))
+    (b a)))
+```
+```text
+in (let loop ((i 0) (it (values 1 (lambda (x) x)))) (if (< i 2) ...))
+   (values 1 (lambda (x) x)) is (Values 1 (-> Any Any : (U '() (Pairof Any Any) Number #t Char String Symbol Vector Bytevector Procedure Record Eof Void Port Error Other) / Nothing)) and has to be one value
+```
+
+An argument is one value and not two, and for that there was a rule. But a `lambda` that is an argument is looked at
+later, when it is known what is wanted of it. This rule stood in one of the two places. No person found this one. The
+random programs did, when four attackers had just been at work.
+
+How good is the net? The weakened checkers can say it again. At first each of them got changed programs of its own for
+one minute, as with the prototype, and @OLD@ were caught. Nearly all that minute went into programs that every checker
+refuses. So now the *strong* checker looks at the programs, for a longer time, and whatever it refuses is run without
+it. If that fails, the refusal was needed, and the program is kept: a few for each complaint. Then each weakened checker
+is asked about the kept ones only. A single one that it accepts is enough. @NEW@
+
+And who tests the tests? A line that said "15 of 15 are caught" stood in the notes for this chapter for half a day. It was wrong.
+The random programs had failed for each of the fifteen, and they failed for the strong checker too, because the tool
+gave a procedure to somebody who wanted another one. Since then a run begins with the strong checker, and if anything
+fails there, it says nothing about the others and stops.
+
 ### The other direction
 
 All these tests ask whether something wrong is accepted. A checker that refuses everything passes them all. So there
@@ -4218,6 +4301,7 @@ most of them, which is accepted and fails:
 | An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant |
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
+| `believe` says something of a variable | then it stays what it is, or nobody has to believe it. If untyped code assigns it later, it is no longer so |
 | A continuation goes back to a definition, or to a form of the program, that has finished | the variable gets another value then, and so do those that are defined after it. The procedures that were made before see it, and so does a condition, or a test in a type, that reads it. Inside of a body standard Scheme forbids this. And at the top of a program all four systems go on with the next form that they have not read yet. So the form that has called the continuation `k` is never finished, and `(define x (k 1))` leaves `x` without a value |
 | A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. If one thing was imported twice, as `stop` and under another name, then the other name fits too. The checker sees two names, and takes another rule than the one that is used |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
@@ -4242,6 +4326,7 @@ These places were found by running many thousand calls on all of them:
 | Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2. It is so if the last `lambda` only gives a constant, whatever the first one does, and what comes out can be of any type |
 | Gauche | a continuation that was taken in a clause of a `guard`, and is called when the `guard` has finished | "attempt to return from a ghost continuation" |
 | Gauche | code that is never reached | wrong numbers of arguments in it are a mistake, as in `(if #t 5 (cons 5))`, and `(let () (define a b) (define b a) a)` too. With `(let () (define x ((lambda (t) x) x)) x)` its compiler does not come to an end |
+| Gauche | a `case-lambda` that is called where it is written, as in `((case-lambda ((a . r) a) (() 0)))` | an error, if a clause with a rest argument stands before one that takes fewer. With a name it is right |
 | Gauche | more than twenty values, as in `(values 1 2 3 ... 21)` | an error, "values got too many args" |
 | Gauche | a name was a macro in one `typed` form, and a later one defines it as a procedure | the later form still sees the macro. The other systems stop with an error of their own |
 | chibi | `floor-remainder` of numbers near 2 to the power of 62 | can be negative: `(floor-remainder -4611686018427387904 536870911)`. `modulo` is right |
