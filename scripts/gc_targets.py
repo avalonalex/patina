@@ -8,11 +8,10 @@ divided by the probe's count of captures, re-entries or applications.
 The two run back to back on one side under one environment size, their
 order alternating by round.
 
-The base side is the basis, the revision targets.json names: `main` at
-4e.1's merge, before stack D. It is built once per SDK into
-target/benchmark-runs/basis/ and run from there, so a later run neither
-rebuilds it nor depends on a worktree. `--base` names another revision, for
-attribution: its ratios are reported and not judged.
+The base side is the basis, the revision targets.json names. It is built
+once per SDK into target/benchmark-runs/basis/ and run from there, so a
+later run neither rebuilds it nor depends on a worktree. `--base` names
+another revision, for attribution: its ratios are reported and not judged.
 
 Judged, where the basis has figures and the run and the basis are on the
 machine targets.json names (the instruction ratios also need the targets'
@@ -31,16 +30,15 @@ rounds, and a base that is the basis):
   probe less twin after two `(gc)`s in runs of their own, the median never
   above the basis by more than its resolution (1 B);
 - footprint: no run's peak past twice the basis's highest run (the owner's
-  ruling on #941, 2026-11-29: ctakdeep's basis runs span 2.19x).
+  ruling on #941, 2026-11-29: ctakdeep's runs of the first basis spanned
+  2.19x).
 
-Reported only: cycles per op with the toy's expectation
-(scripts/gc_probes/continuation_toy.rs), and user time per op beside the
-oracle column, each oracle's time per op for the same probe less its twin
-as targets.json records it (chez, chibi and Gauche, measured by hand; a
-probe of continuation prompts runs in none of them); every run's peak
-footprint with its count of modes; and each twin's own instruction ratio,
-which reads `abort100`: its twin returns through the frames the probe
-cuts.
+Reported only: cycles per op, and user time per op beside the oracle
+column, each oracle's time per op for the same probe less its twin as
+targets.json records it (chez, chibi and Gauche, measured by hand; a probe
+of continuation prompts runs in none of them); every run's peak footprint
+with its count of modes; and each twin's own instruction ratio, which reads
+`abort100`: its twin returns through the frames the probe cuts.
 
 Only the instruction ratios need the targets' rounds; the stored-basis
 gates judge any run on the basis's machine. A basis is taken only over
@@ -49,8 +47,8 @@ the targets' rounds, on the machine targets.json names.
 A probe may name its program as written before a feature it uses
 (`before`, #1029 Q1 (i)), as a workload of the gc mode may, and its twin's
 too where the twin uses the feature: a side whose binary lacks the feature
-runs those in their places, so that the stored basis, a binary older than
-the feature, stays measurable. The report notes each probe a side ran an
+runs those in their places, so that a binary older than the feature stays
+measurable, as the first basis was. The report notes each probe a side ran an
 earlier program of.
 
 `--update-basis` measures one side, the checkout or `--base`'s revision,
@@ -347,7 +345,7 @@ def summarize(rows, table, order):
     measured = 'branch' if 'branch' in order else order[-1]
     for probe in table['probes']:
         name = probe['name']
-        entry = {'probe': name, 'ops': probe['ops'], 'toy': probe.get('toy'), 'oracle': probe.get('oracle')}
+        entry = {'probe': name, 'ops': probe['ops'], 'oracle': probe.get('oracle')}
         for side in sorted(set(order)):
             for metric in ('instructions', 'cycles', 'ns'):
                 entry[f'{side}_{metric}_per_op'] = median_of(figures, name, side, metric)
@@ -542,7 +540,6 @@ def print_table(summary, geomean, geomean_verdict, retention, order):
             line += f' | cycles {pct(e.get("cycles_ratio"))}'
             if dropped:
                 line += f' ({len(dropped)} round{"s" if len(dropped) != 1 else ""} dropped, not positive)'
-            line += f' (toy {e.get("toy")})'
             line += f' | {user_time(e, "branch")}, oracles {oracles(e.get("oracle"))}'
             line += f' | twin {pct(e.get("twin_instructions_ratio"))}'
         else:

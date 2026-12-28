@@ -3554,8 +3554,8 @@ run against a build after the change gives both sides the current text.
 The report's `earlier_programs` and an `EARLIER PROGRAM` line name each
 workload that a side ran the earlier program of. Today `abort100` and
 `compose100` have one, for the prompt handler that receives the abort's
-values alone (#1029): the stored targets basis and the archived stage-4
-exit build predate it. Both probes now capture with
+values alone (#1029): the archived stage-4 exit build predates it, and so
+did the targets basis until 2026-12-27. Both probes now capture with
 `call-with-composable-continuation` and carry the continuation out with the
 abort, the work the earlier abort did itself, so a side does the same work
 in either spelling; `compose100`'s twin captures once as its probe does, so
@@ -3611,8 +3611,11 @@ the seven continuation probes of the `probes` set, `reenter1000`,
 `ctak` and `fibc`. Each has a twin under `targets/`, the same program with
 every capture replaced by a call that captures nothing, and is judged per
 operation: (probe − twin) / ops, where ops counts its captures, re-entries
-or applications. Its basis is `main` at 4e.1's merge, before stack D,
-whose figures the file keeps. A twin must charge
+or applications. Its basis is `main` at `cc139023`, the merge of the
+interpreter's last stage (V4, #1425), taken on the owner's word of 2026-12-27
+and kept in the file. Until then it was `main` at 4e.1's merge, before stack D,
+against which that merge took 35% fewer instructions per op (the probes'
+geomean). A twin must charge
 what its probe charges once, since the figure divides that by ops too:
 `reenter1000`'s twin had a named `let` that its probe lacks, whose expansion
 read as −17 B per re-entry, and lost it on 2026-12-23, when that probe's basis
@@ -3645,14 +3648,11 @@ a basis is taken only that way:
   above 1.02. The probes' geomean, taken per round, fails when its interval
   lies wholly above 1.01. A probe whose figure is not positive has no ratio:
   it fails, the geomean leaves it out, and the others are judged (#1213).
-  **`abort100` fails this since 2026-12-27, by the owner's word** (#1422):
-  13,967 instructions per op, +43.87% [42.88, 44.61] over its basis. It is no
-  slower: the program takes 34% fewer instructions since the interpreter's new
-  loop, and its twin, which returns through the frames the probe cuts, 50%
-  fewer, so the figure that is left rose. The basis of all twelve is taken
-  again once, after the interpreter's last stage (#1425), which moves the same
-  figures. Until then a run in which nothing else has turned red has found
-  nothing new, unless its figure has risen.
+  A figure can rise though the program is no slower, where the twin gained
+  more: `abort100`'s did with the interpreter's new loop (#1422), which took
+  34% of the probe's instructions and 50% of the twin's, whose returns through
+  the frames the probe cuts are cheaper now. The owner accepted that, and the
+  basis of all twelve was taken again once the interpreter was done.
 - **Charged bytes per op:** identical in every run, and never above the
   basis, to 0.1 B, the file's `resolution`: a probe's charge moves by tens of
   bytes between runs of one binary, under 0.01 B per op (measured
@@ -3668,15 +3668,16 @@ a basis is taken only that way:
 - **Footprint:** no run's peak past twice the basis's highest run. A probe's
   footprint steps by about 12 MiB between runs of one binary (measured
   2026-11-28), so it is reported as every run's value with its count of
-  modes. Ruling 5 measured from the basis's lowest run; `ctakdeep`'s basis
-  runs span 19.8 to 43.4 MiB, 2.19×, so an unchanged build could fail
-  that, and the owner moved it to the highest run (#941, 2026-11-29). A
-  capture that is never freed (#606) still fails it.
+  modes. Ruling 5 measured from the basis's lowest run; `ctakdeep`'s runs of
+  the first basis spanned 19.8 to 43.4 MiB, 2.19×, so an unchanged build
+  could fail that, and the owner moved it to the highest run (#941,
+  2026-11-29). A capture that is never freed (#606) still fails it.
 
 Reported only:
 
-- cycles per op, beside the toy's expectation, the range of A/T in
-  `scripts/gc_probes/continuation_toy.rs`;
+- cycles per op. Until the basis moved on 2026-12-27, the range of A/T in
+  `scripts/gc_probes/continuation_toy.rs` stood beside them: what 4e was
+  expected to make of the frames the first basis had;
 - user time per op, beside the oracle column: chez's, chibi's and Gauche's
   time per op for the same probe less its twin, measured by hand and kept
   in the file with its date. None of them runs the two probes of
