@@ -129,19 +129,25 @@ impl<'e> NamespaceView<'e> {
         self.env.slot_value(heap, slot)
     }
 
-    /// Note that code compiled here calls the primitive slot `slot` names
-    /// without reading it.
-    pub fn rely_on(self, heap: &Heap, slot: u32) {
-        self.env.slot_record(slot).rely(heap);
+    /// Note that code is compiled here which takes `name`, a binding of this
+    /// namespace's own, to hold the primitive it holds now, and does not read
+    /// it (#1482).
+    pub fn rely_on(self, heap: &Heap, name: &str) {
+        let record = self.env.local_record(name);
+        debug_assert!(record.is_some(), "{name} is a binding of the namespace's own");
+        if let Some(record) = record {
+            record.rely(heap);
+        }
     }
 
-    /// Whether a definition or an import of `name` here may take a primitive
-    /// from code compiled before. A name with no slot here has none: no such
-    /// code stands on a name read through a parent.
-    pub fn may_be_relied_on(self, heap: &Heap, name: &str) -> bool {
-        (self.env.local_slot(name)).is_some_and(|slot| {
-            (self.env.slot_record(slot)).may_be_relied_on(heap, self.env.env_id())
-        })
+    /// What `name` holds here, if a definition or an import of it may take
+    /// that from code compiled before, which would have to be told (#1482).
+    /// `None` where no such code can stand on the name: it has no binding of
+    /// this namespace's own, or it has an import that no code compiled here
+    /// relies on.
+    pub fn relied_on_value(self, heap: &Heap, name: &str) -> Option<TaggedValue> {
+        let record = self.env.local_record(name)?;
+        (record.may_be_relied_on(heap, self.env.env_id())).then(|| record.value(heap))
     }
 
     /// [`slot_value`](Self::slot_value) with the heap already borrowed

@@ -200,7 +200,9 @@ impl Heap {
         unsafe { TaggedValue::from_word(flags.load()) }
     }
 
-    /// Write the flags of a record, a fixnum.
+    /// Write the flags of a record: a fixnum, which no barrier has to see and
+    /// the census does not count, since the compiler writes it and no program
+    /// (`Record::rely`).
     #[inline]
     #[track_caller]
     pub(crate) fn set_record_flags(&self, record: TaggedValue, flags: TaggedValue) {

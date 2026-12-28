@@ -1268,6 +1268,7 @@ impl Inspected {
 )]
 mod tests {
     use super::*;
+    use crate::types::instruction::ControlForm;
     use patina_interpreter::Interpreter;
 
     fn eval(code: &str) -> TaggedValue {
@@ -1276,6 +1277,54 @@ mod tests {
         // Use eval_program to handle multiple top-level expressions.
         let value = interp.eval_program(code).expect("eval failed");
         interp.raw_value(&value)
+    }
+
+    /// A built-in that a program takes from a name is marked, for every site
+    /// of it, only where code compiled before relies on the name (#1482): a
+    /// program with a `car` of its own leaves its libraries' `car` fast. By a
+    /// definition over the import, by an import over it, and for the two
+    /// control forms, whose marks are apart. What is written into the cell that
+    /// holds the built-in is marked whether or not the program relies on it,
+    /// since others may name the cell.
+    #[test]
+    fn a_built_in_is_marked_where_code_relies_on_its_name() {
+        const CDR_AS_CAR: &str = "(import (rename (only (scheme base) cdr) (cdr car)))";
+        let marked = |before: &str, change: &str| {
+            let interp = Interpreter::new(VmBackend::new());
+            interp.eval_program(before).expect("evaluates");
+            let marks = |interp: &Interpreter<VmBackend>| {
+                let state = interp.backend().state.borrow();
+                let index = state.primitive_registry().resolve_index("scheme.base/car");
+                let car = state.is_primitive_shadowed(index.expect("`car` is registered"));
+                (car, state.is_control_shadowed(ControlForm::DynamicWind))
+            };
+            assert_eq!(marks(&interp), (false, false), "{before}");
+            interp.eval_program(change).expect("evaluates");
+            marks(&interp)
+        };
+        let car = "(define (car x) x)";
+        let of_program = "(define-syntax first (syntax-rules () ((_ p) (car p))))";
+        for (before, change, expected) in [
+            ("1", car, false),
+            ("(define (f p) (cdr p))", car, false),
+            ("(define (f p) (car p))", car, true),
+            ("(define-values (f) (lambda (p) (car p)))", car, true),
+            ("1", "(begin (define (f p) (car p)) (define (car x) x))", true),
+            (of_program, "(define (f p) (first p)) (define (car x) x)", true),
+            ("1", CDR_AS_CAR, false),
+            ("(define (f p) (car p))", CDR_AS_CAR, true),
+            // The new binding is the program's own, or `cdr`'s.
+            (car, "(define (f p) (car p)) (define (car y) y)", false),
+            (CDR_AS_CAR, "(define (f p) (car p)) (define (car y) y)", false),
+            ("1", "(set! car cdr)", true),
+            ("(define first car)", "(define first cdr)", true),
+        ] {
+            assert_eq!(marked(before, change).0, expected, "{before} {change}");
+        }
+        let wind = "(define (dynamic-wind a b c) (b))";
+        let use_it = "(define (f t) (dynamic-wind t t t))";
+        assert_eq!(marked("1", wind), (false, false));
+        assert_eq!(marked(use_it, wind), (false, true));
     }
 
     /// The interpreter's source-named evaluation is generic over backends, so

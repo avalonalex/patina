@@ -234,14 +234,11 @@ pub fn resolve_primitive_calls(
         let Some(proc) = heap.borrow().get_procedure(val) else {
             continue;
         };
-        // A site that takes a fast path stands on the binding from now on.
+        // For a callee that gets a fast path: its code does not read the
+        // binding, so whoever changes that has to know of it (#1482).
         let rely = || match link {
             Some(operand) => operand.link.rely(&heap.borrow()),
-            None => {
-                if let Some(slot) = view.local_slot(&name) {
-                    view.rely_on(&heap.borrow(), slot);
-                }
-            }
+            None => view.rely_on(&heap.borrow(), &name),
         };
         if let Some(form) = control_form(&proc) {
             rely();

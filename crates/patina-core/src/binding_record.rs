@@ -76,9 +76,9 @@ fn stamp_free(word: TaggedValue) -> u64 {
 }
 
 /// A namespace's binding record (#834): its cell, the parent it reads
-/// through if it does, and its flags, a fixnum: 0 for every record in a slot
-/// or a scoped entry, and [`PLACEHOLDER`] for a placeholder, which is in
-/// neither (#836). A namespace slot's word, and a namespace scoped entry's
+/// through if it does, and its flags, a fixnum: 0 or [`RELIED_ON`] for every
+/// record in a slot or a scoped entry, and [`PLACEHOLDER`] for a placeholder,
+/// which is in neither (#836). A namespace slot's word, and a namespace scoped entry's
 /// word, is one of these. Never leaves this crate, and a program never sees
 /// one as a value: every read path of `Environment` dereferences it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Trace)]
@@ -98,10 +98,10 @@ pub(crate) const PLACEHOLDER: i64 = 1;
 /// goes by name; never in a slot or a store, never adopted.
 pub(crate) const BY_NAME: i64 = 2;
 
-/// A record's flag: set on a record of a namespace's own once code is compiled
-/// that calls the primitive the record names without reading it
-/// ([`Record::rely`]). A definition or an import that points such a record
-/// elsewhere takes the primitive from that code.
+/// A record's flag (#1482): set, for good, on a namespace's own record once
+/// code is compiled that takes it to hold a primitive and does not read it
+/// ([`Record::rely`]). A definition over an import, or an import, points the
+/// record at another cell, and has only such code to tell.
 pub(crate) const RELIED_ON: i64 = 4;
 
 /// A location: its value and its owner, the fixnum
@@ -231,26 +231,28 @@ impl Record {
     }
 
     /// Whether this record is one a namespace's slot may hold (Rule 1,
-    /// #836): no flag, and no parent it reads through.
+    /// #836): no flag but [`RELIED_ON`], and no parent it reads through.
     #[inline]
     pub(crate) fn is_own(self, heap: &Heap) -> bool {
         let flags = heap.record_flags(self.0);
-        (flags == TaggedValue::fixnum(0) || flags == TaggedValue::fixnum(RELIED_ON))
+        [0, RELIED_ON].map(TaggedValue::fixnum).contains(&flags)
             && self.parent_record(heap).is_none()
     }
 
-    /// Note that compiled code calls the primitive this record names now
-    /// without reading it.
+    /// Note that code is compiled which takes this record's binding to hold
+    /// the primitive it holds now, and does not read it ([`RELIED_ON`]). The
+    /// compiler judges a callee by a record that a link may name, so by one
+    /// of a namespace's own ([`refused_as_a_link`](Self::refused_as_a_link)).
     pub(crate) fn rely(self, heap: &Heap) {
-        if self.is_own(heap) {
-            heap.set_record_flags(self.0, TaggedValue::fixnum(RELIED_ON));
-        }
+        debug_assert!(self.is_own(heap), "compiled code relies on an own record");
+        heap.set_record_flags(self.0, TaggedValue::fixnum(RELIED_ON));
     }
 
-    /// Whether giving the name of this record of namespace `env_id`'s own
-    /// another value may take a primitive from code compiled before: some
-    /// relies on the record, or the value is written into the cell, which a
-    /// record elsewhere may name too.
+    /// Whether a definition or an import that gives this record of the
+    /// namespace `env_id` another value may take the one it has from code
+    /// compiled before: where code relies on the record, or where the record
+    /// is over a cell of the namespace's own, which a definition stores into
+    /// and an importer's record may name too.
     pub(crate) fn may_be_relied_on(self, heap: &Heap, env_id: u64) -> bool {
         heap.record_flags(self.0) == TaggedValue::fixnum(RELIED_ON)
             || self.cell(heap).owned_by(heap, env_id)
@@ -415,8 +417,8 @@ impl BindingLink {
         self.0
     }
 
-    /// Note that compiled code calls the primitive this binding holds without
-    /// reading it.
+    /// Note that code is compiled which takes the binding to hold the
+    /// primitive it holds now, and does not read it (#1482).
     pub fn rely(self, heap: &Heap) {
         self.0.rely(heap);
     }

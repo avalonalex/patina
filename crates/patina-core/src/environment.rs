@@ -2521,11 +2521,6 @@ impl Environment {
         }
     }
 
-    /// The record in slot `slot` of this namespace.
-    pub(crate) fn slot_record(&self, slot: u32) -> Record {
-        Record::from_word(self.bindings.borrow().read_slot(slot))
-    }
-
     /// The placeholder this namespace holds for `name`, for a check build's
     /// test that one a link table names is still held: in its store (#836),
     /// or beside the identity of a definition a macro introduced (5c.9).
