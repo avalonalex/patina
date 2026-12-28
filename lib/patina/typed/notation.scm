@@ -199,7 +199,9 @@
     (define (number e)                  ; (object whole?)
       (let ((o (term-in e 'any names sc)))
         (define (is? t) (prove (list 'is o t) sc))
-        (cond ((is? 'int) (list o #t)) ((is? '(or int frac float)) (list o #f))
+        (cond ((is? 'int) (list o #t))
+              ((not-read-yet? e o names sc) (list (term-in e 'int names sc) #t))
+              ((is? '(or int frac float)) (list o #f))
               ((and (eq? op '=) (is? '(or int frac float complex))) (list o #f))
               (else (wrong e "in a condition this has to be " (if (eq? op '=) "a number:" "Real:"))))))
     (let next ((l (map-in-order number es)))
@@ -299,11 +301,13 @@
                      (if (not size) (wrong e "this cannot stand in a type:"))
                      (takes 1 1) (list (car e) (part 1 (cdr size)))))))))
   (if (or (eq? t 'any) (prove (list 'is o t) sc)) o
-      (let ((b (and (symbol? e) (assq e names))))
-        (if (not (and b (need!) (memq (second b) '(later variable)) (eq? 'any (type-of o sc))))
-            (wrong e "in a condition this has to be " (show t) ":"))
+      (begin
+        (if (not (not-read-yet? e o names sc)) (wrong e "in a condition this has to be " (show t) ":"))
         ((need!) (list 'is o t))
         o)))
+(define (not-read-yet? e o names sc)    ; a variable whose type nobody knows here: it has to be what is needed
+  (let ((b (and (symbol? e) (assq e names))))
+    (and b (need!) (memq (second b) '(later variable)) (eq? 'any (type-of o sc)))))
 
 ;;; Named types: ((define-type name type) (define-type (name A ...) type) ...).  They can mention
 ;;; each other, so all the names come first.  Without a type nothing but the name is known.  And

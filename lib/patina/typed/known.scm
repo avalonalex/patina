@@ -172,7 +172,6 @@
 
 ;; What this program defines or believes.  sc: what is known in it
 (define (things-of sc defined text)
-  (define asked (map source-name (asked-sources)))
   (map-in-order
    (lambda (b)                          ; (name meaning number made), see expand.scm
      (let* ((x (car b)) (m (second b)) (e (if (macro? m) '(macro) (lookup m sc)))
@@ -193,7 +192,6 @@
                        'any)
                    (or (definition-rule d) (and (definition-line d) (rule-for-others (second b) (definition-line d))))
                    (cond ((and (variable-text v) (definition-mentioned? d)) 'read)
-                         ((memq (second b) asked) 'read)
                          (else (and ((kind? 'procedure) (definition-item d)) #t)))
                    (and first-that-runs (<= first-that-runs (item-number (definition-item d))))
                    (definition-mentioned? d))))
@@ -286,7 +284,7 @@
   (define (fits-in? a b) (fits? (thing-type a) (thing-type b)))
   (case (thing-kind new)
     ((value) (and (not (or (assigned? k) (unsaid? new)))
-                  (if (eq? #t (thing-new? k)) (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k))
+                  (if (and (thing-new? k) (not (was-read? k))) (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k))
                       (and (tagged? (thing-type k) 'num 'sym 'true 'false 'null)        ; one value
                            (equal? (thing-type k) (thing-type new))))))
     ((assigned) (and (assigned? k) (fits-in? new k) (fits-in? k new)))
@@ -299,10 +297,12 @@
        ;; A procedure that was read has this very text again, and all that the form uses of others is
        ;; still good for what was found in it.
        (not (and (eq? (thing-text k) (thing-text new))
-                 (or (read-by-its-form? k)
+                 (or (was-read? k)
                      (and (null? (thing-value k))
                           (equal? (show (thing-type k)) (show (thing-type new)))))))))
-(define (read-by-its-form? k) (eq? 'read (thing-new? k)))
+(define (was-read? k) (or (eq? 'read (thing-new? k)) (asked-for? k)))
+(define (asked-for? k)                  ; by a type, or by a test that a type asks for
+  (let ((s (source-of-rule (thing-rule k)))) (and s (source-asked? s))))
 (define (in-use? k new)
   (and (thing-relied? k) (same-variable? k (thing-name new) (thing-thunk new))))
 (define (may-be-defined! new)
@@ -339,7 +339,10 @@
     (apply complain lines)))
 (define (no-new-one! k new)
   (complain-about new
-                  (cond ((read-by-its-form? k)
+                  (cond ((asked-for? k)
+                         (list "a type of code that was checked before asks for this test, or one that calls it"
+                               "does, and it relies on what this did"))
+                        ((was-read? k)
                          (list "code that was checked before relies on what this did, and not only on its"
                                "type, because it had no type line"))
                         ((thing-door k)
@@ -404,7 +407,16 @@
            => (lambda (r) (and (assq (cdr r) defined) (let ((f (later (cdr r)))) (lambda (v) ((f) v))))))
           ((pair? finders) car)         ; in a file: where it comes from is not looked at
           (else (any? (lambda (r) (and (equal? key (second r)) (cddr r))) records-known))))
-  (define (value-of o)                  ; a thunk for what a variable holds, or #f
+  (define (value-of-test o)             ; o: its number, or a name of standard Scheme
+    (let* ((s (cond ((assv o sources) => cdr) (else #f))) (x (and s (name-of (source-name s)))))
+      (cond ((not s) (let ((test (assq o standard-tests))) (and test (lambda () (cdr test)))))
+            ((pair? finders) (lambda () car))
+            ((eq? home-now (source-home s)) (and x (assq x defined) (later x)))
+            (else (any? (lambda (k) (and (eq? s (source-of-rule (thing-rule k))) (pair? (thing-value k))
+                                         (lambda () (car (thing-value k)))))
+                        known)))))
+  (define (value-of o) (if (or (symbol? o) (assv o sources)) (value-of-test o) (value-of-variable o)))
+  (define (value-of-variable o)         ; a thunk for what a variable holds, or #f
     (let* ((b (any? (lambda (b) (and (memq (second b) '(variable object))
                                      (or (eqv? o (object-of (cdr b)))
                                          (and (eq? 'variable (second b))

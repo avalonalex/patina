@@ -87,6 +87,7 @@
     (cond ((and b (eq? (car b) 'word)) ((second b) e sc want))
           (else (call e sc want)))))
 (define (good? r want sc)               ; sc: with all that is known once there is a value
+  (if meaning-of (read-meanings!))
   (or (not sc) (fits-here? (result-type r) want sc)
       (and (result-object r) (has-type? (result-object r) want sc))))
 ;; For what runs in an order that nobody knows, as the arguments of a call: (each e sc) for each e.
@@ -176,7 +177,9 @@
            (every? (lambda (d) (constant-in? d (second m))) (vector->list d)))
           (else (eq? m 'vector))))
   (work!)
-  (if (or (pair? d) (vector? d)) (any? in? (all-members t)) (fits? (type-of-datum d) t)))
+  (if (or (pair? d) (vector? d)) (any? in? (all-members t))
+      (or (fits? (type-of-datum d) t)
+          (any? (lambda (m) (and (tagged? m 'such) (in? m))) (all-members t)))))
 (define (so-for-constant? m d)          ; the condition of (such x A P), for a pair or a vector
   (let* ((o (fresh 'constant)) (size (if (vector? d) 'vector-length 'length))
          (n (cond ((vector? d) (vector-length d)) ((list? d) (length d)) (else #f)))

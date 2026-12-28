@@ -9,9 +9,8 @@
 ;;; A source is a procedure at the top of a program, as somebody has written it.  It is kept when the
 ;;; program has been checked, since a type in a later one can ask for it.
 (define-record-type source
-  (new-source name lines form home id type asked? calls verdict meaning tries) source?
-  (name source-name) (lines source-lines)       ; the formals and the body
-  (form source-form)
+  (new-source item lines home id type asked? calls verdict meaning tries) source?
+  (item source-item) (lines source-lines)       ; the formals and the body
   (home source-home)                    ; the program
   (id source-id set-source-id!)         ; its number in facts, if a type asks for it
   (type source-type set-source-type!)   ; from its type line; `open` while that is being read; or #f
@@ -21,11 +20,12 @@
   (meaning source-meaning set-source-meaning!)  ; ((id ...) yes . no)
   (tries source-tries set-source-tries!))       ; so often it could not be read
 (define-record-type home
-  (new-home items outside sources scope assigned) home?
+  (new-home items outside sources names scope assigned) home?
   (items home-items)
   (outside home-outside)                ; what is there before the program
   (sources home-sources set-home-sources!)      ; ((name . source) ...), as far as somebody asked
-  (scope home-scope set-home-scope!)    ; what its names stand for
+  (names home-names set-home-names!)    ; what its names stand for, or #f while its types are read
+  (scope home-scope set-home-scope!)    ; the same, when all has a definition
   (assigned home-assigned set-home-assigned!))  ; the names that it assigns, or #f if nobody has looked
 (define home-now #f)
 (define sources '())                    ; ((id . source) ...): those that a type has asked for
@@ -34,19 +34,22 @@
 (define (note-asked! x) (if (not (memq x asked-in-types)) (set! asked-in-types (cons x asked-in-types))))
 
 (define (begin-sources! items sc)       ; before the types of the program are read
-  (set! home-now (new-home items (scope-names sc) '() #f #f))
+  (set! home-now (new-home items (scope-names sc) '() #f #f #f))
   (for-each (lambda (x) (let ((s (source-of x home-now))) (if s (ask-for! s)))) asked-in-types))
 (define (source-of x home)              ; of this name in that program, or #f
   (cond ((assq x (home-sources home)) => cdr)
         ((any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) (home-items home))
          => (lambda (i)
               (and ((kind? 'procedure) i) (item-expression i) (form-of? (item-expression i) 'lambda)
-                   (let ((s (new-source x (cdr (item-expression i)) (item-form i) home #f #f #f #f #f #f 0)))
+                   (let ((s (new-source i (cdr (item-expression i)) home #f #f #f #f #f #f 0)))
                      (set-home-sources! home (cons (cons x s) (home-sources home)))
                      s))))
         ((assq x (home-outside home))
          => (lambda (b) (and (eq? 'standard (second b)) (source-of-rule (fourth b)))))
         (else #f)))
+(define (source-name s) (car (item-names (source-item s))))
+(define (source-form s) (item-form (source-item s)))
+(define (source-of-item i) (any? (lambda (l) (and (eq? i (source-item (cdr l))) (cdr l))) sources))
 (define (source-of-rule rule) (cond ((and rule (assq rule rules-of-sources)) => cdr) (else #f)))
 (define (ask-for! s)
   (if (not (source-asked? s))
@@ -64,19 +67,25 @@
 
 ;;; Its type line can be needed before all others are read, as the type of l above is needed for the
 ;;; line of a procedure that stands before it.
-(define (type-of-source s names)        ; names: what they mean where it is asked for, or #f
+(define (type-of-source s names)        ; names: what they mean where it is asked for
+  (define (outer names)                 ; without the parameters there
+    (if (and (pair? names) (or (eq? 'object (second (car names)))
+                               (and (eq? 'type (second (car names))) (tagged? (fourth (car names)) 'var))))
+        (outer (cdr names))
+        names))
   (define line (line-of (source-name s) (filter (kind? 'line) (home-items (source-home s)))))
   (cond ((eq? 'open (source-type s))
          (wrong (list "the type line of" (code (source-name s)) "asks for" (code (source-name s)) "itself")))
         ((source-type s) => (lambda (t) t))
-        ((not (and line names)) #f)
+        ((not line) #f)
         (else
          (set-source-type! s 'open)
-         (let ((t (with-complaints #f
-                    (lambda () (catch (lambda () (parse (item-expression line) names)) (lambda (c) c))))))
-           (set-source-type! s (and (not (complaint? t)) t))
-           (if (complaint? t) (raise t))
-           t))))
+         (let ((t (stopped-by (lambda (x) #t)   ; if there is something wrong with it
+                    (lambda ()
+                      (parameterize ((reading-scope #f))
+                        (list (parse (item-expression line) (or (home-names (source-home s)) (outer names)))))))))
+           (set-source-type! s (and (pair? t) (car t)))
+           (if (pair? t) (car t) (raise t))))))
 (define (for-any-type f)                ; the type f, where each A of an (All (A) ...) is Any
   (if (null? (fn-vars f)) f
       (substitute (map (lambda (v) (cons v 'any)) (fn-vars f)) (cons 'fn (cons '() (cddr f))))))
@@ -92,6 +101,8 @@
      (let ((s (and home-now (its-source))))
        (cond (s (ask-for! s)
                 (let ((t (type-of-source s names)) (bad (first (judge s))))
+                  ;; and what an answer means can be that another one is so
+                  (for-each (lambda (s) (if (type-of-source s names) (ask-for! s))) (cddr (judge s)))
                   (cond ((not t) (no (list "a type asks for" (code x) "- then it" needs-a-line
                                            (code (list ': x '(-> ... Boolean))))))
                         ((or (not (tagged? t 'fn)) (fn-rest t))
@@ -99,7 +110,7 @@
                                    "arguments, and" (code x) "is" (code (show t)))))
                         (bad (no (list "I do not see that" (code x) "always gives the same answer for the same"
                                        "arguments, so a type cannot speak of it")
-                                 (if (pair? bad) (list "this is in the way:" (code bad)) (car (vector-ref bad 0)))))
+                                 (list "this is in the way:" (code (car bad)))))
                         (else (list (source-id s) (for-any-type t))))))
              ((and b (eq? 'variable (second b)) (not (reads-a-field? x (with-names names nothing-known))))
               (no (list "a type can only ask for a procedure that is defined at the top of a program, with"
@@ -112,7 +123,7 @@
 (define (walk-through s)
   (define wrong-place #f) (define ends? #t) (define callees '()) (define own-calls '())
   (define home (source-home s))
-  (define (bad! e) (if (not wrong-place) (set! wrong-place e)))
+  (define (bad! e) (if (not wrong-place) (set! wrong-place (list e))))
   ;; env: ((name . what) ...).  what: (parameter . smaller?), this is it, or a part of it; #f, or `loop`
   (define (each es env) (for-each (lambda (e) (walk e env)) es))
   (define (with xs env) (append (map (lambda (x) (cons x #f)) xs) env))
@@ -134,7 +145,7 @@
       ((let)
        (if (symbol? (second e))
            (begin (set! ends? #f) (each (map second (third e)) env)
-                  (body (cdddr e) (cons (cons (second e) 'loop) (with (map first (third e)) env))))
+                  (body (cddr (cdr e)) (cons (cons (second e) 'loop) (with (map first (third e)) env))))
            (begin (each (map second (second e)) env)
                   (body (cddr e) (append (map (lambda (b) (cons (first b) (part-of (second b) env))) (second e))
                                          env)))))
@@ -210,6 +221,7 @@
           (else #f)))
   (define formals (first (source-lines s)))
   (define xs (names-of formals))
+  (if (assigned-in-home? (source-name s) home) (bad! (list 'set! (source-name s) '...)))
   (body (cdr (source-lines s)) (append (map (lambda (x) (cons x (cons x #f))) xs) '()))
   (list wrong-place ends? callees own-calls (and (list? formals) formals)))
 (define (field-read-by x i)             ; the field of this record type that x reads
@@ -262,7 +274,7 @@
                  (set! seen (cons s seen))
                  (if (not (source-calls s)) (set-source-calls! s (walk-through s)))
                  (let ((l (source-calls s)))
-                   (if (and (first l) (not bad)) (set! bad (if (pair? (first l)) (first l) (list 'begin (first l)))))
+                   (if (and (first l) (not bad)) (set! bad (first l)))
                    (if (not (and (second l) (or (null? (fourth l)) (falling-argument s)))) (set! ends? #f))
                    (for-each (lambda (other) (visit! other (cons s path))) (third l))))
                 ((leads-back? s path) (set! ends? #f))))
@@ -308,7 +320,7 @@
             (if (not r) (cons no no)
                 (cons (as-far-as (result-then r) last-id) (as-far-as (result-else r) last-id))))))
   (cond ((source-meaning s))
-        ((or (memq s (being-read)) (not (tagged? (source-type s) 'fn)) (not (cadr (judge s))) (not (home-scope (source-home s)))
+        ((or (in-a-question?) (memq s (being-read)) (not (tagged? (source-type s) 'fn)) (not (cadr (judge s))) (not (home-scope (source-home s)))
              (not (= (length (fn-params (source-type s))) (length (first (source-lines s)))))
              (> (source-tries s) 20))
          #f)
@@ -331,6 +343,10 @@
 
 ;; See `meaning-of` in facts.scm.  An answer about a constant is followed to its end.
 (define deep (make-parameter 0))
+(define (read-meanings!)                ; before there is a question, as nothing is read in one
+  (for-each (lambda (x)
+              (what-it-says (cdr x)))
+            sources))
 (define (answer-means a yes? sc)        ; (m k) gives what k makes of the fact
   (let* ((s (cond ((assv (second a) sources) => cdr) (else #f))) (os (cddr a))
          (again? (and s (source-calls s) (pair? (fourth (source-calls s)))))
@@ -355,27 +371,23 @@
 ;;; A call: what its type says, and that this is the answer for these arguments.
 (define (rule-for s)
   (lambda (e sc want)
-    (if (not (and (source-asked? s) (not (first (judge s))) (tagged? (source-type s) 'fn)))
-        (let ((r (look (car e) sc #f))) (apply-to r (read-arguments (cdr e) sc) sc want))
-        (let* ((f (look (car e) sc #f)) (args (map-in-order with-a-name (read-arguments (cdr e) sc)))
-               (r (apply-to f args sc want)) (rs (map argument-result args)))
-          (if (or (never? r) (memq #f rs)) r
-              (let ((answer (apply yes-to (source-id s) (map result-object rs))))
-                (make-result (result-type r) (conj (result-then r) answer) (conj (result-else r) (opposite answer))
-                             (result-after r) (result-object r))))))))
+    (let* ((f (look (car e) sc #f)) (args (map-in-order with-a-name (read-arguments (cdr e) sc)))
+           (r (apply-to f args sc want)) (rs (map argument-result args)))
+      (if (or (never? r) (memq #f rs)) r
+          (let ((answer (apply yes-to (source-id s) (map result-object rs))))
+            (make-result (result-type r) (conj (result-then r) answer) (conj (result-else r) (opposite answer))
+                         (result-after r) (result-object r)))))))
 (define (rule-of-source s type)         ; one for each source, so that it can be found again
   (set-source-type! s type)
   (or (any? (lambda (l) (and (eq? s (cdr l)) (car l))) rules-of-sources)
       (let ((rule (rule-for s))) (set! rules-of-sources (cons (cons rule s) rules-of-sources)) rule)))
-(define (rule-in-program x type)        ; of a procedure x at the top of this program, or #f
-  (let ((s (and (memq x asked-in-types) (source-of x home-now)))) (and s (rule-of-source s type))))
+(define (rule-if-asked x d rule)        ; for a call of x: d is its definition, or it has this rule
+  (let ((s (cond ((not meaning-of) #f) (d (source-of-item (definition-item d))) (else (source-of-rule rule)))))
+    (if s (and (source-asked? s) (not (first (judge s))) (tagged? (source-type s) 'fn) (rule-for s))
+        (if d (definition-rule d) rule))))
 (define (rule-for-others x type)        ; so that the types of other programs can ask for it
   (let ((s (and (tagged? type 'fn) (not (assigned-in-home? x home-now)) (source-of x home-now))))
     (and s (rule-of-source s type))))
-(define (asked-sources)                 ; of this program: what types have asked for, and all that it calls
-  (fold (lambda (l all) (if (source-asked? (cdr l)) (append (cddr (judge (cdr l))) all) all)) '()
-        (if home-now (home-sources home-now) '())))
-
 (define (tests-for t)                   ; those that the types of this program ask for, about one value like that
   (append-map (lambda (x)
                 (let* ((s (source-of x home-now)) (f (and s (source-type s))))

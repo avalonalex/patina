@@ -104,10 +104,11 @@
       (for-each (lambda (v) (set-variable-object! v #f)) vs)    ; not which value they had
       (let ((b (make-block top? #f '() sc '() '() #f))
             (types (types-of-lines (filter (kind? 'line) items) sc top?)))
-        (if top? (set-home-scope! home-now (scope-names sc)))
         (for-each (lambda (v d) (define-variable! v d sc))
                   vs (append-map (lambda (i) (definitions-of i b types)) forms))
+        (if top? (set-home-scope! home-now (scope-names sc)))
         b))
+    (if top? (set-home-names! home-now (scope-names sc)))
     (let number ((l items) (n 1))
       (if (pair? l) (begin (set-item-number! (car l) n) (number (cdr l) (+ n 1)))))
     (let ((r (settled vs (lambda () (run-items forms (new-block) want))))) (if top? sc r))))
@@ -133,8 +134,7 @@
            (record-procedures (item-form i) types (block-scope b)))
       (map (lambda (x)
              (let ((line (assq x types)))
-               (make-definition i b (and line (cdr line)) #f
-                                (and line (cdr line) (block-top? b) (rule-in-program x (cdr line)))
+               (make-definition i b (and line (cdr line)) #f #f
                                 (cond ((or ((kind? 'record) i) (wrong-line? x)) 'broken)
                                       ((not ((kind? 'procedure) i)) #f)
                                       ((item-expression i) 'waiting) (else 'believed))

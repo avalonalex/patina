@@ -28,7 +28,8 @@
 
 ;; in?: does the value come in, or does it go out?  What a guard needs of the program it gets from
 ;; these: (test-of id) is the test of a record type, (reader-of id i) reads its field i, and
-;; (value-of o) is a thunk for what a variable of the program holds; or #f, if there is none.
+;; (value-of o) is a thunk for what a variable of the program holds, or for a test that a condition
+;; asks for; or #f, if there is none.
 ;; (cannot! type why) says that there is no guard.
 (define (guard-for t in? test-of reader-of value-of cannot!)
   (define whole-type t)
@@ -332,6 +333,10 @@
           ((tagged? o 'sum) (sum-at (cdr o)))
           ((tagged? o 'times)
            (let ((os (map-in-order at (cdr o)))) (lambda (env) (fold (lambda (o n) (* n (o env))) 1 os))))
+          ((tagged? o 'ask)
+           (let ((test (value-of (second o))) (os (map-in-order at (cddr o))))
+             (if (not test) (refuse t "its condition asks for a test that has no value outside"))
+             (lambda (env) (if (apply (test) (map-in-order (lambda (o) (o env)) os)) #t #f))))
           (else
            (let ((inside (at (second o)))
                  (read (if (vector? (car o)) (reader-of (vector-ref (car o) 0) (vector-ref (car o) 1))
@@ -339,6 +344,13 @@
              (if (not read) (refuse t "a macro has made what reads the field in its condition"))
              (lambda (env) (read (inside env)))))))
   (go t in?))
+(define standard-tests                  ; see `tests-by-name` in notation.scm
+  (list (cons 'even? even?) (cons 'odd? odd?) (cons 'finite? finite?) (cons 'infinite? infinite?)
+        (cons 'nan? nan?) (cons '< <) (cons '<= <=) (cons '= =)
+        (cons 'char=? char=?) (cons 'char<? char<?) (cons 'char>? char>?) (cons 'char<=? char<=?)
+        (cons 'char>=? char>=?) (cons 'char-alphabetic? char-alphabetic?) (cons 'char-numeric? char-numeric?)
+        (cons 'char-whitespace? char-whitespace?) (cons 'char-upper-case? char-upper-case?)
+        (cons 'char-lower-case? char-lower-case?)))
 (define part-readers
   (list (cons 'car car) (cons 'cdr cdr) (cons 'length length) (cons 'vector-length vector-length)
         (cons 'string-length string-length) (cons 'bytevector-length bytevector-length)))

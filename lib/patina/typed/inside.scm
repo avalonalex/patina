@@ -11,6 +11,7 @@
 (define all-steps 0)                    ; of all questions until now
 (define (steps-so-far) (+ all-steps (or steps 0)))
 (define (step!) (set! steps (+ steps 1)) (<= steps step-limit))
+(define (in-a-question?) (and steps #t)) ; then new numbers do not last
 (define (weigh x)                       ; one step for each word in x, or #f if that is too much
   (if (pair? x) (and (weigh (car x)) (weigh (cdr x))) (step!)))
 ;; A question can come up inside of another one, as `sub` asks what two types have in common.  Then
