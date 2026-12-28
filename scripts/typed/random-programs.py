@@ -930,12 +930,14 @@ SESSION = """(import (scheme base) (scheme char) (scheme cxr) (scheme inexact) (
 (define (go form k)                     ; k gets the message, or #f if all went well
   (k (guard (e ((error-object? e) (list (error-object-message e) (error-object-irritants e))) (else (list "" e)))
        (parameterize ((current-output-port (open-output-string))) (eval form here)) #f)))
-(define (by-the-checker? m)             ; or by a guard, or an argument that stops by itself
-  (or (equal? (cadr m) 'no-value) (and (<= 6 (string-length (car m))) (string=? "typed:" (string-copy (car m) 0 6)))))
+(define (starts? s m) (let ((n (string-length s))) (and (<= n (string-length m)) (string=? s (string-copy m 0 n)))))
+(define (by-the-checker? m)             ; or by a guard, or before the checker, if it is no program
+  (or (starts? "eval: desugar error" (car m)) (starts? "eval: macro error" (car m)) (equal? (cadr m) 'no-value) (starts? "typed:" (car m))))
 (define (fails m form) (set! going? #f) (say "@fails " m " in " form))
 (define (form f) (if going? (go f (lambda (m) (cond ((not m) #t) ((by-the-checker? m) (set! going? #f)) (else (fails m f)))))))
 (define (again f) (if going? (go f (lambda (m) (if (and m (not (by-the-checker? m))) (fails m f))))))
-(define (call f) (if going? (begin (say "@called") (again f))))
+(define (call f)                        ; f: (let* (argument ...) call); if an argument fails, nobody is called
+  (if going? (go (list 'let* (cadr f) #t) (lambda (m) (if (not m) (begin (say "@called") (again f)))))))
 %s
 (say "@end")
 """

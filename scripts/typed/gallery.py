@@ -10,7 +10,8 @@ program.
 
 With --random the programs of the gallery are not used.  Each weakened checker gets changed test
 programs for so many seconds (random-programs.py), and is caught if it accepts one that fails.
---right changes only the right ones.  So this says what the random programs are worth.
+--right changes only the right ones.  So this says what the random programs are worth.  The checker as
+it is gets them first, three times as long: nothing may fail there.
 
 PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time
 (default 4).  See PRD/typed/TYPED_DESIGN.md, chapter 17."""
@@ -88,12 +89,12 @@ def examine(entry):
     if 'ACCEPTED CRASHES' not in weak: wrong.append('the weakened checker: ' + weak.strip()[-600:])
     return name, about, wrong, true
 
-def hunt(entry):
+def hunt(entry, times=1):
     """How many changed programs fail that this weakened checker accepts, or what is wrong."""
     with tempfile.TemporaryDirectory() as d:
         weak_library, misfit = weakened(entry[2], d)
         if misfit: return entry[0], misfit, None
-        search = [sys.executable, '-B', str(here / 'random-programs.py'), seconds[0], '--seed=7']
+        search = [sys.executable, '-B', str(here / 'random-programs.py'), str(times * int(seconds[0])), '--seed=7']
         done = subprocess.run(search + [f'--library={weak_library}'] + right, capture_output=True, text=True)
         checked = re.search(r'(\d+) programs were checked', done.stdout)
         failed = re.search(r'(\d+) failed', done.stdout)
@@ -107,6 +108,9 @@ chosen = [e for e in entries() if not names or e[0] in names]
 unknown = set(names) - {e[0] for e in chosen}
 if unknown: sys.exit('not in gallery.txt: ' + ', '.join(sorted(unknown)))
 if seconds:
+    _, said, failed = hunt(('', '', [], ''), 3)
+    print(f'the checker as it is: {said}', flush=True)
+    if failed != 0: sys.exit('so this says nothing about the others')
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as pool:
         found = []
         for name, said, failed in pool.map(hunt, chosen):
