@@ -183,13 +183,23 @@ FAIL = ['5']                    # a call of 5: accepted only where the checker e
 MISTAKES = read('''(car 5) (5) (string-length "a" "b") (vector-ref (vector 1) 1) nobody-defines-this
     (/ 1 0) (letrec ((it (it))) it)''')
 
+# What needs a value of one kind, or almost: a test of `it`, and then one of these.
+USES = read('''(car it) (cdr it) (vector-ref it 0) (vector-ref it 1) (+ it 1) (< it 1) (even? it) (exact it)
+    (vector-ref (vector 1 2 3) it) (make-vector it 0) (list-ref (list 1 2 3) it) (numerator it) (/ 1 it)
+    (string-length it) (string-ref it 0) (symbol->string it) (char-upcase it) (length it) (cadr it) (it) (it 1)
+    (vector-set! it 0 'a) (apply + it) (- (car it) 1) (string-append (car it) "s") (+ 1 (vector-ref it 0))''')
+MORE_TESTS = read('''(<= 0 it) (< it 3) (= 0 it) (not it) it (eq? it 'a) (eqv? it 5) (equal? it '(1 2)) (memv it '(0 1 a))
+    (and (pair? it) (string? (car it))) (and (pair? it) (exact-integer? (car it))) (integer? it) (rational? it)
+    (and (vector? it) (< 0 (vector-length it))) (and (exact-integer? it) (<= 0 it 2))''')
+
 # How often each kind of change is made: to a program, to a word, to a longer form in a type line,
 # and to a longer form elsewhere.
 TO_A_PROGRAM = {'at one place': 45, 'a word': 17, 'ask again': 22, 'one more call': 7,
                 'another name': 4, 'move a definition': 5}
 TO_A_WORD = {'one like it': 75, 'a name': 15, 'a constant': 10}
 TO_A_FORM = {'a part of it': 17, 'exchange': 13, 'leave out': 13, 'twice': 8, 'from elsewhere': 24}
-TO_CODE = dict(TO_A_FORM, **{'change something first': 10, 'fail': 4, 'detour': 11, 'mistake first': 4})
+TO_CODE = dict(TO_A_FORM, **{'change something first': 10, 'fail': 4, 'detour': 14, 'mistake first': 4,
+                               'test and use': 14, 'use': 6})
 
 def one_of(rnd, weights): return rnd.choices(list(weights), weights.values())[0]
 
@@ -275,6 +285,12 @@ class Change:
         if kind == 'fail': return FAIL
         if kind == 'mistake first': return ['begin', rnd.choice(MISTAKES), form]
         if kind == 'detour': return self.detour(form)
+        if kind in ('use', 'test and use'):
+            value = form if rnd.random() < .5 else self.detour(form)
+            if rnd.random() < .3: value = self.detour(rnd.choice(CONSTANTS))
+            use = rnd.choice(USES)
+            if kind == 'use': return ['let', [['it', value]], use]
+            return ['let', [['it', value]], ['if', self.a_test(), *rnd.choice([(use, form), (form, use)])]]
         parts = range(1 if form and isinstance(form[0], str) else 0, len(form))     # not the head
         if not parts: return None
         i, j = rnd.choice(parts), rnd.choice(parts)
@@ -288,13 +304,34 @@ class Change:
         near = self.program if self.rnd.random() < .3 else self.program[place[0]]
         return self.rnd.choice(variables_in(near) or ['x'])
 
+    def a_test(self):
+        """A test of `it`."""
+        if self.rnd.random() < .5: return self.rnd.choice(MORE_TESTS)
+        return [self.rnd.choice(KINDS), 'it']
+
     def detour(self, form):
         """The same value in another way.  Or only if a test says yes, or no; this may be accepted
         only if the checker is right about the value."""
-        test = self.rnd.choice([[kind, 'it'] for kind in KINDS] + read('''(<= 0 it) (= 0 it) (not it)
-            (eq? it 'a) (eqv? it 5) (equal? it '(1 2)) (and (pair? it) (string? (car it)))'''))
+        test = self.a_test()
         constant, some_type = self.rnd.choice(CONSTANTS), self.rnd.choice(SOME_TYPES)
         return self.rnd.choice([
+            ['let-values', [[['it'], form], [['it2'], constant]], 'it'],
+            ['let-values', [[['it'], constant], [['it2'], 'it']], 'it2'], ['values', form, constant],
+            ['let', [['it', form]], ['let', [['get', ['lambda', [], 'it']]],
+                                     ['set!', 'it', constant], ['get']]],
+            ['let', 'loop', [['i', '0'], ['it', form]],
+             ['if', ['<', 'i', '2'], ['loop', ['+', 'i', '1'], constant], 'it']],
+            ['let', 'loop', [['i', '0'], ['it', constant]],
+             ['if', ['<', 'i', '2'], ['loop', ['+', 'i', '1'], form], 'it']],
+            ['let', [['it', ['make-parameter', form]]], ['parameterize', [['it', constant]], ['it']]],
+            ['car', ['map', ['lambda', ['it'], 'it'], ['list', form, constant]]],
+            ['cadr', ['map', ['lambda', ['it'], 'it'], ['list', form, constant]]],
+            ['guard', ['it', [test, 'it']], ['raise', form]],
+            ['let', [['l', ['list', form, constant]]], ['set-car!', 'l', constant], ['car', 'l']],
+            ['let*', [['it', ['vector', form]], ['it2', 'it']], ['vector-set!', 'it2', '0', constant],
+             ['vector-ref', 'it', '0']],
+            ['call-with-values', ['lambda', [], ['values', form, constant]], ['lambda', ['it', 'it2'], 'it']],
+            ['case', form, [['1', 'a'], constant], ['else', form]],
             ['ann', form, some_type], ['force', ['delay', form]], ['cadr', ['list', '1', form]],
             ['ann', ['call/cc', ['lambda', ['k'], ['k', form]]], some_type],
             ['let-values', [[['it', 'it2'], ['values', form, constant]]], 'it'],
