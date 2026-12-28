@@ -13,8 +13,12 @@
 //! start, `run_bytecode` counts the entry (`Tier`), has the body compiled when
 //! it is due, and enters its code (`Running::enter_compiled`). That runs until
 //! an instruction it does not have, which the interpreter goes on with. So far
-//! it has moves, branches, globals, and the primitives that have instructions of
-//! their own ([`marks`]), and each body has one fragment.
+//! it has moves, branches, globals, the primitives that have instructions of
+//! their own ([`marks`]), and calls of procedures that are compiled too, with
+//! their returns. Each body has a fragment for its start, and one for where each
+//! call that it makes comes back to. A frame that compiled code pushed says so
+//! (`frame_stack::compiled::RETURN`): where the interpreter returns from one,
+//! the loop goes on in the caller's code (`Running::go_on_compiled`).
 //!
 //! `PATINA_JIT=off` compiles nothing, and `PATINA_JIT=eager` every body at its
 //! first entry, for tests: there, a body that Cranelift fails on ends the
@@ -54,8 +58,10 @@ struct Fragment {
 /// The entries that a body is interpreted for before it is compiled (§5.9).
 const ENTRIES: u32 = 2_000;
 
-/// The most instructions of a body that is compiled.
+/// The most instructions of a body that is compiled, and of its fragments
+/// together: what follows a call is in more than one of them.
 const MOST: usize = 500;
+const MOST_IN_FRAGMENTS: usize = 1_000;
 
 /// The most code of a machine. It is address space until it is used.
 const MEMORY: usize = 8 << 20;
@@ -139,15 +145,21 @@ impl Jit {
             code: &code,
             constants,
             links,
+            is_itself: &|link| {
+                (links.get(heap, link))
+                    .and_then(|value| heap.get_vm_closure_code(value))
+                    .is_some_and(|desc| desc.raw() == code.desc.raw())
+            },
             zeros: heap.flonum_zeros(),
             stamps: heap.stamps(),
         };
         // The loop that runs may be a nested one, with little of the native
         // stack left. Cranelift needs under 96 KiB for the longest body.
         match ensure_sufficient_stack(|| compiler.body(&body)) {
-            Ok(fragment) => {
-                if let Some(at) = memory.add(vec![fragment]) {
-                    code.tier.set_entry(at[0]);
+            Ok(None) => {}
+            Ok(Some(fragments)) => {
+                if let Some(at) = memory.add(fragments) {
+                    code.set_entry(at[0]);
                 }
             }
             // A test's lane is to see it. Elsewhere the program is right
@@ -156,25 +168,29 @@ impl Jit {
         }
     }
 
-    /// Run the code at `entry`, and answer the pc to go on at.
+    /// Run the code at `entry`, and answer where it left: the pc to go on at,
+    /// and the header of the frame that is on top by then.
     ///
     /// # Safety
-    /// `entry` is `Tier::entry` of the body of the top frame, which is
-    /// complete and at its start: `frame` is its header, and `closure` the word
-    /// it has for its closure. No reference to its registers is live.
+    /// The frames of the stack are complete, and one of these holds:
+    /// - `entry` is `Tier::entry` of the body of the top frame, which is at its
+    ///   start: `frame` is its header, and `word` what it has for its closure;
+    /// - `entry` is what the frame that just returned to the top one had for its
+    ///   return address: `frame` is where its header was, and `word` its value.
+    ///
+    /// `vm` has the machine's words, and no reference to a word of the stack is
+    /// live.
     #[inline(always)]
     pub(crate) unsafe fn enter(
         &self,
         entry: usize,
         vm: &Mutator,
         frame: *const ValueSlot,
-        closure: TaggedValue,
-    ) -> usize {
+        word: TaggedValue,
+    ) -> Left {
         // SAFETY: the caller's. The code is the machine's, whose memory is
         // there while it is, and so are the constants it reads: a frame keeps
-        // its descriptor.
-        let Left { exit, frame: top } = unsafe { self.enter.enter(entry, vm, frame, closure) };
-        debug_assert_eq!(top, frame);
-        exit as usize
+        // its descriptor. The same goes for the code of the procedures it calls.
+        unsafe { self.enter.enter(entry, vm, frame, word) }
     }
 }

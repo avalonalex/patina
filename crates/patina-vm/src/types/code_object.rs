@@ -309,13 +309,21 @@ impl Escaped {
 }
 
 /// What the compiled tier keeps of a body (`PRD/JIT_PRD.md` §5, #1441): where
-/// its machine code is, and how many entries it waits for that. Nothing, in a
-/// build without the feature `jit`.
+/// its machine code is, what a call from compiled code asks of it, and how many
+/// entries it waits for that. Nothing, in a build without the feature `jit`.
 #[derive(Debug, Default)]
 pub struct Tier {
     /// The machine code's address, or 0 while there is none.
     #[cfg(feature = "jit")]
     entry: std::sync::atomic::AtomicUsize,
+    /// One more than the arguments that a call from compiled code passes. It is
+    /// 0, which no call is, where the interpreter makes the call: while there is
+    /// no machine code, and for a body with a list of the rest.
+    #[cfg(feature = "jit")]
+    takes: std::sync::atomic::AtomicU32,
+    /// The bytes of its registers.
+    #[cfg(feature = "jit")]
+    window: std::sync::atomic::AtomicU32,
     /// The entry that has the body compiled, counted from the next one, which
     /// is 1. At 0 none does: a stub of the runtime's, or a body that is not to
     /// be compiled.
@@ -337,9 +345,17 @@ impl Tier {
         self.entry.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn set_entry(&self, entry: usize) {
-        self.entry.store(entry, Ordering::Relaxed);
-    }
+    /// Where compiled code finds the entry, the arguments and the window, in
+    /// bytes from the [`CodeBody`]: 8, 4 and 4 of them.
+    pub(crate) const OFFSETS: [i32; 3] = {
+        use std::mem::offset_of;
+        let tier = offset_of!(CodeBody, tier);
+        [
+            (tier + offset_of!(Tier, entry)) as i32,
+            (tier + offset_of!(Tier, takes)) as i32,
+            (tier + offset_of!(Tier, window)) as i32,
+        ]
+    };
 
     /// Have the `n`th entry from here compile the body, or none if `n` is 0.
     pub(crate) fn wait_for(&self, n: u32) {
@@ -355,6 +371,21 @@ impl Tier {
             self.wait.store(wait - 1, Ordering::Relaxed);
         }
         wait == 1
+    }
+}
+
+#[cfg(feature = "jit")]
+impl CodeBody {
+    /// The machine code of the body is at `entry`, for good.
+    pub(crate) fn set_entry(&self, entry: usize) {
+        let takes = match self.arity {
+            Arity::Fixed(count) => u32::from(count) + 1,
+            Arity::Variadic(_) => 0,
+        };
+        let window = u32::from(self.num_regs) * 8;
+        self.tier.window.store(window, Ordering::Relaxed);
+        self.tier.takes.store(takes, Ordering::Relaxed);
+        self.tier.entry.store(entry, Ordering::Relaxed);
     }
 }
 

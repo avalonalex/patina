@@ -297,6 +297,9 @@ impl Mutator {
     /// which compiled code bumps for a pair (#1441).
     pub const BUFFER_OFFSETS: [u16; 2] = [0x00, 0x08];
 
+    /// The offset of the count of [`Self::ticks`], 32 bits.
+    pub const TICKS_OFFSET: u16 = std::mem::offset_of!(Mutator, ticks) as u16;
+
     /// The offset of the marks of [`Self::mark_redefined`], 32 bits.
     pub const REDEFINED_OFFSET: u16 = std::mem::offset_of!(Mutator, redefined) as u16;
 

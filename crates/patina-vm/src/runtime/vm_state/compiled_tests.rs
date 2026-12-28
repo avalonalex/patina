@@ -162,7 +162,7 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
     let Some(mut state) = machine(Mode::Eager) else {
         return;
     };
-    let object = body(
+    let mut object = body(
         vec![
             Instruction::LoadClosure { dst: 1, slot: 1 },
             Instruction::JumpUnless { cond: 0, target: 4 },
@@ -174,17 +174,21 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
         vec![],
         2,
     );
+    object.body.arity = Arity::Fixed(1);
     let (closure, code) = closure_of(&mut state, object);
-    // Not called: nothing would have written register 0.
     (state.jit.as_mut().unwrap()).compile(&state.heap.borrow(), code);
     let header = FRAME_HEADER_BYTES / 8;
+    // A check build marks what is no argument.
+    let rest = [fixnum(7), TaggedValue::DEAD_SLOT][usize::from(patina_core::GC_CHECK)];
     for (given, pc, holds) in [
-        (TaggedValue::TRUE, 3, [fixnum(101), fixnum(101), fixnum(7)]),
-        (TaggedValue::FALSE, 5, [fixnum(101), fixnum(7), closure]),
+        (TaggedValue::TRUE, 3, [fixnum(101), fixnum(101), rest]),
+        (TaggedValue::FALSE, 5, [fixnum(101), rest, closure]),
     ] {
         let frame: Vec<_> = (0..header + usize::from(REGS))
             .map(|_| ValueSlot::new(fixnum(7)))
             .collect();
+        // It returns to the interpreter.
+        frame[0].set(fixnum(0));
         frame[header].set(given);
         let jit = state.jit.as_ref().unwrap();
         // SAFETY: the body's code, and a frame with its registers, of which it
@@ -193,11 +197,11 @@ fn compiled_code_leaves_at_what_it_does_not_have() {
             let entry = code.tier.entry();
             jit.enter(entry, state.mutator.words(), frame.as_ptr(), closure)
         };
-        assert_eq!(left, pc);
+        assert_eq!((left.pc, left.frame), (pc, frame.as_ptr()));
         let read = |reg: usize| frame[header + reg].get();
         assert_eq!([read(1), read(2), read(3)], holds);
-        assert_eq!((read(0), read(4)), (given, fixnum(7)));
-        assert!(frame[..header].iter().all(|word| word.get() == fixnum(7)));
+        assert_eq!((read(0), read(4)), (given, rest));
+        assert!(frame[1..header].iter().all(|word| word.get() == fixnum(7)));
     }
 }
 

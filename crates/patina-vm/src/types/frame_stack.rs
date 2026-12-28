@@ -8,7 +8,7 @@
 //! §11.1 gives the interpreter, JIT code and captured continuations alike:
 //!
 //! ```text
-//! fp+0   ret      0 in an interpreter's frame
+//! fp+0   ret      0, or where in compiled code it returns to (#1441)
 //! fp+8   link     the distance to the caller in bytes [3–34] | nregs [35–50] | flags [51–62]
 //! fp+16  code     the code's descriptor, a value (#942)
 //! fp+24  meta     pc [3–31] | return_reg [35–50]
@@ -86,6 +86,7 @@ pub(crate) const WORD_BYTES: usize = std::mem::size_of::<TaggedValue>();
 pub(crate) const FRAME_HEADER_BYTES: usize = HEADER_WORDS * WORD_BYTES;
 
 // A header word's place below its frame's first register.
+const RETURN: usize = 5;
 const LINK: usize = 4;
 const CODE: usize = 3;
 const META: usize = 2;
@@ -106,6 +107,51 @@ const HIGH_SHIFT: u32 = 32;
 /// The distance's bits of a `link` word, as a fixnum's payload: 32, in
 /// bytes.
 const DISTANCE_MASK: u64 = (1 << HIGH_SHIFT) - 1;
+
+/// What compiled code (#1441) knows of a frame, in bytes from its header, and
+/// of the words that a call writes there.
+#[cfg(feature = "jit")]
+pub(crate) mod compiled {
+    use super::*;
+
+    const fn at(field: usize) -> i32 {
+        ((HEADER_WORDS - field) * WORD_BYTES) as i32
+    }
+    /// Where in compiled code the frame returns to, or 0. **Only compiled code
+    /// that makes a call writes one**, so a frame that a runtime's function or
+    /// the interpreter pushed has none: its return may be the end of a loop, a
+    /// prompt or a handler, and is the interpreter's. Nor has a continuation's
+    /// copy of a frame ([`forget_return`]).
+    pub(crate) const RETURN: i32 = at(super::RETURN);
+    pub(crate) const LINK: i32 = at(super::LINK);
+    pub(crate) const CODE: i32 = at(super::CODE);
+    pub(crate) const META: i32 = at(super::META);
+    pub(crate) const CLOSURE: i32 = at(super::CLOSURE);
+
+    /// A frame's `link`, but for the bytes of its registers, which are the
+    /// word's high half. The header is `distance` bytes above the caller's.
+    pub(crate) fn link(distance: i32) -> i64 {
+        link_word_of_bytes(distance as usize, 0).raw() as i64
+    }
+
+    /// The `meta` of a callee at its start that returns into `return_reg`.
+    pub(crate) fn meta(return_reg: Reg) -> i64 {
+        meta_word(0, return_reg).raw() as i64
+    }
+
+    /// The low half of a caller's `meta`, which goes on at `pc`.
+    pub(crate) fn meta_at(pc: usize) -> i64 {
+        meta_word(pc, 0).raw() as i64
+    }
+
+    /// Have the frame of `copy`, a continuation's, whose registers start at
+    /// word `base` return through the interpreter: what it returns to may be
+    /// another frame than the one that called it.
+    #[inline(always)]
+    pub(crate) fn forget_return(copy: &[ValueSlot], base: usize) {
+        copy[base - super::RETURN].set(TaggedValue::fixnum(0));
+    }
+}
 
 /// A header word's payload: the bits above a fixnum's tag.
 #[inline(always)]
@@ -345,6 +391,7 @@ impl Reserved {
             self.committed = self.granted;
             self.publish();
         }
+        self.publish_grant();
         true
     }
 
@@ -374,6 +421,7 @@ impl Reserved {
             }
         }
         self.granted = self.len.next_multiple_of(GRANT_WORDS).min(capacity);
+        self.publish_grant();
     }
 
     /// Write zero over every word past the last one held that may have been
@@ -391,6 +439,13 @@ impl Reserved {
     fn publish(&self) {
         if let Some(account) = &self.account {
             account.set_stack_committed(self.committed * WORD_BYTES);
+        }
+    }
+
+    /// Have the poll word know the granted end.
+    fn publish_grant(&self) {
+        if let Some(account) = &self.account {
+            account.set_stack_granted(self.first().addr() + self.granted * WORD_BYTES);
         }
     }
 
@@ -599,6 +654,7 @@ impl LiveStack {
         let mut stack = Self::reserved(cap, floor);
         stack.words.account = Some(account);
         stack.words.publish();
+        stack.words.publish_grant();
         stack
     }
 
@@ -749,6 +805,39 @@ impl Top {
         unsafe { &*self.regs.sub(field) }
     }
 
+    /// The top once compiled code has run on it: the frame whose header is at
+    /// `header`.
+    ///
+    /// # Safety
+    ///
+    /// The header is a frame's, whose window ends the stack, below the granted
+    /// end.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(crate) unsafe fn moved_to(self, header: *const ValueSlot) -> Top {
+        let regs = header.wrapping_add(HEADER_WORDS);
+        // SAFETY: a word of the header, by the contract.
+        let link = unsafe { &*regs.sub(LINK) }.get();
+        Top {
+            regs,
+            end: regs.wrapping_add(link_num_regs(link) as usize),
+            granted: self.granted,
+        }
+    }
+
+    /// Where in compiled code the frame returns to, or 0
+    /// ([`compiled::RETURN`]).
+    ///
+    /// # Safety
+    ///
+    /// The top is current.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    pub(crate) unsafe fn return_address(self) -> usize {
+        // SAFETY: the caller's.
+        unsafe { self.header(RETURN) }.get().raw() as usize
+    }
+
     /// The closure the frame runs.
     ///
     /// # Safety
@@ -807,7 +896,7 @@ impl Top {
             let meta = self.header(META);
             meta.set(meta_with_pc(meta.get(), pc));
             let distance = regs.addr() - self.regs.addr();
-            frame.header(HEADER_WORDS).set(TaggedValue::fixnum(0));
+            frame.header(RETURN).set(TaggedValue::fixnum(0));
             frame
                 .header(LINK)
                 .set(link_word_of_bytes(distance, num_regs));

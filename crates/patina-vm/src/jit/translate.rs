@@ -1,6 +1,6 @@
-//! Fragments, made by Cranelift. This file, with [`body`] and
-//! [`operations`], which translate bytecode, are the only ones that name it, and they have no `unsafe` code:
-//! what they make is bytes, which `code_memory` installs.
+//! Fragments, made by Cranelift. This file and those of its modules, which
+//! translate bytecode, are the only ones that name it, and they have no `unsafe`
+//! code: what they make is bytes, which `code_memory` installs.
 
 use super::Fragment;
 use cranelift_codegen::binemit::Reloc;
@@ -15,6 +15,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 mod body;
+mod calls;
 mod operations;
 pub(super) use body::Body;
 
@@ -165,16 +166,11 @@ impl Compiler {
     }
 
     /// The address of the fragment of the same body that starts at `start`,
-    /// which `CodeMemory::add` fills in.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a call's, from step 5 of #1441")
-    )]
-    fn address_of(b: &mut FunctionBuilder<'_>, start: usize) -> Value {
+    /// which `CodeMemory::add` fills in. `signature` is a fragment's.
+    fn address_of(b: &mut FunctionBuilder<'_>, signature: ir::SigRef, start: usize) -> Value {
         let name = b
             .func
             .declare_imported_user_function(ir::UserExternalName::new(0, start as u32));
-        let signature = b.import_signature(Self::signature());
         let function = b.import_function(ir::ExtFuncData {
             name: ir::ExternalName::user(name),
             signature,

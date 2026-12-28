@@ -109,9 +109,15 @@ pub struct Carrier {
     /// has it (`scripts/run_miri_core_subset.sh`), so a bump of
     /// `rust-toolchain.toml` bumps that pin too and runs it again.
     _pin: std::marker::PhantomPinned,
-    /// What the poll word holds while nothing is posted: the stack's limit,
-    /// as the address the stack's top has there. The owner's alone.
+    /// The stack's limit, as the address the stack's top has there: what the
+    /// poll word holds while nothing is posted, but for `stack_granted`. The
+    /// owner's alone.
     stack_limit: Cell<usize>,
+    /// The first address that a stack's top cannot have before the stack is
+    /// granted more room. The poll word is never above it, so compiled code
+    /// (#1441), which compares a new frame's end with that word alone, writes
+    /// nothing past what was granted.
+    stack_granted: Cell<usize>,
     /// The stack's cap in bytes, for `(gc-stats)`'s `stack-limit`: what the
     /// machine was built with, or the size of its stack's reservation where
     /// the system gave less, and 0 where it has none, as the tree-walker
@@ -155,6 +161,7 @@ impl Carrier {
             interrupt: Arc::new(InterruptCell::new()),
             _pin: std::marker::PhantomPinned,
             stack_limit: Cell::new(Mutator::NO_LIMIT),
+            stack_granted: Cell::new(Mutator::NO_LIMIT),
             stack_cap: Cell::new(0),
             stack_committed: Cell::new(0),
         }
@@ -177,14 +184,27 @@ impl Carrier {
     }
 
     /// Set the stack's limit, as the address its top has there: what the
-    /// poll word holds from now on while nothing is posted, and what a
-    /// frame entry compares the top's address with. The machine's alone to
+    /// poll word holds from now on while nothing is posted and the stack was
+    /// granted as much, and what a frame entry compares the top's address with. The machine's alone to
     /// call: at its construction, when it raises `&stack-exhausted` (the
     /// limit becomes the cap, so that the handler has the reserve), and
     /// when it arms the soft limit again.
     pub fn set_stack_limit(&self, limit: usize) {
         self.stack_limit.set(limit);
-        self.mutator.set_limit(limit);
+        self.mutator.set_limit(self.quiet_limit());
+    }
+
+    /// The stack was granted the room below the address `end`, or had its grant
+    /// brought down to there. The stack's buffer calls it wherever that moves.
+    pub fn set_stack_granted(&self, end: usize) {
+        // A top at the end itself still fits.
+        self.stack_granted.set(end + 1);
+        self.mutator.set_limit(self.quiet_limit());
+    }
+
+    /// What the poll word holds while nothing is posted.
+    fn quiet_limit(&self) -> usize {
+        self.stack_limit.get().min(self.stack_granted.get())
     }
 
     /// The words themselves, for compiled code (#1441), which takes their
@@ -253,13 +273,13 @@ impl Carrier {
     /// collection stays posted.
     #[cold]
     pub fn take_signal(&self) -> bool {
-        self.mutator.take_signal_restoring(self.stack_limit.get())
+        self.mutator.take_signal_restoring(self.quiet_limit())
     }
 
     /// A collection ran: take its posts, and put the poll word back to the
     /// stack limit unless something else is still posted.
     pub(crate) fn collected(&self) {
-        self.mutator.collected_restoring(self.stack_limit.get());
+        self.mutator.collected_restoring(self.quiet_limit());
     }
 
     /// A major is over, and its sweep the polls' from here (5e.5, #1057;
@@ -271,7 +291,7 @@ impl Carrier {
     /// The last major's sweep is through: take its post, and put the poll
     /// word back to the stack limit unless something else is still posted.
     pub(crate) fn swept(&self) {
-        self.mutator.swept_restoring(self.stack_limit.get());
+        self.mutator.swept_restoring(self.quiet_limit());
     }
 
     /// Core's handle on the words its `Mutator` keeps for the protocol

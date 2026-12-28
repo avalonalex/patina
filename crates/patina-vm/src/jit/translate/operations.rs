@@ -346,13 +346,14 @@ impl Translator<'_, '_> {
     // ── Registers ───────────────────────────────────────────────────────
 
     /// The word of register `reg`, or an exit where it is not of `kind`.
-    fn need(&mut self, reg: Reg, kind: Kind) -> Value {
+    pub(super) fn need(&mut self, reg: Reg, kind: Kind) -> Value {
         let word = self.read(reg);
         if self.known(reg).kind != kind {
             let (mask, tag) = match kind {
                 Kind::Fixnum => (heap::FIXNUM_TAG, 0),
                 Kind::Pair => (heap::TAG, heap::PAIR),
                 Kind::Vector => (heap::TAG, heap::VECTOR),
+                Kind::Closure => (heap::TAG, heap::CLOSURE),
                 Kind::Flonum | Kind::Any => unreachable!("{kind:?} is no tag"),
             };
             let other = self.lacks(word, mask, tag);
