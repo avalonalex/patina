@@ -9,8 +9,9 @@
 use super::Fragment;
 use std::ptr::NonNull;
 
-/// What `mprotect` takes: the largest page of the systems the tier runs on.
-const PAGE: usize = 16 << 10;
+/// What `mprotect` takes: a multiple of every page size of the systems the tier
+/// runs on, the largest of which is that of some arm64 Linux kernels.
+pub(super) const PAGE: usize = 64 << 10;
 
 unsafe extern "C" {
     #[cfg(target_os = "macos")]
@@ -86,7 +87,8 @@ impl CodeMemory {
         })
     }
 
-    /// Write `code` past what is used, and make it executable.
+    /// Write `code` past what is used, and make it executable. Where the system
+    /// refuses either, what was there before still runs.
     fn write(&mut self, code: &[u8]) -> bool {
         let from = self.used / PAGE * PAGE;
         let len = (self.used + code.len()).next_multiple_of(PAGE) - from;
@@ -95,14 +97,16 @@ impl CodeMemory {
         // bytes written are past every fragment that is there.
         unsafe {
             let pages = self.base.as_ptr().add(from).cast::<libc::c_void>();
-            if libc::mprotect(pages, len, libc::PROT_READ | libc::PROT_WRITE) != 0 {
-                return false;
-            }
-            (self.base.as_ptr().add(self.used)).copy_from_nonoverlapping(code.as_ptr(), code.len());
-            if libc::mprotect(pages, len, libc::PROT_READ | libc::PROT_EXEC) != 0 {
-                if self.used > from {
-                    // Fragments that callers hold the addresses of are in the
-                    // first page, and can no longer run.
+            let allow = |len, rights| libc::mprotect(pages, len, rights) == 0;
+            let written = allow(len, libc::PROT_READ | libc::PROT_WRITE) && {
+                (self.base.as_ptr().add(self.used))
+                    .copy_from_nonoverlapping(code.as_ptr(), code.len());
+                allow(len, libc::PROT_READ | libc::PROT_EXEC)
+            };
+            if !written {
+                // A refusal can come after the first page has changed, and
+                // callers hold addresses of the code that is in it.
+                if self.used > from && !allow(PAGE, libc::PROT_READ | libc::PROT_EXEC) {
                     eprintln!("patina: the system took back the right to run compiled code");
                     std::process::abort();
                 }
@@ -114,6 +118,26 @@ impl CodeMemory {
             __clear_cache(pages, pages.byte_add(len));
         }
         true
+    }
+
+    /// Have the system refuse to make the pages from the second on writable:
+    /// they become a file's, opened to be read.
+    #[cfg(test)]
+    pub(super) fn refuse_past_the_first_page(&mut self) {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        // SAFETY: pages of this mapping, which hold no code yet.
+        let at = unsafe {
+            libc::mmap(
+                self.base.as_ptr().add(PAGE).cast(),
+                self.len - PAGE,
+                libc::PROT_READ,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(at, libc::MAP_FAILED);
     }
 }
 

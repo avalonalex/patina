@@ -1,7 +1,7 @@
 //! Fragments made by hand: what the entry function passes and answers, how one
 //! goes on to another, and what a failure leaves.
 
-use super::super::code_memory::CodeMemory;
+use super::super::code_memory::{CodeMemory, PAGE};
 use super::super::enter::{Entry, Left};
 use super::*;
 use cranelift_codegen::ir::MemFlagsData;
@@ -132,10 +132,32 @@ fn memory_takes_code_until_it_is_full() {
         assert_eq!(run(places[0], &frame, fixnum(0)).exit, 0);
         assert_eq!(run(at[0], &frame, fixnum(0)).exit, n as u64);
     }
-    assert!((100..=164).contains(&places.len()), "{}", places.len());
+    assert!((PAGE / 128..=PAGE / 100).contains(&places.len()));
     for (n, &at) in places.iter().enumerate() {
         assert_eq!(run(at, &frame, fixnum(0)).exit, n as u64);
     }
+}
+
+/// The system refuses pages after it has changed the one that holds what runs
+/// already: that still runs, and code that fits in its page is still taken.
+#[test]
+fn a_refusal_half_way_leaves_what_is_there_running() {
+    let Some(mut compiler) = compiler() else {
+        return;
+    };
+    let mut memory = CodeMemory::new(2 * PAGE).unwrap();
+    memory.refuse_past_the_first_page();
+    let frame = [ValueSlot::new(fixnum(0))];
+    let first = memory.add(vec![exits(&mut compiler, 0, 1)]).unwrap()[0];
+    let used = memory.used();
+    let mut large = exits(&mut compiler, 0, 2);
+    large.bytes.resize(PAGE, 0);
+    assert!(memory.add(vec![large]).is_none());
+    assert_eq!(memory.used(), used);
+    assert_eq!(run(first, &frame, fixnum(0)).exit, 1);
+    let next = memory.add(vec![exits(&mut compiler, 0, 3)]).unwrap()[0];
+    assert_eq!(run(next, &frame, fixnum(0)).exit, 3);
+    assert_eq!(run(first, &frame, fixnum(0)).exit, 1);
 }
 
 /// A fragment that names one which is not there is not added.
