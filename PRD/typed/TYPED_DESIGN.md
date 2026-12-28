@@ -3756,7 +3756,10 @@ Not everything that Scheme programmers do fits such a line. `(memv x '(2 3))` is
 list and no `#t`. So for tests that come from outside, write `(-> A Any)` and not `(-> A Boolean)`. And if such a test
 is about a type variable, as in `(-> A Boolean : B)`, then its yes can be taken as it is: what a `B` is, only the
 outside knows. But its no would say that this value is *not* one, and nobody can see that. So write
-`(-> A Boolean : B / Nothing)`: the no says nothing.
+`(-> A Boolean : B / Nothing)`: the no says nothing. Nor may a test from outside say that something is a `(Vectorof
+Integer)`. That can be right now and wrong a moment later, when somebody has written into the vector. And it may not
+say `(Vectorof Any)`, since who has one of those can write anything into it, and perhaps it is a `(Vectorof Integer)` of
+somebody else. What `vector?` can say is `Vector`: one can read from it, and not write.
 
 A procedure that crosses the border gets a wrapper, a new one each time. So it is another object afterwards. If
 `add-hook!` and `remove-hook!` are both exported and compare with `eq?`, the second never finds what the first has kept.
@@ -4759,6 +4762,8 @@ imported. Both make room for a new variable before the form runs.)
 
 A name that was accepted keeps its type for the whole session, since other code may rely on it. A procedure with a
 type line can be defined again, with the same type or a smaller one. (A test on whose answer something relies cannot.)
+All that the new one needs has to be there before anything runs that could call it, and with other code around that is
+nearly everything.
 For everything else take another name, or start again.
 
 **A checker for files.** `(check-file "area.sld")` reads a file and does not run it. It sees the imports, follows them,
@@ -5071,7 +5076,7 @@ The first is what the program says, and the second what the macro has made of it
 | `this form does something before it defines it again` | checked code uses the name, and in some systems it has no value from the moment when this form begins | the definition first, or in a form of its own |
 | `I do not know load yet` | what it does depends on a file, or on the prompt. The same goes for `interaction-environment` | say what it gives, where you use it: `((trust load (-> String Any)) name)` |
 | `there is no type with this name: Shape`, or `there is no type Shape` | the same for the name of a type | a `define-type`, or `(use Shape)`. For a letter: `(All (A) ...)` around the type |
-| `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet`, or `this may be used before its definition` | a definition further down has not run at this moment. The same is said of macros | put the definition first |
+| `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet`, or `this may be used before its definition` | a definition further down has not run at this moment. The same is said of macros. If `(f 5)` has nothing to do with it: the name in front was defined before, and other checked code calls it | put the definition first |
 | `if the lambda around this is for later ...` | the same in a `lambda` that stands in the middle of a definition. It is looked at where it stands, and that is too early | `(define (show-help) ...)` with a type line, and put the name where the `lambda` was |
 | `x has a type line and no definition here` | often a name with a typing error, or a type line for an argument | correct it. An argument gets its type in the type line of the procedure. For something that is defined elsewhere it is `believe` |
 | `a body ends with an expression` | the last thing in it is a definition, a type line or an empty `(begin)`. What comes out then is nothing, or not the same on all systems | an expression at the end |
