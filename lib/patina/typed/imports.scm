@@ -170,7 +170,7 @@
                                            (lambda ()
                                              (see-imports! found imported (letters-in (append lines forms)))))))
                  (if sc (for-each (lambda (b)
-                                    (let ((d (its-definition b sc)))
+                                    (let ((d (and (not (assq (car b) guarded-in-files)) (its-definition b sc))))
                                       (cond ((not (and d (item-expression (definition-item d))
                                                        (or ((kind? 'procedure) (definition-item d))
                                                            (tagged? (or (definition-line d) 'any) 'fn 'both)))))

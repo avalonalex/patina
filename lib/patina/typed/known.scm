@@ -394,7 +394,7 @@
 (define (exported things sc records exports defined used)
   (define now #f)                       ; the values, when the form has run: ((name . thunk) ...)
   (define (later x)                     ; what x is then
-    (let ((v #f)) (lambda () (if (not v) (set! v (list ((cdr (assq x now)))))) (car v))))
+    (let ((thunk #f)) (lambda () (if (not thunk) (set! thunk (cdr (assq x now)))) (thunk))))
   (define (record-part key)             ; this procedure, or #f
     (cond ((assoc key records)
            => (lambda (r) (and (assq (cdr r) defined) (let ((f (later (cdr r)))) (lambda (v) ((f) v))))))
@@ -411,8 +411,9 @@
       (cond ((not b) #f) ((name-of (car b)) (and (assq x defined) (later x)))
             ((assq x used) => cdr) (else #f))))
   (define (one x)
-    (let ((k (any? (lambda (k) (and (eq? x (thing-name k)) k)) things))
-          (place-of-it (if (pair? finders) (cdr (assq x exports)) (list 'export x))))
+    (let ((k (any? (lambda (k) (and (eq? (if (pair? finders) (third (assq x exports)) x) (thing-name k)) k))
+                   things))
+          (place-of-it (if (pair? finders) (second (assq x exports)) (list 'export x))))
       (define (no . lines) (parameterize ((place place-of-it)) (complain lines)) '())
       (cond ((or (not k) (belief? k)) (no (code x) "is not defined here"))
             ((eq? 'macro (thing-kind k)) (no "a macro is known only in the typed form that defines it"))

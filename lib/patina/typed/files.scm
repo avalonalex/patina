@@ -144,11 +144,21 @@
 ;; What stands in (typed (use x ...) form ...).  In a file everybody knows where x comes from.  With
 ;; (export x ...) others see only these, and a procedure in front says so.
 (define (what-is-typed forms means?)
-  (define (word? w forms) (and (pair? forms) (pair? (car forms)) (means? (caar forms) w)))
-  (let* ((rest (if (word? 'use forms) (cdr forms) forms)))
-    (if (not (word? 'export rest)) rest
-        (let ((names (cdar rest)) (rest (cdr rest)))
-          (cons car (cons names (if (and (not (word? 'use forms)) (word? 'use rest)) (cdr rest) rest)))))))
+  (define (word? w form) (and (pair? form) (means? (car form) w)))
+  (define (first-is? w forms) (and (pair? forms) (word? w (car forms))))
+  (define (typed-in form)
+    (cond ((not (pair? form)) #f) ((eq? 'quote (car form)) #f)
+          ((and (eq? 'typed (car form)) (word? 'typed form)) form)  ; to ask for every name says too much
+          (else (or (typed-in (car form)) (typed-in (cdr form))))))
+  (let* ((used? (first-is? 'use forms)) (rest (if used? (cdr forms) forms)))
+    (cond ((typed-in rest)
+           => (lambda (form)
+                (wrong (list "a typed form cannot stand in another one:" (code form)))))
+          ((not (first-is? 'export rest)) rest)
+          ((not (list? (car rest))) (wrong "I want (export name ...)"))
+          (else
+           (cons car (cons (cdar rest)
+                           (if (and (not used?) (first-is? 'use (cdr rest))) (cddr rest) (cdr rest))))))))
 ;; And of (cond-expand clause ...): the first one that this system would take.
 (define (chosen clauses use?)
   (define (has-library? name)

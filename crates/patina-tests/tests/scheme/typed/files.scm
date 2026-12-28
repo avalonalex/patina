@@ -969,9 +969,10 @@
        "(define (early n) (helper n))"
        "(typed (export f) (define (helper x) x) (: f (-> Integer Integer)) (define (f x) (helper x)))"
        "(early 1)"))
-     "main.scm:4:1: in (typed (export f) (define (helper x) x) (: f (-> Integer Integer)) ...)"
-     "   helper is used before this, and nobody outside sees this one"
-     "main.scm: refused, 1 complaint")
+     "main.scm:3:19: early: in (helper n)"
+     "   I do not know helper"
+     "   the typed form that defines it does not export it"
+     "main.scm: refused, 1 complaint; 2 procedures with type lines; 1 without")
   (refused "a type without a guard" ("main.scm")
      (("main.scm" "(import (scheme base) (patina typed))"
        "(typed (export f) (: f (-> (Vectorof (-> Integer)) Integer)) (define (f v) 1))"))
