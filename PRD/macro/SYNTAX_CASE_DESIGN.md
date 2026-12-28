@@ -6,7 +6,7 @@
 | Status | **Designed, not started.** GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). It starts when the owner wants `syntax-case`, and more of the GC work may land first. The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
 | Specification | [The Macrological Fascicle](https://r7rs.org/large/fascicles/macro/1/), Public Draft #1 of 2 October 2024, called "the draft" here. Its [unstable version](https://florida.moe/r7rs/docbook/macrological-fascicle/unofficial-draft/) of 23 July 2026 was read beside it and settles one open point, the condition type of a violation. [The Procedural Fascicle](https://r7rs.org/large/fascicles/proc/1/), Public Draft #1 of 20 May 2026, is named where it says more about bodies |
 | Work items | [#580] asks for a review of every fascicle. This is the one for macros, so #580 stays open. [#667] is the time that macros take in deep code. The stages get issues of their own when they start |
-| Decisions | Six of fifteen were made on 2026-12-27, the direction among them. Nine are open: [Decisions for the Owner](#decisions-for-the-owner) |
+| Decisions | Twelve of fifteen were made on 2026-12-27. Three are open, 3, 5 and 10, and none of them holds up stage 1: [Decisions for the Owner](#decisions-for-the-owner) |
 
 **Contents.**
 [Summary](#summary) ·
@@ -1169,26 +1169,27 @@ Compatibility](#backward-compatibility).
 
 **Decided on 2026-12-27,** each as proposed: 1, 2, 14 and 15, which give the
 direction, and 6 and 11, which are issues for today's expander now. [#1447], the
-lookup rule, comes before [#1448], the private keywords.
+lookup rule, comes before [#1448], the private keywords. The same day 4, 7, 8,
+9, 12 and 13 followed, which say what programs may do and what they get.
 
-**Open** are the other nine. Stage 1 needs 4, 7, 8, 9, 12 and 13. The others can
-wait: 3 and 10 for stage 3, and 5 for stage 4.
+**Open** are 3, 5 and 10. They can wait: 3 and 10 for stage 3, and 5 for
+stage 4.
 
 | | Question | Proposal | State |
 |---|---|---|---|
 | 1 | A new expander, or today's adapted? | **New,** beside today's until stage 2 | decided |
 | 2 | Decision 17 of the GC plan proposes to start after stage 5, with `ExpansionContext` as a root provider. Is that right? | **The time, yes.** But `ExpansionContext` becomes a heap object | decided |
 | 3 | Which libraries ship? | **`(r7rs-drafts macro-fascicle)`, `(rnrs syntax-case)`, SRFIs 139 and 213, and part of 211.** Not `(rnrs conditions)` | open |
-| 4 | Does a literal match when only one of the two names is bound, and that one as a global? | **No** | open |
+| 4 | Does a literal match when only one of the two names is bound, and that one as a global? | **No** | decided |
 | 5 | A variable stands under more ellipses in the template than in the pattern. Which way does it repeat, in `syntax-rules` too? | **As the draft says** | open |
 | 6 | Is a keyword private when a macro defines it at top level? | **Yes,** as variables are since [#427] | decided |
-| 7 | Is a second definition of a name in one body an error? | **In a procedure's body, yes. In a library, no** | open |
-| 8 | May `eval` and `load` define something in an immutable environment ([#855])? | **No,** neither a variable nor a keyword | open |
-| 9 | May a library's transformers call procedures of the same library? | **No** | open |
+| 7 | Is a second definition of a name in one body an error? | **In a procedure's body, yes. In a library, no** | decided |
+| 8 | May `eval` and `load` define something in an immutable environment ([#855])? | **No,** neither a variable nor a keyword | decided |
+| 9 | May a library's transformers call procedures of the same library? | **No** | decided |
 | 10 | Should Patina have a procedure that returns the source position of a syntax object? | **Not at first** | open |
 | 11 | Should the new [lookup rule](#the-rule) come now, as a change to today's expander, and not only with stage 1? | **Yes** | decided |
-| 12 | Is a definition in an expression an error, as in `(if #t (define x 1))` ([#885])? | **In a procedure's body and in a library, yes. At the top level of a program, no** | open |
-| 13 | Are `unquote`, `unquote-splicing` and an inner `quasiquote` recognised by their binding ([#778])? | **Yes** | open |
+| 12 | Is a definition in an expression an error, as in `(if #t (define x 1))` ([#885])? | **In a procedure's body and in a library, yes. At the top level of a program, no** | decided |
+| 13 | Are `unquote`, `unquote-splicing` and an inner `quasiquote` recognised by their binding ([#778])? | **Yes** | decided |
 | 14 | May an identifier carry its [home](#scopes-marks-and-ribs), the namespace it was written in? | **Yes** | decided |
 | 15 | May the tree-walker stop evaluating a form in a frame that a host built by hand? | **Yes** | decided |
 
@@ -1221,16 +1222,16 @@ R6RS, but 17 `(rnrs …)` libraries ship. The first name is the draft's own, and
 the draft calls it temporary: once R7RS-large is ratified, programs that import
 it have to change. Each of the others can be left out.
 
-**4. Literals.** Example: a library's macro `times` has the literal `by`, which
-nothing binds, and a program defines a variable `by` at top level. Then
-`(times 2 by 4)` no longer matches the clause with `by`, and there is no error
-if another clause fits. chibi, Chez, Racket and Guile do so. Patina matches
-today, as Gauche does, and `docs/MACRO_SYSTEM.md` documents it. A local `by`
-matches in none of them, and not in Patina either. R7RS-small leaves the case
-open: it asks whether both names have "no lexical binding", and does not say
-whether a global counts as one. In the draft's example an imported name counts
-as bound. With a yes, literals keep a comparison of their own beside
-`free-identifier=?`.
+**4. Literals.** *Decided 2026-12-27: as proposed.* Example: a library's macro
+`times` has the literal `by`, which nothing binds, and a program defines a
+variable `by` at top level. Then `(times 2 by 4)` no longer matches the clause
+with `by`, and there is no error if another clause fits. chibi, Chez, Racket and
+Guile do so. Patina matches today, as Gauche does, and `docs/MACRO_SYSTEM.md`
+documents it. A local `by` matches in none of them, and not in Patina either.
+R7RS-small leaves the case open: it asks whether both names have "no lexical
+binding", and does not say whether a global counts as one. In the draft's
+example an imported name counts as bound. With a yes, literals keep a comparison
+of their own beside `free-identifier=?`.
 
 **5. Extra ellipses.** The pattern `(x y ...) ...` with the template
 `((x y) ...) ...` turns `(a 1 2) (b 3 4)` into `((a 1) (b 2)) ((a 3) (b 4))` in
@@ -1252,24 +1253,24 @@ write `(k)` in Patina alone, and that stops working. chibi, Gauche, Chez and
 Racket also keep the keywords of two uses apart, and Guile does not. With a no,
 [#874] and [#890] stay, and keywords need an exception from the filing rule.
 
-**7. Second definitions.** The Procedural Fascicle forbids them in a body, in a
-library and in a program (2.3). In a body Chez, Racket, Guile and Gauche refuse
-them, and Patina and chibi take the last one. In a library only Chez and Racket
-refuse them, and the sample code of SRFI 116, which is in `lib/`, defines two
-names twice.
+**7. Second definitions.** *Decided 2026-12-27: as proposed.* The Procedural
+Fascicle forbids them in a body, in a library and in a program (2.3). In a body
+Chez, Racket, Guile and Gauche refuse them, and Patina and chibi take the last
+one. In a library only Chez and Racket refuse them, and the sample code of SRFI
+116, which is in `lib/`, defines two names twice.
 
-**8. Immutable environments.** This is option (a) of the issue, for `load` too.
-Today `eval` refuses a bare definition and accepts a `define-syntax` inside
-`begin`, and `load` accepts everything. In chibi nothing is defined afterwards.
-Gauche and Guile accept all of it.
+**8. Immutable environments.** *Decided 2026-12-27: as proposed.* This is option
+(a) of the issue, for `load` too. Today `eval` refuses a bare definition and
+accepts a `define-syntax` inside `begin`, and `load` accepts everything. In
+chibi nothing is defined afterwards. Gauche and Guile accept all of it.
 
-**9. A library's own procedures.** The error says to put the procedures into a
-library of their own. The draft leaves the case undefined, and Chez and Racket
-refuse it. In Gauche and Guile it works for a program that imports the macro and
-fails inside the library. In chibi it always works, because chibi expands and
-runs a library form by form. With a yes Patina has to do that too, and a library
-is not one body. With the no, a library written for chibi or Gauche may have to
-be split in two.
+**9. A library's own procedures.** *Decided 2026-12-27: as proposed.* The error
+says to put the procedures into a library of their own. The draft leaves the
+case undefined, and Chez and Racket refuse it. In Gauche and Guile it works for
+a program that imports the macro and fails inside the library. In chibi it
+always works, because chibi expands and runs a library form by form. With a yes
+Patina has to do that too, and a library is not one body. With the no, a library
+written for chibi or Gauche may have to be split in two.
 
 **10. Source positions.** The procedure would be Patina's own, and it can be
 added later. Chez, Racket and Guile have one. Three places here would use it:
@@ -1287,18 +1288,20 @@ the loop the same ([Evidence](#evidence)). A pull request that costs the
 tree-walker more than 0.5% on the average of the benchmarks goes to the owner
 (§11.4 of the GC plan). That average was not measured.
 
-**12. Definitions in expressions.** The Procedural Fascicle calls them a
-violation, and chibi, Guile, Chez and Racket refuse them everywhere. In a
-procedure's body only Patina accepts them, elsewhere Gauche too. No library of
-`lib`, `test-lib` or the compat corpus has one. At the top level of a program
-the fix of [#884] kept them, and `examples/demo.scm` uses one. To refuse them
-there as well would change that example and undo #884.
+**12. Definitions in expressions.** *Decided 2026-12-27: as proposed.* The
+Procedural Fascicle calls them a violation, and chibi, Guile, Chez and Racket
+refuse them everywhere. In a procedure's body only Patina accepts them,
+elsewhere Gauche too. No library of `lib`, `test-lib` or the compat corpus has
+one. At the top level of a program the fix of [#884] kept them, and
+`examples/demo.scm` uses one. To refuse them there as well would change that
+example and undo #884.
 
-**13. `unquote` by its binding.** chibi, Gauche, Guile, Chez and Racket do so.
-Code that binds `unquote` itself then gets data, and so does a library that does
-not import it. The issue leaves this to the owner, and it reverses §2.6 of
-`SYNTAX_KEYWORD_BINDINGS_DESIGN.md`. With a no, these stay the only names that
-are read by their spelling. For `...` and `_` the draft leaves no choice.
+**13. `unquote` by its binding.** *Decided 2026-12-27: as proposed.* chibi,
+Gauche, Guile, Chez and Racket do so. Code that binds `unquote` itself then gets
+data, and so does a library that does not import it. The issue leaves this to
+the owner, and it reverses §2.6 of `SYNTAX_KEYWORD_BINDINGS_DESIGN.md`. With a
+no, these stay the only names that are read by their spelling. For `...` and `_`
+the draft leaves no choice.
 
 **14. Home.** *Decided 2026-12-27: yes.* The ruling of 2026-11-20 on [#837] (Q1
 (a)) kept such a link out of the identifier, so that its layout stayed as it
