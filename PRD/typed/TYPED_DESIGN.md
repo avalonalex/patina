@@ -1548,9 +1548,9 @@ has two kinds of lists for this reason. It could be added ([appendix C](#c-what-
 
 ### A new vector is still undecided
 
-The first of these programs shows an exception that makes life easier. The `(vector 1 2 3)` in its last line is new,
-and nobody else has a name for it. So it can just as well be made as a vector of real numbers. (The same is true of a constant such as
-`'#(1 2 3)`, because nobody may change it.)
+The first of these programs shows an exception that makes life easier. The `(vector 1 2 3)` in its last line is new, and
+nobody else has a name for it. So it can just as well be made as a vector of real numbers. (The same is true of a
+constant such as `'#(1 2 3)`, because nobody may change it.)
 
 And if it has got a name? This is how vectors are used most often:
 
@@ -3602,13 +3602,13 @@ All that others know of it is its type.
 If a procedure has no type line, then nobody has said what it is, and its own form has read what it *does*. So once
 something in that form has mentioned it, no later form can define it again.
 
-At a prompt this can be a nuisance. A procedure that calls itself relies on itself, so it can be written again if it has a type line, but
-never with another type. For some hours this library had an exception: a form that defines again *all* that an old one
-has defined was a new version of it, and the old one was forgotten. Then somebody tried to break it, and it took them
-minutes. If `(define keep f)` stands somewhere, then the old `f` is still there, and it calls the new versions of
-everything around it. So there is no exception. Who wants to change a type begins a new session, or takes another name.
-Loading a file for a second time works only if its forms use nothing but procedures of each other. And if a form was
-stopped by an error in the middle, then what it had defined until then stays taken, too.
+At a prompt this can be a nuisance. A procedure that calls itself relies on itself, so it can be written again if it has
+a type line, but never with another type. For some hours this library had an exception: a form that defines again *all*
+that an old one has defined was a new version of it, and the old one was forgotten. Then somebody tried to break it, and
+it took them minutes. If `(define keep f)` stands somewhere, then the old `f` is still there, and it calls the new
+versions of everything around it. So there is no exception. Who wants to change a type begins a new session, or takes
+another name. Loading a file for a second time works only if its forms use nothing but procedures of each other. And if
+a form was stopped by an error in the middle, then what it had defined until then stays taken, too.
 
 There is one more nuisance. Here are two procedures *without* types that have a typed form inside of them:
 
@@ -5342,13 +5342,14 @@ everything that could go on for ever:
 | files that include one another | 40 | `these files include each other` |
 
 (The checker that is in Patina already has other ones. 100,000 steps for one form of the program, and after that it goes
-on with the next form, but not if the forms before it have taken 200,000 together. 40 rounds for a loop, or for a procedure that calls itself. But if a type in it has more than 100
-parts after ten rounds, and still grows, that is enough. 400 uses of macros inside one another, 200,000 steps for the macros of one form, and 5,000,000
-for all forms together. And no form may have more than 100,000 parts when its macros are gone. 50 lists for one `map`.
-300 looks inside one another, as when 300 procedures without a type line call each other in a chain. 20 rounds for a
-variable that is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000 parts for the type of
-a variable that is assigned, and 5,000 for that of any other value. A type can have about 1,000 words, and a program
-1,000 types. And if a test with very many parts says more than 300 small things, they are forgotten.)
+on with the next form, but not if the forms before it have taken 200,000 together. 40 rounds for a loop, or for a
+procedure that calls itself. But if a type in it has more than 100 parts after ten rounds, and still grows, that is
+enough. 400 uses of macros inside one another, 200,000 steps for the macros of one form, and 5,000,000 for all forms
+together. And no form may have more than 100,000 parts when its macros are gone. 50 lists for one `map`. 300 looks
+inside one another, as when 300 procedures without a type line call each other in a chain. 20 rounds for a variable that
+is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000 parts for the type of a variable
+that is assigned, and 5,000 for that of any other value. A type can have about 1,000 words, and a program 1,000 types.
+And if a test with very many parts says more than 300 small things, they are forgotten.)
 
 If one of these is reached, the program is refused, never accepted. In a few other places the checker does not stop,
 but knows less from there on. If a written list has more than 30 elements, it knows one type for all of them, and how

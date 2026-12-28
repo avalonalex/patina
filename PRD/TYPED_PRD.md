@@ -343,7 +343,10 @@ programmer's 156 small programs were tried on it: 126 were accepted as they were
 had a mistake.
 
 <a id="t7"></a>**T7. Guards.** What comes in through an exported procedure is looked at, and an error says who is to
-blame.
+blame. It is in `lib/` since 2026-12-27, and became twice as long as planned. A form with `export` also hides what it
+does not export, so the checker has to know which names are seen where, at a prompt and in files. What a guard cannot
+look at is refused when the form is checked. What it does not notice is in chapter 16: above all, a vector or a record
+that both sides can change.
 
 <a id="t8"></a>**T8. Beyond adding up.** `sorted?` in a type. A type for `format` that depends on the string. And a
 theorem of `(patina proof)` that the checker uses as a fact.
