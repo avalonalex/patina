@@ -467,6 +467,12 @@
         (if (pair? m) (begin (vector-set! v (car m) (+ 1 (vector-ref v (car m)))) (loop (cdr m)))))
       v)
     (count '(1 10)))
+  (good "the test is called by the one in the type"
+    (: bits? (-> (Listof Integer) Boolean)) (define (bits? l) (or (null? l) (and (<= 0 (car l) 1) (bits? (cdr l)))))
+    (: some-bits? (-> (Listof Integer) Boolean)) (define (some-bits? l) (and (pair? l) (bits? l)))
+    (: sum (-> (l : (Listof Integer) where (some-bits? l)) Integer))
+    (define (sum l) (let loop ((m l) (o 0)) (if (null? m) o (loop (cdr m) (+ o (vector-ref (vector 5 6) (car m)))))))
+    (sum '(1 0 1)) 17)
   (bad "something else is put in front"
     (: least (-> (l : (Listof Integer) where (sorted? l) (pair? l)) Integer))
     (define (least l) (if (sorted? l) (car l) (car '())))

@@ -582,6 +582,16 @@
       (: f (-> (a : Any) (b : Any where (same? a b)) Integer)) (define (f a b) (if (same? a b) 1 (car '())))
       (: near (-> (g : (-> Integer Integer)) (n : Integer where (same? n 5)) Boolean))
       (define (near g n) (same? n 5)))
-    (list (f car car) (near abs 5)))))
+    (list (f car car) (near abs 5))))
+  (gives '((5) 6 1) (let ()              ; of parts that are the same on both sides, and of what goes out
+    (typed (export some first-of nth)
+      (: short? (-> (Listof Any) Boolean)) (define (short? l) (or (null? l) (null? (cdr l))))
+      (: some (-> Integer (r : (Listof Any) where (short? r)))) (define (some n) (list n))
+      (: below? (-> Integer Integer Boolean)) (define (below? a b) (< -1 a b))
+      (: first-of (-> (p : (Pairof Integer (-> Integer)) where (below? (car p) 2)) Integer))
+      (define (first-of p) (vector-ref (vector 5 6) (car p)))
+      (: nth (-> (fs : (Listof (-> Integer))) (k : Integer where (below? k (length fs))) Integer))
+      (define (nth fs k) ((list-ref fs k))))
+    (list (some 5) (first-of (cons 1 (lambda () 1))) (nth (list (lambda () 1)) 0)))))
 
 (test-end "typed-guards")

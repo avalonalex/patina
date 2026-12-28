@@ -6,6 +6,7 @@
 ;;; which its types ask for, says yes to a variable, as for a list that stays sorted.  A guess is a
 ;;; fact, and a wrong one does no harm: it is crossed out, see texts.scm.
 (define guess-limit 60)
+(define test-limit 20)
 (define (guesses t c xs ids types places sc)    ; places: ((id . object) ...), where it starts
   (define typed (filter (lambda (l) (not (text? (third l)))) (map list xs ids types)))
   (define inside
@@ -54,7 +55,9 @@
            (append (append-map (lambda (m) (between-two (car ns) m)) (cdr ns)) (next (cdr ns)))))))
   (define (new s l) (if (or (null? (terms-of s)) (member s l)) l (cons s l)))
   (let ((ss (reverse (fold new '() all))))
-    (append (append-map (lambda (l) (map (lambda (test) (yes-to test (second l))) (tests-for (third l)))) typed)
+    (append (let ((l (append-map (lambda (l) (map (lambda (test) (yes-to test (second l))) (tests-for (third l))))
+                                 typed)))
+              (first-ones l (min test-limit (length l))))
             (map (lambda (s) (list 'ge s)) (first-ones ss (min guess-limit (length ss)))))))
 ;; What is guessed about one variable can be true of the value, too.
 (define (guesses-about-result id ids facts)

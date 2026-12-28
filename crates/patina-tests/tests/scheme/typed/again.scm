@@ -800,6 +800,16 @@
   (fine (: tiny-one? (-> Integer Boolean)) (define (tiny-one? n) (< n 4)))
   (gives 3 (typed (use tiny-one?) (: of-tiny (-> (n : Integer where (tiny-one? n)) (m : Integer where (< m 4))))
                   (define (of-tiny n) n) (of-tiny 3)))
+  ;; also not that somebody looks at a text and remembers what was there
+  (fine (: in-row? (-> Integer Boolean)) (define (in-row? n) (<= 0 n 2))
+        (: seat? (-> Integer Boolean)) (define (seat? n) (in-row? n)))
+  (says ("sit: in (define (sit n) \"no\")" "   \"no\" has to be Integer")
+    (use seat?) (: sit (-> (n : Integer where (seat? n)) Integer)) (define (sit n) "no"))
+  (fine (: in-row? (-> Integer Boolean)) (define (in-row? n) #t))
+  (says ("sit: in (: sit (-> (n : Integer where (seat? n)) Integer))"
+         "   I do not see that seat? always gives the same answer for the same arguments, so a type cannot speak of it"
+         "   this is in the way: (define in-row? ...) in a later typed form")
+    (use seat?) (: sit (-> (n : Integer where (seat? n)) Integer)) (define (sit n) (vector-ref (vector 1 2 3) n)))
   ;; nobody knows whether what is only believed stays as it is
   (gives 5 (begin (define a-limit 5) a-limit))
   (fine (believe a-limit Integer))

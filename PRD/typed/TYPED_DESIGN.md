@@ -4211,7 +4211,7 @@ most of them, which is accepted and fails:
 | An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant |
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
-| A continuation goes back to a definition, or to a form of the program, that has finished | the variable gets another value then, and so do those that are defined after it. The procedures that were made before see it. Inside of a body standard Scheme forbids this. And at the top of a program all four systems go on with the next form that they have not read yet. So the form that has called the continuation `k` is never finished, and `(define x (k 1))` leaves `x` without a value |
+| A continuation goes back to a definition, or to a form of the program, that has finished | the variable gets another value then, and so do those that are defined after it. The procedures that were made before see it, and so does a condition, or a test in a type, that reads it. Inside of a body standard Scheme forbids this. And at the top of a program all four systems go on with the next form that they have not read yet. So the form that has called the continuation `k` is never finished, and `(define x (k 1))` leaves `x` without a value |
 | A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. If one thing was imported twice, as `stop` and under another name, then the other name fits too. The checker sees two names, and takes another rule than the one that is used |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two. (Patina's own checker sees it if one of the two is a name of standard Scheme) |
@@ -5063,12 +5063,12 @@ of files 550. In this order the files are easiest to read:
 | `definitions.scm` | 358 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
 | `steady.scm` | 418 | which tests of a program may stand in types, and what their answers mean | 12 |
-| `computed.scm` | 127 | types that a rule computes for each call | 13 |
+| `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 820 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 545 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 413 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `known.scm` | 415 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 382 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 243 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 570 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |

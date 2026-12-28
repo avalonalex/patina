@@ -87,7 +87,8 @@
     fine?))
 ;; Code that calls the procedure of this rule gets a new one from now on, and s is the old text.
 (define (note-replaced! rule)
-  (let ((s (source-of-rule rule))) (if s (set-source-replaced?! s #t))))
+  (let ((s (source-of-rule rule)))
+    (if s (begin (set-source-replaced?! s #t) (set-source-calls! s #f)))))     ; that look says nothing now
 (define (assigned-in-home? x home)
   (define (assigned e)
     (cond ((or (not (pair? e)) (eq? 'quote (car e))) '())
@@ -444,13 +445,18 @@
 (define (rule-for-others x type)        ; so that the types of other programs can ask for it
   (let ((s (and (tagged? type 'fn 'both) (not (assigned-in-home? x home-now)) (source-of x home-now))))
     (and s (rule-of-source s type))))
-(define (tests-for t)                   ; those that the types of this program ask for, about one value like that
-  (append-map (lambda (x)
-                (let* ((s (source-of x home-now)) (f (and s (source-type s))))
-                  (if (and f (source-asked? s) (tagged? f 'fn) (= 1 (length (fn-params f)))
-                           (not (first (judge s))) (fits? t (plain (first (fn-params (for-any-type f))))))
-                      (list (source-id s)) '())))
-              (if home-now (first-ones asked-in-types (min 20 (length asked-in-types))) '())))
+(define (tests-for t)                   ; those that the types of this program ask for, and what these
+  (define asked                         ; call, about one value like that
+    (fold (lambda (x l)
+            (let ((s (source-of x home-now)))
+              (fold (lambda (s l) (if (memq s l) l (cons s l))) l
+                    (if (and s (source-asked? s)) (reverse (cdr (judge s))) '()))))
+          '() (if home-now (first-ones asked-in-types (min 20 (length asked-in-types))) '())))
+  (define (about-one? s)
+    (let ((f (source-type s)))
+      (and (source-asked? s) (tagged? f 'fn) (= 1 (length (fn-params f))) (not (first (judge s)))
+           (fits? t (plain (first (fn-params (for-any-type f))))))))
+  (map source-id (filter about-one? (reverse asked))))
 
 ;;; A hint, if (sorted? l) is missing: why its text does not help.
 (define (why-not-read f)

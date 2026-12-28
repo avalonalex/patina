@@ -35,9 +35,21 @@
   (define whole-type t)
   (define open '())                     ; the guards of types with a name: they can mention themselves
   (define bound '())                    ; the numbers that env has a value for
-  (define wrapped '())                  ; and of these, those that are another object on the other side
+  ;; and of these, those that are another object on the other side, or have one in them: (id type . in?)
+  (define wrapped '())
   (define (bind! id t in?)
-    (set! bound (cons id bound)) (if (wrapped? t in?) (set! wrapped (cons id wrapped))))
+    (set! bound (cons id bound)) (if (wrapped? t in?) (set! wrapped (cons (cons id (cons t in?)) wrapped))))
+  (define (wrapped-now o)               ; (type . in?) of such a value; #f if it is the same on both sides
+    (define (now t in?) (and (wrapped? t in?) (cons t in?)))
+    (cond ((integer? o) (cond ((assv o wrapped) => cdr) (else #f)))
+          ((not (pair? o)) #f)
+          ((memq (car o) '(car cdr))
+           (let* ((w (wrapped-now (second o))) (t (and w (plain (car w)))))
+             (cond ((not w) #f)
+                   ((tagged? t 'pair) (now ((if (eq? 'car (car o)) second third) t) (cdr w)))
+                   ((and (list-type? t) (eq? 'car (car o))) (now (third t) (cdr w)))
+                   (else w))))
+          (else #f)))                   ; a number, the answer of a test, or a field: records are shared
   (define (test p) (cons (lambda (v env) (p v)) #f))
   (define (refuse t . why) (cannot! t why) nothing-to-do)
   ;; Record and the like have no test.  Where such a value goes out, it is known to be one of them if
@@ -109,7 +121,8 @@
            (once (wrapped? t in?) (lambda () (part (unfold t))))))
       ((rec) (record-guard t in? once))
       ((such)
-       (bind! (second t) (third t) in?)
+       ;; what goes out is looked at before it is wrapped, if at all
+       (if in? (bind! (second t) (third t) in?) (set! bound (cons (second t) bound)))
        (let* ((g (part (third t))) (so? (fact-test (fourth t))))
          (cons (lambda (v env) (and ((car g) v env) (so? (cons (cons (second t) v) env)))) (cdr g))))
       ((fn both)
@@ -338,11 +351,8 @@
            (let ((os (map-in-order at (cdr o)))) (lambda (env) (fold (lambda (o n) (* n (o env))) 1 os))))
           ((tagged? o 'ask)
            (let ((test (value-of (second o))) (os (map-in-order at (cddr o))))
-             (define (wrapped-in? o)
-               (cond ((integer? o) (memv o wrapped)) ((pair? o) (or (wrapped-in? (car o)) (wrapped-in? (cdr o))))
-                     (else #f)))
              (if (not test) (refuse t "its condition asks for a test that has no value outside"))
-             (if (and (not (symbol? (second o))) (wrapped-in? (cddr o)))
+             (if (and (not (symbol? (second o))) (any? wrapped-now (cddr o)))
                  (refuse t "its condition asks for a test of something with a procedure in it: that gets a guard"
                          "here, so it is another one inside, and the test can have another answer there"))
              (lambda (env) (if (apply (test) (map-in-order (lambda (o) (o env)) os)) #t #f))))
