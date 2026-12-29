@@ -274,7 +274,7 @@
 
 ;; Nor may a field's name meet a variable of the expansion. srfi-19's
 ;; `(make-time type nanosecond second)` is the shape: with the fields as the
-;; constructor's formals, `type` made the expansion's references to its own
+;; constructor's formals, `type` once made the expansion's references to its own
 ;; `type` ambiguous (#771).
 (define-record-type <time>
   (make-time type nanosecond second)

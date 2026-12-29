@@ -1610,6 +1610,53 @@ fn a_relinked_keyword_used_as_a_value_is_named_as_written() {
     }
 }
 
+/// A template of a library binds the word it is given, and mentions a name of
+/// the library's. Where the use gives that very name, the reference is still
+/// the library's, at top level as in a procedure (#888). A program can also
+/// give the spelling that relinking gave the reference, which it reads out of
+/// a macro that carries it. chibi 0.12 and Gauche 0.9.15 answer alike for the
+/// words that a program can write.
+#[test]
+fn a_word_from_the_use_does_not_capture_a_library_templates_name() {
+    fn check<B: patina_runtime::Backend>(interp: patina_interpreter::Interpreter<B>, backend: &str)
+    where
+        B::Error: std::fmt::Display,
+    {
+        interp
+            .eval_program(
+                "(define-library (t pv)
+  (export with-word keep-secret)
+  (import (scheme base))
+  (begin
+    (define secret 42)
+    (define-syntax with-word
+      (syntax-rules () ((_ v) (let ((v 1)) (list v secret (procedure? car))))))
+    (define-syntax keep-secret
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))))
+(import (scheme base) (t pv))",
+            )
+            .expect("the library");
+        let spelling = spelling_given(&interp, "keep-secret", "secret");
+        for given in ["x", "car", "secret", spelling.as_str()] {
+            for (place, code) in [
+                ("at top level", format!("(with-word {given})")),
+                (
+                    "in a procedure",
+                    format!("((lambda () (with-word {given})))"),
+                ),
+            ] {
+                assert_eq!(
+                    answer_or_error(&interp, &code),
+                    Ok("(1 42 #t)".to_string()),
+                    "{backend}, {place}: {given}"
+                );
+            }
+        }
+    }
+    check(common::vm_interpreter(), "VM");
+    check(common::tree_walker_interpreter(), "tree-walker");
+}
+
 /// A definition of the very spelling that relinking gave a template's name,
 /// made by a name that the macro's use passed in, does not capture it. `(t
 /// amb)`'s `gen` defines its private `x` at top level, at its expansion's

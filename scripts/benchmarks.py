@@ -90,7 +90,6 @@ def environment():
     # GC/trace overrides would invalidate a normal-runtime baseline.
     env.pop('PATINA_GC', None)
     env.pop('PATINA_SCOPE_TRACE', None)
-    env.pop('PATINA_AMBIGUITY_LOG', None)
     return env
 
 

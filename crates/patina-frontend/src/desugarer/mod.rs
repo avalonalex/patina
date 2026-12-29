@@ -826,45 +826,32 @@ impl<'a> Desugarer<'a> {
             .collect()
     }
 
-    /// Put `keyword_scope`, a new one, on the names of the `keywords` that a
-    /// body defines, wherever its `forms` have them: where they are defined and
-    /// where they are used (#1508). It answers whether that changed a form.
+    /// Put `binding_scope`, the scope of a body, on the names of the `keywords`
+    /// that it defines, as [`scope_body`] does on those of its variables
+    /// (#1508). It answers whether that changed a form.
     ///
     /// A template gives one scope set to all that it writes. A keyword that it
     /// defines in a body, and a definition of the same name that it writes
     /// outside of that body, therefore had the same scopes, and no reference
-    /// could say which of them it means. With the new scope, a reference that
+    /// could say which of them it means. With the body's scope, a reference that
     /// is written in the body means the body's, and one that a macro from
     /// outside puts there has not got the scope and means the one outside.
     ///
-    /// Only an identifier with the very scopes of the definition is the same
-    /// name. One that the use of the macro passed in is another, however it is
-    /// spelled. That is also why the scope is not the body's, which the body's
-    /// variables get: what the use passed in stands in that one too, so where
-    /// it is bound, a reference with the body's scope is ambiguous (#771).
+    /// [`scope_body`]: Self::scope_body
     fn scope_keywords<'gc>(
         keywords: &[(Rc<str>, ScopeSet)],
-        forms: &mut [Value<'gc>],
-        keyword_scope: ScopeId,
+        forms: &mut Vec<Value<'gc>>,
+        binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> bool {
-        let mut unscoped = patina_macros::SameIdentifiers::new();
-        for (name, scopes) in keywords {
-            if !scopes.contains(&keyword_scope) {
-                let same_name = unscoped.entry(Rc::clone(name)).or_default();
-                same_name.push(scopes.clone());
-            }
-        }
-        if unscoped.is_empty() {
-            return false;
-        }
-        let mut changed = false;
-        for form in forms {
-            let scoped =
-                patina_macros::add_scope_to_identifiers(*form, &unscoped, keyword_scope, cx);
-            changed |= scoped != *form;
-            *form = scoped;
-        }
+        let unscoped: Vec<_> = keywords
+            .iter()
+            .filter(|(_, scopes)| !scopes.contains(&binding_scope))
+            .cloned()
+            .collect();
+        let scoped = Self::scope_body(&unscoped, forms, binding_scope, cx);
+        let changed = scoped != *forms;
+        *forms = scoped;
         changed
     }
 
@@ -991,18 +978,14 @@ impl<'a> Desugarer<'a> {
         binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> (Self, Vec<Value<'gc>>) {
-        let keyword_scope = ScopeId::fresh();
         let mut scan = BodyScan::default();
         let mut forms = body_tvs.to_vec();
         let defined = self.body_definition_names(&forms, cx, &mut scan);
         if !scan.rebound {
-            // Before the variables: each of them puts the body's scope on every
-            // name that is spelled like it, and a keyword among these would no
-            // longer be found by the scopes of its definition.
-            Self::scope_keywords(&defined.keywords, &mut forms, keyword_scope, cx);
+            Self::scope_keywords(&defined.keywords, &mut forms, binding_scope, cx);
             let (body, mut forms) =
                 self.enter_found_names(defined.variables, &forms, binding_scope, cx);
-            let produced = body.produced_definition_names(&mut forms, keyword_scope, cx, &mut scan);
+            let produced = body.produced_definition_names(&mut forms, binding_scope, cx, &mut scan);
             if !scan.rebound {
                 return body.enter_found_names(produced, &forms, binding_scope, cx);
             }
@@ -1016,7 +999,7 @@ impl<'a> Desugarer<'a> {
             ..BodyScan::default()
         };
         let mut forms = body_tvs.to_vec();
-        let names = self.produced_definition_names(&mut forms, keyword_scope, cx, &mut scan);
+        let names = self.produced_definition_names(&mut forms, binding_scope, cx, &mut scan);
         self.enter_found_names(names, &forms, binding_scope, cx)
     }
 
@@ -1073,7 +1056,7 @@ impl<'a> Desugarer<'a> {
     /// In order (`BodyScan::in_order`), it is asked of the body alone, and
     /// takes the written definitions too.
     ///
-    /// It can find a keyword that has not got `keyword_scope` yet
+    /// It can find a keyword that has not got the body's scope yet
     /// ([`scope_keywords`]). A use of it may then have been taken for one of
     /// another definition, so `body_tvs` get the scope and are read again.
     /// That ends, since fewer names are without the scope each time.
@@ -1082,14 +1065,14 @@ impl<'a> Desugarer<'a> {
     /// [`scope_keywords`]: Self::scope_keywords
     fn produced_definition_names<'gc>(
         &self,
-        body_tvs: &mut [Value<'gc>],
-        keyword_scope: ScopeId,
+        body_tvs: &mut Vec<Value<'gc>>,
+        binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
         scan: &mut BodyScan,
     ) -> Vec<(Rc<str>, ScopeSet)> {
         loop {
             let names = self.scan_produced_names(body_tvs, cx, scan);
-            if !Self::scope_keywords(&names.keywords, body_tvs, keyword_scope, cx) {
+            if !Self::scope_keywords(&names.keywords, body_tvs, binding_scope, cx) {
                 return names.variables;
             }
         }

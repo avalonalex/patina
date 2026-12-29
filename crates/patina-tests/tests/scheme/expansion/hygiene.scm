@@ -27,6 +27,9 @@
 ;; quarantines and adds eight privacy and forward-reference controls: 52
 ;; assertions pass on both backends and Gauche. Chibi passes 51; its macro
 ;; forward-write discrepancy is recorded in DIVERGENCES.tsv for investigation.
+;; #1447 (2026-12-29) adds nine about a name from the use beside one of the
+;; template's: 61 pass on both backends, and 60 on chibi and on Gauche, which
+;; has a discrepancy of its own there.
 ;;
 ;; `hygiene_matrix.rs` is not part of that and stays Rust: two tables of shapes
 ;; scored against reference implementations (its header says which, and how
@@ -82,7 +85,7 @@
 ;; `expansion/ellipsis.scm` — Gauche rejects a `syntax-rules` written where
 ;; `...` is bound, so keeping it here would cost Gauche this whole file.
 
-(import (scheme base) (srfi 64))
+(import (scheme base) (scheme case-lambda) (srfi 64))
 
 (test-begin "hygiene")
 
@@ -342,17 +345,15 @@
 ;;
 ;; The answer was right before the fix and produced for the wrong reason: each
 ;; `let` bound its variable at a *single* fresh scope, so `{outer}` and
-;; `{middle}` were unordered, neither more specific, and set-of-scopes
-;; resolution could not choose — Flatt's rule calls such a reference ambiguous
-;; and Racket raises. The winner came from the candidate walk visiting inner
+;; `{middle}` were unordered, neither more specific, and Flatt's rule, which
+;; Patina had then, could not choose: it calls such a reference ambiguous, and
+;; Racket raises. The winner came from the candidate walk visiting inner
 ;; environments first, which is lexical nesting and outside the model.
 ;;
 ;; Fixed 2026-08-27: a parameter written in source is bound at the scopes it
-;; *stands in* — every scope enclosing the form, plus the one minted for it —
-;; so nested binders form a chain, each strictly containing the last, and a
-;; chain is always decidable. That is what let the ambiguity check stop being
-;; opt-in, and it is why this row would now *fail* rather than answer if the
-;; fix regressed.
+;; *stands in* — every scope enclosing the form, plus the one minted for it.
+;; Since #1447 (2026-12-29) no reference is ambiguous. Of two bindings that a
+;; reference could mean, the rule takes the newer, which is the inner one.
 (test-equal "a binder is scoped by where it stands" '(outer middle)
   (let ((x 'outer))
     (let-syntax ((m1 (syntax-rules () ((m1) x))))
@@ -775,5 +776,120 @@
 (test-equal "a macro's private counter does not write to the user's global"
   '(0 2)
   (list hygiene-clicks (read-clicks)))
+
+;; ── A name from the use beside one of the template's own ────────────────────
+;;
+;; The use of a macro passes in a name, the template binds it, and a name of the
+;; template's own is spelled like it. The two are different names, whichever of
+;; them is bound inside the other.
+;;
+;; Until 2026-12-29 Patina took one for the other, or refused the reference as
+;; ambiguous (#771, #888, #1381, #1447), on both backends. A binder captured
+;; every reference that carried all of its scopes, and all that stands in an
+;; expansion carries the scopes of the program around it, so a binder from the
+;; use captured the template's names too. chibi 0.12, Gauche 0.9.15 and Chez
+;; 10.4.1 answer every row as asserted, but for the one that says so.
+;;
+;; Most of the uses are at top level, in a `define`, and not in the row that
+;; checks them. In a body the old rule was often right by accident: a name from
+;; the use then had the body's scope, which the template's own had not.
+(define-syntax own-around-given
+  (syntax-rules ()
+    ((_ given)
+     (let ((own 1))
+       (list ((lambda (given) (list own given)) 2)
+             (let ((given 3)) (list own given))
+             (let () (define given 4) (list own given))
+             (do ((given 5 (+ given 1))) ((= given 6) (list own given)))
+             (let given ((n 1)) (if (= n 0) own (given (- n 1)))))))))
+(define given-inside (own-around-given own))
+
+(test-equal "a name from the use, bound inside one of the template's, is another"
+  '((1 2) (1 3) (1 4) (1 6) 1) given-inside)
+
+(define-syntax given-around-own
+  (syntax-rules ()
+    ((_ given)
+     (let ((given 1))
+       (list ((lambda (own) (list own given)) 2)
+             (let () (define own 3) (list own given)))))))
+(define given-outside (given-around-own own))
+
+(test-equal "and so is one bound around it" '((2 1) (3 1)) given-outside)
+
+;; The template does not bind its name here. It means the program's variable,
+;; or a library's, and not the variable that the template makes of the word it
+;; was given.
+(define not-given 1)
+(define-syntax read-beside
+  (syntax-rules () ((_ given) (let ((given 2)) (list given not-given (procedure? car))))))
+(define-syntax write-beside
+  (syntax-rules () ((_ given) (let ((given 2)) (set! not-given 3) given))))
+(define read-besides
+  (list (read-beside other) (read-beside not-given) (read-beside car)))
+(define given-written (write-beside not-given))
+
+(test-equal "nor does it capture a variable that the template only mentions"
+  '((2 1 #t) (2 1 #t) (2 1 #t)) read-besides)
+
+(test-equal "or assigns" '(2 3) (list given-written not-given))
+
+;; The same for a macro that another macro has made with the name, and in a
+;; procedure, where the name is a variable of the procedure's.
+(define-syntax define-reader-of
+  (syntax-rules ()
+    ((_ reader mentioned)
+     (define-syntax reader
+       (syntax-rules () ((_ given) (let ((given 2)) (list given mentioned))))))))
+(define-reader-of read-made not-given)
+(define made-reading (read-made not-given))
+(define (reads-its-own mine)
+  (define-reader-of read-mine mine)
+  (list (read-made not-given) (read-mine mine) (read-mine not-given)))
+
+(test-equal "nor one that a macro got from the macro that made it"
+  '((2 3) ((2 3) (2 5) (2 5))) (list made-reading (reads-its-own 5)))
+
+;; A template that binds one name twice, with a macro between the two that
+;; mentions it. The macro means the outer one, wherever it is used. Gauche
+;; answers 3: there the inner variable captures what the macro inserts.
+(define-syntax sum-from
+  (syntax-rules ()
+    ((_ n)
+     (let ((i 100))
+       (define-syntax base (syntax-rules () ((_) i)))
+       (let loop ((i 0) (acc 0))
+         (if (= i n) acc (loop (+ i 1) (+ acc (base)))))))))
+
+(test-equal "a macro between two bindings of one name means the outer" 300
+  (sum-from 3))
+
+;; The standard's own forms are macros too. Each of these variables has the name
+;; of one that Patina's `do`, `guard` and so on bind in their templates. The
+;; first was the shortest program that Patina refused: its `do` makes a loop
+;; called `loop`.
+(define done (do ((loop 0 (+ loop 1))) ((= loop 3) loop)))
+(define caught
+  (list (guard (reraise (#t reraise)) (raise 1))
+        (guard (condition (#t condition)) (raise 2))
+        (guard (args ((eqv? args 3) args)) (raise 3))
+        (guard (guard-k (else guard-k)) (raise 4))
+        (guard (temp ((memv temp '(5)) => car)) (raise 5))))
+(define by-count (case-lambda ((args) args) ((args . l) (list args (car l)))))
+(define-values (args dummy v) (values 9 10 11))
+(define or-tmp 12)
+(define matched
+  (list (let-values (((x) 13)) x)
+        (or #f or-tmp)
+        (cond ((+ or-tmp 2) => (lambda (temp) temp)))
+        (case (+ or-tmp 3) ((15) => (lambda (temp) temp)) (else 'none))))
+
+(test-equal "a variable can have the name of one that do binds" 3 done)
+
+(test-equal "or that guard, case-lambda or define-values does"
+  '((1 2 3 4 5) (6 (7 8)) (9 10 11))
+  (list caught (list (by-count 6) (by-count 7 8)) (list args dummy v)))
+
+(test-equal "or that let-values, or, cond and case do" '(13 12 14 15) matched)
 
 (test-end)

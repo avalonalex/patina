@@ -283,11 +283,6 @@ impl ScopeSet {
         }
     }
 
-    /// Check if this scope set is a proper subset of another
-    pub fn is_proper_subset_of(&self, other: &ScopeSet) -> bool {
-        self.is_subset_of(other) && self.scopes.len() < other.scopes.len()
-    }
-
     /// The scopes of this set that were made before `scope`.
     pub fn older_than(&self, scope: ScopeId) -> Self {
         let older = self.scopes.iter().copied().take_while(|s| *s < scope);

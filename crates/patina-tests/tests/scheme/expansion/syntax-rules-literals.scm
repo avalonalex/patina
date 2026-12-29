@@ -694,8 +694,8 @@
             (define-syntax later (syntax-rules () ((_) 1)))
             (later? later)))))
 
-;; `letrec-syntax` still answers `(other other other)`. Its macros cannot see
-;; its keywords before #771 is repaired, or the row after this one would fail.
+;; `letrec-syntax` still answers `(other other other)`: its macros do not see its
+;; keywords. That is the half of #1296 that is left.
 (cond-expand (patina (test-expect-fail 1)) (else))
 (test-equal "and one of the same letrec-syntax" '(same same other)
   (letrec-syntax
@@ -705,9 +705,8 @@
     (list (itself itself) (later? later) (later? itself))))
 
 ;; The literal is the template's variable around the form. The keyword that the
-;; form binds has the same spelling, but the use of the macro passed it in. With
-;; that one in reach too, neither has the larger scopes, and the literal is an
-;; "ambiguous reference".
+;; form binds has the same spelling, but the use of the macro passed it in, so it
+;; is another name. That has to stay so when the row above is repaired.
 (define-syntax define-around-mark
   (syntax-rules ()
     ((_ name given)

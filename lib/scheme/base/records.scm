@@ -16,13 +16,14 @@
 ;; its field's index paired, so that a call runs as many of the VM's
 ;; instructions as an unchecked one did.
 ;;
-;; No lambda of the expansion has a formal of the program's, so a field may
-;; be named as its type, or as a variable of the expansion. The templates
-;; bind by applying a lambda, which is what `let` expands to, since each
-;; `let` costs a step of expansion: as `let`s, they were a third of what
-;; defining a record type of two fields cost. Of the helpers below only
-;; `%define-field-accessors` is exported: the template resolves the others
-;; where they are defined, as `guard`'s does `%guard-aux`.
+;; A field may be named as its type, or as a variable of the expansion: a
+;; name of the program's and one of a template's are two, however they are
+;; spelled (#1447). The templates bind by applying a lambda, which is what
+;; `let` expands to, since each `let` costs a step of expansion: as `let`s,
+;; they were a third of what defining a record type of two fields cost. Of
+;; the helpers below only `%define-field-accessors` is exported: the template
+;; resolves the others where they are defined, as `guard`'s does
+;; `%guard-aux`.
 ;;
 ;; A field's index is the place of its identifier among the record type's
 ;; fields, found as the definition is expanded (`%identifier-position`), and
@@ -38,32 +39,6 @@
 (define (%record-field-indices rtd places)
   (list->vector
    (map (lambda (place) (%record-type-field-index rtd place)) places)))
-
-;; A constructor of the record type `type` with a formal for each field it
-;; is given, which `indices` places. The formals are this macro's own rather
-;; than the fields: with the fields as formals, a field named as a variable
-;; of the expansion, as srfi-19's `type` is, made that variable's references
-;; ambiguous (#771). A step makes up to four, so a constructor of four
-;; fields or fewer takes one step, and each step's formals are new names.
-(define-syntax %record-constructor
-  (syntax-rules ()
-    ((_ type indices () (formal ...))
-     (lambda (formal ...)
-       (%make-record-from type indices formal ...)))
-    ((_ type indices (f1) (formal ...))
-     (lambda (formal ... v1)
-       (%make-record-from type indices formal ... v1)))
-    ((_ type indices (f1 f2) (formal ...))
-     (lambda (formal ... v1 v2)
-       (%make-record-from type indices formal ... v1 v2)))
-    ((_ type indices (f1 f2 f3) (formal ...))
-     (lambda (formal ... v1 v2 v3)
-       (%make-record-from type indices formal ... v1 v2 v3)))
-    ((_ type indices (f1 f2 f3 f4) (formal ...))
-     (lambda (formal ... v1 v2 v3 v4)
-       (%make-record-from type indices formal ... v1 v2 v3 v4)))
-    ((_ type indices (f1 f2 f3 f4 . fields) (formal ...))
-     (%record-constructor type indices fields (formal ... v1 v2 v3 v4)))))
 
 ;; Helper macro to define accessor and optional mutator for a field of the
 ;; record type `rtd`, whose fields are `fields`
@@ -135,7 +110,8 @@
        ;; their indices; the others unspecified
        (define constructor
          ((lambda (type indices)
-            (%record-constructor type indices (constructor-field ...) ()))
+            (lambda (constructor-field ...)
+              (%make-record-from type indices constructor-field ...)))
           name
           (%record-field-indices
            name (%identifier-position (constructor-field ...) (field-name ...)))))

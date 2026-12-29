@@ -43,8 +43,9 @@ fn family38_proper_subset_write_reaches_read_binding() {
                 env.define_with_scopes(&heap, "x", scopes(32), TaggedValue::fixnum(value));
                 envs.push(env);
             }
-            // Probe from the root so its proper-subset target is unambiguous;
-            // inspect each descendant separately to detect writes to equal values.
+            // Probe from the root, since in a descendant the binding of its own
+            // is the newer; inspect each descendant separately to detect writes
+            // to equal values.
             prop_assert_eq!(
                 envs[0].get_with_scopes(&heap, "x", &reference),
                 Some(TaggedValue::fixnum(value))
@@ -76,7 +77,7 @@ fn family38_scoped_write_updates_a_proper_subset_binding() {
     // Track H's PRD records the command, seed and compatibility adaptations.
     let binding = scopes(0b000001);
     let reference = scopes(0b100001);
-    assert!(binding.is_proper_subset_of(&reference));
+    assert!(binding.binds(&reference));
 
     let env = Environment::with_heap(&heap);
     let original = TaggedValue::fixnum(7);
