@@ -1517,3 +1517,24 @@ in kept.scm
     (old))
   (: back (-> Any Any)) (define back (lambda (v) 0))
   (size-of (lambda () (ann (call/cc (lambda (k) (set! back k) "tea")) Any)) (lambda () (back 5)))
+
+# a-library-goes-on-with-its-next-form
+In a library, what stands after a call that goes back is for the next time, and in Patina there is no next time.
+in kept.scm
+- (if before? (left-for-ever! these))
++ (if (and before? (not loads?)) (left-for-ever! these))
+== a.sld
+(define-library (a) (export f)
+ (import (scheme base) (patina typed notation))
+ (begin
+  (: back (U #f (-> Integer Nothing)))
+  (define back #f)
+  (: x Integer)
+  (define x (call/cc (lambda (k) (set! back k) 1)))
+  (: z Integer)
+  (define z (let ((k back)) (set! back #f) (if k (k 5) 7)))
+  (: f (-> Integer))
+  (define (f) (+ z 1))))
+== main.scm
+(import (scheme base) (scheme write) (a))
+(write (f))

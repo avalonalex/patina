@@ -29,8 +29,7 @@
   (let ((new (expand-program forms (lambda () (set! sc (see!))))))
     (and new
          (let ((read (items-of new)))
-           (if groups (set! groups (if loads? (list (map item-form read))
-                                       (map (lambda (form) (map item-form (items-of (list form)))) new))))
+           (if groups (set! groups (map (lambda (form) (map item-form (items-of (list form)))) new)))
            (look-for-kept! read sc)     ; also where nobody else looks, because it is believed
            (let* ((items (as-lines read)) (names '()))
              (check-lines! items sc) (begin-sources! items sc)

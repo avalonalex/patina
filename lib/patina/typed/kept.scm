@@ -20,8 +20,7 @@
                                         ; kept calls?).  All of them, also what these import
 (define calls-at-the-top? #f)           ; does this program call something of which nobody knows what it does?
 (define (in-a-procedure? kept) (any? cdr kept))
-(define groups #f)                      ; of a program in a file: the items of each of its forms.  Of a
-                                        ; library all of them together, and of a typed form this is #f
+(define groups #f)                      ; of a file: the items of each of its forms.  Of a typed form #f
 (define loads? #f)                      ; is it a library, which somebody loads?
 
 ;; Here all names are different, see expand.scm, so k is this k everywhere.
@@ -132,6 +131,7 @@
 ;;; Those items of a block that can run again are marked.  Of a program in a file, only the one form comes
 ;;; back in which the continuation was taken: the system reads one form after the other, and goes on
 ;;; with the first that it has not read.  So the one that has called the continuation is never finished.
+;; In a library Patina does the same, and in chibi and Gauche all the rest of the library runs again.
 (define (mark-at-the-top! items sc)
   (define calls? (calling-items items sc))
   (define (takes? i)                    ; can a continuation be taken here that is kept?
@@ -142,16 +142,21 @@
                 (if (and ((kind? 'value 'values 'record) i) (not (same-each-time? i)))
                     (set-item-again! i how)))
               items))
-  (if (and (pair? kept) (not groups)) (mark-from! (from takes? items) 'again))
+  (define (left-for-ever! items)        ; from the first that calls something
+    (let ((left (from calls? items)))
+      (if (pair? left)
+          (for-each (lambda (i) (if (pair? (item-names i)) (set-item-again! i 'never)))
+                    (if ((kind? 'expression) (car left)) (cdr left) left)))))
+  (if (and (pair? kept) (or loads? (not groups))) (mark-from! (from takes? items) 'again))
+  ;; who goes back to a place outside of a library leaves all of it
+  (if (and loads? (pair? kept-elsewhere)) (left-for-ever! items))
   (if (and (pair? kept) groups)
       (let next ((gs groups) (before? (pair? kept-elsewhere)))
         (if (pair? gs)
             (let* ((these (filter (lambda (i) (memq (item-form i) (car gs))) items))
-                   (taken (from takes? these)) (left (from calls? these)))
+                   (taken (from takes? these)))
               (mark-from! taken 'again)
-              (if (and before? (pair? left))
-                  (for-each (lambda (i) (if (pair? (item-names i)) (set-item-again! i 'never)))
-                            (if ((kind? 'expression) (car left)) (cdr left) left)))
+              (if before? (left-for-ever! these))
               (next (cdr gs) (or before? (pair? taken))))))))
 ;; In a body nobody knows who calls the procedure, and what it gets from there: the code that keeps a
 ;; continuation can come later, in another form or another file.  So it is always looked at as if somebody
@@ -195,11 +200,16 @@
           ((form-of? e 'ann 'trust) (one (second e) #f))
           ((form-of? e 'define) (if (pair? (second e)) #f (one (third e) #f)))
           ((and (form-of? e 'let 'let*) (not (symbol? (second e))))
-           (all (append (map second (second e)) (cddr e)) #f))
+           (let ((values (map second (second e))))
+             (if (or (form-of? e 'let*) (null? values) (null? (cdr values)))
+                 (all (append values (cddr e)) #f)
+                 (let ((r (in-any-order values))) (and r (all (cddr e) (eq? r 'called)))))))
           ((or (not (symbol? (car e))) (eq? 'word (car (or (lookup (car e) sc) '(#f))))) #f)
-          (else                         ; the arguments come in any order, and the call comes after them
-           (and (not (any? calls? (cdr e))) (every? (lambda (a) (one a #f)) (cdr e))
-                (if (calls? e) 'called 'nothing)))))
+          (else (and (in-any-order e) (if (calls? e) 'called 'nothing))))) ; and then the call
+  (define (in-any-order es)             ; chibi begins with the last
+    (cond ((not (any? calls? es)) (and (every? (lambda (e) (one e #f)) es) 'nothing))
+          ((any? mentioned? es) #f)
+          (else 'called)))
   (define (clauses cs called?)
     (cond ((null? cs) (if called? 'called 'nothing))
           ((or (not (list? (car cs))) (null? (car cs)) (memq '=> (car cs))) #f)
@@ -232,7 +242,7 @@
         ((eq? 'never (item-again i))
          (wrong (list "a continuation can leave this" (if loads? "library" "form") "for ever, and"
                       (list-of-names (item-names i)) "has no value then: a system goes on with the next form of the"
-                      (if loads? "program" "file"))
+                      (if loads? "library or the program" "file"))
                 (where)
                 (if loads? "do not call anything that can do this while the library is loaded"
                     "put this and all that needs it into one (let () ...)")))
@@ -254,14 +264,14 @@
   (define own (filter (lambda (l) (assq l loaded)) imported))
   (set! loaded
         (cons (list library (once-each-item (append own (append-map (lambda (l) (second (assq l loaded))) own)))
-                    kept (and (null? kept) calls-at-the-top?))
+                    kept calls-at-the-top?)
               loaded)))
 (define (look-at-loading! imported)
   (define all
     (once-each-item (append-map (lambda (l) (let ((e (assq l loaded))) (if e (cons l (second e)) '()))) imported)))
   (define (uses a) (second (assq a loaded)))
   (define (bad? a b)                    ; what have the two in common?
-    (and (pair? (third (assq a loaded))) (fourth (assq b loaded))
+    (and (not (eq? a b)) (pair? (third (assq a loaded))) (fourth (assq b loaded))
          (not (memq b (uses a))) (not (memq a (uses b)))
          (any? (lambda (c) (and (memq c (uses b)) c)) (uses a))))
   (for-each (lambda (b)
