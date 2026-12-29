@@ -622,7 +622,8 @@ fn a_desugar_error_names_a_datum_as_scheme_writes_it() {
 /// A circular form is refused, and says so (#459). The reader accepts datum
 /// labels anywhere, and every one of these used to run until killed or
 /// overflow the stack and abort, through walks in the desugarer, the macro
-/// expander, the relinker, the body scan and the `syntax-rules` compiler.
+/// expander, the relinker, the reading of a body and the `syntax-rules`
+/// compiler.
 /// Each case is a different one of those walks. A circular *literal* is
 /// untouched, and `data/circular-data.scm` has the rows that say so, with the
 /// ones built at run time and handed to `eval`.
@@ -647,7 +648,7 @@ fn a_circular_form_is_refused() {
             "(when #t #0=(list 1 #0#))",
             "a form cannot contain itself: #0=(list 1 #0#)",
         ),
-        // Through a body's scan for definitions.
+        // Through the reading of a body.
         (
             "(let () #0=(begin #0#))",
             "a form cannot contain itself: #0=(begin #0#)",

@@ -67,6 +67,7 @@
 //! - `lib/scheme/base-extras.scm` - Macro definitions for derived forms
 //! - `PRD/phase1/CORE_IR_MIGRATION.md` - Full architecture design
 
+mod body;
 mod declarations;
 mod error;
 mod quasiquote;
@@ -89,7 +90,7 @@ use patina_macros::macro_expander::utils::list_to_vec_with_tail;
 use patina_runtime::{Environment, HasDiagnostic, ScopeId, ScopeSet};
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -108,52 +109,9 @@ pub(crate) struct FormCx<'a, 'gc> {
     /// datum two quotes insert stays one object (`quoted_datum`).
     quoted: HashMap<Value<'gc>, Value<'gc>>,
     /// The forms of each file this form has included, by the file and whether
-    /// its case is folded: a body's scan reads a file before the body is
-    /// desugared (#1421), and both have to see the same forms.
+    /// its case is folded. A file that includes itself comes to forms that are
+    /// open already, and is refused as a form that contains itself is.
     included: HashMap<(PathBuf, bool), Rc<[Value<'gc>]>>,
-    /// The included files a body's scan is inside, by their forms, innermost
-    /// last.
-    scanned_files: Vec<Rc<[Value<'gc>]>>,
-}
-
-/// What the scan of a body for its definitions keeps beside their names.
-#[derive(Default)]
-struct BodyScan {
-    /// The forms the scan is inside.
-    open: OpenNodes,
-    /// How often it gave up on an expansion of the form it reads now.
-    cuts: usize,
-    /// The body binds a macro to the name of a form that the walk over its
-    /// written definitions reads, so what that walk took for a definition may
-    /// be a use of the macro (#1426).
-    rebound: bool,
-    /// Whether the scan is one walk that takes the written definitions where
-    /// they stand, among the macros the body defines.
-    in_order: bool,
-}
-
-/// The names a body defines, as a scan of it finds them, each with the scopes
-/// its definition is written with.
-#[derive(Default)]
-struct BodyNames {
-    variables: Vec<(Rc<str>, ScopeSet)>,
-    /// Only the keywords that have scopes, those a template wrote, for
-    /// [`Desugarer::scope_keywords`]. One that a program wrote has none of its
-    /// own, and stands in the body's as a reference to it does.
-    keywords: Vec<(Rc<str>, ScopeSet)>,
-}
-
-impl BodyNames {
-    /// Take the names `found` in a form of the body, each with the scopes that
-    /// `here` says it has outside of that form, or not at all.
-    fn take(&mut self, found: BodyNames, here: impl Fn(ScopeSet) -> Option<ScopeSet>) {
-        let names = |found: Vec<(Rc<str>, ScopeSet)>| {
-            let names = found.into_iter();
-            names.filter_map(|(name, scopes)| Some((name, here(scopes)?)))
-        };
-        self.variables.extend(names(found.variables));
-        self.keywords.extend(names(found.keywords));
-    }
 }
 
 impl<'gc> Deref for FormCx<'_, 'gc> {
@@ -403,9 +361,6 @@ struct EarlyBinding {
     /// reference back to the spelling its definition has
     /// (`Desugarer::settle_early_bindings`).
     relinked_emits: RefCell<Vec<RelinkedEmit>>,
-    /// The form a body scan runs inside (`for_scan`), whose relinked
-    /// identifiers the scan reads beneath its own; `None` for a form's own.
-    outer: Option<Rc<EarlyBinding>>,
 }
 
 /// What one expansion's relinking gave one spelling (#837).
@@ -495,68 +450,34 @@ impl EarlyBinding {
     /// expansion, whose scope it has carried since, and an expansion that
     /// emitted it again relinked its own mentions under spellings of their
     /// own. Asserted in debug builds.
-    ///
-    /// A body scan's table is asked first, then the form's it runs inside.
     fn relinked(&self, name: &str, scopes: &ScopeSet) -> Option<(ScopeId, Link)> {
-        let found = {
-            let table = self.relinked.borrow();
-            let mut answers = scopes.iter().filter_map(|scope| {
-                let entry = table.get(scope)?.get(name)?;
-                Some((*scope, entry.link))
-            });
-            let found = answers.next();
-            debug_assert!(
-                found.is_none() || answers.next().is_none(),
-                "two expansions of one form relinked `{name}` at {scopes}"
-            );
-            found
-        };
-        found.or_else(|| self.outer.as_ref()?.relinked(name, scopes))
+        let table = self.relinked.borrow();
+        let mut answers = scopes.iter().filter_map(|scope| {
+            let entry = table.get(scope)?.get(name)?;
+            Some((*scope, entry.link))
+        });
+        let found = answers.next();
+        debug_assert!(
+            found.is_none() || answers.next().is_none(),
+            "two expansions of one form relinked `{name}` at {scopes}"
+        );
+        found
     }
 
     /// The spelling the template wrote for the entry
     /// [`relinked`](Self::relinked) answered under `guard`.
     fn written(&self, guard: ScopeId, name: &str) -> Rc<str> {
-        let own = self
-            .relinked
-            .borrow()
-            .get(&guard)
-            .and_then(|spellings| spellings.get(name))
-            .map(|entry| Rc::clone(&entry.written));
-        own.unwrap_or_else(|| {
-            self.outer
-                .as_ref()
-                .expect("the entry `relinked` answered")
-                .written(guard, name)
-        })
+        let table = self.relinked.borrow();
+        let entry = table.get(&guard).and_then(|spellings| spellings.get(name));
+        Rc::clone(&entry.expect("the entry `relinked` answered").written)
     }
 
-    /// Whether the table, or the form's a scan runs inside, has an entry
-    /// for `spelling` under `guard`.
+    /// Whether the table has an entry for `spelling` under `guard`.
     fn has_relinked(&self, guard: ScopeId, spelling: &str) -> bool {
         self.relinked
             .borrow()
             .get(&guard)
             .is_some_and(|spellings| spellings.contains_key(spelling))
-            || self
-                .outer
-                .as_ref()
-                .is_some_and(|outer| outer.has_relinked(guard, spelling))
-    }
-
-    /// What a body scan inside the form `outer` remembers (#837): a table
-    /// of its own, empty, for the scan's expansions, which are thrown away
-    /// with it, over the form's, which the scan reads and never writes. So
-    /// a body whose forms are headed by a keyword the enclosing expansion
-    /// relinked is scanned as it will be desugared, and nothing speculative
-    /// reaches the real form.
-    fn for_scan(outer: &Rc<EarlyBinding>) -> Rc<EarlyBinding> {
-        let scan = EarlyBinding {
-            outer: Some(Rc::clone(outer)),
-            ..EarlyBinding::default()
-        };
-        scan.any_relinked.set(outer.any_relinked.get());
-        Rc::new(scan)
     }
 
     /// Record that the expansion whose scope is `guard` relinked an
@@ -653,7 +574,7 @@ pub struct Desugarer<'a> {
     declarations: Rc<RefCell<declarations::Declarations>>,
 
     /// The forms being desugared, outermost first — so that one met again
-    /// inside itself is refused (`desugar_open_form`). Shared with the child
+    /// inside itself is refused (`within_form`). Shared with the child
     /// desugarers made for nested scopes, like `early`, since a form's
     /// elements are desugared by them.
     open_forms: Rc<RefCell<OpenNodes>>,
@@ -806,55 +727,32 @@ impl<'a> Desugarer<'a> {
         (desugarer, scope)
     }
 
-    /// Put `binding_scope` on this body's references to the names `binders`
-    /// binds. A reference a template made to a name that same template binds
-    /// carries the template's scopes, never this form's, so without this the
-    /// binding installed below is unreachable from it.
-    fn scope_body<'gc>(
-        binders: &[(Rc<str>, ScopeSet)],
-        body_tvs: &[Value<'gc>],
-        binding_scope: ScopeId,
+    /// Put `scope`, which a binding form has just made, on every identifier in
+    /// its `forms` that has scopes of its own: those that a macro wrote.
+    ///
+    /// Such an identifier carries the scopes of the template and nothing of
+    /// where it stands, so without this it could not reach a binding of the
+    /// form. One that the program wrote has none, and stands in the scopes that
+    /// the desugarer has accumulated on the way to it. `forms` are the form's
+    /// as they were when it was entered: what an expansion puts there later
+    /// does not get the scope (`patina_core::scope_resolve`). So a template
+    /// that defines one name in a body and outside of it has written two names
+    /// (#1508), and a macro from outside of the body that brings a reference to
+    /// the name means the one outside.
+    fn scope_forms<'gc>(
+        forms: &[Value<'gc>],
+        scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> Vec<Value<'gc>> {
-        let names: HashSet<Rc<str>> = binders.iter().map(|(name, _)| name.clone()).collect();
-        if names.is_empty() {
-            return body_tvs.to_vec();
-        }
-        body_tvs
+        forms
             .iter()
-            .map(|&form| patina_macros::add_scope_to_bound_names(form, &names, binding_scope, cx))
+            .map(|&form| patina_macros::add_scope_to_scoped_identifiers(form, scope, cx))
             .collect()
     }
 
-    /// Put `binding_scope`, the scope of a body, on the names of the `keywords`
-    /// that it defines, as [`scope_body`] does on those of its variables
-    /// (#1508). It answers whether that changed a form.
-    ///
-    /// A template gives one scope set to all that it writes. A keyword that it
-    /// defines in a body, and a definition of the same name that it writes
-    /// outside of that body, therefore had the same scopes, and no reference
-    /// could say which of them it means. With the body's scope, a reference that
-    /// is written in the body means the body's, and one that a macro from
-    /// outside puts there has not got the scope and means the one outside.
-    ///
-    /// [`scope_body`]: Self::scope_body
-    fn scope_keywords<'gc>(
-        keywords: &[(Rc<str>, ScopeSet)],
-        forms: &mut Vec<Value<'gc>>,
-        binding_scope: ScopeId,
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> bool {
-        let unscoped: Vec<_> = keywords
-            .iter()
-            .filter(|(_, scopes)| !scopes.contains(&binding_scope))
-            .cloned()
-            .collect();
-        let scoped = Self::scope_body(&unscoped, forms, binding_scope, cx);
-        let changed = scoped != *forms;
-        *forms = scoped;
-        changed
-    }
-
+    /// Enter a binding form that binds `binders` as variables: a desugarer for
+    /// the forms in it, with `binding_scope`, the form's, as its newest scope,
+    /// and an environment of its own that has them.
     fn enter_binding_form(
         &self,
         binders: impl IntoIterator<Item = (Rc<str>, ScopeSet)>,
@@ -945,495 +843,6 @@ impl<'a> Desugarer<'a> {
             definition_context: Cell::new(true),
             top_level: Cell::new(false),
             import_handler: self.import_handler,
-        }
-    }
-
-    /// The names a body's internal definitions bind.
-    ///
-    /// R7RS §5.3.2 gives internal definitions `letrec*` scope: they bind over
-    /// the *whole* body, so `(define (f) (define if 3) (+ if 1))` is a legal
-    /// program in which `if` is a variable in both forms. That has to be known
-    /// before any form is desugared — otherwise the definition's own body, and
-    /// every later form, still resolves the name to whatever the enclosing
-    /// environment calls it, which since #89 means the value-position check
-    /// rejects a legal program and head position silently picks the core form
-    /// over the local binding.
-    ///
-    /// Only definitions *written* in the body are seen here. The ones a macro
-    /// use expands into (`define-values`, `define-record-type`) are found by
-    /// [`produced_definition_names`] once these are entered.
-    ///
-    /// [`produced_definition_names`]: Self::produced_definition_names
-    fn body_definition_names<'gc>(
-        &self,
-        body_tvs: &[Value<'gc>],
-        cx: &mut FormCx<'_, 'gc>,
-        scan: &mut BodyScan,
-    ) -> BodyNames {
-        let mut names = BodyNames::default();
-        for tv in body_tvs {
-            self.collect_definition_names(*tv, cx, &mut names, scan);
-        }
-        names
-    }
-
-    /// Enter a body's own definitions, which bind over all of it: the ones
-    /// written there, and then the ones its macro uses produce. `self` has
-    /// entered the body, whose scope is `binding_scope`.
-    fn enter_body_definitions<'gc>(
-        &self,
-        body_tvs: &[Value<'gc>],
-        binding_scope: ScopeId,
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> (Self, Vec<Value<'gc>>) {
-        let mut scan = BodyScan::default();
-        let mut forms = body_tvs.to_vec();
-        let defined = self.body_definition_names(&forms, cx, &mut scan);
-        if !scan.rebound {
-            Self::scope_keywords(&defined.keywords, &mut forms, binding_scope, cx);
-            let (body, mut forms) =
-                self.enter_found_names(defined.variables, &forms, binding_scope, cx);
-            let produced = body.produced_definition_names(&mut forms, binding_scope, cx, &mut scan);
-            if !scan.rebound {
-                return body.enter_found_names(produced, &forms, binding_scope, cx);
-            }
-        }
-        // The body binds its own macro to `define`, or to another form that
-        // the first walk reads. So `(define when 1)` may be a use of the macro
-        // that defines nothing, and only what stands before it tells (#1426):
-        // read the body again, in one walk that takes its forms in order.
-        let mut scan = BodyScan {
-            in_order: true,
-            ..BodyScan::default()
-        };
-        let mut forms = body_tvs.to_vec();
-        let names = self.produced_definition_names(&mut forms, binding_scope, cx, &mut scan);
-        self.enter_found_names(names, &forms, binding_scope, cx)
-    }
-
-    /// Enter `names`, the variables that a scan of the body `body_tvs` found, as
-    /// [`enter_binding_form`] enters any other names. A body in which it found
-    /// none gets no extra environment.
-    ///
-    /// [`enter_binding_form`]: Self::enter_binding_form
-    fn enter_found_names<'gc>(
-        &self,
-        names: Vec<(Rc<str>, ScopeSet)>,
-        body_tvs: &[Value<'gc>],
-        binding_scope: ScopeId,
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> (Self, Vec<Value<'gc>>) {
-        let body_tvs = Self::scope_body(&names, body_tvs, binding_scope, cx);
-        let body = if names.is_empty() {
-            self.with_new_env(Rc::clone(&self.env), self.current_scopes.clone())
-        } else {
-            self.enter_binding_form(names, binding_scope, cx)
-        };
-        (body, body_tvs)
-    }
-
-    /// The names a body's *macro uses* define — `define-values`,
-    /// `define-record-type`, anything whose expansion is a definition — which
-    /// [`body_definition_names`] cannot see, since it reads the forms as
-    /// written.
-    ///
-    /// Without them the body's desugar-time reads went wrong in both
-    /// directions chibi and Gauche get right: a body-local `else` from
-    /// `define-values` or a record accessor was matched as `cond`'s literal,
-    /// even from a procedure defined before it, and a body-local `when` was
-    /// refused as syntax used as a value.
-    ///
-    /// Each body form whose head names a macro is expanded here only to read
-    /// what it defines, and the expansion is thrown away: the form is
-    /// desugared from its original text, and expanded again, with every name
-    /// found here bound. That is one extra expansion per macro use at a body's
-    /// top level, and it keeps this a pre-pass — nothing it does is visible
-    /// except the names. Source stamping is skipped; what the scan's
-    /// expansions relink goes in a table of the scan's own
-    /// (`EarlyBinding::for_scan`), so library-private syntax is recognized
-    /// and nothing of it reaches the form.
-    /// An expansion that fails is ignored, since the dispatch
-    /// that desugars the form expands it again and reports the failure.
-    ///
-    /// Only names from the use site are kept. A name the expansion introduced
-    /// carries the scope that expansion minted, and the real expansion mints
-    /// a different one, so nothing could reach a binding recorded for it here.
-    ///
-    /// Asked after the written definitions are entered, so a macro use is
-    /// expanded, and its literals are matched, as the real desugar will do it.
-    /// In order (`BodyScan::in_order`), it is asked of the body alone, and
-    /// takes the written definitions too.
-    ///
-    /// It can find a keyword that has not got the body's scope yet
-    /// ([`scope_keywords`]). A use of it may then have been taken for one of
-    /// another definition, so `body_tvs` get the scope and are read again.
-    /// That ends, since fewer names are without the scope each time.
-    ///
-    /// [`body_definition_names`]: Self::body_definition_names
-    /// [`scope_keywords`]: Self::scope_keywords
-    fn produced_definition_names<'gc>(
-        &self,
-        body_tvs: &mut Vec<Value<'gc>>,
-        binding_scope: ScopeId,
-        cx: &mut FormCx<'_, 'gc>,
-        scan: &mut BodyScan,
-    ) -> Vec<(Rc<str>, ScopeSet)> {
-        loop {
-            let names = self.scan_produced_names(body_tvs, cx, scan);
-            if !Self::scope_keywords(&names.keywords, body_tvs, binding_scope, cx) {
-                return names.variables;
-            }
-        }
-    }
-
-    /// One reading of a body for [`Self::produced_definition_names`].
-    fn scan_produced_names<'gc>(
-        &self,
-        body_tvs: &[Value<'gc>],
-        cx: &mut FormCx<'_, 'gc>,
-        scan: &mut BodyScan,
-    ) -> BodyNames {
-        // The scan may bind a splice's private keywords and define-syntax
-        // forms to discover later definitions. None of those speculative
-        // bindings should escape into the real expansion environment.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "[cx] a speculative scan's environment, dropped when the scan ends and held \
-                      across no re-entry: the scan only expands macros and reads names, over a \
-                      body, which is not an import context (`top_level` is false), and expansion \
-                      reaches no other safe point, so no Scheme runs while it lives"
-        )]
-        let mut probe = self.with_new_env(
-            Rc::new(Environment::child_frame(self.env.clone())),
-            self.current_scopes.clone(),
-        );
-        probe.early = EarlyBinding::for_scan(&self.early);
-        probe.declarations = Rc::new(RefCell::new(self.declarations.borrow().clone()));
-        let mut names = BodyNames::default();
-        for tv in body_tvs {
-            scan.cuts = 0;
-            probe.collect_produced_names(*tv, cx, &mut names, 0, scan);
-        }
-        names
-    }
-
-    /// Add the names the macro uses in `tv` define to `out`, descending through
-    /// `begin`, the clause a `cond-expand` takes, the files an `include` names
-    /// and each expansion, with the macros `tv` defines. `depth` bounds a macro
-    /// that expands into a use of itself forever, which the real desugar would
-    /// not finish either, and `cuts` counts the times it did: one that expands
-    /// into two such uses reaches the bound 2^65 times, so after a few the rest
-    /// is not scanned.
-    ///
-    /// A form reached again inside itself — a datum label can write one — is
-    /// not scanned again, and a circular `begin` is scanned once round (#459):
-    /// the desugar that follows refuses both.
-    fn collect_produced_names<'gc>(
-        &self,
-        tv: Value<'gc>,
-        cx: &mut FormCx<'_, 'gc>,
-        out: &mut BodyNames,
-        depth: usize,
-        scan: &mut BodyScan,
-    ) {
-        // One more than 64, for the step `define-record-type` takes to hand
-        // each field the list of all (#887).
-        const DEPTH_LIMIT: usize = 65;
-        const CUT_LIMIT: usize = 64;
-        if depth > DEPTH_LIMIT {
-            scan.cuts += 1;
-            return;
-        }
-        // Nor is one nested past the limit code is held to (#617): the
-        // desugar that follows refuses it too. The scan grows its stack
-        // until then.
-        if scan.cuts > CUT_LIMIT
-            || !tv.is_pair()
-            || scan.open.depth() >= patina_core::walk::MAX_FORM_DEPTH
-            || !scan.open.enter(tv.tagged())
-        {
-            return;
-        }
-        patina_core::walk::ensure_sufficient_stack(|| {
-            self.collect_produced_names_of_form(tv, cx, out, depth, scan)
-        });
-        scan.open.leave();
-    }
-
-    /// [`Self::collect_produced_names`] for a pair it has entered.
-    fn collect_produced_names_of_form<'gc>(
-        &self,
-        tv: Value<'gc>,
-        cx: &mut FormCx<'_, 'gc>,
-        out: &mut BodyNames,
-        depth: usize,
-        scan: &mut BodyScan,
-    ) {
-        let (head, cdr) = { cx.get_pair(tv) };
-        let Some((head_name, head_scopes)) = self.identifier_of(head, cx) else {
-            return;
-        };
-        match self.resolve_syntax(&head_name, &head_scopes, cx) {
-            Some(SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)) => {
-                // A body can define a macro that generates a later variable
-                // definition, or that hides an outer one which would (#1406,
-                // #1380). Compile only in this scan's isolated environment;
-                // real desugaring still reports any error with source context.
-                let _ = self.desugar_define_syntax_tagged(cdr, cx);
-                if scan.in_order {
-                    out.keywords.extend(self.defined_scoped_keyword(cdr, cx));
-                }
-            }
-            Some(SyntaxRef::CoreSyntax(CoreForm::Define)) if scan.in_order => {
-                if let Some(binder) = self.defined_name(cdr, cx) {
-                    self.bind_found_names(std::slice::from_ref(&binder), cx);
-                    out.variables.push(binder);
-                }
-            }
-            Some(SyntaxRef::CoreSyntax(
-                form @ (CoreForm::SplicingLetSyntax | CoreForm::SplicingLetrecSyntax),
-            )) => {
-                let Ok((body, forms)) = self.prepare_local_syntax(
-                    cdr,
-                    cx,
-                    form == CoreForm::SplicingLetrecSyntax,
-                    true,
-                ) else {
-                    return;
-                };
-                let mut found = BodyNames::default();
-                for form in forms {
-                    if !scan.in_order {
-                        let written = found.variables.len();
-                        body.collect_definition_names(form, cx, &mut found, scan);
-                        body.bind_found_names(&found.variables[written..], cx);
-                    }
-                    body.collect_produced_names(form, cx, &mut found, depth + 1, scan);
-                }
-                out.take(found, |scopes| Some(body.spliced_definition_scopes(scopes)));
-            }
-            Some(SyntaxRef::CoreSyntax(CoreForm::Begin)) => {
-                let (forms, _) = cx.spine(cdr);
-                for form in forms {
-                    self.collect_produced_names(form, cx, out, depth, scan);
-                }
-            }
-            Some(SyntaxRef::CoreSyntax(CoreForm::CondExpand)) => {
-                for form in self.cond_expand_clause(cdr, cx).unwrap_or_default() {
-                    self.collect_produced_names(form, cx, out, depth, scan);
-                }
-            }
-            Some(SyntaxRef::CoreSyntax(form @ (CoreForm::Include | CoreForm::IncludeCi))) => {
-                self.scan_included(cdr, form == CoreForm::IncludeCi, cx, |form, cx| {
-                    self.collect_produced_names(form, cx, out, depth, scan);
-                });
-            }
-            Some(SyntaxRef::Macro(mac, compiled_macro)) => {
-                self.put_back_carried(mac, &compiled_macro, cx);
-                let Ok(expansion) = self.expand_macro(mac, &compiled_macro, tv, cx, None) else {
-                    return;
-                };
-                let expanded = self.link_definition_env_refs(
-                    expansion.form,
-                    expansion.scope,
-                    &compiled_macro,
-                    cx,
-                );
-                let mut found = BodyNames::default();
-                if !scan.in_order {
-                    self.collect_definition_names(expanded, cx, &mut found, scan);
-                    self.bind_found_names(&found.variables, cx);
-                }
-                self.collect_produced_names(expanded, cx, &mut found, depth + 1, scan);
-                out.take(found, |scopes| {
-                    (!scopes.contains(&expansion.scope)).then_some(scopes)
-                });
-            }
-            _ => {}
-        }
-    }
-
-    /// Bind `names`, which the scan of a body has just found in an expansion or
-    /// a splice, in the scan's own environment, as variables. The forms after
-    /// them are then read as the real desugar will read them: a use of a name
-    /// that is a variable by now expands no outer macro of that name, and
-    /// matches no literal of it.
-    fn bind_found_names(&self, names: &[(Rc<str>, ScopeSet)], cx: &mut FormCx<'_, '_>) {
-        let current_scopes = match &self.splicing {
-            Some(context) => &context.scopes,
-            None => &self.current_scopes,
-        };
-        for (name, as_written) in names {
-            let scopes = self.spliced_definition_scopes(as_written.clone());
-            let scopes = if scopes.is_empty() {
-                current_scopes.clone()
-            } else {
-                scopes
-            };
-            cx.define_with_scopes_in_frame(
-                NamespaceView::of(&self.env),
-                name.to_string(),
-                scopes,
-                Value::UNSPECIFIED,
-            );
-        }
-    }
-
-    /// Add the names `tv` defines to `out`, descending through `begin`, the
-    /// clause a `cond-expand` takes and the files an `include` names, which
-    /// splice their contents into the body they appear in.
-    ///
-    /// The head is resolved, not spelled, so a `define` reached under an
-    /// import rename counts and one shadowed by a parameter does not.
-    ///
-    /// A `begin` reached again inside itself is not scanned again, and a
-    /// circular one is scanned once round (#459): the desugar that follows
-    /// refuses both.
-    fn collect_definition_names<'gc>(
-        &self,
-        tv: Value<'gc>,
-        cx: &mut FormCx<'_, 'gc>,
-        out: &mut BodyNames,
-        scan: &mut BodyScan,
-    ) {
-        // Nor is one nested past the limit (#617), which the desugar that
-        // follows refuses too; the scan grows its stack until then.
-        if !tv.is_pair()
-            || scan.open.depth() >= patina_core::walk::MAX_FORM_DEPTH
-            || !scan.open.enter(tv.tagged())
-        {
-            return;
-        }
-        patina_core::walk::ensure_sufficient_stack(|| {
-            self.collect_definition_names_of_form(tv, cx, out, scan)
-        });
-        scan.open.leave();
-    }
-
-    /// [`Self::collect_definition_names`] for a pair it has entered.
-    fn collect_definition_names_of_form<'gc>(
-        &self,
-        tv: Value<'gc>,
-        cx: &mut FormCx<'_, 'gc>,
-        out: &mut BodyNames,
-        scan: &mut BodyScan,
-    ) {
-        let (head, cdr) = { cx.get_pair(tv) };
-        let Some((head_name, head_scopes)) = self.identifier_of(head, cx) else {
-            return;
-        };
-        match self.resolve_syntax(&head_name, &head_scopes, cx) {
-            Some(SyntaxRef::CoreSyntax(CoreForm::Define)) => {
-                out.variables.extend(self.defined_name(cdr, cx));
-            }
-            Some(SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)) => {
-                self.note_rebound_form(cdr, cx, scan);
-                out.keywords.extend(self.defined_scoped_keyword(cdr, cx));
-            }
-            Some(SyntaxRef::CoreSyntax(CoreForm::Begin)) => {
-                let (forms, _) = cx.spine(cdr);
-                for form in forms {
-                    self.collect_definition_names(form, cx, out, scan);
-                }
-            }
-            Some(SyntaxRef::CoreSyntax(CoreForm::CondExpand)) => {
-                for form in self.cond_expand_clause(cdr, cx).unwrap_or_default() {
-                    self.collect_definition_names(form, cx, out, scan);
-                }
-            }
-            Some(SyntaxRef::CoreSyntax(form @ (CoreForm::Include | CoreForm::IncludeCi))) => {
-                self.scan_included(cdr, form == CoreForm::IncludeCi, cx, |form, cx| {
-                    self.collect_definition_names(form, cx, out, scan);
-                });
-            }
-            _ => {}
-        }
-    }
-
-    /// Note in `scan` whether `(define-syntax . args)` binds the name of a form
-    /// that [`Self::collect_definition_names`] reads. That walk asks, which
-    /// reads each expansion too before the second walk goes into it.
-    fn note_rebound_form<'gc>(
-        &self,
-        args: Value<'gc>,
-        cx: &mut FormCx<'_, 'gc>,
-        scan: &mut BodyScan,
-    ) {
-        let Some((name, scopes)) = self.defined_keyword(args, cx) else {
-            return;
-        };
-        scan.rebound |= matches!(
-            self.resolve_syntax(&name, &scopes, cx),
-            Some(SyntaxRef::CoreSyntax(
-                CoreForm::Define
-                    | CoreForm::Begin
-                    | CoreForm::CondExpand
-                    | CoreForm::Include
-                    | CoreForm::IncludeCi
-            ))
-        );
-    }
-
-    /// The name that `(define-syntax . args)` binds.
-    fn defined_keyword<'gc>(
-        &self,
-        args: Value<'gc>,
-        cx: &FormCx<'_, 'gc>,
-    ) -> Option<(Rc<str>, ScopeSet)> {
-        let binder = args.is_pair().then(|| cx.get_pair(args).0)?;
-        self.identifier_of(binder, cx)
-    }
-
-    /// [`Self::defined_keyword`] for [`BodyNames::keywords`].
-    fn defined_scoped_keyword<'gc>(
-        &self,
-        args: Value<'gc>,
-        cx: &FormCx<'_, 'gc>,
-    ) -> Option<(Rc<str>, ScopeSet)> {
-        self.defined_keyword(args, cx)
-            .filter(|(_, scopes)| !scopes.is_empty())
-    }
-
-    /// The name that `(define . args)` binds.
-    fn defined_name<'gc>(
-        &self,
-        args: Value<'gc>,
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> Option<(Rc<str>, ScopeSet)> {
-        let target = args.is_pair().then(|| cx.get_pair(args).0)?;
-        self.define_target(target, cx)
-    }
-
-    /// The name a `define` target binds: the symbol itself, or — for the
-    /// procedure shorthand, curried arbitrarily deep — the one at the head of
-    /// the nested formals.
-    ///
-    /// The chain of cars can come back on itself — `(define #0=(#0#) 1)` —
-    /// and then there is no name (#459). A tortoise at half speed meets the
-    /// walk only on such a cycle, as in `Heap::spine`.
-    fn define_target<'gc>(
-        &self,
-        tv: Value<'gc>,
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> Option<(Rc<str>, ScopeSet)> {
-        let mut current = tv;
-        let mut slow = tv;
-        let mut move_slow = false;
-        loop {
-            if let Some(binder) = self.identifier_of(current, cx) {
-                return Some(binder);
-            }
-            if !current.is_pair() {
-                return None;
-            }
-            current = cx.car(current);
-            if move_slow {
-                slow = cx.car(slow);
-                if current == slow {
-                    return None;
-                }
-            }
-            move_slow = !move_slow;
         }
     }
 
@@ -2688,7 +2097,6 @@ impl<'a> Desugarer<'a> {
             literals,
             quoted: HashMap::new(),
             included: HashMap::new(),
-            scanned_files: Vec::new(),
         };
         let result = self.desugar_form(tagged, &mut cx);
         let finished = self.early.finish_form();
@@ -2788,18 +2196,27 @@ impl<'a> Desugarer<'a> {
     /// code it desugars is a call here, and a few more frames below it, and
     /// code nested deeply ran the thread out of stack and aborted the process
     /// (#617). Only a compound form goes deeper. How deep it may go is
-    /// `desugar_open_form`'s to say.
+    /// `within_form`'s to say.
     fn desugar_form<'gc>(&self, tagged: Value<'gc>, cx: &mut FormCx<'_, 'gc>) -> Result<CoreExpr> {
         patina_core::walk::ensure_sufficient_stack_if(tagged.is_pair(), || {
-            let source = self.lookup_source(tagged, cx);
-            let mut expr = self
-                .desugar_form_inner(tagged, cx)
-                .map_err(|error| error.at_opt(source.clone()))?;
-            if expr.source.is_none() {
-                expr.source = source;
-            }
-            Ok(expr)
+            self.desugar_located(tagged, cx, |cx| self.desugar_form_inner(tagged, cx))
         })
+    }
+
+    /// Do `work`, which desugars `form`, and give what comes of it the location
+    /// of `form`, be it code or an error, unless it has a more precise one.
+    fn desugar_located<'cx, 'gc>(
+        &self,
+        form: Value<'gc>,
+        cx: &mut FormCx<'cx, 'gc>,
+        work: impl FnOnce(&mut FormCx<'cx, 'gc>) -> Result<CoreExpr>,
+    ) -> Result<CoreExpr> {
+        let source = self.lookup_source(form, cx);
+        let mut expr = work(cx).map_err(|error| error.at_opt(source.clone()))?;
+        if expr.source.is_none() {
+            expr.source = source;
+        }
+        Ok(expr)
     }
 
     fn desugar_form_inner<'gc>(
@@ -2896,7 +2313,7 @@ impl<'a> Desugarer<'a> {
         if tagged.is_pair() {
             // desugar_form attaches this node's location unless a nested
             // expression or error already has a more precise one.
-            return self.desugar_open_form(tagged, cx);
+            return self.within_form(tagged, cx, |cx| self.desugar_list_tagged(tagged, cx));
         }
 
         // All valid AST types should be handled above
@@ -2905,7 +2322,7 @@ impl<'a> Desugarer<'a> {
         ))
     }
 
-    /// [`Self::desugar_list_tagged`], for a form that is not circular.
+    /// Enter `form`, a pair, for `work` on it, unless it is circular.
     ///
     /// The reader accepts datum labels, so a program can hold a form whose
     /// spine comes back on itself, `(begin . #0=(1 . #0#))`, or one that
@@ -2921,11 +2338,12 @@ impl<'a> Desugarer<'a> {
     /// here, so the forms open here are the depth.
     ///
     /// [`MAX_FORM_DEPTH`]: patina_core::walk::MAX_FORM_DEPTH
-    fn desugar_open_form<'gc>(
+    fn within_form<'cx, 'gc, T>(
         &self,
         form: Value<'gc>,
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> Result<CoreExpr> {
+        cx: &mut FormCx<'cx, 'gc>,
+        work: impl FnOnce(&mut FormCx<'cx, 'gc>) -> Result<T>,
+    ) -> Result<T> {
         if cx.spine_is_circular(form) {
             return Err(DesugarError::InvalidSyntax(format!(
                 "a form must be a proper list, not a circular one: {}",
@@ -2941,9 +2359,9 @@ impl<'a> Desugarer<'a> {
                 cx.format(form)
             )));
         }
-        let desugared = self.desugar_list_tagged(form, cx);
+        let done = work(cx);
         self.open_forms.borrow_mut().leave();
-        desugared
+        done
     }
 
     /// Desugar a list (a pair) - special form or application
@@ -2991,65 +2409,18 @@ impl<'a> Desugarer<'a> {
             _ => (None, None),
         };
 
-        // Handle macro expansion. The expander hands back the expanded form,
-        // and also the scope this expansion minted, which the relinker below
-        // needs.
         if let Some((mac, compiled_macro)) = macro_to_expand {
-            // Save call-site source location before expansion
-            let call_site_source = self.lookup_source(list, cx);
-
-            self.put_back_carried(mac, &compiled_macro, cx);
-
-            // The expansion is stamped with where the use is as the output
-            // flip copies it, in the same walk (#794).
-            let stamp = call_site_source
-                .as_ref()
-                .map(|call_site| patina_core::ExpansionStamp::new(call_site, self.form.get()));
-            let patina_macros::MacroExpansion {
-                form: expanded_tagged,
-                scope: expansion_scope,
-            } = self
-                .expand_macro(mac, &compiled_macro, list, cx, stamp.as_ref())
-                .map_err(|e| match e {
-                    // Every `syntax-rules` rule refused the form. The expander's
-                    // message says so; wrapping it as "Macro expansion failed:
-                    // Invalid syntax: …" said "Invalid syntax" twice and nothing
-                    // more (#432).
-                    patina_macros::MacroError::NoMatchingPattern(name) => {
-                        DesugarError::InvalidSyntax(format!(
-                            "no `syntax-rules` pattern of `{name}` matches this use"
-                        ))
-                    }
-                    // What it would have substituted nests past the limit
-                    // the desugarer holds the expansion to anyway (#617).
-                    patina_macros::MacroError::NestedTooDeeply => {
-                        DesugarError::nested_too_deeply(list, cx)
-                    }
-                    other => {
-                        DesugarError::InvalidSyntax(format!("Macro expansion failed: {}", other))
-                    }
-                })?;
-
-            // Referential transparency: a template's free identifiers denote what
-            // they were bound to where the macro was *defined*. Link any that the
-            // use site cannot resolve back to the definition environment before
-            // desugaring, otherwise they become bare global loads here and fail.
-            let expanded_tagged = self.link_definition_env_refs(
-                expanded_tagged,
-                expansion_scope,
-                &compiled_macro,
-                cx,
-            );
-
+            let use_at = self.lookup_source(list, cx);
+            let expansion = self.expand_use(list, mac, &compiled_macro, use_at.as_ref(), cx)?;
             // Continue desugaring the expansion
-            let mut expr = self.desugar_form(expanded_tagged, cx)?;
+            let mut expr = self.desugar_form(expansion, cx)?;
             // An expansion whose form has no location, one whose head is no
             // identifier (`((f))`), is located at the use, with this
             // expansion in its chain, as the stamp located such a form
             // before a list was located by its head (#792).
             if expr.source.is_none() {
-                expr.source = call_site_source
-                    .map(|loc| expanded_at_use(loc, &compiled_macro.name, self.form.get()));
+                expr.source =
+                    use_at.map(|loc| expanded_at_use(loc, &compiled_macro.name, self.form.get()));
             }
             return Ok(expr);
         }
@@ -3080,6 +2451,51 @@ impl<'a> Desugarer<'a> {
 
         // Regular application
         self.desugar_app_tagged(list, cx)
+    }
+
+    /// What `form` expands to in one step, as a use of the macro object `mac`,
+    /// whose body is `compiled`. `use_at` is where `form` is.
+    fn expand_use<'gc>(
+        &self,
+        form: Value<'gc>,
+        mac: Value<'gc>,
+        compiled: &patina_core::CompiledMacro,
+        use_at: Option<&SourceLocation>,
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> Result<Value<'gc>> {
+        self.put_back_carried(mac, compiled, cx);
+
+        // The expansion is stamped with where the use is as the output
+        // flip copies it, in the same walk (#794).
+        let stamp = use_at.map(|at| patina_core::ExpansionStamp::new(at, self.form.get()));
+        // The expander hands back the expanded form, and also the scope this
+        // expansion minted, which the relinker below needs.
+        let patina_macros::MacroExpansion {
+            form: expanded,
+            scope,
+        } = self
+            .expand_macro(mac, compiled, form, cx, stamp.as_ref())
+            .map_err(|e| match e {
+                // Every `syntax-rules` rule refused the form. The expander's
+                // message says so; wrapping it as "Macro expansion failed:
+                // Invalid syntax: …" said "Invalid syntax" twice and nothing
+                // more (#432).
+                patina_macros::MacroError::NoMatchingPattern(name) => DesugarError::InvalidSyntax(
+                    format!("no `syntax-rules` pattern of `{name}` matches this use"),
+                ),
+                // What it would have substituted nests past the limit
+                // the desugarer holds the expansion to anyway (#617).
+                patina_macros::MacroError::NestedTooDeeply => {
+                    DesugarError::nested_too_deeply(form, cx)
+                }
+                other => DesugarError::InvalidSyntax(format!("Macro expansion failed: {}", other)),
+            })?;
+
+        // Referential transparency: a template's free identifiers denote what
+        // they were bound to where the macro was *defined*. Link any that the
+        // use site cannot resolve back to the definition environment before
+        // desugaring, otherwise they become bare global loads here and fail.
+        Ok(self.link_definition_env_refs(expanded, scope, compiled, cx))
     }
 
     /// Desugar a core syntactic keyword in head position.
@@ -3165,101 +2581,46 @@ impl<'a> Desugarer<'a> {
             return Err(DesugarError::EmptyBody("lambda".to_string()));
         }
 
-        // A fresh scope for this lambda's bindings. Every parameter is bound at
-        // it: one that a macro introduced beside the scopes it was written with,
-        // and one written in source beside those it stands in.
+        self.desugar_procedure(formals_tv, &body_tvs, cx)
+    }
+
+    /// Desugar a procedure: a `lambda`, or a `define` of its shorthand form,
+    /// which is one.
+    fn desugar_procedure<'gc>(
+        &self,
+        formals: Value<'gc>,
+        body: &[Value<'gc>],
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> Result<CoreExpr> {
+        // A fresh scope for this procedure's bindings. Every parameter is bound
+        // at it: one that a macro introduced beside the scopes it was written
+        // with, and one written in source beside those it stands in. So are the
+        // definitions of the body.
+        //
+        // Without it a binder would not be a local one at top level. The set of
+        // scopes there is empty, and an empty scope set is not a narrow scope
+        // but no scope at all: `Environment::insert_scoped` routes it to a plain
+        // `define`, so `(define (f if) …)` installed a name-visible global
+        // `if` that shadowed the special form for every macro-introduced
+        // reference as well as its own body. `a_generated_macro_keeps_its_
+        // keywords_under_a_shorthand_parameter` pins it.
         let binding_scope = ScopeId::fresh();
-        let body_scopes = self.current_scopes.with_scope(binding_scope);
-        let params = utils::convert_formals_tagged(formals_tv, cx)?;
+        let params = utils::convert_formals_tagged(formals, cx)?;
         let params = utils::formals_in_scope(params, binding_scope);
-
-        // Desugar body with:
-        // 1. The new scope set (for hygiene)
-        // 2. The parameters, which shadow outer bindings of those names
-        // 3. The body's own internal definitions, which bind over all of it
         let binders = utils::formals_to_binders(&params);
-        let body_tvs = Self::scope_body(&binders, &body_tvs, binding_scope, cx);
-        let body_desugarer = self.enter_binding_form(binders, binding_scope, cx);
-
-        let (body_desugarer, body_tvs) =
-            body_desugarer.enter_body_definitions(&body_tvs, binding_scope, cx);
-
-        // Desugar body expressions with internal define-syntax handling
-        let body = body_desugarer.desugar_body_tagged(&body_tvs, cx)?;
-
+        let within = self.enter_binding_form(binders, binding_scope, cx);
+        let forms = Self::scope_forms(body, binding_scope, cx);
+        let body = within.desugar_body(&forms, cx)?;
         Ok(CoreExpr::new(CoreExprKind::Lambda {
             params,
             body,
-            // The set the body was desugared with, unconditionally — the
-            // `define` shorthand says the same thing at its own `Lambda`.
-            // There used to be a whole-lambda `has_macro_scopes` gate that
-            // zeroed this when *any* parameter carried scopes, but both
-            // readers already dispatch per parameter on `ScopedParam::scopes`
-            // before looking here, so the gate only ever spoke for the mixed
-            // case — and there it silently disagreed with the shorthand.
-            binding_scopes: Rc::new(body_scopes),
+            // The set the body was desugared with, unconditionally. There used
+            // to be a whole-lambda `has_macro_scopes` gate that zeroed this when
+            // *any* parameter carried scopes, but both readers already dispatch
+            // per parameter on `ScopedParam::scopes` before looking here, so the
+            // gate only ever spoke for the mixed case.
+            binding_scopes: Rc::new(within.current_scopes),
         }))
-    }
-
-    /// Desugar the forms of a body, `self` being the desugarer that has entered
-    /// it. A `define-syntax` binds its keyword in the body's environment, where
-    /// its transformer is compiled too, and leaves no expression.
-    ///
-    /// All the macros of a body are bound in that one environment, so each of
-    /// them reaches the others and itself: a reference in its template, or a
-    /// literal of its rules, is looked up there when the macro is used (#1296).
-    /// Until then each was bound in a child of its own, and an earlier macro
-    /// did not see the later ones.
-    fn desugar_body_tagged<'gc>(
-        &self,
-        body_tvs: &[Value<'gc>],
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> Result<Vec<CoreExpr>> {
-        let mut body_exprs = Vec::new();
-        for &form in body_tvs {
-            // Asked before the form is desugared, which can change the answer:
-            // it depends on what `define-syntax` is bound to *here*, after the
-            // body's earlier macros.
-            let is_define_syntax = self.is_define_syntax_tagged(form, cx);
-            let desugared = self.desugar_form(form, cx)?;
-            // Every expression is kept, including one that desugars to
-            // `Literal(Unspecified)`.
-            //
-            // This used to drop those, to discard the placeholder a
-            // `define-syntax` leaves behind, and hit *real* expressions that
-            // happen to evaluate to unspecified. A bare `(begin)` is one, and
-            // dropping it was wrong twice over: as a body's only form it
-            // produced "Body must contain at least one expression", and as a
-            // body's *last* form it silently handed the body the previous
-            // expression's value, where R7RS 4.1.4 says a body's value is its
-            // last expression's.
-            if !is_define_syntax {
-                body_exprs.push(desugared);
-            }
-        }
-
-        if body_exprs.is_empty() {
-            return Err(DesugarError::InvalidSyntax(
-                "Body must contain at least one expression (not just define-syntax)".to_string(),
-            ));
-        }
-
-        Ok(body_exprs)
-    }
-
-    /// Whether `form` is a `(define-syntax ...)` form.
-    ///
-    /// Recognized through its binding, not its spelling, as the head of every
-    /// form is (#88, audit F4). A shadowed `define-syntax` is an ordinary call,
-    /// and one reached under an import rename still defines a macro.
-    fn is_define_syntax_tagged<'gc>(&self, form: Value<'gc>, cx: &mut FormCx<'_, 'gc>) -> bool {
-        if !form.is_pair() {
-            return false;
-        }
-        let head = { cx.get_pair(form).0 };
-        self.identifier_of(head, cx)
-            .and_then(|(name, scopes)| self.resolve_syntax(&name, &scopes, cx))
-            .is_some_and(|found| matches!(found, SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)))
     }
 
     /// Desugar if
@@ -3366,47 +2727,14 @@ impl<'a> Desugarer<'a> {
                 return Err(DesugarError::EmptyBody("define".to_string()));
             }
 
-            let binding_scope = ScopeId::fresh();
-            let params = utils::convert_formals_tagged(formals_tv, cx)?;
-            let params = utils::formals_in_scope(params, binding_scope);
             self.declare_top_level_variable(&name, &name_scopes, cx);
-
-            // Create a fresh binding scope for this lambda, and give the body
-            // the scopes that include it.
-            //
-            // The shorthand is a lambda, and its body has to be scoped like
-            // one. Taking `self.current_scopes` unchanged left the set *empty*
-            // at top level, and an empty scope set is not a narrow scope but no
-            // scope at all: `Environment::insert_scoped` routes it to a plain
-            // `define`, so `(define (f if) …)` installed a name-visible global
-            // `if` that shadowed the special form for every macro-introduced
-            // reference as well as its own body. `a_generated_macro_keeps_its_
-            // keywords_under_a_shorthand_parameter` pins it.
-            let body_scopes = self.current_scopes.with_scope(binding_scope);
-
-            // Create the body's desugarer, binding the formals and the body's
-            // own internal definitions (see `body_definition_names`).
-            let binders = utils::formals_to_binders(&params);
-            let body_tvs = Self::scope_body(&binders, &body_tvs, binding_scope, cx);
-            let body_desugarer = self.enter_binding_form(binders, binding_scope, cx);
-
-            let (body_desugarer, body_tvs) =
-                body_desugarer.enter_body_definitions(&body_tvs, binding_scope, cx);
-
-            let body: Vec<CoreExpr> = body_tvs
-                .iter()
-                .map(|tv| body_desugarer.desugar_form(*tv, cx))
-                .collect::<Result<Vec<_>>>()?;
+            let procedure = self.desugar_procedure(formals_tv, &body_tvs, cx)?;
 
             self.note_introduced_definition(&name, &name_scopes);
             return Ok(CoreExpr::new(CoreExprKind::Define {
                 name,
                 scopes: name_scopes,
-                value: CoreExpr::rc(CoreExprKind::Lambda {
-                    params,
-                    body,
-                    binding_scopes: Rc::new(body_scopes.clone()),
-                }),
+                value: Rc::new(procedure),
             }));
         }
 
@@ -4061,10 +3389,7 @@ impl<'a> Desugarer<'a> {
         // form, and what lets the binding above tell a reference *in* the
         // body from one a transformer will introduce later. A body with no
         // such identifiers, the usual one, comes back unchanged.
-        let body_tvs: Vec<Value<'gc>> = args_vec[1..]
-            .iter()
-            .map(|&form| patina_macros::add_scope_to_scoped_identifiers(form, let_syntax_scope, cx))
-            .collect();
+        let body_tvs = Self::scope_forms(&args_vec[1..], let_syntax_scope, cx);
 
         Ok((body_desugarer, body_tvs))
     }
@@ -4094,13 +3419,12 @@ impl<'a> Desugarer<'a> {
         // `letrec-syntax` template's mention of its name: such a transformer
         // looks its names up in this same environment, the keywords'.
         let body_scope = ScopeId::fresh();
-        let (body_desugarer, body_tvs) = body_desugarer
-            .with_new_env(
-                Rc::clone(&body_desugarer.env),
-                body_desugarer.current_scopes.with_scope(body_scope),
-            )
-            .enter_body_definitions(&body_tvs, body_scope, cx);
-        let desugared_body = body_desugarer.desugar_body_tagged(&body_tvs, cx)?;
+        let body_desugarer = body_desugarer.with_new_env(
+            Rc::clone(&body_desugarer.env),
+            body_desugarer.current_scopes.with_scope(body_scope),
+        );
+        let body_tvs = Self::scope_forms(&body_tvs, body_scope, cx);
+        let desugared_body = body_desugarer.desugar_body(&body_tvs, cx)?;
 
         // R7RS §4.3.1: the body of `let-syntax` is a ⟨body⟩, so a definition in
         // it is local to it and does not reach the enclosing body.
@@ -4146,8 +3470,7 @@ impl<'a> Desugarer<'a> {
         self.desugar_cond_expand_body_tagged(&forms, cx)
     }
 
-    /// The forms of the clause that `(cond-expand clause ...)` takes. The body
-    /// scan asks it too, so that both read the same clause.
+    /// The forms of the clause that `(cond-expand clause ...)` takes.
     fn cond_expand_clause<'gc>(
         &self,
         args: Value<'gc>,
@@ -4306,17 +3629,9 @@ impl<'a> Desugarer<'a> {
         cx: &mut FormCx<'_, 'gc>,
         case_insensitive: bool,
     ) -> Result<CoreExpr> {
-        let filenames = utils::list_to_vec_tagged(args, cx)?;
-
-        if filenames.is_empty() {
-            return Err(DesugarError::InvalidSyntax(
-                "include requires at least one filename".to_string(),
-            ));
-        }
-
         let mut all_exprs: Vec<CoreExpr> = Vec::new();
 
-        for &filename_tv in &filenames {
+        for filename_tv in Self::include_filenames(args, cx)? {
             let (path, forms) = self.included_file(filename_tv, cx, case_insensitive)?;
             let desugared: Result<Vec<CoreExpr>> = self.beside(&path, || {
                 forms
@@ -4336,31 +3651,15 @@ impl<'a> Desugarer<'a> {
         }
     }
 
-    /// Hand each form of the files that an `include` in a body names to `scan`.
-    /// A file that cannot be read has none: the desugar that follows says why.
-    /// Nor has one that the scan is inside already, which that desugar refuses.
-    fn scan_included<'cx, 'gc>(
-        &self,
-        args: Value<'gc>,
-        case_insensitive: bool,
-        cx: &mut FormCx<'cx, 'gc>,
-        mut scan: impl FnMut(Value<'gc>, &mut FormCx<'cx, 'gc>),
-    ) {
-        for filename in utils::list_to_vec_tagged(args, cx).unwrap_or_default() {
-            let Ok((path, forms)) = self.included_file(filename, cx, case_insensitive) else {
-                return;
-            };
-            if cx.scanned_files.iter().any(|open| Rc::ptr_eq(open, &forms)) {
-                return;
-            }
-            cx.scanned_files.push(Rc::clone(&forms));
-            self.beside(&path, || {
-                for &form in forms.iter() {
-                    scan(form, cx);
-                }
-            });
-            cx.scanned_files.pop();
+    /// The file names in `(include . args)`.
+    fn include_filenames<'gc>(args: Value<'gc>, cx: &Cx<'gc>) -> Result<Vec<Value<'gc>>> {
+        let filenames = utils::list_to_vec_tagged(args, cx)?;
+        if filenames.is_empty() {
+            return Err(DesugarError::InvalidSyntax(
+                "include requires at least one filename".to_string(),
+            ));
         }
+        Ok(filenames)
     }
 
     /// The path of the file that `filename` names in an `include`, and its
@@ -4448,7 +3747,7 @@ impl<'a> Desugarer<'a> {
     /// would hide the program's own directory from the nested
     /// includes; leave the stack alone and they see what this one saw.
     fn beside<T>(&self, path: &Path, work: impl FnOnce() -> T) -> T {
-        let directory = path.parent().filter(|d| !d.as_os_str().is_empty());
+        let directory = Self::directory_of(path);
         if let Some(directory) = directory {
             self.include_dirs.borrow_mut().push(directory.to_path_buf());
         }
@@ -4457,6 +3756,21 @@ impl<'a> Desugarer<'a> {
             self.include_dirs.borrow_mut().pop();
         }
         done
+    }
+
+    /// The directory of an included file, if its path says one.
+    fn directory_of(path: &Path) -> Option<&Path> {
+        path.parent().filter(|d| !d.as_os_str().is_empty())
+    }
+
+    /// A desugarer that stands where `self` does, but beside the included file
+    /// at `path`, for those forms of a body that are desugared when the whole
+    /// body has been read. `None` if `self` is that one ([`Self::beside`]).
+    fn beside_file(&self, path: &Path) -> Option<Self> {
+        let directory = Self::directory_of(path)?.to_path_buf();
+        let mut beside = self.with_new_env(Rc::clone(&self.env), self.current_scopes.clone());
+        beside.include_dirs = Rc::new(RefCell::new(vec![directory]));
+        Some(beside)
     }
 
     /// The directory a relative `include` path is tried against first: the
@@ -4672,6 +3986,7 @@ mod tests {
     use super::*;
     use patina_core::TaggedValue;
     use patina_ir::Formals;
+    use std::collections::HashSet;
 
     /// A desugarer for one test, with the literal pool its trees' literals
     /// are entries of (#705).
@@ -4849,79 +4164,6 @@ mod tests {
     // =========================================================================
     // The form's table of relinked identifiers
     // =========================================================================
-
-    /// A body scan's table (#837, `EarlyBinding::for_scan`) answers the
-    /// entries of the form it runs inside, and keeps its own to itself: the
-    /// scan's expansions are thrown away, and what they relinked must not
-    /// reach the form.
-    #[test]
-    fn a_scans_table_reads_the_forms_and_keeps_its_own() {
-        with_desugarer(|d, cx| {
-            let env = Rc::clone(d.desugarer.env());
-            let link_of = |name: &str, value: i64| {
-                cx.define(
-                    NamespaceView::of(&env),
-                    Rc::from(name),
-                    Value::fixnum(value),
-                );
-                let record = cx
-                    .relink_link(NamespaceView::of(&env), name, RelinkTarget::ByName)
-                    .expect("a namespace's slot has a record");
-                d.literals.add_link(record)
-            };
-            let (secret, other) = (link_of("secret", 1), link_of("other", 2));
-            let (form_guard, scan_guard) = (ScopeId::fresh(), ScopeId::fresh());
-            let at = |guard: ScopeId| ScopeSet::singleton(guard);
-
-            let form = Rc::new(EarlyBinding::default());
-            form.relink(
-                form_guard,
-                Rc::from("secret.1"),
-                Relinked {
-                    link: secret,
-                    written: Rc::from("secret"),
-                },
-            );
-            let scan = EarlyBinding::for_scan(&form);
-            assert!(scan.any_relinked.get(), "the form's flag is the scan's");
-            assert_eq!(
-                scan.relinked("secret.1", &at(form_guard)),
-                Some((form_guard, secret)),
-                "the scan answers the form's entry"
-            );
-            assert_eq!(&*scan.written(form_guard, "secret.1"), "secret");
-            assert!(scan.has_relinked(form_guard, "secret.1"));
-            assert_eq!(scan.relinked("secret.1", &at(scan_guard)), None);
-
-            scan.relink(
-                scan_guard,
-                Rc::from("other.2"),
-                Relinked {
-                    link: other,
-                    written: Rc::from("other"),
-                },
-            );
-            assert_eq!(
-                scan.relinked("other.2", &at(scan_guard)),
-                Some((scan_guard, other))
-            );
-            assert_eq!(&*scan.written(scan_guard, "other.2"), "other");
-            assert_eq!(
-                form.relinked("other.2", &at(scan_guard)),
-                None,
-                "the scan's entry does not reach the form"
-            );
-            assert!(!form.has_relinked(scan_guard, "other.2"));
-            assert!(form.relinked_emits.borrow().is_empty());
-
-            let idle = EarlyBinding::for_scan(&Rc::new(EarlyBinding::default()));
-            assert!(
-                !idle.any_relinked.get(),
-                "a scan in a form that relinked nothing starts with nothing"
-            );
-            assert_eq!(idle.relinked("secret.1", &at(form_guard)), None);
-        });
-    }
 
     /// `written_spelling` follows a spelling that an earlier expansion gave a
     /// template back to the name first written, and stops at a library's own

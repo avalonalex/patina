@@ -1,0 +1,271 @@
+;; What a body defines, and in which order it is read.
+;;
+;; A definition in a body binds over all of it, the forms before it included
+;; (R7RS 5.3.2), and what a form defines shows once it is expanded. So a body is
+;; read from left to right: each form is expanded until its head is no macro, a
+;; `define` binds its name and a `define-syntax` its keyword, and the right side
+;; of a `define` waits, as an expression does, until the whole body has been
+;; read. chibi, Gauche and Chez answer so, and Patina does since 2026-12-29
+;; (#889, #1515). `docs/MACRO_SYSTEM.md`, "A body", has the rule.
+;;
+;; Before, Patina looked for the names that a body defines first, and then
+;; expanded it form by form. Two things came out wrong. A name that a macro use
+;; defines under a name of its own template was not found, so a macro of that
+;; name from outside of the body took its place. And a procedure of the body did
+;; not see a macro that the body defines after it.
+;;
+;; What a body's own macros named `define`, `begin` and so on do to its
+;; definitions is in `keyword-bindings.scm`, and what is private to an expansion
+;; in `introduced-definitions.scm`. A library's private names are in
+;; `relinked-names.scm`, and included files in `include_syntax.rs`. An expression
+;; above a definition, which R7RS does not allow and Gauche refuses, is in
+;; `core_syntax_bindings.rs`.
+;;
+;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15, Chez 10.4.1) ────────────
+;;
+;;   patina VM / tree-walker   20 pass; 3 of them passed before
+;;   chibi                     19: DIVERGENCES.tsv has the other
+;;   Gauche                    20
+;;   Chez, by hand             15. It refuses the programs of the other five: a
+;;                             definition in a `let-syntax` that is an operand,
+;;                             a body with no expression, `cond-expand`, and
+;;                             R7RS's record form
+
+(import (scheme base) (scheme eval) (srfi 64))
+
+(test-begin "bodies")
+
+;; ── A definition under a name of the template (#889) ────────────────────────
+
+;; The macro has the name that its template defines.
+(define-syntax own-variable
+  (syntax-rules () ((_ y) (begin (define own-variable 1) (define y own-variable)))))
+(define-syntax own-procedure
+  (syntax-rules ()
+    ((_ y) (begin (define (own-procedure x) (list 'mine x))
+                  (define y (own-procedure 1))))))
+
+(define (in-a-procedure) (own-variable z) z)
+(test-equal "a template can define a variable of its macro's name in a body"
+  '(1 1 1 1 1)
+  (list (in-a-procedure)
+        ((lambda () (own-variable z) z))
+        (let () (own-variable z) z)
+        (let-syntax () (own-variable z) z)
+        (letrec-syntax ((other (syntax-rules () ((_) 2)))) (own-variable z) z)))
+
+(test-equal "and a procedure" '(mine 1)
+  (let () (own-procedure z) z))
+
+;; The name of another macro. Here the outer one took the call, with no error.
+(define-syntax helper (syntax-rules () ((_ x) (list 'outer x))))
+(define-syntax with-helper
+  (syntax-rules ()
+    ((_ y) (begin (define (helper x) (list 'mine x)) (define y (helper 1))))))
+(test-equal "or a procedure of another macro's name, which the program keeps"
+  '((mine 1) (outer 2))
+  (let () (with-helper z) (list z (helper 2))))
+
+;; A name of the language, and the use stands before the definition.
+(define-syntax with-if
+  (syntax-rules ()
+    ((_ read) (begin (define (read) if) (define if 'variable)))))
+(test-equal "or of a core form, before its definition" '(variable 1)
+  (let () (with-if read) (list (read) (if #t 1 2))))
+
+(define-syntax with-values
+  (syntax-rules ()
+    ((_ y) (begin (define-values (when unless) (values 1 2))
+                  (define y (+ when unless))))))
+(test-equal "define-values defines such names too" '(3 kept)
+  (let () (with-values z) (list z (when #t 'kept))))
+
+(define-syntax with-record
+  (syntax-rules ()
+    ((_ y) (begin (define-record-type when (make-when unless) when? (unless case))
+                  (define y (case (make-when 3)))))))
+(test-equal "and so does define-record-type" '(3 kept)
+  (let () (with-record z) (list z (when #t 'kept))))
+
+;; A literal is compared by what it means where it stands (R7RS 4.3.2). In the
+;; body `list` is the variable that the expansion has defined.
+(define-syntax is-list?
+  (syntax-rules (list) ((_ list) 'the-literal) ((_ x) 'another)))
+(define-syntax with-list
+  (syntax-rules () ((_ y) (begin (define list 1) (define y (is-list? list))))))
+(test-equal "a literal does not match what the expansion has defined"
+  '(another the-literal)
+  (let () (with-list z) (cons z (cons (is-list? list) '()))))
+
+;; A macro that the expansion defines brings the name along.
+(define-syntax with-getter
+  (syntax-rules ()
+    ((_ get v) (begin (define helper v)
+                      (define-syntax get (syntax-rules () ((_) helper)))))))
+(test-equal "a macro that the expansion defines means that variable, for each use"
+  '(1 2 (outer 3))
+  (let ()
+    (with-getter get-1 1)
+    (with-getter get-2 2)
+    (list (get-1) (get-2) (helper 3))))
+
+;; The same for a keyword, which the template defines after a procedure that
+;; uses it.
+(define-syntax with-keyword
+  (syntax-rules ()
+    ((_ call) (begin (define (call x) (helper x))
+                     (define-syntax helper
+                       (syntax-rules () ((_ x) (list 'mine x))))))))
+(test-equal "a template can define a keyword of such a name" '((mine 1) (outer 2))
+  (let () (with-keyword call) (list (call 1) (helper 2))))
+
+(define-syntax with-new-keyword
+  (syntax-rules ()
+    ((_ call) (begin (define (call) (hidden))
+                     (define-syntax hidden (syntax-rules () ((_) 'mine)))))))
+(test-equal "or of a name that nothing else has" 'mine
+  (let () (with-new-keyword call) (call)))
+
+;; ── A use above the definition (#1515) ──────────────────────────────────────
+
+(define-syntax step (syntax-rules () ((_) 'outer)))
+(define (procedure-step) 'outer)
+
+(define (above-in-a-procedure)
+  (define (use) (step))
+  (define-syntax step (syntax-rules () ((_) 'inner)))
+  (use))
+(test-equal "a procedure sees a macro that its body defines after it"
+  '(inner inner inner inner inner inner)
+  (list (above-in-a-procedure)
+        (let ()
+          (define (use) (step))
+          (define-syntax step (syntax-rules () ((_) 'inner)))
+          (use))
+        ;; over an outer procedure
+        (let ()
+          (define (use) (procedure-step))
+          (define-syntax procedure-step (syntax-rules () ((_) 'inner)))
+          (use))
+        ;; over nothing
+        (let ()
+          (define use (lambda () (new-step)))
+          (define-syntax new-step (syntax-rules () ((_) 'inner)))
+          (use))
+        (let-syntax ()
+          (define (use) (step))
+          (define-syntax step (syntax-rules () ((_) 'inner)))
+          (use))
+        (letrec-syntax ((step (syntax-rules () ((_) 'form))))
+          (define (use) (step))
+          (define-syntax step (syntax-rules () ((_) 'inner)))
+          (use))))
+
+(define-syntax define-step
+  (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) 'made))))))
+(test-equal "and one that a macro defines after it, or a form that splices"
+  '(made made made)
+  (list (let () (define (use) (step)) (define-step step) (use))
+        (let ()
+          (define (use) (step))
+          (define-syntax define-own-step
+            (syntax-rules () ((_ name) (define-step name))))
+          (define-own-step step)
+          (use))
+        (let ()
+          (define (use) (step))
+          (begin (cond-expand (r7rs (define-step step))))
+          (use))))
+
+(test-equal "a variable's value sees it too, and one in a nested body"
+  '((inner inner) inner)
+  (list (let ()
+          (define uses (lambda () (list (step) (let () (define again (step)) again))))
+          (define-syntax step (syntax-rules () ((_) 'inner)))
+          (uses))
+        (let ()
+          (define (use) (let () (define (deep) (step)) (deep)))
+          (define-syntax step (syntax-rules () ((_) 'inner)))
+          (use))))
+
+;; ── A macro use is expanded where it stands ─────────────────────────────────
+
+;; What the body defines further down is not known by then, and what has been
+;; expanded stays. The use of `define-as` is the outer macro's, and defines `a`.
+(define-syntax define-as (syntax-rules () ((_ name) (define name 'defined))))
+(test-equal "a definition by a macro that the body then hides stays"
+  '(defined 1)
+  (let ()
+    (define-as a)
+    (define (define-as x) x)
+    (list a (define-as 1))))
+
+(define-syntax define-kind
+  (syntax-rules (else)
+    ((_ name else) (define name 'literal))
+    ((_ name x) (define name 'other))))
+(define-syntax define-one (syntax-rules () ((_ name) (define name 1))))
+(test-equal "a literal is compared where the use stands"
+  '((literal 1) (literal 1) (1 other))
+  (list (let () (define-kind z else) (define else 1) (list z else))
+        (let () (define-kind z else) (define-one else) (list z else))
+        (let () (define else 1) (define-kind z else) (list else z))))
+
+(test-equal "the right side of a definition is not expanded then" '(mine mine)
+  (list (let ()
+          (define (early) (if #t 1 2))
+          (define (if a b c) 'mine)
+          (early))
+        (let ()
+          (define early (lambda () (when #t 1)))
+          (define-values (when) (values (lambda (a b) 'mine)))
+          (early))))
+
+(test-equal "a transformer is read before what comes after it" '(5 1)
+  (let ()
+    (define-syntax five (syntax-rules () ((_) 5)))
+    (define syntax-rules 1)
+    (list (five) syntax-rules)))
+
+;; ── How a body may end ──────────────────────────────────────────────────────
+
+;; With no expression at the end the value is unspecified. Until 2026-12-29
+;; Patina refused the ones that define only a keyword.
+(test-equal "a body that ends with a definition has a value that says nothing"
+  '(#f #f #f)
+  (map (lambda (value) (eqv? value 5))
+       (list (let () (define x 5))
+             (let () (define-syntax k (syntax-rules () ((_) 5))))
+             (let () (define x 5) (begin (define-step k))))))
+
+(test-equal "and an empty splice in the middle does nothing" 5
+  (let () (begin) (define x 5) (begin) x))
+
+;; ── A definition that comes too late ────────────────────────────────────────
+
+;; The macro is defined below its use, so the use has been taken for an
+;; expression, and the names around it have been read without what it defines.
+(test-equal "a macro that makes a definition has to stand above its use"
+  '(refused refused refused)
+  (map (lambda (form)
+         (call-with-current-continuation
+          (lambda (k)
+            (with-exception-handler
+             (lambda (e) (k 'refused))
+             (lambda () (eval form (environment '(scheme base))))))))
+       '((let ()
+           (def z 1)
+           (define-syntax def (syntax-rules () ((_ n v) (define n v))))
+           z)
+         (let ()
+           (def z 1)
+           (define-syntax def (syntax-rules () ((_ n v) (begin v (define n v)))))
+           z)
+         (let ()
+           (def z)
+           (define-syntax def
+             (syntax-rules ()
+               ((_ n) (define-syntax n (syntax-rules () ((_) 1))))))
+           (z)))))
+
+(test-end "bodies")

@@ -150,8 +150,8 @@
       (define-syntax def (syntax-rules () ((_ name) (define name 57)))))
     (def if)
     (list (earlier) if)))
-;; #1406: the scan of the body did not read a `cond-expand`, and read a use
-;; after the splice by the outer macro, which would define `if`.
+;; #1406: the search for the body's definitions did not read a `cond-expand`,
+;; and read a use after the splice by the outer macro, which would define `if`.
 (define-syntax defines-it (syntax-rules () ((_ p) (define (p) 1))))
 (test-equal "a cond-expand in a splice, and a definition there that hides a macro"
   '(4 (3))
@@ -162,7 +162,7 @@
         (let ()
           (splicing-let-syntax () (define (defines-it x) (list x)))
           (defines-it (if #t 3 4)))))
-;; #1426: the scan took a use of the body's own `define` for a definition.
+;; #1426: the search took a use of the body's own `define` for a definition.
 (test-equal "a body's own define in a splice defines nothing" 5
   (let ()
     (splicing-let-syntax ()

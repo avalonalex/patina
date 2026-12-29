@@ -186,15 +186,6 @@ pub fn flip_scope_on_tagged<'gc>(
 /// it is a macro-introduced identifier, which carries its own scopes and
 /// nothing of where it now sits: the `(n z)` in chibi's `(m k)`, whose
 /// binder `n` came from the same template.
-pub fn add_scope_to_bound_names<'gc>(
-    tv: Value<'gc>,
-    names: &std::collections::HashSet<std::rc::Rc<str>>,
-    scope: patina_runtime::ScopeId,
-    cx: &mut Cx<'gc>,
-) -> Value<'gc> {
-    edit_scopes(tv, scope, ScopeEdit::AddToBound(names), cx)
-}
-
 pub fn add_scope_to_scoped_identifiers<'gc>(
     tv: Value<'gc>,
     scope: patina_runtime::ScopeId,
@@ -205,10 +196,7 @@ pub fn add_scope_to_scoped_identifiers<'gc>(
 
 /// What a scope walk does to each identifier it meets.
 #[derive(Clone, Copy)]
-enum ScopeEdit<'a> {
-    /// Add the scope to identifiers naming one of these that already carry
-    /// scopes of their own.
-    AddToBound(&'a std::collections::HashSet<std::rc::Rc<str>>),
+enum ScopeEdit {
     /// Toggle the scope — the expander's input/output flip.
     Flip,
     /// Add the scope to identifiers that already have scopes; leave
@@ -216,13 +204,12 @@ enum ScopeEdit<'a> {
     AddToScoped,
 }
 
-impl ScopeEdit<'_> {
-    /// Would this edit change `tv`, an identifier with `scopes`?
-    fn affects(self, name: &str, scopes: &patina_runtime::ScopeSet) -> bool {
+impl ScopeEdit {
+    /// Would this edit change an identifier with `scopes`?
+    fn affects(self, scopes: &patina_runtime::ScopeSet) -> bool {
         match self {
             ScopeEdit::Flip => true,
             ScopeEdit::AddToScoped => !scopes.is_empty(),
-            ScopeEdit::AddToBound(names) => !scopes.is_empty() && names.contains(name),
         }
     }
 }
@@ -234,15 +221,15 @@ impl ScopeEdit<'_> {
 fn edit_scopes<'gc>(
     tv: Value<'gc>,
     scope: patina_runtime::ScopeId,
-    edit: ScopeEdit<'_>,
+    edit: ScopeEdit,
     cx: &mut Cx<'gc>,
 ) -> Value<'gc> {
     cx.rescope_identifiers(
         tv,
-        |name, scopes| edit.affects(name, scopes),
+        |_, scopes| edit.affects(scopes),
         |scopes| match edit {
             ScopeEdit::Flip => flipped(scopes, scope),
-            ScopeEdit::AddToScoped | ScopeEdit::AddToBound(_) => {
+            ScopeEdit::AddToScoped => {
                 assert_newest(scopes, scope);
                 scopes.with_scope(scope)
             }

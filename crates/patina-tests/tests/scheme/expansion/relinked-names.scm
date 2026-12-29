@@ -93,13 +93,17 @@
 ;; at top level". Six failed before it on both backends, and the last on the VM.
 ;; Gauche answers all seven as asserted, and chibi six (below).
 ;;
+;; **#889 added two rows that failed before it**, on both backends, after that
+;; of #1296: a body took the library's keyword for what the expansion had
+;; defined. Gauche answers both as asserted, and chibi the first (below).
+;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
 ;; Relinking applies to a macro from *another* library, so the macros are
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all eighty-nine rows as
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all ninety-one rows as
 ;; asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
@@ -109,12 +113,13 @@
 ;; macro, and the whole file again, 2026-11-20; the rows of #1285, #1295,
 ;; #887 and #1394, and the whole file again, 2026-12-26; the rows of #1406,
 ;; and the whole file again, 2026-12-27; those of #1508, then that of #1296,
-;; then those of #1448, and the whole file again each time, 2026-12-29). It
-;; agrees on seventy-seven of the eighty-nine. The twelve it does not are seven
+;; then those of #1448, then those of #889, and the whole file again each time,
+;; 2026-12-29). It
+;; agrees on seventy-eight of the ninety-one. The thirteen it does not are seven
 ;; of the nine rows on a keyword an expansion introduces under its library's
 ;; private spelling, the generated definer's row, the row on a
 ;; definer's keyword beside an earlier generated macro, the two of
-;; #1508 and the second of #1448; the comment above the first of
+;; #1508, the second of #889 and the second of #1448; the comment above the first of
 ;; those rows counts them. chibi's top-level `define-syntax` lands on the
 ;; *library's* keyword, so the library's own macro and every earlier
 ;; generated macro expand the newest definition: `((introduced 2)
@@ -126,8 +131,9 @@
 ;; beside a generated macro `((kc-tag 1) (kc-tag 2) (kc-tag 3))`, in the
 ;; file's order. A body's `define-syntax` does the same there, so the #1508
 ;; rows have `(inside outside outside outside (the-librarys inside))`: right
-;; for the library's variable, and not for its keyword. The row of #1448 has
-;; `(two 1)` for the library's own keyword and for the first definer's. Gauche keeps each
+;; for the library's variable, and not for its keyword. The row of #889 has
+;; `(the-bodys 2)` for the library's own keyword, and that of #1448
+;; `(two 1)`, and for the first definer's too. Gauche keeps each
 ;; expansion's keyword its own, as Patina does, and it is the arbiter of these
 ;; rows.
 ;;
@@ -1514,8 +1520,8 @@
 ;; ─── A private name that a body defines (#1406) ─────────────────────────────
 
 ;; The template has the library's variable `bd-item` twice, once inside a body
-;; that defines a variable of that name. The body scan did not see the
-;; definition inside a `cond-expand`, nor the one by a macro that the body
+;; that defines a variable of that name. Patina did not find a definition
+;; inside a `cond-expand`, nor one by a macro that the body
 ;; defines, so the mention in the body and the definition were not made one, and
 ;; every use was an unbound variable. The third use takes the name out of a
 ;; quote; it was right until #1394, by accident.
@@ -1638,6 +1644,47 @@
 (test-equal "a letrec-syntax keyword of a private name is what a literal beside it means"
   '((same other the-forms) (same other the-librarys the-forms))
   (keyword-forms))
+
+;; #889: a template defines a variable in a body, and its library has a macro of
+;; that name. The variable was not found, so the call was a use of the macro,
+;; `(the-librarys 1)`, and the other reference was refused as a macro used as a
+;; value. `bodies.scm` has the rows that need no library.
+(define-library (probe bodyvariable)
+  (import (scheme base))
+  (export bv-call bv-read bv-below bv-own)
+  (begin
+    (define-syntax bv-item (syntax-rules () ((_ x) (list 'the-librarys x))))
+    (define-syntax bv-own (syntax-rules () ((_ x) (bv-item x))))
+    (define-syntax bv-call
+      (syntax-rules ()
+        ((_ v) (begin (define (bv-item x) (list 'the-bodys x))
+                      (define v (bv-item 1))))))
+    (define-syntax bv-read
+      (syntax-rules ()
+        ((_ v) (begin (define bv-item 'the-bodys) (define v bv-item)))))
+    (define-syntax bv-below
+      (syntax-rules ()
+        ((_ v) (begin (define (v x) (bv-item x))
+                      (define-syntax bv-item
+                        (syntax-rules () ((_ x) (list 'the-bodys x))))))))))
+
+(import (probe bodyvariable))
+
+(define (body-variables)
+  (define before (bv-own 0))
+  (bv-call called)
+  (bv-read read)
+  (list before called read (bv-own 2)))
+
+(test-equal "a body's variable of a private name is the expansion's own"
+  '((the-librarys 0) (the-bodys 1) the-bodys (the-librarys 2))
+  (body-variables))
+
+(define (bv-item x) (list 'the-programs x))
+
+(test-equal "and a keyword, which the expansion defines below its use"
+  '((the-bodys 1) (the-librarys 2) (the-programs 3))
+  (let () (bv-below use) (list (use 1) (bv-own 2) (bv-item 3))))
 
 ;; ─── A keyword that an expansion defines at top level (#1448) ───────────────
 

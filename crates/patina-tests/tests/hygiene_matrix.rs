@@ -2107,10 +2107,10 @@ const RELINK_TRACE_CASE: &str = "PATINA_HYGIENE_RELINK_TRACE_CASE";
 /// The library and imports of
 /// [`the_trace_says_how_a_relinked_reference_ended`]: `get-secret` reads
 /// and `set-secret!` assigns the library's private `secret`, `def-getter`
-/// defines a macro that reads it, and `beside` produces a definition of
-/// the private spelling `settled` beside a reference to it.
+/// defines a macro that reads it, and `above` produces a definition of
+/// the private spelling `settled` below a reference to it.
 const RELINKED: &str = "(define-library (hm relinked)\n  (import (scheme base))\n  \
-                        (export get-secret set-secret! def-getter beside get-settled)\n  (begin\n    \
+                        (export get-secret set-secret! def-getter above get-settled)\n  (begin\n    \
                         (define secret 42)\n    \
                         (define-syntax get-secret (syntax-rules () ((_) secret)))\n    \
                         (define-syntax def-getter\n      (syntax-rules ()\n        \
@@ -2118,8 +2118,8 @@ const RELINKED: &str = "(define-library (hm relinked)\n  (import (scheme base))\
                         (define-syntax set-secret! (syntax-rules () ((_ v) (set! secret v))))\n    \
                         (define settled 'library)\n    \
                         (define-syntax get-settled (syntax-rules () ((_) settled)))\n    \
-                        (define-syntax beside\n      (syntax-rules ()\n        \
-                        ((_ v) (begin (define settled 'introduced) (define v settled)))))))\n\
+                        (define-syntax above\n      (syntax-rules ()\n        \
+                        ((_ v) (begin (define (v) settled) (define settled 'introduced)))))))\n\
                         (import (scheme base) (hm relinked))\n";
 
 /// The programs of [`the_trace_says_how_a_relinked_reference_ended`]: its
@@ -2140,7 +2140,13 @@ const RELINK_TRACE_PROGRAMS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "settled",
-        "(define (f) (beside w) w)\n(list (f) (get-settled))",
+        "(above w)\n(list (w) (get-settled))",
+        "(introduced library)",
+        "settled",
+    ),
+    (
+        "in-a-body",
+        "(define (f) (above w) (w))\n(list (f) (get-settled))",
         "(introduced library)",
         "settled",
     ),
@@ -2165,13 +2171,17 @@ const RELINK_TRACE_PROGRAMS: &[(&str, &str, &str, &str)] = &[
 ///   later one): the same as **linked**. The identifier was relinked by
 ///   the generator's expansion, a form earlier, and the generated macro
 ///   carries its record with it.
-/// - **settled** (`beside`'s reference to `settled`, expanded into a body
-///   beside the definition of `settled` its own expansion produces): the
+/// - **settled** (`above`'s reference to `settled`, at top level above
+///   the definition of `settled` its own expansion produces): the
 ///   desugar record under the written spelling, and then the backend's own
 ///   resolution of the reference, `via=scoped`, since settling took the
 ///   link back at the form's end and gave the reference the spelling its
 ///   definition has, `phase=compile` on the VM and `phase=run` on the
 ///   tree-walker.
+/// - **in-a-body** (the same use in a procedure): a body's definitions are
+///   bound before its references are resolved, so this one is never linked.
+///   Its desugar record is `via=scoped`, under the spelling its definition
+///   has, and so is the backend's.
 ///
 /// The trace's sink is read once per process, so each program and backend
 /// runs in a child process, as in
@@ -2208,7 +2218,8 @@ fn the_trace_says_how_a_relinked_reference_ended() {
                 .filter(|&i| resolves[i].contains(&format!(" via=relink op={op}")))
                 .collect();
             // `settled` also expands `get-settled`, after the procedure:
-            // the reference it follows is the first.
+            // the reference it follows is the first. In `in-a-body` that
+            // one alone is relinked.
             let expected = if program == "settled" { 2 } else { 1 };
             assert_eq!(
                 relinked.len(),
@@ -2216,14 +2227,27 @@ fn the_trace_says_how_a_relinked_reference_ended() {
                 "{what}: relinked references: {:#?}",
                 relinked.iter().map(|&i| resolves[i]).collect::<Vec<_>>()
             );
-            let at = relinked[0];
-            assert_eq!(trace_field(resolves[at], "phase"), "desugar", "{what}");
-            assert_eq!(
-                trace_field(resolves[at], "name"),
-                format!("{written:?}"),
-                "{what}: the record names the spelling the template wrote"
-            );
-            assert_eq!(trace_field(resolves[at], "cands"), "0", "{what}");
+            let at = if program == "in-a-body" {
+                let bound = (0..resolves.len())
+                    .find(|&i| {
+                        trace_field(resolves[i], "phase") == "desugar"
+                            && trace_field(resolves[i], "name").starts_with("\"settled")
+                    })
+                    .expect("a record of the reference");
+                assert_eq!(trace_field(resolves[bound], "via"), "scoped", "{what}");
+                assert_eq!(trace_field(resolves[bound], "cands"), "1", "{what}");
+                bound
+            } else {
+                let linked = relinked[0];
+                assert_eq!(trace_field(resolves[linked], "phase"), "desugar", "{what}");
+                assert_eq!(
+                    trace_field(resolves[linked], "name"),
+                    format!("{written:?}"),
+                    "{what}: the record names the spelling the template wrote"
+                );
+                assert_eq!(trace_field(resolves[linked], "cands"), "0", "{what}");
+                linked
+            };
             let reference = trace_field(resolves[at], "ref");
             let after: Vec<&str> = resolves[at + 1..]
                 .iter()
@@ -2232,7 +2256,7 @@ fn the_trace_says_how_a_relinked_reference_ended() {
                 .collect();
             let phase = if backend == "vm" { "compile" } else { "run" };
             match program {
-                "settled" => {
+                "settled" | "in-a-body" => {
                     assert_eq!(after.len(), 1, "{what}: {resolves:#?}");
                     assert_eq!(trace_field(after[0], "phase"), phase, "{what}: {after:?}");
                     assert_eq!(trace_field(after[0], "via"), "scoped", "{what}: {after:?}");
@@ -2404,10 +2428,7 @@ fn a_relink_target_with_no_record() -> String {
 ///   be written.
 ///
 /// In each, a spelling a record gives is one the trace then resolves at
-/// `phase=desugar`: it is read from the record, never computed. (Not every
-/// record's: a body is scanned for the definitions its macro uses produce
-/// before it is desugared, the scan's expansions are relinked too, under
-/// spellings of their own, and thrown away.)
+/// `phase=desugar`: it is read from the record, never computed.
 #[test]
 fn every_relinking_writes_a_record_of_its_target() {
     if let Ok(case) = std::env::var(RELINK_RECORD_CASE) {
@@ -3250,8 +3271,8 @@ struct RecordShape {
     unlisted: &'static [&'static str],
     /// Whether the desugarer traces the definition's `BIND`, which is the
     /// evidence each record's identity is held to: it does for a definition
-    /// in a body it scans, and not for one a top-level use expands to, as
-    /// the generated shape's `(make-it)` does ([`bound_at`]).
+    /// in a body, and not for one a top-level use expands to, as the generated
+    /// shape's `(make-it)` does ([`bound_at`]).
     desugar_bound: bool,
 }
 
@@ -3488,7 +3509,7 @@ fn traced(trace: &str, kind: &str, name: &str, field: &str) -> Vec<Vec<usize>> {
 /// definition the desugarer binds (`desugar_bound`): its `BIND phase=desugar`
 /// lines alone, which neither backend's record is made from, so a record
 /// filed at the wrong identity disagrees with them. The desugarer writes its
-/// `BIND` only for a definition it finds in a body it scans, so not for one
+/// `BIND` only for a definition in a body, so not for one
 /// a top-level use expands to, as the generated shape's `(make-it)` does;
 /// that shape falls back to the backends' own lines, the tree-walker's
 /// `BIND phase=run` and the VM renamer's resolution of the binder

@@ -299,9 +299,9 @@ fn a_program_nested_past_the_limit_is_refused_before_it_runs() {
 }
 
 /// A macro that expands into two uses of itself is refused as one that expands
-/// into a single use is. A body is scanned for what its macros define before it
-/// is desugared, and the scan bounded only how deep it follows an expansion: it
-/// reached the bound 2^65 times, and the program hung (#1406).
+/// into a single use is. The search for what a body defines, which was a pass of
+/// its own until #889, bounded only how deep it follows an expansion: it reached
+/// the bound 2^65 times, and the program hung (#1406).
 #[test]
 fn a_macro_that_uses_itself_twice_forever_is_refused_in_a_body() {
     const TWICE: &str = "(define-syntax twice \

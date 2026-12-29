@@ -349,7 +349,7 @@
   (let () (introduce-over-keyword) (outer-body-keyword)))
 
 ;; Here define-syntax is already present when the body is entered, rather
-;; than produced by expanding one of its forms: the other desugaring path.
+;; than produced by expanding one of its forms.
 (define-syntax with-private-body-keyword
   (syntax-rules () ((_ body)
     (let ()
@@ -609,8 +609,8 @@
   '(inside (inside inside)) (hides-from-earlier))
 
 ;; The keyword can come from a macro in the body, and what it defines there
-;; counts for the whole body: `when` is a variable in it. In the last two the
-;; body has to be read again for each keyword found.
+;; counts for the whole body: `when` is a variable in it. In the last two each
+;; keyword makes the next.
 (define-syntax make-keyword
   (syntax-rules () ((_ name value) (define-syntax name (syntax-rules () ((_) value))))))
 (define-syntax make-definer
@@ -638,7 +638,7 @@
 (test-equal "a keyword that a macro defines in the body hides it too"
   '(inside inside inside) (hides-by-made))
 
-;; A body with a `define` of its own is read in order (#1426).
+;; And in a body with a `define` of its own (#1426).
 (define-syntax define-beside-define
   (syntax-rules ()
     ((_ name)
