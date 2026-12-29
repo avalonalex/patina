@@ -2044,6 +2044,26 @@ fn code_a_host_primitive_evaluates_does_not_return_to_a_primitive_that_has_retur
     );
     let value = vm.eval_program(&program).expect("the program");
     assert_eq!(vm.display_tagged(value), "((mine 0) #t)");
+
+    // The bodies of the libraries that the code imports run while the
+    // primitive waits too. One that is left to a continuation from outside
+    // leaves the primitive; and one brought back while the code runs, or
+    // later, has nobody to return to either.
+    for (form, answer) in [
+        ("(import (re981 left))", "((first left) #t end)"),
+        ("(begin (import (re981 b)) (again 5))", "(#t end)"),
+    ] {
+        let program = format!(
+            "(set! notes '())
+             (guard (c (#t (note (error-object? c))))
+               (note (list 'first (call/cc (lambda (c) (out! c) (host-eval '{form} here)))))
+               (again 5))
+             (note 'end)
+             (reverse notes)"
+        );
+        let value = vm.eval_program(&program).expect("the program");
+        assert_eq!(vm.display_tagged(value), answer, "{form}");
+    }
 }
 
 /// Runs `program` on both backends with `root` searched for libraries first,
