@@ -563,4 +563,15 @@
         (: f (-> (x : Integer where (between? x)) Integer)) (define (f x) x)
         (: g (-> Integer Integer)) (define (g x) (if (between? x) (f x) 1)) (g 2) 2))
 
+;; What is known of a part is known of the pair.  That took four times as long at each level (#1500).
+(test-group "a pair with the same part twice"
+  (good "twelve levels"
+        (: small? (-> Integer Boolean)) (define (small? n) (< n 10))
+        (: f (-> (n : Integer where (small? n)) Integer)) (define (f n) n)
+        (define (two x) (cons x x))
+        (let next ((x (two (two (two (two (two (two (two (two (two (two (two (two 1)))))))))))))
+                   (n 0))
+          (if (pair? x) (next (car x) (+ n 1)) n))
+        12))
+
 (test-end)

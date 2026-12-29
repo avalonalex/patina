@@ -94,6 +94,11 @@
     (if (and (or m (alias? x)) (pair? (cdr env)) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
+    ;; At the top of a program, Patina takes each name that is written so for this macro (#1448).
+    (if (and m (alias? x) (null? (cdr env)))
+        (wrong (list "the template has the name" (code x) "for this macro from nobody, and Patina takes every other"
+                     (code x) "in the program for it")
+               "give the name to the template, where that is used"))
     (if global? (cond ((assq x reserved) => (lambda (l) (set! called '()) (wrong (cdr l))))))
     (if (and (memq x (frame-asked f)) (or m (not global?)))
         (wrong (list (code x) "is used before this, and there it is something else")))

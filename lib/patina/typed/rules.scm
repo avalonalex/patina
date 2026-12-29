@@ -177,13 +177,15 @@
        rs sc)
      rs)))
 ;; What tests have said of the values of rs is so of the first elements of the list r, too; and of
-;; the rest of it, if that is another result, (with-known-parts e r (r1 . r2) sc).
+;; the rest of it, if that is another result, (with-known-parts e r (r1 . r2) sc).  That is said of
+;; each once more, so with (cons x x) it doubles.  Hence only the first twenty facts of each.
 (define (with-known-parts e r rs sc)
   (if (or (not meaning-of) (never? r)) r
       (let ((r (with-object e r)))
         (let next ((o (result-object r)) (rs rs) (fs '()))
           (define (about part r)
-            (if r (cons (same-parts part (result-object r) (type-now r sc) 3) (facts-about (result-object r) part sc))
+            (if r (cons (same-parts part (result-object r) (type-now r sc) 3)
+                        (first-ones (facts-about (result-object r) part sc) 20))
                   '()))
           (cond ((null? rs) (also (apply conj fs) r))
                 ((pair? rs) (next (list 'cdr o) (cdr rs) (append (about (list 'car o) (car rs)) fs)))

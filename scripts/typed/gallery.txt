@@ -1538,3 +1538,15 @@ in kept.scm
 == main.scm
 (import (scheme base) (scheme write) (a))
 (write (f))
+
+# a-macro-that-nobody-has-named
+A macro that a template defines under a name of its own is nobody else's, also at the top of a program.
+in expand.scm
+- (if (and m (alias? x) (null? (cdr env)))
++ (if #f
+(import (scheme base) (patina typed))
+(typed
+  (define-syntax k (syntax-rules () ((_) "s")))
+  (define-syntax defm (syntax-rules () ((_) (define-syntax k (syntax-rules () ((_) 5))))))
+  (defm)
+  (string-length (k)))
