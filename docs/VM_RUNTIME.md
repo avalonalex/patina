@@ -1019,9 +1019,12 @@ traverse winds: it calls the handler in the raise site's dynamic environment.
 Rust callbacks are a runtime boundary. The VM's `across_reentry` and pending
 transfer signal, and the tree-walker's trampoline identity, distinguish a
 callback return from an escape. Native Rust computation is not itself saved
-by a Scheme continuation. In particular, the tree-walker rejects re-entry to
-an expired callback trampoline and invocation of a composable capture crossing
-a callback;
+by a Scheme continuation. So a callback re-entered once its primitive has
+returned runs to its end and raises an error there, in the place that had
+called the primitive, on both backends: a frame does it on the VM (§4.4), and
+on the tree-walker the continuation the callback was called with
+(`ContValue::ReturnToRust`, #1517). The tree-walker also rejects invocation of
+a composable capture crossing a callback;
 sharing traversal does not remove these representation limits. Any operation
 that promises replay of work after a Scheme call must encode that remainder
 in machine frames or CPS continuation values, rather than only on the Rust

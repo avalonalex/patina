@@ -8,12 +8,12 @@
 use super::CpsEvaluator;
 use super::types::{
     ContEnv, ContValue, HandlerChain, PromptFrame, StepResult, current_trampoline,
-    is_outermost_trampoline,
+    is_current_trampoline,
 };
 use crate::eval::error::EvalError;
 use patina_core::cps_expr::{CpsExpr, CpsExprKind};
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{CpsContinuation, DynamicWindRecord};
+use patina_core::{CpsContinuation, DynamicWindRecord, Trampoline};
 use patina_core::{Environment, ScopeSet};
 use std::rc::Rc;
 
@@ -71,25 +71,6 @@ impl<'a> CpsEvaluator<'a> {
             // the one it is being handed around in.
             ContValue::Captured(k) => k.clone(),
 
-            // An outermost Halt ends the program; nothing runs after it, so
-            // it names no dynamic state rather than the caller's. A nested
-            // one returns to the primitive whose callback this is, which
-            // continues under the caller's stacks — so those are what the
-            // continuation names, and what a jump back to it must not
-            // "leave": with empty stacks recorded here, a callback's
-            // tail-position `call/cc` re-entered in place would run the
-            // after-thunk of every extent the primitive was called under.
-            ContValue::Halt if is_outermost_trampoline() => self.capture(
-                cont,
-                cont_env,
-                None,
-                current_trampoline(),
-                false,
-                &[],
-                HandlerChain::EMPTY,
-                &[],
-            ),
-
             _ => self.capture(
                 cont,
                 cont_env,
@@ -106,10 +87,10 @@ impl<'a> CpsEvaluator<'a> {
     /// Build the continuation object for `cont` carrying exactly the dynamic
     /// state given: a full continuation when `boundary` is `None`, a
     /// composable one delimited by that boundary otherwise (`prompts.rs`).
-    /// `trampoline` is the one the chain ends in — the current one for a
-    /// capture, the prompt's own for an abort's landing. `crosses_callback`
-    /// is set only for a delimited capture whose prompt is in another
-    /// trampoline (`CpsContinuation::crosses_callback`).
+    /// `trampoline` is the current one for a capture, the prompt's own for an
+    /// abort's landing. `crosses_callback` is set only for a delimited capture
+    /// whose prompt is in another trampoline
+    /// (`CpsContinuation::crosses_callback`).
     ///
     /// The one encoder, as `continuation_cont_value` is the one decoder. The
     /// chain is stored one of two ways: a `Local` is flattened into the
@@ -126,19 +107,12 @@ impl<'a> CpsEvaluator<'a> {
         cont: &ContValue,
         cont_env: &ContEnv,
         boundary: Option<u64>,
-        trampoline: u64,
+        trampoline: Rc<Trampoline>,
         crosses_callback: bool,
         dynamic_winds: &[DynamicWindRecord],
         exception_handlers: HandlerChain,
         prompt_stack: &[PromptFrame],
     ) -> Rc<CpsContinuation> {
-        let sentinel = |name: &str| -> (Rc<CpsExpr>, Rc<str>) {
-            let body = CpsExpr::rc(CpsExprKind::Halt(CpsExpr::rc(CpsExprKind::var(
-                Rc::from(name),
-                ScopeSet::new(),
-            ))));
-            (body, Rc::from(name))
-        };
         let (body, param, env, captured_cont_env, resume) = match cont {
             ContValue::Local {
                 param,
@@ -152,18 +126,11 @@ impl<'a> CpsEvaluator<'a> {
                 local_cont_env.clone(),
                 None,
             ),
-            ContValue::Halt => {
-                let (body, param) = sentinel("__halt_value__");
-                (
-                    body,
-                    param,
-                    self.evaluator.global_env.clone(),
-                    cont_env.clone(),
-                    None,
-                )
-            }
             other => {
-                let (body, param) = sentinel("__resume_value__");
+                // Never run: `resume` is what the continuation goes on with.
+                let param: Rc<str> = Rc::from("__resume_value__");
+                let value = CpsExprKind::var(param.clone(), ScopeSet::new());
+                let body = CpsExpr::rc(CpsExprKind::Halt(CpsExpr::rc(value)));
                 (
                     body,
                     param,
@@ -283,6 +250,34 @@ impl<'a> CpsEvaluator<'a> {
             ContValue::Halt => {
                 // Program termination - return final value as TaggedValue
                 Ok(StepResult::Done(value))
+            }
+
+            ContValue::ReturnToRust { trampoline } if is_current_trampoline(&trampoline) => {
+                // The Rust code that made this run waits for it.
+                Ok(StepResult::Done(value))
+            }
+
+            cont @ ContValue::ReturnToRust { .. } => {
+                // It waits no longer: the run is over, and a continuation has
+                // brought its end here. An error of the call the primitive was
+                // for, whose dynamic environment the chain has come back to
+                // (#1517). The words are the VM's (`refuse_return`).
+                let error = EvalError::SchemeException {
+                    kind: patina_core::ExceptionKind::Error,
+                    message: "a procedure called by a primitive returned after the primitive had: \
+                              a continuation captured inside the call was resumed once the call \
+                              was over, and its value has no primitive to return to"
+                        .to_string(),
+                    irritants_display: String::new(),
+                };
+                self.maybe_route_error_through_cps(
+                    error,
+                    cont,
+                    cont_env,
+                    prompt_stack,
+                    dynamic_winds,
+                    exception_handlers,
+                )
             }
 
             ContValue::CallWithValuesConsumer {

@@ -1872,7 +1872,7 @@ the `current_step: StepResult` local** in `eval_in_env`'s trampoline loop
 | `Evaluator.global_env` | `eval/mod.rs` | `env` |
 | `LibraryRegistry` | `eval/mod.rs` | §5.3 |
 | `Evaluator.pending_escape` | `eval/mod.rs` | Holds `(TaggedValue, Rc<CpsContinuation>)` between set and take — a genuine hidden root, traced by the evaluator's provider. The thread-local `PENDING_ESCAPE` until #682 |
-| Suspended outer `StepResult`s in nested trampolines | `run_trampoline` (`eval/cps_eval/mod.rs`), entered by `apply_from_direct_with` and the `eval` primitive | **Not rooted** — handled by deferral (§7), not by tracing. Since 2026-09-01 only Rust-primitive callbacks and parameter converters run there; a continuation jump's wind thunks are ordinary steps (`ContValue::Jump`) and are traced like any other |
+| Suspended outer `StepResult`s in nested trampolines | `run_trampoline` (`eval/cps_eval/mod.rs`), entered by `apply_from_direct_with` and `ApplyContext::eval_expr` | **Not rooted** — handled by deferral (§7), not by tracing. Since 2026-09-01 only Rust-primitive callbacks and parameter converters run there, and since #1503 only what a host's primitive asks for; a continuation jump's wind thunks are ordinary steps (`ContValue::Jump`) and are traced like any other |
 | A datum's labels (`Labels<'gc>`) | `crates/patina-frontend/src/parser/mod.rs` | Live only while `Parser::parse` reads one outermost datum, and branded with its context (#704): they bind `Value<'gc>`s and cannot outlive the `Cx` the read works through, beneath which nothing collects. The parser itself holds no value between reads |
 | Macro-expansion `MatchEnv` / `Matcher` / `Expander` state | `crates/patina-core/src/pvref.rs` etc. | Live only during expansion, and branded with its context (#704): a `MatchEnv<'gc>` binds `Value<'gc>`s, and it, the matcher and the expander cannot outlive the `Cx` they work through, beneath which nothing collects |
 
@@ -4651,7 +4651,7 @@ driver loop can collect, and nothing in its type says so. The workspace
 `ApplyContext::apply_proc` and `eval_expr`, and `run_synchronously`; the VM's `execute`, `execute_nested`,
 `run_loop_until` and `across_reentry`, and its library loading; the
 tree-walker's `run_trampoline`, every function that starts one (`eval_cps`,
-`CpsEvaluator::eval_in_env`, `apply_from_direct_with`, `eval_core`,
+`CpsEvaluator::eval_in_env`, `apply_from_direct_with`, `eval_expr`, `eval_core`,
 `Evaluator::apply` and their wrappers; the VM routes every nested run through
 `across_reentry`, the tree-walker has no such boundary), its library loading,
 and `eval`'s expansion (`expand_for_eval`, `eval_step`), which loads the

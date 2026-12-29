@@ -309,12 +309,12 @@ pub struct After { objects: Vec<u8> }
 const REENTRY_TAGS: &[(&str, usize)] = &[
     ("may-collect", 41),
     ("wrapper", 9),
-    ("holds-nothing", 30),
+    ("holds-nothing", 31),
     ("rooted", 21),
     ("machine", 8),
     ("guarded", 11),
     ("cx", 20),
-    ("no-driver", 10),
+    ("no-driver", 12),
     ("stub-lent", 5),
     ("test", 22),
 ];

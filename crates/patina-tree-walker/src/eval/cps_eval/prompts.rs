@@ -70,7 +70,10 @@
 
 use super::CpsEvaluator;
 use super::continuation::continuation_cont_value;
-use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult, current_trampoline};
+use super::types::{
+    ContEnv, ContValue, HandlerChain, PromptFrame, StepResult, current_trampoline,
+    is_current_trampoline,
+};
 use crate::eval::error::EvalError;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{CpsContinuation, DynamicWindRecord, ExceptionKind, next_prompt_id};
@@ -253,7 +256,7 @@ impl<'a> CpsEvaluator<'a> {
         // The landing belongs to the trampoline the prompt was pushed in, not to
         // this one: an abort from inside a primitive's callback to a prompt
         // outside it has to unwind through the primitive, and that is what the
-        // jump's arrival decides from this id.
+        // jump's arrival decides from this.
         let landing = self.capture(
             &ContValue::AbortLanding {
                 handler: frame.handler,
@@ -401,7 +404,7 @@ impl<'a> CpsEvaluator<'a> {
             cont_env,
             Some(frame.id),
             current_trampoline(),
-            frame.trampoline != current_trampoline(),
+            !is_current_trampoline(&frame.trampoline),
             &inner_winds,
             handlers.newest(),
             &inner_prompts,
