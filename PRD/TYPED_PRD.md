@@ -91,7 +91,7 @@ That is all that the stages up to [T5](#t5) need. [D2](#d2) was decided at the l
 | [D2](#d2) | How far do the types go? | Decided: conditions about values | [T6](#t6) |
 | [D3](#d3) | What happens in doubt? | Decided: the program is refused, and one writes a test | [T1](#t1) |
 | [D4](#d4) | What is promised where other code begins? | Decided: nothing, except where one asks for a guard | [T7](#t7) |
-| [D5](#d5) | Where does it live, and under what name? | Decided: `(patina typed)`, bundled, marked as an experiment | [T0](#t0) |
+| [D5](#d5) | Where does it live, and under what name? | Decided: `(patina typed)`, bundled, and marked as an experiment until [L1](#l1) | [T0](#t0) |
 | [D6](#d6) | How does one write a type? | Decided: as a set with a name, and conditions as Scheme tests | [T0](#t0) |
 
 <a id="d0"></a>**D0. How much of it?** It is large: 6,750 lines of code. `(patina proof)` has 4,000, and all of `lib/`
@@ -234,7 +234,7 @@ keys alive, and R7RS has none. Decided with it: say so.
   settled, and nobody gets half a library. *Against:* every run needs `-A`, and the tests that walk through `lib/` do
   not see it. For `(patina proof)` the owner decided against this on 2026-12-23.
 
-**Decided 2026-12-25: (a).** The mark goes when [L1](#l1) is finished, as it did for `(patina proof)`.
+**Decided 2026-12-25: (a).** The mark was to go with [L1](#l1), as it did for `(patina proof)`, and it is gone.
 
 <a id="d6"></a>**D6. How does one write a type?** Every type line that somebody writes is written in it.
 
