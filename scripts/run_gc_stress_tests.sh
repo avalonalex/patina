@@ -108,6 +108,7 @@ fi
 # #1311 left them and on the VM alone under stress.
 # #1066 gave escape_from_primitive four, measured 2026-12-29, and #1503
 # three, measured the same day, and scheme_suite one that collects nothing.
+# #1517 has seven of its tests ask the tree-walker too (the same day).
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
 # raise_site_matrix's, which are midway between their two.
 TARGETS=(
@@ -115,7 +116,7 @@ TARGETS=(
     "control_flow_matrix 3 4792 3"            # 9584 (0)
     "cps_features 3 4266 3"                   # 8532 (2)
     "ephemerons 3 6932 38"                    # 13864 (286)
-    "escape_from_primitive 3 27428 39"        # 54856 (106)
+    "escape_from_primitive 3 30792 39"        # 61584 (106)
     "finished_forms_release_code 3 4211 12"   # 8423 (15)
     "gc_tree_walker 101 251861 49"            # 283986 (219736)
     "gc_vm 13 102063 66"                      # 124319 (79808)

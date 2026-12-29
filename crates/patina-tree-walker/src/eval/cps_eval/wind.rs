@@ -5,7 +5,9 @@
 //! - Forcing promises in CPS mode
 
 use super::CpsEvaluator;
-use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult};
+use super::types::{
+    ContEnv, ContValue, HandlerChain, PromptFrame, StepResult, TrampolineGuard, TrampolineKind,
+};
 use crate::eval::error::EvalError;
 use patina_core::continuation::{WindStep, next_wind_step};
 use patina_core::tagged_value::TaggedValue;
@@ -15,7 +17,7 @@ use std::rc::Rc;
 impl<'a> CpsEvaluator<'a> {
     /// Take the next step of a jump to `target`: run one wind thunk between
     /// the live wind stack and the target's, or, with none left, park the
-    /// escape and unwind the Rust stack to the outermost trampoline.
+    /// escape and unwind the Rust stack to the trampoline that resumes it.
     ///
     /// `target` is a full continuation or an abort's landing (`prompts.rs`),
     /// never a composable one: those *return* to their invoker, so they are
@@ -89,12 +91,11 @@ impl<'a> CpsEvaluator<'a> {
             });
         }
 
-        // Arrived. Which trampoline resumes `target` is the one its chain
-        // ends in (`CpsContinuation::trampoline`): this one resumes it in
-        // place, as a step; any other is reached by parking the escape and
-        // unwinding the Rust stack — through every primitive whose callback
-        // this is, each abandoned by the `?` on its loop — until the loop
-        // whose id matches catches it (`run_trampoline`). Before this test
+        // Arrived. A continuation of this trampoline (`CpsContinuation::
+        // trampoline`) is resumed in place, as a step; for any other, the
+        // escape is parked and the Rust stack unwound — through every primitive
+        // whose callback this is, each abandoned by the `?` on its loop — to the
+        // loop that resumes it (`run_trampoline`). Before this test
         // every arrival parked, so a continuation captured *inside* a
         // callback and invoked there escaped the primitive too, and the
         // outermost loop then ran the rest of the callback as the rest of
@@ -105,7 +106,7 @@ impl<'a> CpsEvaluator<'a> {
         if let Some(ContValue::ExitLanding { status }) = &target.resume {
             patina_runtime::exit_status::end_process(*status);
         }
-        if target.trampoline == super::types::current_trampoline() {
+        if super::types::is_current_trampoline(&target.trampoline) {
             return Ok(super::continuation::resume_step(&target, value));
         }
         self.evaluator.set_pending_escape(value, target);
@@ -251,7 +252,7 @@ impl<'a> CpsEvaluator<'a> {
 
     /// Run `proc` on a nested trampoline under the given dynamic environment
     /// — the three stacks of the step that is calling the primitive whose
-    /// callback this is — and return what it delivers to its `Halt`.
+    /// callback this is — and return what it returns.
     ///
     /// Inheriting the stacks is what lets a `raise` inside the callback find
     /// the handlers installed around the primitive, a `dynamic-wind` inside
@@ -259,11 +260,12 @@ impl<'a> CpsEvaluator<'a> {
     /// outside. Until 2026-09-10 the run fabricated empty stacks, and every
     /// one of those found nothing (PRD §6's "primitive's callback" entry).
     ///
-    /// The run has its own trampoline id, so a continuation captured in the
-    /// callback returns here, an outer continuation invoked in the callback
-    /// escapes through the primitive, and the primitive is abandoned by the
-    /// `?` on the step that made the call. A callback's run is nested: it has
-    /// no driver and runs under a `NoGcScope` (`run_trampoline`, #702).
+    /// The call returns to this run by name (`ContValue::ReturnToRust`), so a
+    /// continuation captured in the callback returns here while the primitive
+    /// waits and is refused once it does not (#1517). An outer continuation
+    /// invoked in the callback escapes through the primitive, which is abandoned
+    /// by the `?` on the step that made the call. A callback's run is nested: it
+    /// has no driver and runs under a `NoGcScope` (`run_trampoline`, #702).
     #[expect(
         clippy::disallowed_methods,
         reason = "[holds-nothing] holds nothing: `proc`, `args` and the stacks move into the first \
@@ -278,16 +280,17 @@ impl<'a> CpsEvaluator<'a> {
         exception_handlers: HandlerChain,
     ) -> Result<TaggedValue, EvalError> {
         let env = self.evaluator.global_env.clone();
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback);
         let initial = StepResult::ApplyProc {
             proc,
             args,
-            cont: ContValue::Halt,
+            cont: trampoline.return_to_rust(),
             env,
             cont_env: ContEnv::new(),
             prompt_stack,
             dynamic_winds,
             exception_handlers,
         };
-        self.run_trampoline(initial, None, super::types::TrampolineKind::Callback)
+        self.run_trampoline(initial, None, trampoline)
     }
 }

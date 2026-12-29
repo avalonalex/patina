@@ -626,11 +626,12 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
 /// returns into the primitive that called it, and that Rust frame is gone:
 /// until 5a.0.9 the value went nowhere and the frame that had called the
 /// primitive read a register nothing had written, a panic in a check build
-/// and `()` or a stale word in the plain release one. The VM now lets the
-/// callback's remainder run and raises an error a program can catch where it
-/// returns, in the frame that called the primitive (`RefuseReturn`), so a
-/// `guard` around that call takes it, and one around the invoke does not:
-/// the invoke replaced its stack.
+/// and `()` or a stale word in the plain release one. The tree-walker ended the
+/// form there with no error (#1517). Both now let the callback's remainder run
+/// and raise an error a program can catch where it returns, in the place that
+/// called the primitive (`RefuseReturn`, `ContValue::ReturnToRust`), so a
+/// `guard` around that call takes it, and one around the invoke does not: the
+/// invoke replaced its stack.
 ///
 /// Every way a value reaches the callback's caller is a row: the callback's
 /// own `Return`, a tail call of a primitive, of `values`, of a parameter and
@@ -638,13 +639,11 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
 /// stub frame of a value-form `dynamic-wind`, which inherits the callback's
 /// destination.
 ///
-/// The tree-walker abandons the form (#972's table) and is not asked.
-///
 /// Another call of a callback that waits at the same depth of the stack makes
 /// no difference: see
 /// [`a_callback_that_is_over_does_not_answer_for_a_later_call`].
 #[test]
-fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
+fn a_callback_that_returns_after_its_primitive_has_is_refused() {
     const PRELUDE: &str = "(import (scheme base) \
          (rename (only (test from-rust) member) (member prim-member))) \
          (define log '()) \
@@ -658,8 +657,8 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
                        (string=? (substring m 0 (string-length prefix)) prefix)))))";
     // Each body is the comparator's, after it has saved its continuation in
     // `kin` the first time through; `CALL` is how `prim-member` is called.
-    let run = |call: &str, comparator: &str| {
-        common::eval_program_vm(&format!(
+    let program = |call: &str, comparator: &str| {
+        format!(
             "{PRELUDE} \
              (let ((kin #f) (n 0)) \
                (define (save!) (call/cc (lambda (c) (if (not kin) (set! kin c))))) \
@@ -669,7 +668,7 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
                  (set! n (+ n 1)) \
                  (if (= n 1) (kin #f)) \
                  (reverse log)))"
-        ))
+        )
     };
     let direct = "prim-member 2 '(1 2 3)";
     let cases = [
@@ -720,7 +719,7 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
         ),
     ];
     for (call, comparator, expected) in cases {
-        assert_eq!(run(call, comparator), expected, "{call} {comparator}");
+        common::assert_program_eval_to(&program(call, comparator), expected);
     }
 
     // The other two primitives that call back from Rust.
@@ -734,8 +733,8 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
             "((r v) (r refused))",
         ),
     ] {
-        assert_eq!(
-            common::eval_program_vm(&format!(
+        common::assert_program_eval_to(
+            &format!(
                 "{PRELUDE} \
                  (import (rename (only (test from-rust) assoc) (assoc prim-assoc)) \
                          (rename (only (test from-rust) call-with-port) \
@@ -747,9 +746,8 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
                      (set! n (+ n 1)) \
                      (if (= n 1) (kin #f)) \
                      (reverse log)))"
-            )),
+            ),
             expected,
-            "{call}"
         );
     }
 }
@@ -758,7 +756,8 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
 /// says, a frame that stands for the primitive while the callback runs. It was
 /// taken for that of whichever callback waited at the same depth of the stack,
 /// and so a call that was over answered for a later one. A return whose call is
-/// over is refused, whatever waits.
+/// over is refused, whatever waits. The tree-walker ended the form (#1517), also
+/// where a callback further out was still running, the last program's.
 ///
 /// Each program is asked of the Scheme `member` too, which has no such limit:
 /// there the first call answers again, as in chibi 0.12 and Gauche 0.9.15
@@ -860,25 +859,18 @@ fn a_callback_that_is_over_does_not_answer_for_a_later_call() {
         ),
     ] {
         let of_primitive = format!("{PRELUDE} {program}");
-        assert_eq!(
-            common::eval_program_vm(&of_primitive),
-            rust,
-            "the primitive: {program}"
-        );
+        common::assert_program_eval_to(&of_primitive, rust);
         let of_scheme = of_primitive.replace("(test from-rust)", "(scheme base)");
-        for (backend, answer) in [
-            ("VM", common::eval_program_vm(&of_scheme)),
-            ("tree-walker", common::eval_program_tree_walker(&of_scheme)),
-        ] {
-            assert_eq!(answer, scheme, "{backend}, the Scheme `member`: {program}");
-        }
+        common::assert_program_eval_to(&of_scheme, scheme);
     }
 }
 
 /// The refusal of a late return is an error where no handler is installed too
 /// (#1214). A comparison of a second `member`, on a deeper stack, brings back one
 /// of the first: the error was lost with the second one's stack, and the first
-/// one's caller read a register that nothing had written, `(one (a b))`.
+/// one's caller read a register that nothing had written, `(one (a b))`. On the
+/// tree-walker it was no error at all, and the program went on with its next
+/// form (#1517).
 #[test]
 fn a_late_return_that_nothing_handles_ends_the_form() {
     const PROGRAM: &str = "(import (scheme base) \
@@ -894,20 +886,21 @@ fn a_late_return_that_nothing_handles_ends_the_form() {
                  (let ((c k)) \
                    (set! k #f) \
                    (set! log (cons (search 'two (lambda (x y) (c #t))) log))))))";
-    let vm = common::vm_interpreter();
-    vm.eval_program(PROGRAM).expect("definitions");
-    let error = vm.eval_program("(main)").expect_err("a late return");
-    assert!(
-        error.to_string().contains("returned after the primitive"),
-        "{error}"
-    );
-    let log = vm.eval_program("log").expect("what ran before");
-    assert_eq!(vm.display_tagged(log), "((one #f))");
-    assert_eq!(
-        common::eval_program_vm(&format!(
-            "{PROGRAM} (guard (e (#t (set! log (cons (error-object? e) log)))) (main)) log"
-        )),
-        "(#t (one #f))"
+    fn ends_the_form<B: patina_runtime::Backend>(interp: patina_interpreter::Interpreter<B>) {
+        interp.eval_program(PROGRAM).expect("definitions");
+        let error = interp.eval_program("(main)").expect_err("a late return");
+        assert!(
+            error.to_string().contains("returned after the primitive"),
+            "{error}"
+        );
+        let log = interp.eval_program("log").expect("what ran before");
+        assert_eq!(interp.display_tagged(log), "((one #f))");
+    }
+    ends_the_form(common::vm_interpreter());
+    ends_the_form(common::tree_walker_interpreter());
+    common::assert_program_eval_to(
+        &format!("{PROGRAM} (guard (e (#t (set! log (cons (error-object? e) log)))) (main)) log"),
+        "(#t (one #f))",
     );
     let of_scheme = PROGRAM.replace("(test from-rust)", "(scheme base)");
     common::assert_program_eval_to(&format!("{of_scheme} (main) log"), "((one (b)) (one #f))");
@@ -1062,6 +1055,10 @@ fn an_abort_to_the_prompt_around_a_primitive_leaves_the_primitive() {
         };
         for (what, answer) in [
             ("the primitive", common::eval_program_vm(&of_primitive)),
+            (
+                "the primitive, tree-walker",
+                common::eval_program_tree_walker(&of_primitive),
+            ),
             ("the Scheme `member`", common::eval_program_vm(&of_scheme)),
             (
                 "the Scheme `member`, tree-walker",
@@ -1243,11 +1240,20 @@ fn a_refusal_met_inside_another_callback_leaves_no_handler() {
             for (handlers, parameters) in
                 (0..5).flat_map(|h| parameters.clone().map(move |p| (h, p)))
             {
+                let program = program(handlers, parameters, comparator, near);
                 assert_eq!(
-                    common::eval_program_vm(&program(handlers, parameters, comparator, near)),
+                    common::eval_program_vm(&program),
                     refused,
                     "{comparator}, {handlers} handlers, {parameters} parameters"
                 );
+                // It has no registers for the parameters to be a matter of.
+                if parameters % 24 == 0 {
+                    assert_eq!(
+                        common::eval_program_tree_walker(&program),
+                        refused,
+                        "tree-walker: {comparator}, {handlers} handlers"
+                    );
+                }
             }
         }
     }
@@ -1332,11 +1338,7 @@ fn a_continuation_that_never_returns_into_a_finished_callback_still_resumes() {
         ),
     ];
     for (body, expected) in cases {
-        assert_eq!(
-            common::eval_program_vm(&format!("{PRELUDE} {body}")),
-            expected,
-            "{body}"
-        );
+        common::assert_program_eval_to(&format!("{PRELUDE} {body}"), expected);
     }
 }
 
@@ -2119,11 +2121,14 @@ fn environment_refuses_to_return_a_library_whose_load_never_finished() {
 /// returned: a continuation captured in it and resumed later is refused where
 /// it returns, as a callback's is (#972), and the caller's variables stay as
 /// they were. The VM wrote the code's value into the caller's register 0, and
-/// went on past the call (#981).
+/// went on past the call (#981). The tree-walker ended the form (#1517); and
+/// where such code brought back an earlier form, it answered the primitive with
+/// that form's value and went on, where the primitive is to be left.
 #[test]
 fn code_a_host_primitive_evaluates_does_not_return_to_a_primitive_that_has_returned() {
     use patina_core::{Cx, Value};
-    use patina_interpreter::{ApplyContext, Arity, EvalError, Step};
+    use patina_interpreter::{ApplyContext, Arity, EvalError, HostPrimitives, Interpreter, Step};
+    use patina_runtime::Backend;
 
     fn start<'gc>(
         cx: &mut Cx<'gc>,
@@ -2145,50 +2150,83 @@ fn code_a_host_primitive_evaluates_does_not_return_to_a_primitive_that_has_retur
         Ok(Step::Done(value))
     }
 
-    let root = libraries_that_capture();
-    let mut vm = common::vm_interpreter();
-    vm.backend()
-        .prepend_library_search_path(root.path().to_path_buf());
-    vm.register_resumable(
-        &["host", "re981"],
-        "host-eval",
-        Arity::Exact(2),
-        start,
-        resume,
-    )
-    .expect("a host's primitive");
-    let program = format!(
-        "{RE981} (import (host re981))
-         (define (p a)
-           (let ((v (host-eval '(list (call/cc (lambda (c) (k! c) 1))) here)))
-             (note (list a v))
-             (guard (c (#t (note (list a 'inside)))) (again 5))
-             (note a)))
-         (guard (c (#t (note (error-object? c)))) (p 'mine))
-         (reverse notes)"
-    );
-    let value = vm.eval_program(&program).expect("the program");
-    assert_eq!(vm.display_tagged(value), "((mine 0) #t)");
-
-    // The bodies of the libraries that the code imports run while the
-    // primitive waits too. One that is left to a continuation from outside
-    // leaves the primitive; and one brought back while the code runs, or
-    // later, has nobody to return to either.
-    for (form, answer) in [
-        ("(import (re981 left))", "((first left) #t end)"),
-        ("(begin (import (re981 b)) (again 5))", "(#t end)"),
-    ] {
-        let program = format!(
-            "(set! notes '())
-             (guard (c (#t (note (error-object? c))))
-               (note (list 'first (call/cc (lambda (c) (out! c) (host-eval '{form} here)))))
-               (again 5))
-             (note 'end)
+    /// The answers of a few programs, each run as a form or forms of its own
+    /// after the ones before.
+    fn answers<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) -> Vec<String> {
+        interp
+            .register_resumable(
+                &["host", "re981"],
+                "host-eval",
+                Arity::Exact(2),
+                start,
+                resume,
+            )
+            .expect("a host's primitive");
+        let late = format!(
+            "{RE981} (import (host re981))
+             (define (p a)
+               (let ((v (host-eval '(list (call/cc (lambda (c) (k! c) 1))) here)))
+                 (note (list a v))
+                 (guard (c (#t (note (list a 'inside)))) (again 5))
+                 (note a)))
+             (guard (c (#t (note (error-object? c)))) (p 'mine))
              (reverse notes)"
         );
-        let value = vm.eval_program(&program).expect("the program");
-        assert_eq!(vm.display_tagged(value), answer, "{form}");
+        // The bodies of the libraries that the code imports run while the
+        // primitive waits too. One that is left to a continuation from outside
+        // leaves the primitive; and one brought back while the code runs, or
+        // later, has nobody to return to either.
+        let imports = [
+            "(import (re981 left))",
+            "(begin (import (re981 b)) (again 5))",
+        ]
+        .map(|form| {
+            format!(
+                "(set! notes '())
+                     (guard (c (#t (note (error-object? c))))
+                       (note (list 'first (call/cc (lambda (c) (out! c) (host-eval '{form} here)))))
+                       (again 5))
+                     (note 'end)
+                     (reverse notes)"
+            )
+        });
+        let earlier_form = "(set! notes '())
+             (define n 0)
+             (define r (+ 1 (call/cc (lambda (c) (k! c) 1))))
+             (set! n (+ n 1))
+             (if (< n 3) (note (list 'answered (host-eval '(again 10) here))))
+             (list r n notes)";
+        let imports = imports.iter().map(String::as_str);
+        [late.as_str()]
+            .into_iter()
+            .chain(imports)
+            .chain([earlier_form])
+            .map(|program| {
+                let value = interp.eval_program(program).expect("the program");
+                interp.display_tagged(value)
+            })
+            .collect()
     }
+
+    let root = libraries_that_capture();
+    let vm = common::vm_interpreter();
+    vm.backend()
+        .prepend_library_search_path(root.path().to_path_buf());
+    let tw = common::tree_walker_interpreter();
+    tw.backend()
+        .prepend_library_search_path(root.path().to_path_buf());
+    let late = "((mine 0) #t)";
+    let earlier_form = "(11 1 ())";
+    assert_eq!(
+        answers(vm),
+        [late, "((first left) #t end)", "(#t end)", earlier_form]
+    );
+    // It still ends the form that re-enters a library's body after the load,
+    // whoever asked for the load: #779's question.
+    assert_eq!(
+        answers(tw),
+        [late, "((first left) end)", "(end)", earlier_form]
+    );
 }
 
 /// Runs `program` on both backends with `root` searched for libraries first,
