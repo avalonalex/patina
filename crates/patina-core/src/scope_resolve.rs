@@ -31,7 +31,10 @@
 //! identifiers of one name exactly if one of them had come out of an expansion
 //! by then that the other had not, and the expansions' scopes say so. This is
 //! what psyntax asks of the marks at each rib. The binding forms' scopes below
-//! decide nothing: they say only how deep each of the two was written.
+//! decide nothing: they say only how deep each of the two was written. With
+//! `syntax-rules` they are the same as well, since what came out of the same
+//! expansions has been in the same binding forms. So no program tells this rule
+//! from one that compares them too; only the tests of this crate do.
 //!
 //! **What was here before.** Flatt's rule ("Binding as Sets of Scopes", POPL
 //! 2016): a binder captures a reference if the reference carries *all* the

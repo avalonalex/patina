@@ -1280,16 +1280,16 @@ added later. Chez, Racket and Guile have one. Three places here would use it:
 the proof library, whose manual expects it of this plan, the bundled SRFI 64,
 and the plan for types. Error messages do not need it.
 
-**11. The lookup rule now.** *Decided 2026-12-27: yes, as [#1447].* It closes
-[#771], [#888] and [#1381], and it makes the fixes of [#1296] and [#874]
-simpler. With a no, such programs stay refused or wrong until stage 1 is done, a
-`do` loop at top level with a variable `loop` among them. The price: about 70
-new lines, and eight Rust tests and Track H's specification written anew. On the
-tree-walker, loading 24 libraries takes 1.2% more instructions, and a loop
-through a recursive macro 6% more. On the VM the loading takes 0.06% more, and
-the loop the same ([Evidence](#evidence)). A pull request that costs the
-tree-walker more than 0.5% on the average of the benchmarks goes to the owner
-(§11.4 of the GC plan). That average was not measured.
+**11. The lookup rule now.** *Decided 2026-12-27: yes, as [#1447]. Built
+2026-12-29.* It closes [#771], [#888] and [#1381], and it makes the fixes of
+[#1296] and [#874] simpler. With a no, such programs would have stayed refused
+or wrong until stage 1, a `do` loop at top level with a variable `loop` among
+them. The trial made the tree-walker slower, by 1.2% in loading 24 libraries and
+by 6% in a loop through a recursive macro ([Evidence](#evidence)). The change
+itself does not. On the average of the benchmarks the tree-walker takes 0.8%
+fewer instructions, and it takes 0.9% fewer for the libraries and 7% fewer for
+such a loop. The VM takes 0.3% fewer for the libraries, and the same as before
+on the standard set.
 
 **12. Definitions in expressions.** *Decided 2026-12-27: as proposed.* The
 Procedural Fascicle calls them a violation, and chibi, Guile, Chez and Racket
