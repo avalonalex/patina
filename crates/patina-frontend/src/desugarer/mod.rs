@@ -995,6 +995,9 @@ impl<'a> Desugarer<'a> {
         let mut forms = body_tvs.to_vec();
         let defined = self.body_definition_names(&forms, cx, &mut scan);
         if !scan.rebound {
+            // Before the variables: each of them puts the body's scope on every
+            // name that is spelled like it, and a keyword among these would no
+            // longer be found by the scopes of its definition.
             Self::scope_keywords(&defined.keywords, &mut forms, keyword_scope, cx);
             let (body, mut forms) =
                 self.enter_found_names(defined.variables, &forms, binding_scope, cx);

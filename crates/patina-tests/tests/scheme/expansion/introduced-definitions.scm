@@ -32,9 +32,9 @@
 ;;
 ;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15) ─────────────────────────
 ;;
-;;   patina VM / tree-walker   41 pass
-;;   chibi                     40 pass, 1 fail — outer-keyword capture (#269)
-;;   Gauche                    37 pass, 4 fail — duplicate-formal latitude, and
+;;   patina VM / tree-walker   42 pass
+;;   chibi                     41 pass, 1 fail — outer-keyword capture (#269)
+;;   Gauche                    38 pass, 4 fail — duplicate-formal latitude, and
 ;;                             a template's reference taken by a body (#1508)
 ;;
 ;; All five differences are recorded in DIVERGENCES.tsv. #269 removes the
@@ -558,6 +558,32 @@
 
 (test-equal "nor does a variable named by the use, bound in the body, hide the keyword"
   '(theirs inside) (keeps-bound))
+
+;; The body can have both, a keyword whose name another macro has supplied and
+;; a variable that is spelled like it. If a body in it defines the first name
+;; again, then the second still means the variable. This was refused as
+;; ambiguous (#771), and it is again if the body's variables get their scope
+;; before its keywords do.
+(define-syntax define-both
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define-syntax with-keyword
+         (syntax-rules ()
+           ((_ n key)
+            (define (n)
+              (define-syntax key (syntax-rules () ((_) 'keyword)))
+              (define (mine) 'variable)
+              (list (key) (mine)
+                    (let ()
+                      (define (key) 'inner)
+                      (list (key) (mine))))))))
+       (with-keyword name mine)))))
+(define-both keyword-beside-a-variable)
+
+(test-equal "and a keyword beside a variable that is spelled like it is another name"
+  '(keyword variable (inner variable))
+  (keyword-beside-a-variable))
 
 ;; What the body's own macros mention is the body's, whichever comes first
 ;; (#1296).
