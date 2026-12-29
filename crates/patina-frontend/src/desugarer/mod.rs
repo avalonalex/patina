@@ -3960,11 +3960,12 @@ impl<'a> Desugarer<'a> {
         // never equal the use-site environment, so `link_definition_env_refs`
         // ran its whole per-symbol loop for every `letrec-syntax` macro.
         //
-        // The literals of a `letrec-syntax` macro do need `body_env`: they are
-        // looked up in this environment, and do not find the form's keywords
-        // (#1296). That waits for #771: with the keywords in reach, a literal
-        // is ambiguous if a name that the use of a macro passed in is bound
-        // here and is spelled like it.
+        // A `letrec-syntax` macro does need `body_env`: its literals are looked
+        // up in this environment, and do not find the form's keywords, and nor
+        // does a reference of its template where an enclosing body has a macro
+        // of that name (#1296). That waits for #771: with the keywords in reach,
+        // a literal that names a variable around the form is ambiguous if the
+        // form binds a name of the same spelling that a macro's use passed in.
         let compile_env = env.clone();
         let transformer_scopes = if is_letrec {
             definition_scopes.clone()

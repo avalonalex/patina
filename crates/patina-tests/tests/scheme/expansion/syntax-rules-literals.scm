@@ -74,6 +74,10 @@
 ;; Five more (2026-12-25, #1285) for a literal and a global spelled
 ;; differently: 41 total, all passing on both Patina backends. Chibi and
 ;; Gauche pass all five.
+;; One (#1389) and four more (2026-12-29, #1296) for a literal that names a
+;; macro of the same body or `letrec-syntax`: 46 total, 45 passes and one
+;; expected failure on both Patina backends. Chibi passes all five. Gauche fails
+;; the last one, with the defect of its other row.
 ;;
 ;; ── Where the rest of `hygiene.rs` went ─────────────────────────────────────
 ;;
@@ -251,26 +255,26 @@
 ;; of one keyword `k` that two expansions made: the expansions of two macros,
 ;; and then two expansions of one macro.
 ;;
-;; Both mean the `let-syntax`'s `k`, since the two macros stand outside of the
-;; body that defines a `k` of its own. There Patina gives each expansion's
-;; mention a location of its own, so only the keyword itself can make them one.
-;; Until #1508 the two macros stood in the same body as the second `k`, which
-;; Patina did not find for them (#1296). The unit test
+;; Patina takes the outer `k` for both, and gives each expansion's mention a
+;; location of its own, so only the keyword itself can make them one. That it
+;; takes this `k` is the open half of #1296: chibi, Gauche and Chez take the
+;; `letrec-syntax`'s. The answer is `yes` either way, but once that is repaired
+;; this row no longer needs the rule. (Until #1508 did so for a body, it had
+;; the three macros in one.) The unit test
 ;; `two_relinked_identifiers_match_by_location_or_one_keyword`, in
-;; `patina-macros`, holds the rule too.
+;; `patina-macros`, holds it in any case.
 (test-equal "two templates' mentions of one keyword are one binding" '(yes yes)
   (let-syntax ((k (syntax-rules () ((_) 'outer))))
-    (let ()
-      (define-syntax k-matcher
-        (syntax-rules (make use)
-          ((_ make name)
-           (define-syntax name (syntax-rules (k) ((_ k) 'yes) ((_ x) 'no))))
-          ((_ use m) (m k))))
-      (define-syntax feed-k (syntax-rules () ((_ m) (m k))))
-      (let ()
-        (define-syntax k (syntax-rules () ((_) 'inner)))
-        (k-matcher make is-k)
-        (list (feed-k is-k) (k-matcher use is-k))))))
+    (letrec-syntax
+        ((k-matcher
+          (syntax-rules (make use)
+            ((_ make name)
+             (define-syntax name (syntax-rules (k) ((_ k) 'yes) ((_ x) 'no))))
+            ((_ use m) (m k))))
+         (feed-k (syntax-rules () ((_ m) (m k))))
+         (k (syntax-rules () ((_) 'inner))))
+      (k-matcher make is-k)
+      (list (feed-k is-k) (k-matcher use is-k)))))
 
 ;; ── Literals that arrive through a macro ────────────────────────────────────
 ;;
@@ -691,8 +695,7 @@
             (later? later)))))
 
 ;; `letrec-syntax` still answers `(other other other)`. Its macros cannot see
-;; its keywords before #771 is repaired: a literal would be ambiguous where the
-;; use of a macro passes in a name that is spelled like it and is bound here.
+;; its keywords before #771 is repaired, or the row after this one would fail.
 (cond-expand (patina (test-expect-fail 1)) (else))
 (test-equal "and one of the same letrec-syntax" '(same same other)
   (letrec-syntax
@@ -701,18 +704,20 @@
        (later (syntax-rules () ((_) 0))))
     (list (itself itself) (later? later) (later? itself))))
 
-;; That program. It was right before and is right now.
-(define-syntax define-beside-mark
+;; The literal is the template's variable around the form. The keyword that the
+;; form binds has the same spelling, but the use of the macro passed it in. With
+;; that one in reach too, neither has the larger scopes, and the literal is an
+;; "ambiguous reference".
+(define-syntax define-around-mark
   (syntax-rules ()
     ((_ name given)
-     (begin
-       (define (mark) 'outside)
-       (define (name)
-         (letrec-syntax ((mark? (syntax-rules (mark) ((_ mark) 'same) ((_ x) 'other)))
-                         (given (syntax-rules () ((_) 'theirs))))
-           (list (mark? mark) (given))))))))
-(define-beside-mark finds-mark mark)
-(test-equal "nor does a name that the use passes in there disturb a literal"
-  '(same theirs) (finds-mark))
+     (define (name)
+       (define mark 'around)
+       (letrec-syntax ((mark? (syntax-rules (mark) ((_ mark) 'same) ((_ x) 'other)))
+                       (given (syntax-rules () ((_) 'theirs))))
+         (let ((mark 'inside)) (mark? mark)))))))
+(define-around-mark finds-mark mark)
+(test-equal "a letrec-syntax keyword named by the use disturbs no literal" 'other
+  (finds-mark))
 
 (test-end)

@@ -32,9 +32,9 @@
 ;;
 ;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15) ─────────────────────────
 ;;
-;;   patina VM / tree-walker   39 pass
-;;   chibi                     38 pass, 1 fail — outer-keyword capture (#269)
-;;   Gauche                    35 pass, 4 fail — duplicate-formal latitude, and
+;;   patina VM / tree-walker   41 pass
+;;   chibi                     40 pass, 1 fail — outer-keyword capture (#269)
+;;   Gauche                    37 pass, 4 fail — duplicate-formal latitude, and
 ;;                             a template's reference taken by a body (#1508)
 ;;
 ;; All five differences are recorded in DIVERGENCES.tsv. #269 removes the

@@ -1066,15 +1066,14 @@ it for the new expander, so the record has to come first.
 | [#826] | an import in the middle of a form is a stop, which collects on the VM. The tree-walker's window is written down as a limit, as the issue allows |
 | [#855] | the expander refuses the definition itself |
 
-**Fixed since, in today's expander:** [#1285], [#1295], [#887] and [#1296], and
-with them [#1394], [#1508], [#1406], [#1380], [#1421] and [#1426]. Their tests
-hold for the new expander too. The last four repaired how today's desugarer looks
-ahead in a body for its definitions, which the order in [A body](#a-body)
-replaces.
+**Fixed since, in today's expander:** [#1285], [#1295] and [#887], and with them
+[#1394], [#1508], [#1406], [#1380], [#1421] and [#1426]. With [#1508] came the
+half of [#1296] that is about the macros of a body. Their tests hold for the new
+expander too. The last four repaired how today's desugarer looks ahead in a body
+for its definitions, which the order in [A body](#a-body) replaces.
 
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
-- a body uses a macro that it defines further down, and gets an outer one;
 - generated local names are ordinary names that a program can read;
 - a library's macro takes the program's variable for a name that its library
   does not bind;
@@ -1089,8 +1088,9 @@ replaces.
 - `(scheme r5rs)` lacks `eq?`, `eqv?` and `equal?`;
 - the engine's [repairs](#repairs-of-the-pattern-and-template-engine).
 
-A variable that a macro binds and its own inner macros do not see (`sum-from`)
-was on this list. It is part of [#1447] now.
+Two more were on this list. A variable that a macro binds and its own inner
+macros do not see (`sum-from`) is part of [#1447] now, and a body that uses a
+macro above its definition, and gets an outer one, is [#1515].
 
 **Fixes in today's expander need not wait for this.** Their tests carry over,
 and so do the rules, though not the code.
@@ -1099,6 +1099,7 @@ and so do the rules, though not the code.
 |---|---|---|
 | [#1286] | a few lines in the desugarer | nothing |
 | [#1447]: [#771] with [#888] and [#1381] | about 50 new lines in three files, tried in the copy, with 20 more in two files for `sum-from`. The "ambiguous reference" error goes, and eight Rust tests and Track H's specification are written anew | nothing |
+| [#1296], the half that is left: `letrec-syntax` | a few lines: compile its transformers where its keywords are bound. Tried with [#1508] | [#1447]. Without it, some literals become ambiguous that are right today |
 | [#1448]: [#874] with [#890] | 120 to 180 lines in five files, the literal matcher among them | [#1447] |
 | The engine's repairs | not sized | their issues |
 
@@ -1342,7 +1343,7 @@ expander](#issues-that-this-closes): what the rows say of [#887], [#1285] and
 | A macro of a `letrec-syntax` uses a variable that the form's own body defines | finds it, as in chibi and Chez | unbound, as in Gauche and Racket: the draft makes that body a body of its own |
 | A literal and another binding with the same value ([#1285]) | match | do not match |
 | A literal and the same binding under another name, by a renamed import ([#1285]) | match only for some values | match |
-| A literal that names its own macro or a later one of the same body, or any of the same `letrec-syntax` ([#1296]) | does not match | matches |
+| A literal that names a macro of the same `letrec-syntax`, its own one included ([#1296]) | does not match | matches |
 | An ellipsis chosen by the program, where a macro writes a macro and another identifier has the same spelling | taken for the ellipsis, mostly an error | told apart |
 | A literal, where only one of the two names is bound and as a global | matches | does not ([decision 4](#decisions-for-the-owner)) |
 | `else`, `=>`, `...`, `_`, `unquote` or `syntax-rules` in a library that does not import it, and the last three also where something shadows them ([#778]) | taken as the keyword | an ordinary name, as in Chez. So two `_` in one pattern under a variable `_` are a syntax error |
@@ -1800,3 +1801,5 @@ waiting on, #289–#291 were closed by #316 and triage family 41 by #318 and
 [#1441]: https://github.com/avalonalex/patina/issues/1441
 [#1447]: https://github.com/avalonalex/patina/issues/1447
 [#1448]: https://github.com/avalonalex/patina/issues/1448
+[#1508]: https://github.com/avalonalex/patina/issues/1508
+[#1515]: https://github.com/avalonalex/patina/issues/1515

@@ -119,8 +119,9 @@
 ;; beside a generated macro `((kc-tag 1) (kc-tag 2) (kc-tag 3))`, in the
 ;; file's order. A body's `define-syntax` does the same there, so the #1508
 ;; rows have `(inside outside outside outside (the-librarys inside))`: right
-;; for the library's variable, and not for its keyword. Gauche keeps each expansion's keyword its own, as Patina
-;; does, and it is the arbiter of these rows.
+;; for the library's variable, and not for its keyword. Gauche keeps each
+;; expansion's keyword its own, as Patina does, and it is the arbiter of these
+;; rows.
 ;;
 ;; A row that writes the library's variable and then reads it through
 ;; another path does the two in a `let*`, never as two operands of one call:

@@ -420,10 +420,11 @@ scope of its own inside the one of the form's keywords, so it means what
 see what the body defines (#1421).
 
 **The keywords of a body (#1508, #1296).** All the macros that a body defines are
-compiled and bound in one environment, the body's (`desugar_body_tagged`), and
-those of a `letrec-syntax` in the one that binds its keywords
-(`prepare_local_syntax`). So the templates and the literals of such a macro find
-the macro itself, and the ones that come after it.
+compiled and bound in one environment, the body's (`desugar_body_tagged`). So the
+templates and the literals of such a macro find the macro itself, and the ones
+that come after it. The transformers of a `letrec-syntax` are still compiled
+outside of the environment that binds its keywords (`prepare_local_syntax`), and
+do not always find them. That half of #1296 waits for the lookup rule of #1447.
 
 A keyword that a template defines in a body also gets a new scope. The desugarer
 puts it on every identifier of the body that has this name and the very same
