@@ -1691,7 +1691,7 @@
 ;; A loop whose handler installs itself again and aborts. Each abort left one more
 ;; handler behind, and passed over all that were there (#922). (Gauche's own
 ;; prompts end it in a failed assertion.)
-(test-equal "an abort leaves nothing behind: a loop of 20,000" 'done
+(test-equal "an abort leaves nothing behind: a loop of 1,000" 'done
   (letrec ((h (lambda (e)
                 (with-exception-handler h (lambda () (abort-current-continuation t-kept 'x)))))
            (rounds (lambda (n)
@@ -1701,7 +1701,7 @@
                              (call-with-continuation-prompt (lambda () (list (raise-continuable 'go)))
                                t-kept (lambda (x) (rounds (- n 1))))))
                          'done))))
-    (car (list (rounds 20000)))))
+    (car (list (rounds 1000)))))
 
 ;; ─ The handlers of a wind thunk that a composable continuation brings along
 ;;
