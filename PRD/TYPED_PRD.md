@@ -466,8 +466,8 @@ the system asked for its expansion.
 finds on the way. The prototype found eight. Four are about macros:
 [#1285](https://github.com/avalonalex/patina/issues/1285), [#1286](https://github.com/avalonalex/patina/issues/1286),
 [#1295](https://github.com/avalonalex/patina/issues/1295) and [#1296](https://github.com/avalonalex/patina/issues/1296).
-The second is still there, and so is the half of the last that is about `letrec-syntax`, which the checker does not
-take. The others are repaired. Two were about numbers: [#1289](https://github.com/avalonalex/patina/issues/1289) and
+The second is still there, the others are repaired. Two were about numbers:
+[#1289](https://github.com/avalonalex/patina/issues/1289) and
 [#1297](https://github.com/avalonalex/patina/issues/1297). And two were in bundled libraries:
 [#1290](https://github.com/avalonalex/patina/issues/1290) and [#1291](https://github.com/avalonalex/patina/issues/1291).
 T1 has found three more so far: `-I` does not always come first

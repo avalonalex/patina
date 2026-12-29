@@ -86,13 +86,16 @@
 ;; of #1406: `(outside outside outside outside (the-librarys the-librarys))`.
 ;; Gauche answers both as asserted; chibi does not (below).
 ;;
+;; **#1296 added one row that failed before it**, on both backends, after those
+;; of #1508. Gauche and chibi answer it as asserted.
+;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
 ;; Relinking applies to a macro from *another* library, so the macros are
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all eighty-one rows as
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all eighty-two rows as
 ;; asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
@@ -101,9 +104,9 @@
 ;; 2026-11-17; the row on a definer's keyword beside an earlier generated
 ;; macro, and the whole file again, 2026-11-20; the rows of #1285, #1295,
 ;; #887 and #1394, and the whole file again, 2026-12-26; the rows of #1406,
-;; and the whole file again, 2026-12-27; those of #1508, and the whole file
-;; again, 2026-12-29). It agrees on
-;; seventy of the eighty-one. The eleven it does not are seven of the
+;; and the whole file again, 2026-12-27; those of #1508, then that of #1296,
+;; and the whole file again both times, 2026-12-29). It agrees on
+;; seventy-one of the eighty-two. The eleven it does not are seven of the
 ;; nine rows on a keyword an expansion introduces under its library's
 ;; private spelling, the generated definer's row, the row on a
 ;; definer's keyword beside an earlier generated macro and the two of
@@ -1598,6 +1601,38 @@
 (test-equal "and past the program's variable and keyword of that name"
   '(inside outside inside outside (the-librarys the-librarys) the-programs the-programs)
   (list (kb-in-3) (kb-out-3) (kb-in-4) (kb-out-4) (read-kb) kb-item (kb-word)))
+
+;; #1296: a template writes a `letrec-syntax`, and a literal in it has the
+;; library's private name. That is the form's keyword where the form binds one
+;; of the name. The keyword that the use names is another one, though it is
+;; spelled so. The first `same` was `other`.
+(define-library (probe keywordform)
+  (import (scheme base))
+  (export kf-binds-it kf-binds-the-given)
+  (begin
+    (define (kf-item) 'the-librarys)
+    (define-syntax kf-binds-it
+      (syntax-rules ()
+        ((_)
+         (letrec-syntax
+             ((item? (syntax-rules (kf-item) ((_ kf-item) 'same) ((_ x) 'other)))
+              (kf-item (syntax-rules () ((_) 'the-forms))))
+           (list (item? kf-item) (item? item?) (kf-item))))))
+    (define-syntax kf-binds-the-given
+      (syntax-rules ()
+        ((_ given)
+         (letrec-syntax
+             ((item? (syntax-rules (kf-item) ((_ kf-item) 'same) ((_ x) 'other)))
+              (given (syntax-rules () ((_) 'the-forms))))
+           (list (item? kf-item) (item? given) (kf-item) (given))))))))
+
+(import (probe keywordform))
+
+(define (keyword-forms) (list (kf-binds-it) (kf-binds-the-given kf-item)))
+
+(test-equal "a letrec-syntax keyword of a private name is what a literal beside it means"
+  '((same other the-forms) (same other the-librarys the-forms))
+  (keyword-forms))
 
 ;; Last but one in the file: the program defines `else`. The generated macro's
 ;; literal is the library's `else`, which is `cond`'s; the program's is not.
