@@ -47,7 +47,7 @@ class Entry:
         said = re.fullmatch(r'(accepted.*?)\. +(\d+) believed\.(?: +Passed on by (.*)\.)?', ' '.join(head.split()))
         if not said: sys.exit('%s: it does not say what the checker answers' % self.name)
         self.verdict, self.believed, self.passed_on = said[1], int(said[2]), (said[3] or '').split()
-        self.right, self.wrong, self.strict, self.versions = [], [], [], []
+        self.right, self.wrong, self.strict, self.versions, self.asked = [], [], [], [], 0
         for kind, text in zip(parts[::2], parts[1::2]):
             if kind[:3] == 'in ':
                 part = lambda c: '\n'.join(l[2:] for l in text.split('\n') if l[:1] == c)
@@ -106,6 +106,8 @@ def the_lines(e, folder):
     head = r'\(define-library \(opened \1) (export %s)' % ' '.join(sorted({*names} - e.exports)).replace('\\', r'\\')
     new.write_text(re.sub(r'\(define-library\s+\((.*?)\)', head.replace(r'\(', '('), sld.read_text(), count=1))
     said = run('-I', folder / 'lib', root / 'scripts/typed/lines.scm', 2, new.with_suffix('.types'))
+    asked = re.search(r': (\d+) lines asked', said)
+    e.asked = int(asked[1]) if asked else 0
     if 'each line says what is so' not in said or 'for what is not exported' in said: yield said
 def right_uses(e, folder):
     words = set(re.findall(r'[^\s()"\';`,]+', re.sub(r'"[^"]*"', '', '\n'.join(l[0] for l in e.right))))
@@ -164,8 +166,8 @@ def main(names):
         for found in pool.map(do, work): bad += found
     for name, m in bad: print('%s: %s\n' % (name, m))
     count = lambda *kinds: sum(len(getattr(e, k)) for e in entries for k in kinds)
-    print('%d entries, %d right uses, %d wrong ones, %d wrong versions: %s' % (
-        len(entries), count('right'), count('wrong', 'strict'), count('versions'),
+    print('%d entries, %d right uses, %d wrong ones, %d wrong versions, %d lines asked: %s' % (
+        len(entries), count('right'), count('wrong', 'strict'), count('versions'), sum(e.asked for e in entries),
         '%d mistakes' % len(bad) if bad else 'all as it says'))
     return 1 if bad else 0
 if __name__ == '__main__': sys.exit(main(sys.argv[1:]))

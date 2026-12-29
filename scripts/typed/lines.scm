@@ -284,7 +284,7 @@
       (lambda (p) (let next ((x (read p))) (if (eof-object? x) '() (cons x (next (read p))))))))
   (define lines (filter (lambda (f) (memq (car f) '(: believe))) forms))
   (define (for-nobody? l)               ; no value has the type Nothing
-    (let ((t (caddr l))) (and (pair? t) (eq? '-> (car t)) (memq 'Nothing (cdr t)) #t)))
+    (let ((t (caddr l))) (and (pair? t) (eq? '-> (car t)) (memq 'Nothing (needs-of (parts-of t))) #t)))
   (define (left-out? l) (memq (cadr l) not-asked))
   (define asked-lines '())
   (define all 0)
@@ -299,7 +299,7 @@
    (lambda (l)
      (define end (+ (now) (/ seconds (length asked-lines))))
      (let next ((n 0) (good 0))
-       (let ((r (and (< n 5000) (or (< n 20) (< (now) end)) (apply ask l))))
+       (let ((r (and (< n 5000) (or (< n 20) (= good 0) (< (now) end)) (apply ask l))))
          (cond (r (next (+ n 1) (if (eq? r #t) (+ good 1) good)))
                ((= good 0)
                 (set! failures (+ failures 1))
