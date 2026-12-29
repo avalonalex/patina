@@ -21,7 +21,7 @@ use patina_core::{
 };
 use patina_runtime::{LibraryLoaderRegistry, LibraryRegistry};
 
-use super::super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult};
+use super::super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, SharedCont, StepResult};
 use super::StepRoots;
 use crate::eval::Evaluator;
 use crate::eval::debug::DebugConfig;
@@ -42,7 +42,7 @@ fn cont_env_holding(value: TaggedValue) -> ContEnv {
         Rc::from("k"),
         ContValue::ForceCache {
             promise: value,
-            original_cont: Box::new(ContValue::Halt),
+            original_cont: SharedCont::new(ContValue::Halt),
         },
     )
 }
@@ -68,7 +68,7 @@ fn stacks(heap: &Heap, s: &mut Sentinels, step: &'static str) -> Stacks {
             handler: s.pair(heap, label("prompt_stack: PromptFrame.handler")),
             cont: ContValue::CallWithValuesConsumer {
                 consumer: s.vector(heap, label("prompt_stack: PromptFrame.cont")),
-                original_cont: Box::new(ContValue::Halt),
+                original_cont: SharedCont::new(ContValue::Halt),
             },
             wind_depth: 0,
             trampoline: patina_core::Trampoline::new(patina_core::TrampolineKind::Form, None),
@@ -148,7 +148,7 @@ fn every_step_result_field_is_traced() {
         StepResult::InvokeContinuation {
             cont: ContValue::DynamicWindAfterDone {
                 result_value: invoke_cont,
-                original_cont: Box::new(ContValue::Halt),
+                original_cont: SharedCont::new(ContValue::Halt),
             },
             value: invoke_value,
             env: env_holding(&shared, invoke_env),
@@ -162,7 +162,7 @@ fn every_step_result_field_is_traced() {
             args: vec![apply_arg],
             cont: ContValue::DynamicWindAfterDone {
                 result_value: apply_cont,
-                original_cont: Box::new(ContValue::Halt),
+                original_cont: SharedCont::new(ContValue::Halt),
             },
             env: env_holding(&shared, apply_env),
             cont_env: cont_env_holding(apply_cont_env),
@@ -175,7 +175,7 @@ fn every_step_result_field_is_traced() {
             cont: ContValue::ResumePrimitive {
                 index: 0,
                 state: collect_cont,
-                original_cont: Box::new(ContValue::Halt),
+                original_cont: SharedCont::new(ContValue::Halt),
             },
             env: env_holding(&shared, collect_env),
             cont_env: cont_env_holding(collect_cont_env),
@@ -188,7 +188,7 @@ fn every_step_result_field_is_traced() {
             cont: ContValue::ResumePrimitive {
                 index: 0,
                 state: load_cont,
-                original_cont: Box::new(ContValue::Halt),
+                original_cont: SharedCont::new(ContValue::Halt),
             },
             cont_env: cont_env_holding(load_cont_env),
             prompt_stack: load_stacks.prompt_stack,

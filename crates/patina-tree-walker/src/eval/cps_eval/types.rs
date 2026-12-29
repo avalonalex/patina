@@ -163,7 +163,7 @@ pub(super) fn take_unhandled_in_callback() -> bool {
 // module docs there. Re-exported here so the evaluator keeps referring to them
 // unqualified.
 pub(super) use patina_core::TrampolineKind;
-pub(super) use patina_core::cont_value::{ContEnv, ContValue, PromptFrame};
+pub(super) use patina_core::cont_value::{ContEnv, ContValue, PromptFrame, SharedCont};
 pub(super) use patina_core::handler_chain::HandlerChain;
 
 // ==================== StepResult ====================

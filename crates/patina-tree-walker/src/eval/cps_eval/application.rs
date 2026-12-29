@@ -16,7 +16,7 @@
 //! `vm_control_primitive`.
 
 use super::CpsEvaluator;
-use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult};
+use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, SharedCont, StepResult};
 use crate::eval::error::EvalError;
 use patina_core::cps_expr::{CpsParam, CpsPrimitive, LambdaShape};
 use patina_core::tagged_value::TaggedValue;
@@ -474,7 +474,7 @@ impl<'a> CpsEvaluator<'a> {
         // 3. Passes result to the original continuation
         let values_cont = ContValue::CallWithValuesConsumer {
             consumer,
-            original_cont: Box::new(cont),
+            original_cont: SharedCont::new(cont),
         };
 
         // Call producer with the values continuation
@@ -611,7 +611,7 @@ impl<'a> CpsEvaluator<'a> {
                 before,
                 after,
                 body,
-                original_cont: Box::new(cont),
+                original_cont: SharedCont::new(cont),
             },
             env: self.evaluator.global_env.clone(),
             cont_env,
@@ -677,7 +677,7 @@ impl<'a> CpsEvaluator<'a> {
         // Create cleanup continuation that takes the handler off when the thunk
         // completes
         let cleanup_cont = ContValue::ExceptionHandlerCleanup {
-            original_cont: Box::new(cont),
+            original_cont: SharedCont::new(cont),
         };
 
         let installed = exception_handlers.install(&self.evaluator.heap.borrow(), handler);
@@ -1115,7 +1115,7 @@ impl<'a> CpsEvaluator<'a> {
         self.resumable_step(
             index,
             step,
-            *original_cont,
+            original_cont.take(),
             cont_env,
             prompt_stack,
             dynamic_winds,
@@ -1166,7 +1166,7 @@ impl<'a> CpsEvaluator<'a> {
                 cont: ContValue::ResumePrimitive {
                     index,
                     state,
-                    original_cont: Box::new(cont),
+                    original_cont: SharedCont::new(cont),
                 },
                 env: self.evaluator.global_env.clone(),
                 cont_env,
@@ -1185,7 +1185,7 @@ impl<'a> CpsEvaluator<'a> {
                     cont: ContValue::ResumePrimitive {
                         index,
                         state,
-                        original_cont: Box::new(cont),
+                        original_cont: SharedCont::new(cont),
                     },
                     cont_env,
                     prompt_stack,
@@ -1199,7 +1199,7 @@ impl<'a> CpsEvaluator<'a> {
                     cont: ContValue::ResumePrimitive {
                         index,
                         state,
-                        original_cont: Box::new(cont),
+                        original_cont: SharedCont::new(cont),
                     },
                     env: self.evaluator.global_env.clone(),
                     cont_env,
@@ -1212,7 +1212,7 @@ impl<'a> CpsEvaluator<'a> {
                 let resume = |cont| ContValue::ResumePrimitive {
                     index,
                     state,
-                    original_cont: Box::new(cont),
+                    original_cont: SharedCont::new(cont),
                 };
                 let context = super::callback::CallbackContext {
                     cps: self,

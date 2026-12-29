@@ -31,8 +31,8 @@ use crate::scope::{ScopeId, ScopeSet};
 /// reason says what it holds instead of a value. Two attributes shape the
 /// walk itself, for the structures as deep as the computation or the code
 /// they stand for (#617):
-/// - an enum variant's `#[trace(tail)]` field, a `Box<Self>`, continues the
-///   trace in a loop, so that a continuation's chain, as deep as the
+/// - an enum variant's `#[trace(tail)]` field, a pointer to `Self`,
+///   continues the trace in a loop, so that a continuation's chain, as deep as the
 ///   program's recursion, does not grow the native stack;
 /// - a type's `#[trace(grows_stack_if = method)]` makes sure of the stack
 ///   before each level whose `method` says it nests, as every walk of code
@@ -329,7 +329,7 @@ impl<A: Trace, B: Trace, C: Trace> Trace for (A, B, C) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cont_value::ContValue;
+    use crate::cont_value::{ContValue, SharedCont};
     use patina_gc::HeapSlot;
 
     /// Counts the values it is given, and is given nothing else: its walk
@@ -482,16 +482,14 @@ mod tests {
                     chain = ContValue::RaiseHandlerReturn {
                         continuable: true,
                         original_exception: Some(TaggedValue::fixnum(i as i64)),
-                        original_cont: Box::new(chain),
+                        original_cont: SharedCont::new(chain),
                     };
                 }
                 let mut count = Count::default();
                 chain.trace(&mut count);
                 assert!(count.1.is_idle(), "the chain holds no shared structure");
-                // Taken apart link by link: the default drop recurses.
-                while let ContValue::RaiseHandlerReturn { original_cont, .. } = chain {
-                    chain = *original_cont;
-                }
+                // Dropped whole: each link's drop looks at the stack (#769).
+                drop(chain);
                 let mut chain = Link::End;
                 for i in 0..LINKS {
                     chain = Link::Next {
@@ -500,6 +498,7 @@ mod tests {
                     };
                 }
                 chain.trace(&mut count);
+                // Taken apart link by link: a `Box`'s drop recurses.
                 while let Link::Next { rest, .. } = chain {
                     chain = *rest;
                 }
