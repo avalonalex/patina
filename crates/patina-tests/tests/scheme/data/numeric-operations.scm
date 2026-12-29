@@ -1080,4 +1080,135 @@
            (read (open-input-string text)) #f))
        '("#d1/0+2i" "#d1+2/0i" "#d1@1/0" "#d1/0@1")))
 
+;; ── Small parts, NaNs, and numbers beyond the flonums ──────────────────────
+;;
+;; #1319, #1320, #1324, #1337, #1365 and #1393. A result is compared by its
+;; size here: `close?` takes any two small numbers for the same.
+(define (near? x y) (<= (abs (- x y)) (* 1e-14 (abs y))))
+(define (parts-near? z re im)
+  (and (near? (real-part z) re) (near? (imag-part z) im)))
+(define (raises? thunk) (guard (e (#t #t)) (thunk) #f))
+
+;; Patina made a number real when its imaginary part was below 1e-15, next to
+;; a real part however small.
+(test-equal "a small imaginary part is kept" '(#t #t #t #t #t #t)
+  (let ((r (sqrt (make-rectangular 0. 1e-40))))
+    (list (parts-near? r 7.071067811865475e-21 7.071067811865475e-21)
+          (near? (imag-part (* r r)) 1e-40)
+          (near? (magnitude (make-polar 1e-20 1)) 1e-20)
+          (parts-near? (log (make-rectangular 1. 1e-20)) 0 1e-20)
+          (parts-near? (exp (make-rectangular 0. 1e-300)) 1 1e-300)
+          (parts-near? (cos (make-rectangular .5 1e-20))
+                       0.8775825618903728 -4.79425538604203e-21))))
+(test-equal "the root of a number next to the negative axis" '(#t #t)
+  (list (parts-near? (sqrt (make-rectangular -1. 1e-20)) 5e-21 1)
+        (parts-near? (sqrt (make-rectangular -1. -1e-20)) 5e-21 -1)))
+(test-equal "asin, acos and atan of a complex number near the axis or far away"
+  '(#t #t #t #t #t #t #t)
+  (list (parts-near? (asin (make-rectangular .5 1e-20))
+                     0.5235987755982989 1.1547005383792516e-20)
+        (parts-near? (acos (make-rectangular .5 1e-20))
+                     1.0471975511965979 -1.1547005383792516e-20)
+        (parts-near? (atan (make-rectangular .5 1e-20)) 0.4636476090008061 8e-21)
+        (parts-near? (asin (make-rectangular 1e-20 1e-20)) 1e-20 1e-20)
+        (parts-near? (asin (make-rectangular -1e8 1.))
+                     -1.5707963167948966 19.11382792451231)
+        (parts-near? (acos (make-rectangular 1e8 1.)) 1e-8 -19.11382792451231)
+        (parts-near? (asin (make-rectangular 1e200 1e200))
+                     0.7853981633974483 461.55673936964905)))
+(test-equal "magnitude where the squares are no flonums" '(#t #t)
+  (list (near? (magnitude (make-rectangular 3e200 4e200)) 5e200)
+        (near? (magnitude (make-rectangular 3e-200 4e-200)) 5e-200)))
+
+;; One part of a complex number says nothing about the other.
+(test-equal "a NaN in one part leaves the other part" '(3. -1. 2. .5 0. #t)
+  (let* ((z (make-rectangular 1. +nan.0))
+         (all (list (+ z 2.) (- z 2.) (* z 2.) (/ z 2.) (- z z))))
+    (append (map real-part all)
+            (list (not (memv #f (map (lambda (z) (nan? (imag-part z))) all)))))))
+(test-equal "a complex number with a NaN in it is in no order" '(#t #t #t)
+  (let ((z (make-rectangular 1. +nan.0)))
+    (list (raises? (lambda () (< z 1))) (raises? (lambda () (>= 1. z)))
+          (raises? (lambda () (max z 1))))))
+(test-equal "a complex number over zero is infinite in both parts"
+  '(+inf.0 -inf.0 +inf.0 -inf.0)
+  (let ((a (/ (make-rectangular 1. -2.) 0.)) (b (/ (make-rectangular 1 -2) 0.)))
+    (list (real-part a) (imag-part a) (real-part b) (imag-part b))))
+
+;; "It is an error" (§6.2.6), so an implementation may answer; but a wrong
+;; operand that is let through turns up somewhere else.
+(test-equal "arithmetic refuses what is no number, beside a NaN too"
+  '(#t #t #t #t #t #t #t #t #t)
+  (map raises?
+       (list (lambda () (+ +nan.0 'a)) (lambda () (- 'a +nan.0))
+             (lambda () (* +nan.0 "1")) (lambda () (/ +nan.0 'a))
+             (lambda () (/ 'a 0.)) (lambda () (min 'a +nan.0))
+             (lambda () (lcm 0 4 'a)) (lambda () (lcm 0 4. 2.5))
+             (lambda () (make-rectangular 'a 0)))))
+(test-equal "a comparison refuses what is no number, beside a NaN too"
+  '(#t #t #t #t #t)
+  (map raises?
+       (list (lambda () (= +nan.0 'a)) (lambda () (= 1+2i 'a))
+             (lambda () (< +nan.0 'a)) (lambda () (> 'a +nan.0))
+             (lambda () (max +nan.0 'a)))))
+(test-equal "lcm with a zero among its arguments is zero" '(0 0. 0.)
+  (list (lcm 0 4 6) (lcm 0 4.) (lcm 4 0. 3)))
+
+;; pi/2 is where both formulas cross the line; `(asin x)` for x above 1 is
+;; pi/2 - i*arcosh(x), and arcosh(1e8) is log(2e8) in all the digits there are.
+(test-equal "asin and acos of large real numbers, up to the infinities"
+  '(#t #t #t #t #t #t -inf.0 +inf.0 +inf.0 -inf.0 #t)
+  (let* ((pi (acos -1)) (l (log 2e8))
+         (at-infinity (append (map asin '(+inf.0 -inf.0)) (map acos '(+inf.0 -inf.0)))))
+    (append (list (parts-near? (acos 1e8) 0 l) (parts-near? (acos -1e8) pi (- l))
+                  (parts-near? (asin 1e8) (/ pi 2) (- l))
+                  (parts-near? (asin -1e8) (/ pi -2) l)
+                  (parts-near? (acos 1e5) 0 12.206072645505174)
+                  (parts-near? (asin 1e300) (/ pi 2) (- (log 2e300))))
+            (map imag-part at-infinity)
+            (list (equal? '(#t #t #t #t)
+                          (map near? (map real-part at-infinity)
+                               (list (/ pi 2) (/ pi -2) 0 pi)))))))
+
+;; An exact number that no flonum is near has a logarithm and a root that are.
+(define googols (expt 10 400))
+(test-equal "log of an exact number that is no flonum's size" '(#t #t #t #t #t #t)
+  (let ((ten (log 10)))
+    (list (near? (log googols) (* 400 ten)) (near? (log googols 10) 400)
+          (parts-near? (log (- googols)) (* 400 ten) (acos -1))
+          (near? (log (/ 1 googols)) (* -400 ten))
+          (near? (log (/ 1 (+ 1 (expt 10 320)))) (* -320 ten))
+          (near? (log (/ (+ 1 googols) (* 2 googols))) (- (log 2))))))
+(test-equal "sqrt of an exact number that is no flonum's size" '(#t #t #t #t #t #t #t)
+  (list (near? (sqrt (+ googols 1)) 1e200)
+        (near? (sqrt (* 2 (expt 10 616))) 1.4142135623730951e308)
+        (near? (imag-part (sqrt (- (+ googols 1)))) 1e200)
+        (= (sqrt (* 2 (expt 10 620))) +inf.0)
+        (near? (sqrt (/ 1 (+ googols 1))) 1e-200)
+        (near? (sqrt (/ 1 (+ 1 (expt 10 320)))) 1e-160)
+        (near? (imag-part (sqrt (/ -1 (+ googols 1)))) 1e-200)))
+
+;; `real?` said yes to these, and everything that wants a real number no.
+(test-equal "a number written with an exact zero as its imaginary part is real"
+  '(1 1/2 -3 0 1 1. 0. #t #f #t 6 (1 2))
+  (let ((one (string->number "1+0i")))
+    (append (map string->number
+                 '("1+0i" "1/2-0i" "-3+0/5i" "+0i" "#e1+0.0i" "#i1+0i" "#i+0i"))
+            (list (< one 2) (even? one) (eqv? 1 (exact (string->number "1+0.0i")))
+                  (vector-ref (vector 5 6) one) (memv one '(0 1 2))))))
+
+(test-equal "a power of an exact complex number is exact"
+  '(-1 #t #t #t #t)
+  (list (expt +i 2) (eqv? (expt 1+i 2) +2i) (eqv? (expt 1+2i -1) 1/5-2/5i)
+        (eqv? (expt 1/2+1/3i 3) -1/24+23/108i) (eqv? (expt -i (+ 1 (expt 2 80))) -i)))
+;; An exact power that is too long to have is no infinity and no 0.0. chibi
+;; and Gauche work on some of these until they are stopped, so they do not get
+;; to see them.
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "a power that no memory holds is an error" '(#t #t #t #t #t)
+  (map raises?
+       (list (lambda () (expt 2 (expt 2 32))) (lambda () (expt 3 (expt 10 30)))
+             (lambda () (expt 1/2 (expt 2 40))) (lambda () (expt googols (expt 2 31)))
+             (lambda () (expt 2 (- (expt 2 40)))))))
+
 (test-end)

@@ -4420,10 +4420,9 @@ These places were found by running many thousand calls on all of them:
 
 | where | what | what it does |
 |---|---|---|
-| Patina | `real?` of `1+0i` | says yes, while `<` [refuses it](https://github.com/avalonalex/patina/issues/1365) |
 | Gauche | `(log +nan.0)`, and `acos` and `asin` of a complex number that has `+nan.0` or `+inf.0` in it | an error |
 | Gauche | `(expt 2 (/ 1 (expt 10 400)))` | an error, "exponent too big" |
-| Patina | `(expt 2 (expt 2 32))`, and all larger exponents | [`+inf.0`](https://github.com/avalonalex/patina/issues/1393), and that is no `Natural`. Gauche raises an error from 2³¹ on |
+| Patina and Gauche | `(expt 2 (expt 2 32))`, and all larger exponents | an error: the result is too long. In Gauche it is one from 2³¹ on |
 | Gauche | `(quotient (expt 2 70) 0)`, and the others that divide a large number by zero | 0 on Apple's processors. On Intel's it is stopped, and nobody can catch that. The other systems raise an error |
 | Gauche | a `guard` without a clause that fits, after `(raise 5)`, inside of a handler that returns | the value of the handler becomes the value of the `guard`, and can be of any type. The other systems say that a handler has returned |
 | Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2. It is so if the last `lambda` only gives a constant, whatever the first one does, and what comes out can be of any type |
