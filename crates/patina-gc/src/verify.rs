@@ -44,8 +44,10 @@
 //!
 //! **What it cannot see yet.** Without a start bitmap (K5), a word naming a
 //! granule inside a reached object of a headerless kind is
-//! indistinguishable from one naming an object there. Remembered-set
-//! completeness and watermarks come with stage 7. Each check is shown to
+//! indistinguishable from one naming an object there. That the write
+//! barrier logged every store of a young object into an old one is core's
+//! verifier's to check ([`Spaces::unlogged_stores`](crate::space::Spaces),
+//! 7a); watermarks come with stage 7. Each check is shown to
 //! fire by a test of its own (§16).
 //!
 //! **Host payloads.** [`verify`] lends no payload table, so a host field's

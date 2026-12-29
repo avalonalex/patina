@@ -769,6 +769,11 @@ impl<'a, M: ObjectModel> Marker<'a, M> {
         if old & KEYHINT != 0 {
             self.wake(span.start);
         }
+        // A large vector's own granules too: a pointer-free object's are not
+        // worth the time, and the mark armed its first.
+        if self.spaces.generational() && M::LAYOUT.is_traced(span.kind) {
+            self.spaces.arm(span.start, granules);
+        }
         M::LAYOUT.is_traced(span.kind).then_some(span)
     }
 

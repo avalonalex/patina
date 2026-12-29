@@ -121,8 +121,8 @@ pub enum CollectionKind {
 ///    object or payload; never finalizes or decommits inside `collect`;
 ///    never calls a host payload off the collecting thread; leaves every
 ///    ephemeron link word at fixnum 0; and retires every mutator's
-///    allocation buffer and drains or drops every mutator's logs. (Before
-///    stage 7 there is no log. A carrier's buffer is its word at 0x00,
+///    allocation buffer and drains or drops every mutator's logs. (A
+///    generational heap's log, 7a's, is in that record too. A carrier's buffer is its word at 0x00,
 ///    [`Mutator::buffer`], and the rest of its allocation state is the
 ///    record [`Self::bind_mutator`] made, at 0x50 (Q-N2 (b) on #1053), so
 ///    the buffers are reached through `mutators`.)

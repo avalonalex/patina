@@ -10,7 +10,8 @@
 //!
 //! **Today's collector** is non-moving and whole-heap, with no barrier, and
 //! compiled code allocates through the runtime. Its attributes are
-//! [`GcAttrs::non_moving`]'s.
+//! [`GcAttrs::non_moving`]'s, or, behind the switch of stage 7a (#1492),
+//! [`GcAttrs::generational`]'s, with the barrier.
 //!
 //! **Arms no heap constructs yet.** [`BarrierKind::Card`] waits for stage
 //! 7 and [`BarrierKind::Call`] for stage 6, which fix their operands; they
@@ -171,6 +172,24 @@ impl GcAttrs {
             can_pin: false,
             initializing_stores_need_barrier: false,
             layout,
+        }
+    }
+
+    /// [`Self::non_moving`], of a heap that logs the stores into its old
+    /// objects ([`crate::space::log`], 7a). No code reads the offsets of the
+    /// store buffer's words yet: compiled code runs on no heap with a barrier.
+    pub const fn generational(layout: &'static LayoutTable) -> GcAttrs {
+        GcAttrs {
+            barrier: BarrierKind::GranuleLog {
+                bias_off: Mutator::META_BIAS_OFFSET,
+                shift: 4,
+                log_bit: 6,
+                cur_off: Mutator::REMSET_CUR_OFFSET,
+                soft_off: Mutator::REMSET_SOFT_OFFSET,
+                pending_off: Mutator::PENDING_OFFSET,
+                limit_off: Mutator::REG_LIMIT_OFFSET,
+            },
+            ..Self::non_moving(layout)
         }
     }
 }

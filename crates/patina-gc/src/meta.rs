@@ -14,9 +14,9 @@
 //! `STATE` and `END` (5a.5) and the marker writes them (5a.6), whose
 //! validation and rescan also read `HASH_MOVED`, a moved hash's trailing
 //! granule; `KEYHINT` came with ephemerons (5a.7) and `HASHED` with identity
-//! hashing (5c.7, `Regions::identity_hash`); the rest come with
-//! the barrier (stage 7) and evacuation (stage 8), which first sets
-//! `HASH_MOVED`. A granule's byte is at
+//! hashing (5c.7, `Regions::identity_hash`) and `LOG` with the write
+//! barrier (7a, #1492, `space::log`); the rest come with evacuation
+//! (stage 8), which first sets `HASH_MOVED`. A granule's byte is at
 //! `meta_bias + (address >> 4)`, the shift and the `LOG` bit being §14's
 //! `GranuleLog { shift: 4, log_bit: 6 }`, which stage 6 freezes.
 

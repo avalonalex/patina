@@ -566,6 +566,34 @@ impl Regions {
         identity_mix((start.get() - self.data_base) as u64)
     }
 
+    /// [`Self::meta`] with its refusal out of line, for the write barrier's
+    /// path, which is inlined into every store (7a, #1492).
+    #[inline(always)]
+    pub(crate) fn checked_meta(&self, address: Address) -> &MetaByte {
+        if self.block_of(address).is_none() {
+            refuse_granule(address);
+        }
+        // SAFETY: the address is in the data, as just checked.
+        unsafe { self.meta_in_data(address) }
+    }
+
+    /// The metadata bytes of the `granules` granules from `start`, an object's.
+    ///
+    /// # Panics
+    ///
+    /// If a granule of them is not in the data.
+    pub(crate) fn metas(&self, start: Address, granules: u32) -> &[MetaByte] {
+        let last = start.get() + (granules as usize).saturating_sub(1) * GRANULE;
+        if self.block_of(start).is_none() || self.block_of(Address::new(last)).is_none() {
+            refuse_granule(start);
+        }
+        let first = self.pointer(self.meta_bias.wrapping_add(start.get() >> 4));
+        // SAFETY: the first granule and the last are of the data, which is one
+        // range of addresses, so their metadata bytes, and those between, are
+        // one run of the metadata region; the rest is as in `block_meta`.
+        unsafe { std::slice::from_raw_parts(first.cast::<MetaByte>().as_ptr(), granules as usize) }
+    }
+
     /// [`Self::meta`] without its range check, for the marker's path, on
     /// an address validation has put in the data (5b.5, #1054: the check
     /// cost a third of marking a pair).

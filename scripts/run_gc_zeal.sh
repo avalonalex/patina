@@ -58,6 +58,12 @@
 # one process. The check build is needed for it too. Core's pairs are in the
 # blocks since 5b.5 (#1054), so a run of blocks the pairs left protects.
 #
+# Under `major` the VM runs each file once more, on a generational heap
+# (PATINA_GC_GENERATIONAL=1, GC stage 7a, #1492) with the verifier on around a
+# collection at every 64th poll: a store of a young object into an old one that
+# the write barrier did not log fails the run. No shipped heap is generational,
+# so nothing else in CI runs whole programs through the barrier.
+#
 # Usage: scripts/run_gc_zeal.sh [path-to-patina-binary] [entry|major]
 # Default binary: target/release/patina (build it first).
 set -euo pipefail
@@ -68,6 +74,7 @@ export PATINA_ISOLATED_LIBRARIES=1
 # exported in the shell would turn the GC-off reference run into a collecting
 # one, and the comparison would prove nothing.
 unset PATINA_GC PATINA_GC_STRESS PATINA_GC_ZEAL PATINA_GC_VERIFY PATINA_GC_VERIFY_ROOTS PATINA_GC_PROTECT_FREE
+unset PATINA_GC_GENERATIONAL
 # Descriptor pressure posts a collection once min(128, soft RLIMIT_NOFILE / 4)
 # file ports opened since the last one are still open (#607), so the soft
 # limit decides when those collections come. Pin the threshold at 128, as
@@ -296,10 +303,17 @@ for backend_flag in "${LANE_BACKENDS[@]}"; do
         (cd "$run" && env PATINA_GC_ZEAL="$MODE" "${PROTECT[@]+"${PROTECT[@]}"}" "$BIN" $backend_flag "$base.scm") \
             > "$run/zeal.txt" 2>&1 || rc_zeal=$?
         took=$((SECONDS - start))
+        lanes=(off zeal)
+        if [ "$MODE" = major ] && [ "$name" = vm ]; then
+            lanes+=(barrier)
+            rc_barrier=0
+            (cd "$run" && PATINA_GC_STRESS=64 PATINA_GC_VERIFY=1 PATINA_GC_GENERATIONAL=1 "$BIN" "$base.scm") \
+                > "$run/barrier.txt" 2>&1 || rc_barrier=$?
+        fi
 
         label="$name $base"
         ok=1
-        for lane in off zeal; do
+        for lane in "${lanes[@]}"; do
             rc_var="rc_$lane"
             if [ "${!rc_var}" -ne 0 ]; then
                 echo "FAIL $label: the $lane run exited ${!rc_var}"
@@ -313,18 +327,21 @@ for backend_flag in "${LANE_BACKENDS[@]}"; do
                 ok=0
             fi
         done
-        collections=$(sed -n "s/^$MARK \([0-9][0-9]*\)$/\1/p" "$run/zeal.txt")
-        if [ -z "$collections" ] || [ "$collections" -eq 0 ]; then
-            echo "FAIL $label: the zeal run reported ${collections:-no} collections"
-            ok=0
-        fi
         grep -v "^$MARK " "$run/off.txt" > "$run/off.cmp" || true
-        grep -v "^$MARK " "$run/zeal.txt" > "$run/zeal.cmp" || true
-        if ! diff -u "$run/off.cmp" "$run/zeal.cmp" > "$run/diff.txt"; then
-            echo "FAIL $label: zeal diverges from GC-off:"
-            head -40 "$run/diff.txt"
-            ok=0
-        fi
+        for lane in "${lanes[@]:1}"; do
+            count=$(sed -n "s/^$MARK \([0-9][0-9]*\)$/\1/p" "$run/$lane.txt")
+            if [ -z "$count" ] || [ "$count" -eq 0 ]; then
+                echo "FAIL $label: the $lane run reported ${count:-no} collections"
+                ok=0
+            fi
+            [ "$lane" = zeal ] && collections=$count
+            grep -v "^$MARK " "$run/$lane.txt" > "$run/$lane.cmp" || true
+            if ! diff -u "$run/off.cmp" "$run/$lane.cmp" > "$run/diff.txt"; then
+                echo "FAIL $label: the $lane run diverges from GC-off:"
+                head -40 "$run/diff.txt"
+                ok=0
+            fi
+        done
         if [ "$ok" -eq 1 ]; then
             echo "OK   $label: byte-identical to GC-off, $collections collections, ${took}s"
         else
