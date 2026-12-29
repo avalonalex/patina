@@ -513,14 +513,16 @@ fn write_simple_refuses_a_datum_that_contains_itself() {
              (define d (list 1))
              (define e (guard (e (#t e)) (error \"boom\" d)))
              (set-car! d e)
+             ;; 100 GB of text by the time a million of its pairs are written.
+             (define f (list (make-string 200000 #\\a))) (set-cdr! f f)
              (define shared (make-vector 1100000 (list 1)))
-             (list (map refused? (list a b c d e))
+             (list (map refused? (list a b c d e f))
                    (string-length (text write-simple shared))
                    (text write a))"
         );
         assert_runs(
             &program,
-            "((#t #t #t #t #t) 4400002 \"#0=(#0# 2)\")",
+            "((#t #t #t #t #t #t) 4400002 \"#0=(#0# 2)\")",
             "circular data",
         );
     });

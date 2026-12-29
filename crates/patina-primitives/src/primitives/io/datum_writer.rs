@@ -533,9 +533,10 @@ enum Labelling {
     Nothing,
 }
 
-/// How many pairs, vectors and error objects `write-simple` opens before it
-/// looks whether the datum contains itself. Its text then has no end, and the
-/// writer would fill the memory with it.
+/// How many bytes `write-simple` writes before it looks whether the datum
+/// contains itself. Its text then has no end, and the writer would fill the
+/// memory with it. Bytes and not parts of the datum: a part may be a long
+/// string, written again each time round.
 const SIMPLE_UNCHECKED: usize = 1 << 20;
 
 /// Writer that handles circular/shared structures using datum labels.
@@ -706,17 +707,16 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
     fn write(&self, root: Value<'gc>) -> Option<String> {
         let mut out = String::new();
         let mut emitted = HashSet::new();
-        let mut opened = 0;
+        let mut may_not_end = self.labelling == Labelling::Nothing;
         // What is written next, and what comes after it, innermost last.
         let mut next = Some(root);
         let mut rest = Vec::new();
         loop {
-            if opened == SIMPLE_UNCHECKED && self.labelling == Labelling::Nothing {
-                // Asked once: `opened` goes on from here.
-                opened += 1;
+            if may_not_end && out.len() > SIMPLE_UNCHECKED {
                 if contains_itself(self.cx, root) {
                     return None;
                 }
+                may_not_end = false;
             }
             let Some(tv) = next.take() else {
                 match rest.pop() {
@@ -727,7 +727,6 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
                             out.push(')');
                         } else if cdr_tv.is_pair() && !self.is_labelled(cdr_tv) {
                             // An unlabelled tail continues the list inline.
-                            opened += 1;
                             out.push(' ');
                             let (car_tv, cdr_tv) = self.cx.get_pair(cdr_tv);
                             rest.push(Rest::Tail(cdr_tv));
@@ -772,7 +771,6 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
             if self.emit_label(tv, &mut out, &mut emitted) {
                 continue;
             }
-            opened += 1;
             if tv.is_pair() {
                 if let Some((prefix, quoted)) = self.quote_shorthand(tv) {
                     out.push_str(prefix);
@@ -1070,7 +1068,7 @@ mod tests {
     }
 
     /// `write-simple` looks for a cycle once, after [`SIMPLE_UNCHECKED`]
-    /// pairs, and only a cycle stops it: not a part written many times, and
+    /// bytes, and only a cycle stops it: not a part written many times, and
     /// not a list that is only long.
     #[test]
     fn write_simple_refuses_a_cycle_and_nothing_else() {
