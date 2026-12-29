@@ -184,11 +184,12 @@
   (and sc (not (symbol? e)) (has-inside? want '(vec param rec own such)) (attempt (lambda () (look e sc want)))))
 (define (holds-places? t) (has-inside? t '(vec param rec own)))        ; something that can be written to
 (define (has-inside? t tags)
-  (let next ((t t) (names '()))         ; names: of the types that we are inside of
+  (define seen '())                     ; each named type is opened once, or many of them take for ever
+  (define (new? name) (and (not (memv name seen)) (begin (set! seen (cons name seen)) #t)))
+  (let next ((t t))
     (and (pair? t) (not (eq? 'sym (car t)))     ; in (sym use) no type is called `use`
-         (or (memq (car t) tags) (next (car t) names) (next (cdr t) names)
-             (and (eq? (car t) 'use) (not (memv (second t) names))
-                  (any? (lambda (m) (next m (cons (second t) names))) (all-members t)))))))
+         (or (memq (car t) tags) (next (car t)) (next (cdr t))
+             (and (eq? (car t) 'use) (new? (second t)) (any? next (all-members t)))))))
 
 ;;; What do the type variables ids of the procedure f stand for in this call?  The answer is a list
 ;;; of (id . type), and a guess: only then each argument is held against its parameter.

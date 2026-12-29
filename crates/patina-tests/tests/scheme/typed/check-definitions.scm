@@ -394,7 +394,7 @@
            l))
        (f))
   (good (define (f) (: n (U Integer String)) (define n 0) (set! n "a") n) (f) "a")
-  ;; nobody looks at what f does with a string, and nobody can let one in with a trust (#1509)
+  ;; nobody looks at what f does with a string, and a trust around f lets none in (#1509)
   (bad (define n 5) (: f (-> Integer Integer)) (define (f x) (if (string? x) (set! n 0)) 5)
        ((trust f (-> Any Integer)) "s")
        (quotient 10 n))

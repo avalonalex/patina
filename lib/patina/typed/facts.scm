@@ -471,7 +471,18 @@
        (types-of o sc))))
 (define (sums-of-type t o)              ; what the conditions in t say of the value o
   (let ((c (and (tagged? t 'such 'use) (as-condition t)))) (if c (sums-in (condition-of c o)) '())))
-;; The size of () is 0, and that of a pair is one more than that of its cdr.
+;; The size of () is 0, and that of a pair is one more than that of its cdr.  But a type can say that each
+;; cdr is a pair again, as T = (Pairof Integer T) does.  Then to count would take for ever (#1512).
+(define (endless? t)                    ; does no list in t have an end?  A type can grow, so after
+  (define seen '())                     ; a hundred steps the answer is yes
+  (define (seen? t) (or (member t seen) (begin (set! seen (cons t seen)) (> (length seen) 100))))
+  (let next ((t t))
+    (let ((m (plain t)))
+      (case (tag m)
+        ((pair) (or (seen? m) (next (third m))))
+        ((use) (or (seen? m) (next (unfold m))))
+        ((or) (every? next (cdr m)))
+        (else #f)))))
 (define (length-by-type t)                    ; how long is a list of the type t, if all are equally long?
   (let next ((t t) (n 0))
     (let ((m (plain t)))
@@ -485,7 +496,7 @@
             (cond ((tagged? t 'text) (is o (fixed (string-length (second t)))))
                   ((not (tagged? o 'length)) '())
                   ((length-by-type t) => (lambda (n) (is o (fixed n))))
-                  ((fits? t '(pair any any)) (one-more l))
+                  ((and (fits? t '(pair any any)) (not (endless? t))) (one-more l))
                   (else '()))
             (if (and (tagged? o 'length) (tagged? l 'cdr)) (one-more (second l)) '()))))
 

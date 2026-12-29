@@ -309,8 +309,8 @@ in front.scm
 # a-trust-that-lets-in-more
 A trust can let a procedure take more than its type says.  Nobody has looked at what it does with that.
 in forms.scm
-- (if (not (or (not (has-inside? t '(fn both))) (fits? now t) (fits? (if-believed now) t)))
-+ (if #f
+- (if (and here (pair? (procedures t)) (pair? (procedures now))
++ (if (and #f
 (: v (Vectorof Integer))
 (define v (vector 1 2 3))
 (: f (-> Integer Integer))
