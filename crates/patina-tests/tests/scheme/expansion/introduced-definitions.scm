@@ -30,13 +30,14 @@
 ;; from a different expansion's template. Read both before changing how an
 ;; introduced definition is named or relinked.
 ;;
-;; ── Measured 2026-09-26 (chibi 0.12, Gauche 0.9.15) ─────────────────────────
+;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15) ─────────────────────────
 ;;
-;;   patina VM / tree-walker   31 pass
-;;   chibi                     30 pass, 1 fail — outer-keyword capture (#269)
-;;   Gauche                    29 pass, 2 fail — duplicate-formal latitude
+;;   patina VM / tree-walker   39 pass
+;;   chibi                     38 pass, 1 fail — outer-keyword capture (#269)
+;;   Gauche                    35 pass, 4 fail — duplicate-formal latitude, and
+;;                             a template's reference taken by a body (#1508)
 ;;
-;; All three differences are recorded in DIVERGENCES.tsv. #269 removes the
+;; All five differences are recorded in DIVERGENCES.tsv. #269 removes the
 ;; former expected failure for a caller reaching an introduced body keyword;
 ;; the added rows cover both variable and keyword privacy and valid access.
 
@@ -377,6 +378,218 @@
   (let ()
     (define-caller-body-names caller-value caller-keyword)
     (list caller-value (caller-keyword))))
+
+;; ── A keyword of a body, and a definition of its name outside (#1508) ───────
+;;
+;; A template that writes one name as a definition outside of a body and as a
+;; keyword in it means two bindings, as a program does that writes both by
+;; hand, and in the body the name means the keyword. Until 2026-12-29 both
+;; backends took the definition at top level: the call called the procedure,
+;; or refused the arguments that the keyword takes. In a body they took the
+;; keyword, and so did a macro from outside of the body, which means the
+;; definition. chibi 0.12 answers every row here as asserted, and so does Chez
+;; 10.4.1, with the record type and the `let-syntax` body put in its own terms.
+;; Gauche 0.9.15 differs in two rows, which are registered.
+
+(define-syntax define-beside-procedure
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (beside-procedure) 'outside)
+       (define (name)
+         (define-syntax beside-procedure (syntax-rules () ((_) 'inside)))
+         (beside-procedure))))))
+(define-beside-procedure hides-procedure)
+
+(define-syntax define-beside-variables
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define beside-variable 'outside)
+       (define-values (beside-value) 'outside)
+       (define-record-type beside (make-beside field) beside? (field beside-field))
+       (define (name)
+         (define-syntax beside-variable (syntax-rules () ((_) 'inside)))
+         (define-syntax beside-value (syntax-rules () ((_) 'inside)))
+         (define-syntax beside-field (syntax-rules () ((_) 'inside)))
+         (list (beside-variable) (beside-value) (beside-field)))))))
+(define-beside-variables hides-variables)
+
+(test-equal "a body's keyword hides what its template defines outside"
+  '(inside (inside inside inside))
+  (list (hides-procedure) (hides-variables)))
+
+(define-syntax define-beside-bodies
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (beside-bodies) 'outside)
+       (define (name)
+         (list (let ()
+                 (define-syntax beside-bodies (syntax-rules () ((_) 'first)))
+                 (list (beside-bodies)
+                       (let ()
+                         (define-syntax beside-bodies (syntax-rules () ((_) 'nested)))
+                         (beside-bodies))
+                       (let ((beside-bodies 'variable)) beside-bodies)
+                       (beside-bodies)))
+               (beside-bodies)
+               (let-syntax ()
+                 (define-syntax beside-bodies (syntax-rules () ((_) 'last)))
+                 (beside-bodies))))))))
+(define-beside-bodies hides-in-bodies)
+
+(test-equal "in the body that defines it, and in no other"
+  '((first nested variable first) outside last)
+  (hides-in-bodies))
+
+(define-syntax define-own-body
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (own-body calls)
+         (define-syntax own-body (syntax-rules () ((_ x) 'inside)))
+         (if (= calls 0) 'outside (own-body (- calls 1))))
+       (define (name) (own-body 1))))))
+(define-own-body calls-own-body)
+
+(test-equal "which can be the definition's own body" 'inside (calls-own-body))
+
+;; The other half: what the body does not write is not the body's. The macro
+;; stands outside of the body at top level, in a body, and over a formal, and
+;; in the last it writes the body, for a keyword that it is given.
+(define-syntax define-beside-macro
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (beside-macro) 'outside)
+       (define-syntax call-beside-macro (syntax-rules () ((_) (beside-macro))))
+       (define (name)
+         (define-syntax beside-macro (syntax-rules () ((_) 'inside)))
+         (list (beside-macro) (call-beside-macro)))))))
+(define-beside-macro hides-from-no-macro)
+
+(define-syntax define-over-formal
+  (syntax-rules ()
+    ((_ name)
+     (define (name formal)
+       (let ()
+         (define-syntax call-formal (syntax-rules () ((_) (formal))))
+         (let ()
+           (define-syntax formal (syntax-rules () ((_) 'inside)))
+           (list (formal) (call-formal))))))))
+(define-over-formal hides-formal)
+
+(define-syntax define-beside-writer
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (beside-writer) 'outside)
+       (define-syntax write-body
+         (syntax-rules ()
+           ((_ n given)
+            (define (n)
+              (define-syntax given (syntax-rules () ((_) 'inside)))
+              (list (given) (beside-writer))))))
+       (write-body name beside-writer)))))
+(define-beside-writer hides-from-no-writer)
+
+(test-equal "but a macro from outside of the body means the one outside"
+  '((inside outside) (inside outside) (inside outside) (inside outside))
+  (list (hides-from-no-macro)
+        (let () (define-beside-macro in-a-body) (in-a-body))
+        (hides-formal (lambda () 'outside))
+        (hides-from-no-writer)))
+
+(define-syntax define-beside-literal
+  (syntax-rules ()
+    ((_ with without)
+     (begin
+       (define (beside-literal) 'outside)
+       (define-syntax is-it
+         (syntax-rules (beside-literal) ((_ beside-literal) 'same) ((_ x) 'other)))
+       (define (with)
+         (define-syntax beside-literal (syntax-rules () ((_) 'inside)))
+         (is-it beside-literal))
+       (define (without) (is-it beside-literal))))))
+(define-beside-literal literal-with literal-without)
+
+(test-equal "and a literal tells the two apart" '(other same)
+  (list (literal-with) (literal-without)))
+
+;; A name that the use supplies is another one, however it is spelled. The
+;; first answer was right before, and says that the keyword must not get the
+;; template's own references.
+(define-syntax define-beside-given
+  (syntax-rules ()
+    ((_ name given)
+     (begin
+       (define (beside-given) 'outside)
+       (define (name)
+         (define-syntax given (syntax-rules () ((_) 'theirs)))
+         (list (given) (beside-given)))))))
+(define-beside-given keeps-outside beside-given)
+
+(define-syntax define-beside-both
+  (syntax-rules ()
+    ((_ name given)
+     (begin
+       (define (beside-both) 'outside)
+       (define (name)
+         (define-syntax given (syntax-rules () ((_) 'theirs)))
+         (define-syntax beside-both (syntax-rules () ((_) 'inside)))
+         (list (given) (beside-both)))))))
+(define-beside-both keeps-both beside-both)
+
+(test-equal "nor does a keyword named by the use hide it" '((theirs outside) (theirs inside))
+  (list (keeps-outside) (keeps-both)))
+
+;; The keyword can come from a macro in the body, and what it defines there
+;; counts for the whole body: `when` is a variable in it. In the last two the
+;; body has to be read again for each keyword found.
+(define-syntax make-keyword
+  (syntax-rules () ((_ name value) (define-syntax name (syntax-rules () ((_) value))))))
+(define-syntax make-definer
+  (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_ n x) (define n x)))))))
+(define-syntax make-maker
+  (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_ n) (make-definer n)))))))
+
+(define-syntax define-beside-made
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (beside-made) 'outside)
+       (define (beside-definer . x) 'outside)
+       (define (beside-maker . x) 'outside)
+       (define (name)
+         (list (let () (make-keyword beside-made 'inside) (beside-made))
+               (let () (make-definer beside-definer) (beside-definer when 'inside) when)
+               (let ()
+                 (make-maker beside-maker)
+                 (beside-maker beside-definer)
+                 (beside-definer when 'inside)
+                 when)))))))
+(define-beside-made hides-by-made)
+
+(test-equal "a keyword that a macro defines in the body hides it too"
+  '(inside inside inside) (hides-by-made))
+
+;; A body with a `define` of its own is read in order (#1426).
+(define-syntax define-beside-define
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (beside-define . x) 'outside)
+       (define (name)
+         (define-syntax define (syntax-rules () ((_ . x) (begin))))
+         (define-syntax beside-define (syntax-rules () ((_ n) (define-values (n) 'inside))))
+         (beside-define when)
+         (define when 'nothing)
+         when)))))
+(define-beside-define hides-beside-define)
+
+(test-equal "and so does one in a body with a define of its own" 'inside
+  (hides-beside-define))
 
 ;; ── Top-level names the VM mints ────────────────────────────────────────────
 
