@@ -1,4 +1,4 @@
-;;; The checker of chapter 3 of PRD/typed/TYPED_DESIGN.md: a type is a list of kinds.
+;;; The checker of chapter 3 of docs/TYPED_LIBRARY.md: a type is a list of kinds.
 (define everything '(integer string symbol false true null pair))
 
 (define (both t u)

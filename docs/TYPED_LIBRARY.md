@@ -23,7 +23,7 @@ a program, and says how other languages do the same. Some show the lines of the 
 | And the types of Lean? | There a type can be computed by any program, and be true only by a proof. That is [`(patina proof)`](PROOF_LIBRARY.md). The two libraries meet where adding up is not enough | [13](#13-types-that-are-computed)–[15](#15-a-proof-where-the-machine-gives-up) |
 | What do I have to write? | One line above each procedure that others may call. Inside, almost nothing | [5](#5-procedures), [8](#8-loops) |
 | What does "accepted" promise? | No call of something that is no procedure, no argument of a wrong kind, no index out of range, no division by zero. Not that the program ends, and not that it does what you meant | [17](#17-how-a-checker-goes-wrong) |
-| Who uses it? | Ten libraries that Patina ships have types, in files of their own. Their code stayed as it was | [19](#libraries-that-have-types) |
+| Who uses it? | Ten libraries that Patina ships have types, in files of their own. In their code hardly anything had to change for that | [19](#libraries-that-have-types) |
 | What does it cost? | Nothing inside of checked code: types are gone when it runs. Where other code calls it, a guard looks at what comes in | [16](#16-typed-code-meets-other-code), [21](#21-how-fast-it-is) |
 | Does Patina have to change? | No. It is a library in portable Scheme | [18](#18-decisions-and-their-reasons) |
 
@@ -1430,8 +1430,7 @@ numbers, and there it separates a test from a proof.
 2. What can a procedure of type `(All (A B) (-> A B))` do? Try to write one that is accepted.
 3. `(define (both f) (list (f 1) (f "one")))` has no type line, and `(both list)` is accepted. Why is no `All` needed?
 4. Write `all?`, which tells whether a test says yes to every element of a list, with a type for which
-   `(if (all? string? l) (map string-length l) '())` is accepted. (After the colon there can also be a condition about
-   one of the arguments, such as `(: l (Listof B))`.)
+   `(if (all? l string?) (map string-length l) '())` is accepted. Why does the list have to come first?
 
 ## 7. Things that change
 
@@ -2686,7 +2685,7 @@ too.
 1. In `search`, replace `(loop (+ mid 1) hi)` by `(loop mid hi)`. The checker does not complain, and it is right not
    to. What goes wrong? Which promise would you need that this checker does not give?
 2. In `merge`, change the type line of `k` into `(k : Integer where (<= k (+ i j)))`. Is it still an invariant? Is it
-   still enough to know that `i` is a good index? The checker accepts the program. Watch the loop to see why.
+   still enough to know that `i` is a good index?
 3. Write a procedure that reverses a vector in place, with one variable that goes up and one that goes down. Does it
    need help?
 4. If you know the root of a quarter of `n`, then the root of `n` is twice that number, or one more. Write `root` in
@@ -3962,7 +3961,7 @@ from tests, [with a proof](https://www2.ccs.neu.edu/racket/pubs/icfp10-thf.pdf) 
 worked in this way since then, and so does the checker of this course. In September 2026 one of its authors and two
 others published [a new proof](https://arxiv.org/abs/2609.16299), this time checked by a machine, because the old one
 was wrong. So were some of the definitions, and Typed Racket has the most important of these mistakes too. It accepts
-a program like this one (tried on 24 December 2026, with the version of that day):
+a program like this one (tried on 28 December 2026, with the version of that day):
 
 ```scheme
 (typed
@@ -4069,7 +4068,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 129 of them. Each entry weakens the checker in one
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 132 of them. Each entry weakens the checker in one
 place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
 weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
@@ -4158,9 +4157,9 @@ a die: `<` becomes `<=`, two arguments change places, a part is left out or put 
 that was not. Most of what comes out is nonsense, and the checker refuses it. What it accepts is run. Each procedure
 gets arguments that fit its type line, made up at random, and what it returns has to be what the type line promises.
 
-In the last run HUNTN programs were checked. HUNTA of them were accepted, and none of these failed in a way that the
-checker had excluded. What does that say? As much as the net is worth, and what it is worth, the weakened checkers of
-the gallery can tell. That comes [further down](#and-all-of-it-a-second-time).
+In the last run 236,000 programs were checked. 25,700 of them were accepted, and none of these failed in a way that
+the checker had excluded. What does that say? As much as the net is worth, and what it is worth, the weakened checkers
+of the gallery can tell. That comes [further down](#and-all-of-it-a-second-time).
 
 ### Somebody who wants to break it
 
@@ -4265,7 +4264,7 @@ What was done about it, besides three repairs?
 
 ### And all of it a second time
 
-The checker that is in Patina now was written afterwards, with this chapter at hand. Each of its stages was attacked
+The second version was written afterwards, with this chapter at hand. Each of its stages was attacked
 when it was ready. Then came one more stage, which was to add nothing at all, and only to break what was there.
 In five rounds, seventeen attackers who had not written it looked for programs that are accepted and fail. After each
 round came the repairs, and in the next one somebody looked at the repairs. They found about thirty ways in, and the
@@ -4424,6 +4423,15 @@ The two macros called `k` are different ones, because nobody has given the secon
 that, and so do chibi and Gauche in most cases. But at the top of a program, Patina gives the new macro to everybody
 who says `k`. Five rounds of attackers had walked past this place. **Old tests are worth keeping, also those of a
 program that is gone.**
+
+The last one until now came up while a test for something else was written. A `` ` `` before a list makes a template:
+what stands in it is data, and only after a comma comes code. The checker had taken some of the data for code, and
+refused programs that were right. The repair needed a test, and a test needs the opposite too: code in a template that
+has to be seen. One of these was a continuation in a *vector*, `` `#(,k) ``. The checker did not see it, nor an
+assignment there. Several of its parts walk through a program to look for something, all of them through lists, and
+nobody had thought of the one other thing in Scheme that can have code in it. The random programs had not found it
+either, since none of them had a comma in a vector. Now they have. **When you repair a mistake, write the test for the
+opposite one, too.**
 
 ### The other direction
 
@@ -4760,7 +4768,7 @@ And this is good to know before one begins:
 | `(typed form ...)` | check these forms, and then run them as if `typed` were not there. If something is wrong, it is printed, and nothing runs |
 | `(typed (use name ...) form ...)` | the same. These names come from other typed forms, in this program or in a library, with the types that they have there ([chapter 16](#16-typed-code-meets-other-code)) |
 | `(typed (export name ...) form ...)` | the same, but only these names are defined, and what comes in through them is looked at. `use` can stand before or after it. The definitions come before the expressions |
-| `(: name type)` | the type of `name`. It stands before or after the definition. At the start of a body it can also be about a parameter, or a variable of the loop or the `let` that the body belongs to |
+| `(: name type)` | the type of `name`. It stands before or after the definition. At the start of the body of a loop, or of a `letrec`, it can also be about one of its variables |
 | `(define-type name type)` | a name for a type. With `(define-type (name A B) type)` it takes types. Without a `type`, nothing but the name is known of it |
 | `(ann e type)` | the value of `e`. *The checker* has to see that it is in this type. What it knows of the value already it does not forget. If a new vector is to hold more later, the type goes around the whole: `(ann (make-vector 2 #f) (Vectorof (U #f Integer)))` |
 | `(trust e type)` | the value of `e`. *You* say that it is in this type. The file checker counts it in its summary |
@@ -4808,7 +4816,7 @@ A program that is refused does not run. If you want to run it all the same, to s
 | `(All (A B) (-> A B A))` | for every `A` and `B` ([chapter 6](#6-for-every-a)) |
 | `(-> A (Values B C))` | two results |
 | `(-> Any Boolean : A)` | a test: yes means that the first argument is in `A`, and no that it is not |
-| `(-> Any Boolean : A / B)` | yes means `A`. No means only that it is not in `B`. With `/ Nothing`, a no means nothing. After a condition, as in `: (: l (Listof B))`, it is `/ #f` for that |
+| `(-> Any Boolean : A / B)` | yes means `A`. No means only that it is not in `B`. With `/ Nothing`, a no means nothing |
 | `(x : A)`, `(x : A where test ...)` | an `A` for which the tests hold. What comes later in the same type can mention `x` |
 | `point`, `(tree A)` | the records of `(define-record-type point ...)`; records that have types as parameters |
 
@@ -5372,49 +5380,18 @@ The first is what the program says, and the second what the macro has made of it
 
 ### The parts
 
-This is about the prototype. It is in `PRD/study/typed/lib/patina/typed/`. The files stand here in the order in which
-they are easiest to read, with their lines of code, without comments:
+The library is in [`lib/patina/typed/`](../lib/patina/typed/), in plain Scheme. Types as sets are in three files, and
+what conditions need is in two more: `arithmetic.scm`, which knows nothing of types or programs, and `facts.scm`.
+These five are a fifth of the whole, and with them one can already ask whether one type is inside another one. The
+checker is three times as long. `typed` with its guards has about 1,100 lines, and the reader of files 600. In this
+order the files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `types.scm` | 422 | types as sets: what is in both, in one or the other, in the first and not in the second | 2, 3 |
-| `arithmetic.scm` | 245 | sums, and whether some of them can all be true | 10 |
-| `facts.scm` | 429 | what is known at a place, and whether something follows from it | 4, 10 |
-| `inside.scm` | 290 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
-| `check.scm` | 763 | an expression, and what comes out of it; calls; complaints | 3, 5 |
-| `forms.scm` | 386 | `if`, `cond`, `let`, `lambda` and the other forms | 4 |
-| `bodies.scm` | 728 | definitions, type lines, records | 5 |
-| `texts.scm` | 421 | procedures without a type line, and loops | 5, 8, 11 |
-| `rules.scm` | 343 | procedures for which a type says too little: `list`, `append`, `+`, `apply`, `map` | 9 |
-| `steady.scm` | 160 | which procedures of a program may stand in types | 12 |
-| `macros.scm` | 175 | `syntax-rules` | |
-| `notation.scm` | 417 | types as people write them, and back | 19 |
-| `basics.scm` | 434 | the types of the standard procedures | 9 |
-| `shapes.scm`, `lists.scm` | 181 | how each form is written; small things | |
-| `front.scm` | 236 | `check-forms`, and how complaints are printed | 19 |
-| `words.scm`, `standard.scm`, `islands.scm` | 337 | `:` and the other words, what the names of standard Scheme mean at a place, `typed` and `use` | 16 |
-| `reader.scm`, `file.scm` | 395 | files, places in files, imports | 19 |
-| `guards.scm` | 286 | the border | 16 |
-| `proof.sld` | 72 | lemmas | 15 |
-
-Most of this is not deep, and it adds up: Scheme has some forty forms and 294 standard procedures, and each needs its
-few lines. A checker for a language with fewer forms would be much smaller. The core, without which nothing works, is
-`types.scm`, `facts.scm`, `inside.scm`, `check.scm`, `forms.scm` and `bodies.scm`.
-
-**What is in Patina already** is in [`lib/patina/typed/`](../lib/patina/typed/). It has been written again, one stage
-after the other, and is the better place to begin with reading.
-
-Types as sets are in `types.scm`, `inside.scm`, `notation.scm` and `lists.scm`, about 1,000 lines, and what conditions
-need is in two more: `arithmetic.scm`, which knows nothing of types or programs, and `facts.scm`. These six are the
-core. If a list is in several types together and in none of them alone, they get further than the prototype. (Can three
-pigeons sit in two holes, one in each? [`limits.scm`](../crates/patina-tests/tests/scheme/typed/limits.scm) asks this
-as a question about types, and they know the answer. With four pigeons and three holes they give up, and say no.)
-
-The checker has about 5,100 lines more, `typed` with its guards and all else that belongs to it 1,100, and the reader
-of files 600. In this order the files are easiest to read:
-
-| file | lines | what it does | chapter |
-|---|---|---|---|
+| `lists.scm` | 17 | small things that all the others need | |
+| `types.scm` | 310 | types as sets: what is in both, in one or the other, in the first and not in the second | 2, 3 |
+| `inside.scm` | 243 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
+| `notation.scm` | 522 | types as people write them, and back | 19 |
 | `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
 | `complain.scm` | 99 | complaints; and it counts the work, so that there always is an answer | 19 |
 | `facts.scm` | 433 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
@@ -5424,39 +5401,37 @@ of files 600. In this order the files are easiest to read:
 | `rules.scm` | 359 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 100 | procedures, held against their type lines | 5 |
 | `calls.scm` | 267 | calls, and what `A` is at each of them | 5, 6 |
-| `texts.scm` | 342 | procedures without a type line, and loops | 5, 8 |
+| `texts.scm` | 344 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 82 | what could stay true in every round of a loop | 8, 11 |
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 383 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
-| `kept.scm` | 249 | does the program keep a continuation, and what can happen twice then | 7 |
+| `kept.scm` | 261 | does the program keep a continuation, and what can happen twice then | 7 |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 482 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `steady.scm` | 489 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 872 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 553 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `shapes.scm`, `table.scm`, `front.scm` | 552 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 455 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 255 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
-| `reader.scm`, `files.scm` | 612 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
+| `reader.scm`, `files.scm` | 613 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
+
+Most of this is not deep, and it adds up: Scheme has some forty forms and 297 standard procedures, and each needs its
+few lines. A checker for a language with fewer forms would be much smaller. The heart of it, without which nothing
+works, is `types.scm`, `inside.scm`, `facts.scm`, `look.scm`, `forms.scm`, `calls.scm`, `texts.scm` and
+`definitions.scm`.
+
+Some questions about types are as hard as any puzzle. Three pigeons are to sit in two holes, one in each. Can they?
+[`limits.scm`](../crates/patina-tests/tests/scheme/typed/limits.scm) asks this as a question about types, and the
+library knows the answer. With four pigeons and three holes it gives up, and says no, as it does when it does not
+know.
 
 ### What happens to a program
 
-In the prototype:
-
-1. All definitions are collected first, because procedures may call others that come later. It is noted which
-   variables are assigned anywhere.
-2. The type lines are read, and turned into sets.
-3. A procedure with a type line is checked once, for all calls: its arguments are what the type line says, and what
-   comes out has to be in the type of the result.
-4. The other expressions are checked in the order in which they run. Where a procedure without a type line is called,
-   its text is read there.
-5. What has been defined is remembered with its type, so that other typed forms can `use` it. If there was a
-   complaint, nothing is remembered, and nothing runs.
-
-The checker that is in Patina already follows the program as it runs, from top to bottom. The names in brackets are
-those of the procedures that do it, in [`definitions.scm`](../lib/patina/typed/definitions.scm):
+The checker follows the program as it runs, from top to bottom. The names in brackets are those of the procedures that
+do it, most of them in [`definitions.scm`](../lib/patina/typed/definitions.scm):
 
 1. In the place of each use of a macro comes what it stands for (`expand-program`, in `expand.scm`). If something is
    not written as it has to be, it ends here.
@@ -5595,11 +5570,11 @@ and the name means what it means *where the macro was defined*. That is the whol
 is everything else: patterns with `...`, macros that define macros or procedures, and the question from which place on a
 macro is there.
 
-A mistake here would be a hole in everything, because then the checker looks at another program than the one that runs.
-The tests run each program twice, as it is and as the expander has made it, and both have to give the same. And there
-is a program that writes small programs with macros, in which nearly all variables are called `a`, `b`, `x`, `y` or `t`.
-Of the last 12,000 of them, the checker had an answer to 5,525, and none was wrong. The others it refuses. Many of these
-have a mistake, and with the rest the systems do not agree, or might not.
+A mistake here would be a hole in everything, because then the checker looks at another program than the one that
+runs. The tests run each program twice, as it is and as the expander has made it, and both have to give the same. And
+another program wrote 12,000 small programs with macros, in which nearly all variables were called `a`, `b`, `x`, `y`
+or `t`. The checker had an answer to 5,525 of them, and none was wrong. The others it refused. Many of these had a
+mistake, and with the rest the systems do not agree, or might not.
 
 Some of what it found was not about the checker, because the systems often disagree about macros. Patina takes two
 variables for one, if their names are the same and a macro binds only one of them. In chibi, a body that a macro has
@@ -5609,41 +5584,39 @@ of the checker is about programs that run, on systems as they are. So it refuses
 
 ### The tests
 
+They are in [`crates/patina-tests/tests/scheme/typed/`](../crates/patina-tests/tests/scheme/typed/), and they run with
+all the others that Patina has. (The larger numbers are rounded.)
+
 | what | how many | |
 |---|---|---|
-| programs that must be accepted, and run | 465 | `(good name form ... value)`: the last expression gives this value |
-| programs that must be refused, and fail when they run | 356 | `(bad name form ...)` |
-| the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 124 | `(refused name form ...)` |
-| programs that are refused although they run | 91 | `(strict name form ...)`: what one would like to have, and what is wrong without failing |
-| complaints, and which words have to be in them | 154 | `(says "words" form ...)` |
-| programs with one mistake, about which there must be one complaint | 8 | `(only "words" form ...)` |
-| the accepted programs again, with a mistake put before one expression after the other | 39,000, and 132 of them each time the tests run | [chapter 17](#and-then-the-machine-once-more) |
-| known holes | 10 | [chapter 17](#the-promise-exactly) |
-| ordinary programs that somebody else wrote for another checker | 68 | 63 are accepted with nothing changed but the notation of their types, four more with a line of help |
-| the examples of the report on Scheme | 288 | 271 are accepted; the others are printed, each with the reason |
-| what the checker believes, held against a world of 57 values | 95 types, 75 facts, 300 systems of facts about numbers, 22,800 calls | [chapter 17](#every-rule-asked-about-everything) |
-| real programs, to which type lines were added | 5 | a heap sort, a vector editor, a bit vector, the list library of R6RS, and [a sudoku solver](#a-whole-program) |
-| wrong versions of four of these | 50 | 44 are refused; the other six do nothing that their types forbid |
-| weakened checkers | 61 | [chapter 17](#a-program-for-every-rule) |
-| programs changed at random | thousands | [chapter 17](#programs-that-nobody-wrote) |
-| the answers to the exercises | all | `tests/exercises.scm` |
+| programs that are accepted, and give the right value | 1,050 | `(good form ... value)` |
+| programs that are refused, and fail when they run | 660 | `(bad form ...)` |
+| the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 570 | `(refused form ...)` |
+| programs that are refused although they run | 110 | `(strict form ... value)`: what one would like to have, and what is wrong without failing |
+| complaints, letter by letter | 530 | `(says (line ...) form ...)` |
+| `typed` forms that follow each other, and what their guards say | 440 | [chapter 16](#from-one-typed-to-another) |
+| a few small files, and all that the checker says about them | 200 | [chapter 19](#a-checker-for-files). The files are in the test, not on the disk |
+| whole programs, each of them also with five to seven mistakes, one at a time | 30 | `(program "name" (form ...) value change ...)` |
+| the examples of the report on Scheme | 288 | 22 are refused, and there it says why |
+| known holes | 16 | [chapter 17](#the-promise-exactly). If one is closed, its test fails |
+| the exercises | all | with their answers: [`exercises.scm`](../crates/patina-tests/tests/scheme/typed/exercises.scm), and for chapter 3 [`forty-lines.scm`](../crates/patina-tests/tests/scheme/typed/forty-lines.scm) |
+| pairs of types, held against a world of 60 values | 3,600 | [chapter 17](#every-rule-asked-about-everything) |
+| calls of the standard procedures | 42,600 | the same |
+
+And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
+
+| what | how many | |
+|---|---|---|
+| libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 115 right uses and 83 wrong ones |
+| wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 95 | 80 are refused. For each of the others the list says why that is no mistake of the checker |
+| weakened checkers | 132 | [chapter 17](#a-program-for-every-rule) |
+| places that say no, each with its reason | 294 | the same |
+| programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 
 A `bad` program is run as well, and has to fail. Without that one collects programs that the checker *should* accept,
 and is proud of refusing them. For the same reason each `good` program is checked a second time with `(car 5)` at its
 end. If that is accepted too, then the checker believes that the end is never reached, and its yes was worth nothing.
-
-What is in Patina already has its tests in
-[`crates/patina-tests/tests/scheme/typed/`](../crates/patina-tests/tests/scheme/typed/), and they run with all the
-others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Two
-are about `typed` and `use`: one form at a time, and forms that follow each other. One is about
-[files](#a-checker-for-files): 180 times a few small files and all that the checker says about them. (The files are in
-the test, not on the disk. The real libraries of the table above are looked at by a test in Rust,
-[`typed_check.rs`](../crates/patina-repl/tests/typed_check.rs), with 59 wrong versions of them. Eight of these are
-accepted, and the list says for each why that is no mistake of the checker.) One is about sums alone. Eighteen are
-about the checker: about 2,200 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about 310
-others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
-[chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
 Everything runs on four systems: both backends of Patina, chibi, and Gauche. They have to agree letter by letter. If
 they do not, then the checker relies on something that the standard leaves open, or one of the systems has a mistake.
@@ -5651,15 +5624,8 @@ Both have happened. (Gauche 0.9.15 translates a certain kind of small loop wrong
 checker gave another answer there. Now it is written in another way. It happened again with the reader of libraries.)
 
 ```bash
-PRD/study/typed/run-all.sh              # the tests, on every system that is there
-PRD/study/typed/mutants.py              # wrong versions of real libraries
-PRD/study/typed/check-document.py       # this document; --hosts for all systems
-```
-
-The first two are for the prototype. For the checker that is in Patina there are more, and what takes less than a
-minute runs in CI. Others can use them:
-
-```bash
+scripts/typed/check-document.py --all-hosts       # this document, on all four
+scripts/typed/libraries.py                        # the libraries that have types
 scripts/typed/refusals.py --quick                 # does each place that says no have a reason?
 scripts/typed/gallery.py                          # the weakened checkers
 scripts/typed/random-programs.py 60               # changed programs, for 60 seconds
@@ -5669,6 +5635,8 @@ scripts/typed/gallery.py --random=600 --right     # do such programs find the we
 target/release/patina scripts/typed/small-world.scm 60
 ```
 
+All but the last but one run each time that somebody wants to change Patina, the random ones for less than a minute.
+
 ## 21. How fast it is
 
 When a program runs, types cost nothing, since there are none. What costs time is the check. These are seconds of
@@ -5676,32 +5644,19 @@ computing time on a laptop (an Apple M4 Pro), from a cold start:
 
 | | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
 |---|---|---|---|---|---|
-| loading `(patina typed)` | 6,750 | 0.4 | 0.4 | 1.1 | 0.3 |
-| and a bit vector | 60 | 0.5 | 1.6 | 1.3 | 0.4 |
-| and 16 small programs, with six lines of types beside them | 117 | 1.0 | 8.4 | 2.4 | 1.1 |
-| and a heap sort with its helpers | 128 | 1.8 | 21 | 5.5 | 1.8 |
-| and a sudoku solver with 5 type lines | 169 | 3.9 | 48 | 9.0 | 4.2 |
-| and the same solver with 22 type lines | 186 | 1.0 | 7.4 | 2.2 | 1.1 |
-| `(patina typed notation)`, which has the words and no checker | 26 | 0.01 | 0.01 | 0.1 | 0.1 |
+| loading `(patina typed)` | 8,100 | 0.5 | 0.8 | 0.6 | 0.4 |
+| and a `typed` around 50 small procedures | 250 | 0.8 | 2.5 | 1.4 | 1.0 |
+| and around 200 of them | 1,000 | 1.8 | 8.6 | 4.8 | 3.0 |
+| loading `(patina typed files)` | 8,600 | 0.5 | 0.8 | 0.5 | 0.4 |
+| and a heap sort and an insertion sort, with their types | 180 | 1.1 | 19 | 2.8 | 1.7 |
+| and the sudoku solver with 5 type lines | 170 | 1.9 | 41 | 5.5 | 3.4 |
+| and the same solver with 21 type lines | 185 | 0.7 | 6.8 | 1.3 | 0.9 |
+| and the ten libraries that have types | 1,520 | 2.0 | 44 | 8.9 | 3.6 |
+| `(patina typed notation)`, which has the words and no checker | 42 | 0.01 | 0.01 | 0.1 | 0.1 |
 
-The 0.4 seconds for loading are the price that one pays most often. With a faster start, for example by keeping the
-library in a compiled form, they would go away. Most of the rest goes into keeping what is known at each place, and
-asking what follows from it.
-
-This is the prototype. The checker that is in Patina already has been written again, and with sums and conditions it
-takes a little less time than that. The last two rows are the file checker, with the type files from its tests:
-
-| | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
-|---|---|---|---|---|---|
-| loading `(patina typed check)` | 7,300 | 0.4 | 0.7 | 0.8 | 0.2 |
-| and the thirty whole programs of its tests | 409 | 0.5 | 4.3 | 0.7 | 0.5 |
-| loading `(patina typed)` | 7,600 | 0.4 | 0.8 | 1.7 | 0.2 |
-| and a `typed` around 50 small procedures | 200 | 0.6 | 1.9 | 0.9 | 0.6 |
-| and around 200 of them | 800 | 1.3 | 6.1 | 2.9 | 1.9 |
-| a heap sort and an insertion sort with their helpers | 120 | 1.3 | 21 | 2.8 | 1.6 |
-| a sudoku solver | 245 | 2.5 | 49 | 6.3 | 3.3 |
-
-Programs with many indexes take the longest. Each index is a question about sums, and in a loop it is asked in each round.
+The half second for loading is the price that one pays most often. With a faster start, for example by keeping the
+library in a compiled form, it would go away. Programs with many indexes take the longest. Each index is a question
+about sums, and in a loop it is asked in each round.
 
 ### What can take long
 
@@ -5725,58 +5680,48 @@ Reading a procedure at each call has a danger. Here each procedure calls the one
 ```
 
 With each further procedure the text of `f0` is read twice as often: 64 times for six, a million times for twenty. For
-twelve the checker needs one second. What does it do for twenty?
+twelve the checker needs more than half a second. What does it do for twenty?
 
 ```scheme
-(forget-program!)
 (check-forms (doubled 20))
 ```
-```text Patina
-in (f1 (f1 x))
-   this takes too long; type lines for the procedures and loops that are used here will help
+```text
+f0: in (+ x 1)
+   this takes too long: type lines for the procedures that it uses will help, or ann around a lambda
+   this is what it does for (f0 x)
+   this is what it does for (f1 (f1 x))
    this is what it does for (f2 x)
-   this is what it does for (f3 (f3 x))
-   this is what it does for (f4 (f4 x))
-   this is what it does for (f5 x)
-   ...
-   this is what it does for (f20 0)
 #f
 ```
 
-It stops after little more than a second, and says what to do. **The checker always answers.** There is a limit for
-everything that could go on for ever:
+It stops after a second, and says what to do. **The checker always answers.** There is a limit for everything that
+could go on for ever:
 
 | what | how much of it | what the checker says then |
 |---|---|---|
-| steps for one definition | 200,000 | `this takes too long` |
-| procedures without a type line that are read inside one another | 100 | the same |
-| rounds for a loop, or for a procedure that calls itself | 40 | `the type of this grows and grows` |
-| parts of the type of a loop variable; of any other value | 1,000; 10,000 | the same |
-| uses of macros in one definition | 1,000 | it says after how many it stopped |
-| types that lie in one another, when two are compared | 60 | that the one has to be the other |
-| cases within cases, when it looks for a reason | 3 | `I cannot see that` |
-| facts about numbers in one question | 600 | the same |
-| the same question, with other numbers each time | 3 | that the one has to be the other |
-| files that include one another | 40 | `these files include each other` |
-
-(The checker that is in Patina already has other ones. 100,000 steps for one form of the program, and after that it goes
-on with the next form, but not if the forms before it have taken 200,000 together. 40 rounds for a loop, or for a
-procedure that calls itself. But if a type in it has more than 100 parts after ten rounds, and still grows, that is
-enough. 400 uses of macros inside one another, 200,000 steps for the macros of one form, and 5,000,000 for all forms
-together. And no form may have more than 100,000 parts when its macros are gone. 50 lists for one `map`. 300 looks
-inside one another, as when 300 procedures without a type line call each other in a chain. 20 rounds for a variable that
-is assigned, 8 for a new vector, and 6 for finding out what an `A` stands for. 1,000 parts for the type of a variable
-that is assigned, and 5,000 for that of any other value. A type can have about 1,000 words, and a program 1,000 types.
-And if a test with very many parts says more than 300 small things, they are forgotten.)
+| steps for one form of the program | 100,000 | `this takes too long` |
+| steps for all forms together | 200,000 | `what stands before this has taken too long, so nobody looks at the rest` |
+| procedures without a type line that call one another in a chain | 300 | `this takes too long` |
+| rounds for a loop, or for a procedure that calls itself | 40. If a type in it has more than 100 parts, ten | `the type of this grows and grows` |
+| rounds for a variable that is assigned; for a new vector; for what `A` is at a call | 20; 8; 6 | the same |
+| parts of the type of such a variable, or of one in a loop | 1,000 | the same |
+| lists for one `map` | 50 | `so many lists at once take too long` |
+| uses of macros inside one another | 400 | `macros make more and more of this, and it does not seem to come to an end` |
+| steps for the macros of one form; of all forms | 200,000; 5,000,000 | the same |
+| parts of a form when its macros are gone | 100,000 | the same |
+| words in a type | 1,000 | `this type is too large` |
+| steps for one question about types | 30,000 | that the one has to be the other |
+| steps for one question about sums | 3,000 | `I cannot see that` |
+| files that are put into other files | 500 | `these files include each other, or there are too many` |
 
 If one of these is reached, the program is refused, never accepted. In a few other places the checker does not stop,
-but knows less from there on. If a written list has more than 30 elements, it knows one type for all of them, and how
-many there are. A whole number with more than 300 digits is just some integer. And of a `cond` with very many clauses
-it forgets what each of them has shown.
+but knows less from there on. If a written list has more than eight elements, it knows one type for all of them, and
+how many there are. If the type of a value has more than 10,000 parts, it only knows what kind of value this is, such
+as a list, and not what is in it. And of a `cond` with very many clauses it forgets what each of them has shown.
 
 Loops in loops are the other case. A loop is read about three times, and in each of these rounds the loop inside of it
-is read three times again. Three loops in each other are nothing, ten take Patina's checker a second or two, and with
-twelve it stops. A `(: loop (-> ...))` saves the rounds of its own loop. And if the inner loops become a procedure with a
+is read three times again. Three loops in each other are nothing, nine take the checker a second, and with ten it
+stops. A `(: loop (-> ...))` saves the rounds of its own loop. And if the inner loops become a procedure with a
 type line, they are read once.
 
 With a type line each procedure is read once, and the twenty take no time at all:
@@ -5786,7 +5731,6 @@ With a type line each procedure is read once, and the twenty take no time at all
   (append (map (lambda (form) (list ': (car (cadr form)) '(-> Integer Integer)))
                (reverse (cdr (reverse forms))))
           forms))
-(forget-program!)
 (check-forms (with-lines (doubled 20)))
 ```
 ```text
@@ -5794,26 +5738,28 @@ With a type line each procedure is read once, and the twenty take no time at all
 ```
 
 This is the rule for large programs: a type line is a wall, and what is behind it is read once. The table shows it for
-the sudoku solver. It is accepted with five type lines. But then the other 18 procedures are read where they are
-called, again for each call, and in each round of a loop. With a line for nearly all of them, which are [17 more
-lines](../examples/typed/sudoku-all.types), it takes a quarter of the time. And with type lines at the
-borders of files, a change in one file has effects in this file only.
+the sudoku solver. It is accepted with five type lines. But then the other 16 procedures are read where they are
+called, again for each call, and in each round of a loop. With a line for each of them, which are [16 more
+lines](../examples/typed/sudoku-all.types), the check takes 0.2 seconds in place of 1.4, without the loading. And with
+type lines at the borders of files, a change in one file has effects in this file only.
 
 ### Measure first
 
-One of the tests of this library turns a vector of vectors over, so that rows become columns. It has ten lines, with
-two loops, and the checker needed 2.5 seconds for it. Where did they go? A count said: into sums. The method of
+One of the tests turned a vector of vectors over, so that rows become columns. It had ten lines, with two loops, and
+the first version of the checker needed 2.5 seconds for it. Where did they go? A count said: into sums. The method of
 [chapter 10](#10-how-a-machine-does-sums) was asked 6,882 times.
 
 So the method was made faster. In place of names such as `(vector-length v)`, which are long to compare, it worked
 with numbers. It was a nice idea, and it gained nothing: to replace the names took as long as had been saved. A second
 count helped. Of the 6,882 questions, 5,765 had been among the last forty. A loop is read in several rounds, and in
-each round most of its lines ask what they have asked before. Now the last forty answers are kept, which takes eight
-lines, and 0.6 seconds were left.
+each round most of its lines ask what they have asked before. From then on the last forty answers were kept, which took
+eight lines, and 0.6 seconds were left.
 
-Since then the checker has learned to multiply, and other things, and for the same program it asks 15,000 questions.
-With the memory this takes a little more than two seconds. Without it, it would take five, and then the checker would
-give up.
+The second version keeps old answers too, and one thing more. If the sums can all be true, the method finds numbers
+for which they are. The next question is often about nearly the same sums, and then the old numbers are an answer to
+it as well. To try that is a matter of adding them up. For the sudoku solver 6,167 questions are asked. 1,506 times it
+is an old one, 3,232 times the old numbers will do, and only for the other 1,429 the method has to work. With both,
+the check takes 1.5 seconds, and without them 2.8.
 
 There are two things in this for any program. Before you make something faster, count how often it is done, and how
 often in vain. And the memory for old answers was easy to add, because the answer to a question about sums depends on
@@ -5824,10 +5770,11 @@ given a memory at any time.
 
 ## A. Side by side with Typed Racket and TypeScript
 
-The same small programs, written in the way of each language, and checked on 24 December 2026: this library, Typed
-Racket (the nightly version), and TypeScript 6.0.3 with its option `strict` (version 7 is newer, and is meant to check
-in the same way). "Fails" means that the program was accepted and goes wrong when it runs. The programs are in
-[`compared.txt`](../PRD/study/typed/compared.txt) and [`tests/compared.scm`](../PRD/study/typed/tests/compared.scm).
+The same small programs, written in the way of each language, and checked on 28 December 2026: this library, Typed
+Racket (9.4.0.10, the nightly version), and TypeScript 6.0.3 with its option `strict`. (Version 7.1 is newer. It is
+meant to check in the same way, and was not asked.) "Fails" means that the program was accepted and goes wrong when it
+runs. The programs are in [`compared.txt`](../PRD/study/typed/compared.txt), and those for this library in a test,
+[`compared.scm`](../crates/patina-tests/tests/scheme/typed/compared.scm).
 
 | a program that ... | here | Typed Racket | TypeScript |
 |---|---|---|---|
@@ -5896,7 +5843,6 @@ The notation differs little from Typed Racket's:
 | **Exceptions** | a type does not say what may be raised. What a handler gets is `Any` |
 | **What needs an induction** | the checker multiplies facts with one another ([chapter 10](#10-how-a-machine-does-sums)), and finds no induction but that of a loop, or of a procedure that calls itself. For others there are lemmas ([chapter 15](#15-a-proof-where-the-machine-gives-up)) |
 | **Fractions and floats in conditions** | a test on them is remembered, and constants are compared. Nothing is calculated |
-| **Optional arguments that are taken out of a rest list by an index** | `case-lambda` is understood, and so is `(if (pair? rest) (car rest) ...)` |
 | **Several procedures of the same name for different types** | Scheme does not have them |
 | **Macros of other libraries in a `(typed ...)`** | only a checker that reads files finds them. Or put the macro into the form |
 | **`let-syntax`, `letrec-syntax`** | few programs use them. `define-syntax` at the start of a body does the same |

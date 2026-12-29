@@ -190,6 +190,7 @@
   (both list)
   ((1) ("one")))
 ;; 4. A yes of `all?` says something about every element, and a no says nothing.
+;; What stands behind the colon of an arrow is about the first argument, and so that is the list.
 (good "6.4"
   (: all? (All (A B) (-> (Listof A) (-> A Any : B / Nothing) Boolean : (Listof B) / Nothing)))
   (define (all? l good?) (or (null? l) (and (good? (car l)) (all? (cdr l) good?))))

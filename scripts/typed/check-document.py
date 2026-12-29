@@ -19,6 +19,7 @@ In the document:
 
 A refused (typed ...) ends with an error that says so; that line is left out here.
 Links are checked too: to a heading of the document, and to a file of the repository.
+And the checker of chapter 3, which is in a file for the reader, has to be the same in its test.
 PATINA is the binary (default: target/release/patina of this checkout).  --hosts also runs the
 sessions on Patina's tree-walker, and on chibi and Gauche if they are there; with --all-hosts a
 missing one is a mistake.  --update writes what is printed into the text blocks.  --part is for a
@@ -29,6 +30,7 @@ import concurrent.futures, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PATINA = os.environ.get('PATINA', str(ROOT / 'target/release/patina'))
+FORTY_LINES = ('examples/typed/forty-lines.scm', 'crates/patina-tests/tests/scheme/typed/forty-lines.scm')
 MARK = '=-=-= block '
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files watch-loops! type-rule! set-prover! theorem def
@@ -172,6 +174,9 @@ def main():
     blocks, bad, updates = blocks_of(lines), 0, []
     if '--part' not in options and '--chapter' not in options:
         for line, to, why in bad_links(document, lines): print('line %d: %s: %s' % (line, to, why)); bad += 1
+        first, second = ([unbroken(f) for f in forms((ROOT / file).read_text(encoding='utf-8'))] for file in FORTY_LINES)
+        for form in first:
+            if form not in second: print('%s has nothing like this: %s' % (FORTY_LINES[1], form[:70])); bad += 1
         if '`(import %s)`' % PROMPT not in unbroken('\n'.join(lines)): print('the reader is told to import something else'); bad += 1
     if '--chapter' in options: blocks = [b for b in blocks if options['--chapter'].lower() in b.chapter.lower()]
     hosts = [('Patina', [PATINA])]

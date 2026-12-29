@@ -1,5 +1,5 @@
-;; A type line for each procedure of sudoku.scm that has none there.  It is accepted without them.
-;; With them each procedure is read once, and the check takes a quarter of the time.
+;; For examples/sudoku.scm, together with sudoku.types: a line for each procedure that has none there.
+;; It is accepted without them.  With them each procedure is read once, and that is much faster.
 (: make-table (-> Table))
 (: table-ref (-> Table Place Digit Boolean))
 (: table-set! (-> Table Place Digit Boolean Any))
@@ -13,7 +13,6 @@
 (: digit-ok? (-> <sudoku> Place Place Digit Boolean))
 (: count-candidates (-> <sudoku> Place Place Natural Natural))
 (: solve! (-> <sudoku> Boolean))
-(: grid-row? (-> (l : String) Any : (<= 9 (string-length l)) / #f))
-(: parse-row! (-> Board Place (l : String where (<= 9 (string-length l))) Any))
 (: display-board (-> <sudoku> Any))
 (: top-left-number (-> <sudoku> Natural))
+(: find-puzzle-file (-> String))
