@@ -1240,7 +1240,7 @@ intercepted at call dispatch time.
   (issue #157)
 - The value form of `call-with-values` does the same since 2026-09-23 (#442):
   a stub frame running `value_cwv_stub`'s `Call producer` /
-  `TailCallWithValues consumer`, head position's tail sequence. It ran the
+  `TailCallWithValues consumer` / `Return`, head position's tail sequence. It ran the
   producer on a nested loop until then, the last control primitive to run a
   thunk of the program's that way, and a continuation captured in the
   producer did not come back through the consumer — `(k 1 2)` inside it

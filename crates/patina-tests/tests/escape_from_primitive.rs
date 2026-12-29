@@ -1519,7 +1519,8 @@ fn scheme_report_environment_returns_again_when_a_body_is_reentered() {
 /// written, which a check build refused with a panic. chibi 0.12.0 answers so
 /// (2026-12-28), with what `eval` or `load` had still to evaluate evaluated
 /// (#779). `eval` is bound to a variable where the call is to be a tail call:
-/// one to the imported name is an instruction with a destination.
+/// one to the imported name is an instruction with a destination. The last
+/// two before the refusal are tail calls the machine's own stubs make.
 ///
 /// A tail call the compiler follows with something else, the call of a
 /// rebound `call-with-values`, has no such register, and its return is
@@ -1579,6 +1580,29 @@ fn eval_and_load_return_again_when_a_body_they_loaded_is_reentered() {
                  (define (q a) (p load a) (note (list a (eval 'x here))) (again 5))
                  (q 'mine)"
             ),
+            "((mine 1) (mine 5))",
+            "((mine 1))",
+        ),
+        (
+            "eval as the consumer of a call-with-values that is a value",
+            "(define (p cwv a) (cwv (lambda () (values '(import (re981 b)) here)) eval))
+             (define (q a) (p call-with-values a) (note (list a (eval 'x here))) (again 5))
+             (q 'mine)"
+                .to_string(),
+            "((mine 1) (mine 5))",
+            "((mine 1))",
+        ),
+        (
+            "eval as a prompt's abort handler",
+            "(define tag (default-continuation-prompt-tag))
+             (define (p a)
+               (call-with-continuation-prompt
+                 (lambda () (abort-current-continuation tag '(import (re981 b)) here))
+                 tag
+                 eval))
+             (define (q a) (p a) (note (list a (eval 'x here))) (again 5))
+             (q 'mine)"
+                .to_string(),
             "((mine 1) (mine 5))",
             "((mine 1))",
         ),

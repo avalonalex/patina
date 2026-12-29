@@ -476,13 +476,14 @@ and went stale when a `values` call's result was discarded.
 
 **Ten** instruction sequences are likewise never emitted by the compiler but
 built by the runtime as whole code objects: the two one-instruction stubs
-above (`wind_jump_stub`, `invoke_step_stub`), the one-instruction stub an
+above (`wind_jump_stub`, `invoke_step_stub`), the two-instruction stub an
 **abort** lands on (`abort_handler_stub`, #1029 — one code object per shape
 of the handler's call: `TailCall handler(val)` for one value, `TailCall
 handler(val, val2)` for two, which spares the protocol's usual abort of a
 value and a continuation a list, and `TailApply handler(vals)` for any other
 count; the handler called in tail position of its prompt's call with the
-abort's values; until then `Call handler(val, k)` / `Return`), the three-instruction stub a
+abort's values; until then `Call handler(val, k)` / `Return`; and since
+#981 a `Return` after the tail call, below), the three-instruction stub a
 **raise** runs its handler in (`raise_step_stub` — `Call handler(exception)` /
 `ResumeRaise` / `Return`, which is what makes everything the raise still owes
 a pc), the three-instruction stub `force` runs a delayed promise's thunk in
@@ -503,9 +504,13 @@ the **value form** of `dynamic-wind` runs
 `Call after` / `Return`, the same instructions in the same order that pass 5
 emits for head position (`gen_inline_control` in `pass5_codegen.rs`),
 differing only in an unconditional `Return` and a dedicated discard slot for
-the two thunk results — and the two-instruction stub the value form of
+the two thunk results — and the three-instruction stub the value form of
 `call-with-values` runs (`value_cwv_stub`, #442) — `Call producer` /
-`TailCallWithValues consumer`, head position's tail sequence. The value-form
+`TailCallWithValues consumer` / `Return`, head position's tail sequence. A
+`Return` after a tail call, here and in the abort's stub, is reached only
+where the callee was a primitive that has returned and a continuation
+captured beneath it brings a value back: an `import` that `eval` or `load`
+ran from Rust (#981). The value-form
 stubs exist so that work the runtime owes after a thunk returns is a *pc* a
 captured continuation restores, rather than a Rust frame it cannot.
 

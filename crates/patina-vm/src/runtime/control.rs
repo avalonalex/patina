@@ -1862,13 +1862,11 @@ mod value_cwv {
 /// The tail form, so the consumer replaces this frame and returns straight
 /// to the call's destination, as a tail call's callee does: a closure takes
 /// over the frame's window, and a primitive or parameter runs with the frame
-/// still on the stack and pops it on return (`tail_call_value`, #420). So a
-/// continuation captured in a primitive consumer's callback holds this frame
-/// suspended past its last instruction, and re-entered after the primitive
-/// has returned it stops there with a `PC out of bounds` error. The
-/// procedures that call back into the program are Scheme since #471, or run
-/// the callee as a frame (`force`, #476; a parameter's converter, #478;
-/// `eval`'s code, #477), so no consumer leaves it that way any more.
+/// still on the stack and pops it on return (`tail_call_value`, #420). The
+/// `Return` after it is for what a continuation brings back to this frame
+/// once such a primitive has returned: a form of a library that `eval` or
+/// `load`, as the consumer, imported ([`register_after_the_load`], #981). As
+/// in the code pass 5 emits, nothing else reaches it.
 ///
 /// # State contract
 ///
@@ -1885,6 +1883,9 @@ fn value_cwv_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
             Instruction::TailCallWithValues {
                 consumer: value_cwv::CONSUMER,
                 producer_result: value_cwv::PRODUCED,
+            },
+            Instruction::Return {
+                val: value_cwv::PRODUCED,
             },
         ]
     };
@@ -4053,7 +4054,8 @@ fn abort_handler_call(
 /// way restores along with it. A tail call rather than a call, as Racket's
 /// and the tree-walker's are: the handler's frame replaces the stub's and
 /// returns to the prompt's caller, so a handler that aborts again, or loops
-/// through its prompt, does not grow the stack.
+/// through its prompt, does not grow the stack. The `Return` is
+/// [`value_cwv_stub`]'s.
 ///
 /// # State contract
 ///
@@ -4088,7 +4090,10 @@ fn abort_handler_stub(state: &mut VmState, shape: usize) -> Result<CodeRef, VmEr
         move |s| s.abort_handler_codes[shape],
         move |s, id| s.abort_handler_codes[shape] = Some(id),
         name,
-        || vec![instruction],
+        || {
+            let val = abort_step::VAL;
+            vec![instruction, Instruction::Return { val }]
+        },
         abort_step::NUM_REGS,
     )
 }
