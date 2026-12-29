@@ -2541,12 +2541,9 @@ fn take_step(
 /// The frame's `EVAL` register holds the load's own in-flight mark until it
 /// returns, so that a continuation captured in the body, which holds the
 /// frame as it is then, is told apart when it is re-entered after the load
-/// ([`resume_primitive`]), and so that the load delivers its outcome only
-/// into its own frame ([`is_this_load`]). Such a continuation can take the
-/// frame's place while another load runs: the call whose load that is has
-/// been left, as by any jump out of it, and nothing is delivered for it
-/// (#981). The program goes on in the frames that are there; a load that
-/// failed raises its error there.
+/// ([`resume_primitive`]). Such a continuation can take the frame's place while
+/// another load runs: it has left that load's boundary, as any jump out of it
+/// does, and nothing is delivered for the call whose load that is (#981).
 ///
 /// # State contract
 ///
@@ -2555,9 +2552,7 @@ fn take_step(
 /// is returned as the sentinel, with the value parked. On a return, the stub
 /// frame is on top again and `VmState::pending_load` holds the outcome. A
 /// failed body's frames are dropped where the primitive goes on without the
-/// library, which is resumed here, and raised over otherwise; where another
-/// call's frames have taken the stub's place, the sentinel is returned, with
-/// nothing of value parked, or the load's error.
+/// library, which is resumed here, and raised over otherwise.
 pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmError> {
     let name = library_to_load(state, base)?;
     // This load's own in-flight mark: the id of the boundary `across_reentry`
@@ -2656,9 +2651,9 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
 }
 
 /// Whether the frame at `base` is the load stub whose load marked it
-/// `in_flight`: on top, or beneath the frames a failed body left. It is not
-/// where a continuation captured in another load's body was re-entered
-/// during this one and restored the other call's frames in its place.
+/// `in_flight`: on top, or beneath the frames a failed body left. Asked by a debug
+/// build. A continuation captured in another load's body and re-entered during
+/// this one restores the other call's frames in its place, and has left this one.
 ///
 /// # State contract
 ///
@@ -2888,8 +2883,8 @@ pub(super) enum Reentry {
 /// one boundary of four, and `load` and `parameterize` stayed broken because
 /// nothing made the omission visible. A body runs its loops itself, one after
 /// another, and an arrival it is not left by lands in whichever is running, so
-/// one that can meet an arrival outside its loops takes it itself
-/// ([`run_callback`]).
+/// one that can meet an arrival outside its loops starts the loop that takes it
+/// ([`run_apply_proc`]).
 ///
 /// # State contract
 ///

@@ -482,7 +482,7 @@ fn test_every_re_entrant_primitive_can_be_left_by_escape_and_by_abort() {
 /// crosses a primitive's callback (`crosses_callback` in
 /// `patina-core/src/continuation.rs`). The VM, whose callbacks run on the
 /// same machine, resumes the region and refuses where the callback returns
-/// with no primitive to take its value (`DeadReturn`, #1048; the owner's
+/// with no primitive to take its value (`RefuseReturn`, #1048; the owner's
 /// second ruling of 2026-12-06 on #1053). Until then the frame below read a
 /// register nothing had written, which a check build panicked on.
 ///
@@ -2209,6 +2209,65 @@ fn a_load_whose_frame_a_continuation_displaces_delivers_nothing() {
     );
     assert_eq!(
         tw, "((first mine 1 none) (second an-environment 5 none))",
+        "tree-walker"
+    );
+}
+
+/// The same within one call of `environment`, which loads two libraries: the
+/// second one's body re-enters the first one's. The first load is over, so the
+/// second is left, and the call goes on from where the first library was loaded: it
+/// loads the second again (#1066). The VM took the first body's return for the
+/// second's, whose body it met at the same depth of the stack, and went on with
+/// what was left of that one, as the tree-walker does.
+#[test]
+fn a_load_left_for_an_earlier_one_of_its_call_is_made_again() {
+    let root = TempDir::new().expect("temp dir");
+    let dir = root.path().join("twice1066");
+    std::fs::create_dir_all(&dir).expect("library dir");
+    for (name, exports, body) in [
+        (
+            "box",
+            "kbox note! notes",
+            "(define kbox (vector #f)) (define all '())
+             (define (note! x) (set! all (cons x all))) (define (notes) (reverse all))",
+        ),
+        (
+            "a",
+            "av",
+            "(define av (call/cc (lambda (c) (vector-set! kbox 0 c) 'a0))) (note! av)",
+        ),
+        (
+            "b",
+            "bv",
+            "(note! 'b-starts)
+             (let ((k (vector-ref kbox 0))) (vector-set! kbox 0 #f) (if k (k 'from-b)))
+             (note! (list 'b-goes-on av)) (define bv 'b0)",
+        ),
+    ] {
+        let imports = match name {
+            "box" => "",
+            "a" => "(twice1066 box)",
+            _ => "(twice1066 box) (twice1066 a)",
+        };
+        std::fs::write(
+            dir.join(format!("{name}.sld")),
+            format!(
+                "(define-library (twice1066 {name}) (import (scheme base) {imports})
+                   (export {exports}) (begin {body}))"
+            ),
+        )
+        .expect("library file");
+    }
+    let program = "(import (scheme base) (scheme eval) (twice1066 box))
+        (let ((e (environment '(twice1066 a) '(twice1066 b))))
+          (list (eval 'av e) (eval 'bv e) (notes)))";
+    let (vm, tw) = on_both_with_libraries(root.path(), program);
+    assert_eq!(
+        vm, "(from-b b0 (a0 b-starts b-starts (b-goes-on from-b)))",
+        "VM"
+    );
+    assert_eq!(
+        tw, "(from-b b0 (a0 b-starts (b-goes-on from-b)))",
         "tree-walker"
     );
 }
