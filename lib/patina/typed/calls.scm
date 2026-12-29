@@ -326,14 +326,17 @@
       (if (memv (second t) inside) '() (begin (set! inside (cons (second t) inside)) (signs))))
     (define (field t changes?)          ; it gives, and if it can be written to, it takes too
       (let ((found (look t inside))) (if changes? (append found (turned found)) found)))
-    (case (and (memv id (type-variables t)) (tag t))
-      ((#f) '())
-      ((var) '(+))
+    (case (tag t)
+      ((var) (if (eqv? id (second t)) '(+) '()))
       ((or pair many both) (all (cdr t)))
       ((such) (look (third t) inside))
       ((fn) (append (turned (all (fn-params t))) (turned (all (if (fn-rest t) (list (fn-rest t)) '())))
                     (look (fn-result t) inside)
                     (if (memv id (type-variables (fn-test t))) '(+ -) '())))
-      ((use) (within (lambda () (all (parts (unfold t))))))
-      ((rec) (within (lambda () (apply append (map field (field-types t) (record-changes (second t)))))))
-      (else (if (and (tagged? t 'own) (eq? (second t) 'Promiseof)) (all (cddr t)) '(+ -))))))
+      (else
+       (cond ((not (memv id (type-variables t))) '()) ; not asked above: a call can have 1,000 arguments
+             ((tagged? t 'use) (within (lambda () (all (parts (unfold t))))))
+             ((tagged? t 'rec)
+              (within (lambda () (apply append (map field (field-types t) (record-changes (second t)))))))
+             ((and (tagged? t 'own) (eq? (second t) 'Promiseof)) (all (cddr t)))
+             (else '(+ -)))))))
