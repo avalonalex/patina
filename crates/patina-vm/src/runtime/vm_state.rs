@@ -2384,8 +2384,9 @@ fn missing_code_object(id: CodeObjectId) -> VmError {
 /// closure ([`push_top_frame`]). The unit's window closes once its frame
 /// holds its code, before the run takes the driver and polls.
 pub fn execute(state: &mut VmState, unit: LoadedUnit) -> Result<TaggedValue, VmError> {
-    // Its return ends the run, and writes no register.
-    push_top_frame(state, unit, CallFrame::NO_RETURN)?;
+    // The run starts on an empty stack, so its return ends the run and writes
+    // no register; a test that puts a frame below reads register 0.
+    push_top_frame(state, unit, 0)?;
     run_top_frame(state)
 }
 
@@ -2393,12 +2394,12 @@ pub fn execute(state: &mut VmState, unit: LoadedUnit) -> Result<TaggedValue, VmE
 /// (`CallFrame::NO_CLOSURE`): [`execute`]'s frame, and
 /// [`execute_nested`]'s. The loop that runs it ends at its return and takes
 /// the value; `return_reg` says where that goes in the frame below if a
-/// continuation brings the frame back once the loop is gone. Top-level code has no free variables, and reads
-/// and defines through its unit's link table, linked in the namespace it was
-/// compiled in, wherever a continuation that captured the frame resumes it
-/// (#779, #836). The frame holds the unit's code, so the unit is let go
-/// once nothing needs it (#338), and a continuation that captured the frame
-/// keeps it, its table with it.
+/// continuation brings the frame back once the loop is gone. Top-level code
+/// has no free variables, and reads and defines through its unit's link
+/// table, linked in the namespace it was compiled in, wherever a continuation
+/// that captured the frame resumes it (#779, #836). The frame holds the
+/// unit's code, so the unit is let go once nothing needs it (#338), and a
+/// continuation that captured the frame keeps it, its table with it.
 ///
 /// # State contract
 ///
