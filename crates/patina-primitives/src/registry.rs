@@ -82,10 +82,11 @@ use std::rc::Rc;
 /// ```
 pub type CxHandler = for<'gc> fn(&mut Cx<'gc>, &[Value<'gc>]) -> Result<Value<'gc>, EvalError>;
 
-/// Handler for a higher-order primitive (6 of them): one that calls back
-/// into the evaluator from Rust ([`ApplyContext::apply_in`]), or, for
-/// `interaction-environment`, asks its [`ApplyContext`] for the program's
-/// environment. A primitive that loads a library answers
+/// Handler for a higher-order primitive (4 of them): one that calls back
+/// into the evaluator from Rust ([`ApplyContext::apply_in`]), as `force` and
+/// `call-with-values` do where no machine runs them, or asks its
+/// [`ApplyContext`] a question, as `interaction-environment` and `jit-stats`
+/// do. A primitive that loads a library answers
 /// [`BuiltinStep::LoadLibrary`] instead (#947). It takes the context (#706),
 /// and the machine's [`ApplyContext`] beside it to call back through. Its
 /// values stay live across a call back, which runs on a nested loop that

@@ -106,7 +106,8 @@ fi
 # five and took one from gc_vm; both were measured again (2026-12-28).
 # scheme_suite was measured again that day, with the type checker's files as
 # #1311 left them and on the VM alone under stress.
-# #1066 gave escape_from_primitive four, measured 2026-12-29.
+# #1066 gave escape_from_primitive four, measured 2026-12-29, and #1503
+# three, measured the same day, and scheme_suite one that collects nothing.
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
 # raise_site_matrix's, which are midway between their two.
 TARGETS=(
@@ -114,7 +115,7 @@ TARGETS=(
     "control_flow_matrix 3 4792 3"            # 9584 (0)
     "cps_features 3 4266 3"                   # 8532 (2)
     "ephemerons 3 6932 38"                    # 13864 (286)
-    "escape_from_primitive 3 26738 36"        # 53477 (106)
+    "escape_from_primitive 3 27428 39"        # 54856 (106)
     "finished_forms_release_code 3 4211 12"   # 8423 (15)
     "gc_tree_walker 101 251861 49"            # 283986 (219736)
     "gc_vm 13 102063 66"                      # 124319 (79808)
@@ -127,7 +128,7 @@ TARGETS=(
     "raise_site_matrix 3 135495 7"            # 159549 (111441)
     "rooted_loading 3 645 9"                  # 1291 (22)
     "vm_callprimitive 13 12462 25"            # 24925 (3)
-    "scheme_suite 32749 43597 11"             # 87195 (12226)
+    "scheme_suite 32749 43597 12"             # 87195 (12226)
 )
 
 OUT=$(mktemp -d)

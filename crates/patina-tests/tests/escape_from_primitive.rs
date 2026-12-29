@@ -41,10 +41,10 @@
 //! trampoline it is on. `parameterize` calls a procedure a program wrote to
 //! act as a parameter from Scheme since #784, so no primitive a program
 //! reaches through `(scheme base)` calls back into the program from Rust.
-//! The internal libraries' originals that the Scheme versions replaced,
-//! `(patina internal lists)`'s `member` and `assoc` with a comparator and
-//! `(patina internal io)`'s `call-with-port`, still do, on a nested loop
-//! beneath their context.
+//! A host's primitive can, on a nested loop beneath its context: the rows that
+//! are about that call `(test from-rust)`'s `member`, `assoc` and
+//! `call-with-port` (`common::with_calls_from_rust`). Patina's own three of the
+//! kind, in its internal libraries, went with #1503.
 //!
 //! # The tree-walker's side, closed 2026-09-10
 //!
@@ -360,9 +360,9 @@ fn library_load_does_not_offer_an_unhandled_error_twice() {
 /// because they were missing, not only because they broke.
 ///
 /// And once the other way: `member`, `assoc`, `call-with-port` and the file
-/// variants are Scheme since #471, so their rows call the primitives still
-/// under them, from `(patina internal lists)` and `(patina internal io)` —
-/// the standard names would reach no boundary at all. `force`'s row reaches
+/// variants are Scheme since #471, so the first three's rows call a host's,
+/// from `(test from-rust)`, and the last two's the primitives under them, from
+/// `(patina internal io)`: the standard names would reach no boundary at all. `force`'s row reaches
 /// none on either backend now: the VM runs a promise's thunk in a stub frame
 /// since #476, and the tree-walker's `force` was always native CPS. Nor do
 /// the file variants' rows since #607, which made those primitives resumable
@@ -381,11 +381,12 @@ fn test_every_re_entrant_primitive_can_be_left_by_escape_and_by_abort() {
     // environment — can reach them like any other.
     const PRELUDE: &str = "(import (scheme base) (scheme lazy) (scheme file) \
                            (scheme eval) (scheme repl) \
-                           (rename (only (patina internal lists) member assoc) \
+                           (rename (only (test from-rust) member assoc) \
                                    (member prim-member) (assoc prim-assoc)) \
-                           (rename (only (patina internal io) call-with-port \
+                           (rename (only (test from-rust) call-with-port) \
+                                   (call-with-port prim-call-with-port)) \
+                           (rename (only (patina internal io) \
                                          call-with-input-file call-with-output-file) \
-                                   (call-with-port prim-call-with-port) \
                                    (call-with-input-file prim-call-with-input-file) \
                                    (call-with-output-file prim-call-with-output-file))) \
                            (define esc #f) \
@@ -467,15 +468,13 @@ fn test_every_re_entrant_primitive_can_be_left_by_escape_and_by_abort() {
 
 /// The same primitives, with a composable continuation captured inside the
 /// callback by `call-with-composable-continuation` and invoked once the
-/// primitive has returned (#1029). Only the primitives that still call back
-/// from Rust on a nested loop — the comparator `member` and `assoc` of
-/// `(patina internal lists)` and `(patina internal io)`'s `call-with-port` —
-/// differ from the rest: their Rust frame is not part of the region on either
+/// primitive has returned (#1029). Only the primitives that call back from
+/// Rust on a nested loop — a host's, `(test from-rust)`'s `member`, `assoc` and
+/// `call-with-port` — differ from the rest: their Rust frame is not part of the region on either
 /// backend, so nothing can finish the primitive a second time, where the
 /// Scheme `member` of `(scheme base)` answers `(1 2 3)` and its
-/// `call-with-port` the callback's value. They are #471's residue, the Rust
-/// originals reachable only through the internal libraries (AGENTS.md, "A
-/// procedure that calls back into the program").
+/// `call-with-port` the callback's value (AGENTS.md, "A procedure that calls
+/// back into the program").
 ///
 /// Both backends answer those three with an error a program can catch, at
 /// different places. The tree-walker refuses the invoke of a region that
@@ -504,11 +503,12 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
     // `refused`.
     const PRELUDE: &str = "(import (scheme base) (scheme lazy) (scheme file) \
                            (scheme eval) (scheme repl) \
-                           (rename (only (patina internal lists) member assoc) \
+                           (rename (only (test from-rust) member assoc) \
                                    (member prim-member) (assoc prim-assoc)) \
-                           (rename (only (patina internal io) call-with-port \
+                           (rename (only (test from-rust) call-with-port) \
+                                   (call-with-port prim-call-with-port)) \
+                           (rename (only (patina internal io) \
                                          call-with-input-file call-with-output-file) \
-                                   (call-with-port prim-call-with-port) \
                                    (call-with-input-file prim-call-with-input-file) \
                                    (call-with-output-file prim-call-with-output-file))) \
                            (define t (make-continuation-prompt-tag 'p)) \
@@ -646,7 +646,7 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
 #[test]
 fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
     const PRELUDE: &str = "(import (scheme base) \
-         (rename (only (patina internal lists) member) (member prim-member))) \
+         (rename (only (test from-rust) member) (member prim-member))) \
          (define log '()) \
          (define (note x) (set! log (cons x log))) \
          (define p (make-parameter 7)) \
@@ -737,8 +737,8 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
         assert_eq!(
             common::eval_program_vm(&format!(
                 "{PRELUDE} \
-                 (import (rename (only (patina internal lists) assoc) (assoc prim-assoc)) \
-                         (rename (only (patina internal io) call-with-port) \
+                 (import (rename (only (test from-rust) assoc) (assoc prim-assoc)) \
+                         (rename (only (test from-rust) call-with-port) \
                                  (call-with-port prim-call-with-port))) \
                  (let ((kin #f) (n 0)) \
                    (define (save!) (call/cc (lambda (c) (if (not kin) (set! kin c))))) \
@@ -766,7 +766,7 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
 #[test]
 fn a_callback_that_is_over_does_not_answer_for_a_later_call() {
     const PRELUDE: &str = "(import (scheme base) \
-         (rename (only (patina internal lists) member) (member prim-member))) \
+         (rename (only (test from-rust) member) (member prim-member))) \
          (define log '()) \
          (define (note x) (set! log (cons x log))) \
          (define t (make-continuation-prompt-tag 't)) \
@@ -865,7 +865,7 @@ fn a_callback_that_is_over_does_not_answer_for_a_later_call() {
             rust,
             "the primitive: {program}"
         );
-        let of_scheme = of_primitive.replace("(patina internal lists)", "(scheme base)");
+        let of_scheme = of_primitive.replace("(test from-rust)", "(scheme base)");
         for (backend, answer) in [
             ("VM", common::eval_program_vm(&of_scheme)),
             ("tree-walker", common::eval_program_tree_walker(&of_scheme)),
@@ -873,6 +873,90 @@ fn a_callback_that_is_over_does_not_answer_for_a_later_call() {
             assert_eq!(answer, scheme, "{backend}, the Scheme `member`: {program}");
         }
     }
+}
+
+/// The refusal of a late return is an error where no handler is installed too
+/// (#1214). A comparison of a second `member`, on a deeper stack, brings back one
+/// of the first: the error was lost with the second one's stack, and the first
+/// one's caller read a register that nothing had written, `(one (a b))`.
+#[test]
+fn a_late_return_that_nothing_handles_ends_the_form() {
+    const PROGRAM: &str = "(import (scheme base) \
+         (rename (only (test from-rust) member) (member prim-member))) \
+         (define k #f) \
+         (define log '()) \
+         (define (search turn same?) \
+           (let ((found (prim-member 0 '(a b) same?))) (list turn found))) \
+         (define (main) \
+           (let ((first (search 'one (lambda (x y) (call/cc (lambda (c) (set! k c) #f)))))) \
+             (set! log (cons first log)) \
+             (if k \
+                 (let ((c k)) \
+                   (set! k #f) \
+                   (set! log (cons (search 'two (lambda (x y) (c #t))) log))))))";
+    let vm = common::vm_interpreter();
+    vm.eval_program(PROGRAM).expect("definitions");
+    let error = vm.eval_program("(main)").expect_err("a late return");
+    assert!(
+        error.to_string().contains("returned after the primitive"),
+        "{error}"
+    );
+    let log = vm.eval_program("log").expect("what ran before");
+    assert_eq!(vm.display_tagged(log), "((one #f))");
+    assert_eq!(
+        common::eval_program_vm(&format!(
+            "{PROGRAM} (guard (e (#t (set! log (cons (error-object? e) log)))) (main)) log"
+        )),
+        "(#t (one #f))"
+    );
+    let of_scheme = PROGRAM.replace("(test from-rust)", "(scheme base)");
+    common::assert_program_eval_to(&format!("{of_scheme} (main) log"), "((one (b)) (one #f))");
+}
+
+/// A callback that returns through its own continuation, from the callback of a
+/// `member` nested in it, leaves the next nested call its result (#1217): the VM
+/// took that call's return for the jump, and the caller read a register that
+/// nothing had written.
+#[test]
+fn a_call_after_a_callback_that_jumped_to_its_own_return_keeps_its_result() {
+    const PROGRAM: &str = "(import (scheme base) \
+         (rename (only (test from-rust) member) (member prim-member))) \
+         (define nested #f) \
+         (define answer \
+           (prim-member 0 '(1 2) \
+             (lambda (a b) \
+               (call/cc \
+                 (lambda (k) \
+                   (if (= b 1) \
+                       (begin (prim-member 0 '(x) (lambda (c d) (k #f))) 'never) \
+                       (begin \
+                         (set! nested (prim-member 'y '(y) (lambda (c d) (eq? c d)))) \
+                         #f))))))) \
+         (list nested answer)";
+    common::assert_program_eval_to(PROGRAM, "((y) #f)");
+    let of_scheme = PROGRAM.replace("(test from-rust)", "(scheme base)");
+    common::assert_program_eval_to(&of_scheme, "((y) #f)");
+}
+
+/// No primitive that a program can import calls a comparator or a port's
+/// procedure from Rust (#1503): the internal `member` and `assoc` take none, and
+/// there is no internal `call-with-port`. `(scheme base)`'s three are Scheme.
+#[test]
+fn the_internal_libraries_call_no_procedure_from_rust() {
+    for call in ["(member 1 '(1) =)", "(assoc 1 '((1 . a)) =)"] {
+        let program = format!("(import (only (patina internal lists) member assoc)) {call}");
+        let vm = common::vm_interpreter().eval_program(&program).map(|_| ());
+        let tw = common::tree_walker_interpreter()
+            .eval_program(&program)
+            .map(|_| ());
+        for error in [
+            vm.expect_err("the VM").to_string(),
+            tw.expect_err("the tree-walker").to_string(),
+        ] {
+            assert!(error.contains("expects exactly 2 arguments"), "{error}");
+        }
+    }
+    common::assert_program_eval_error("(import (only (patina internal io) call-with-port))");
 }
 
 /// An abort out of a callback to a prompt whose whole body is the primitive that
@@ -887,7 +971,7 @@ fn a_callback_that_is_over_does_not_answer_for_a_later_call() {
 #[test]
 fn an_abort_to_the_prompt_around_a_primitive_leaves_the_primitive() {
     const PRELUDE: &str = "(import (scheme base) \
-         (rename (only (patina internal lists) member) (member prim-member))) \
+         (rename (only (test from-rust) member) (member prim-member))) \
          (define t (make-continuation-prompt-tag 't)) \
          (define (abort x) (abort-current-continuation t x))";
     for (program, expected) in [
@@ -971,7 +1055,7 @@ fn an_abort_to_the_prompt_around_a_primitive_leaves_the_primitive() {
             program.to_string()
         };
         let of_primitive = format!("{PRELUDE} {program}");
-        let of_scheme = of_primitive.replace("(patina internal lists)", "(scheme base)");
+        let of_scheme = of_primitive.replace("(test from-rust)", "(scheme base)");
         let expected = match expected {
             "found" => common::eval_program_tree_walker(&of_scheme),
             answer => answer.to_string(),
@@ -997,7 +1081,7 @@ fn an_abort_to_the_prompt_around_a_primitive_leaves_the_primitive() {
 #[test]
 fn what_a_callback_installs_by_being_a_control_primitive_ends_with_it() {
     const PRELUDE: &str = "(import (scheme base) \
-         (rename (only (patina internal lists) member) (member prim-member))) \
+         (rename (only (test from-rust) member) (member prim-member))) \
          (define t (make-continuation-prompt-tag 't)) \
          (define u (make-continuation-prompt-tag 'u)) \
          (define (in-prompt thunk) \
@@ -1128,7 +1212,7 @@ fn a_refusal_met_inside_another_callback_leaves_no_handler() {
         };
         format!(
             "(import (scheme base) \
-                (rename (only (patina internal lists) member) (member prim-member))) \
+                (rename (only (test from-rust) member) (member prim-member))) \
              (let ((k #f) (used #f) (log '())) \
                (define (note x) (set! log (cons x log))) \
                (define (capture) \
@@ -1180,7 +1264,7 @@ fn a_refusal_met_inside_another_callback_leaves_no_handler() {
 #[test]
 fn a_continuation_that_never_returns_into_a_finished_callback_still_resumes() {
     const PRELUDE: &str = "(import (scheme base) \
-         (rename (only (patina internal lists) member) (member prim-member))) \
+         (rename (only (test from-rust) member) (member prim-member))) \
          (define log '()) \
          (define (note x) (set! log (cons x log)))";
     let cases = [

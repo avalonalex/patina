@@ -426,14 +426,12 @@ fn control_primitives_still_intercepted() {
 
 #[test]
 fn higher_order_primitive_through_fast_path() {
-    // member's predicate form re-enters the VM from a CallPrimitive dispatch.
-    // (vector-map used to be the example here, but it is an ordinary Scheme
-    // closure now — the continuation-broken Rust version was deleted.) So is
-    // `(scheme base)`'s `member` since #471, so this calls the primitive under
-    // it, from `(patina internal lists)`.
+    // A `member` that calls its comparator from Rust re-enters the VM from a
+    // CallPrimitive dispatch. It is a host's, from `(test from-rust)`: Patina's
+    // own are Scheme (`vector-map`, and `member` since #471).
     assert_eq!(
         eval(
-            "(import (rename (only (patina internal lists) member) (member prim-member))) \
+            "(import (rename (only (test from-rust) member) (member prim-member))) \
              (prim-member 2.0 '(1 2 3) =)"
         ),
         "(2 3)"

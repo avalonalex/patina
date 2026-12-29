@@ -32,7 +32,6 @@ pub fn build_internal_io(
         ("close-port", Arity::Exact(1)),
         ("close-input-port", Arity::Exact(1)),
         ("close-output-port", Arity::Exact(1)),
-        ("call-with-port", Arity::Exact(2)),
         // === String ports ===
         ("open-input-string", Arity::Exact(1)),
         ("open-output-string", Arity::Exact(0)),

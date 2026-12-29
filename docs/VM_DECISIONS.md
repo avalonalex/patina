@@ -320,10 +320,12 @@ pub type CxHandler =
   `ApplyContext` beside it (`ApplyContext::apply_in`), whose answer is a value
   of the context. What it holds across the call stays live: the call runs on a
   nested loop with no driver, which cannot collect, and a load stub's lent
-  load never starts beneath it (§5). They are `member` and `assoc` with a
-  comparator, `force`, `call-with-values` and `call-with-port`, and
-  `interaction-environment`, which only asks the `ApplyContext` for the
-  program's environment. `force` stores through `PromiseBox`.
+  load never starts beneath it (§5). They are `force` and `call-with-values`,
+  whose Rust versions no machine runs, and `interaction-environment` and
+  `jit-stats`, which only ask the `ApplyContext` a question; `member` and
+  `assoc` with a comparator and `call-with-port` were too, until #1503.
+  `force` stores through `PromiseBox`. A host's resumable primitive has the
+  same `ApplyContext`, and may call back through it.
 - **The environment procedures load at their call** (#947): `environment`,
   `null-environment` and `scheme-report-environment` are built-ins, resumable
   primitives whose step is the workspace-internal `BuiltinStep`, and ask for

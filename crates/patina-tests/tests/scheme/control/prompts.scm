@@ -45,12 +45,13 @@
 (import (scheme base) (scheme write) (scheme lazy) (srfi 64))
 
 ;; The rows that need a *Rust* primitive — a frameless prompt body, a callback
-;; on the tree-walker's nested trampoline — call the one under `member` or
-;; `assoc`: those two are Scheme since #471, and would reach no primitive at
-;; all. See the same block in `cps-features.scm`.
+;; on the tree-walker's nested trampoline — call the test driver's `member` or
+;; `assoc`: the standard two are Scheme since #471, and would reach no
+;; primitive at all. See the same block in `cps-features.scm`.
 (cond-expand
-  (patina (import (rename (only (patina internal lists) member assoc)
-                          (member prim-member) (assoc prim-assoc))))
+  ((library (test from-rust))
+   (import (rename (only (test from-rust) member assoc)
+                   (member prim-member) (assoc prim-assoc))))
   (else (define prim-member member)
         (define prim-assoc assoc)))
 

@@ -287,7 +287,7 @@ fn every_other_load_a_program_asks_for_still_defers() {
     for program in [
         "(import (scheme base) (scheme eval) (scheme repl)) (define e (interaction-environment)) \
          (eval '(import (rooted observing)) e)",
-        "(import (scheme base) (scheme eval) (only (patina internal lists) member)) \
+        "(import (scheme base) (scheme eval) (only (test from-rust) member)) \
          (define e #f) \
          (member 1 (list 1) (lambda (x y) (set! e (environment '(rooted observing))) (= x y)))",
         "(import (scheme base) (scheme eval)) (begin (import (rooted wrapping))) (define e inner)",

@@ -646,6 +646,16 @@ fn problems_of(name: &str, floor: i64) -> Vec<String> {
     problems
 }
 
+/// The files' rows about a primitive that calls the program from Rust reach one
+/// here: `(test from-rust)`, which `cond-expand` finds in this driver's
+/// interpreters and nowhere else. Were it missing, the rows would call the Scheme
+/// procedures, answer the same, and test nothing.
+#[test]
+fn the_files_find_the_primitives_that_call_from_rust() {
+    let program = "(cond-expand ((library (test from-rust)) 'rust) (else 'scheme))";
+    common::assert_program_eval_to(program, "rust");
+}
+
 /// Every file declares its own imports, sufficient to reach its first
 /// `test-begin`.
 ///

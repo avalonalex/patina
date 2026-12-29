@@ -176,17 +176,17 @@
 ;; Scheme, resume the search or return the procedure's value (#471).
 ;;
 ;; Without a comparator there is nothing to call back, and the primitives
-;; (`%member`, `%assoc`) keep that path. So do calls with too many arguments,
-;; which the primitive rejects with its own arity error.
+;; (`%member`, `%assoc`), which take no comparator, keep that path.
 ;;
 ;; The rest follows the primitives exactly: the comparator is called as
 ;; `(compare obj elem)`, an improper tail ends the search with #f, and `assoc`
-;; passes over an entry that is not a pair.
+;; passes over an entry that is not a pair. A call with too many arguments is
+;; an arity error of the loop's.
 
 (define (member obj lst . compare)
   (cond ((null? compare) (%member obj lst))
         ((null? (cdr compare)) (%member-by (car compare) obj lst))
-        (else (apply %member obj lst compare))))
+        (else (apply %member-by obj lst compare))))
 
 (define (%member-by same? obj lst)
   (and (pair? lst)
@@ -197,7 +197,7 @@
 (define (assoc obj alist . compare)
   (cond ((null? compare) (%assoc obj alist))
         ((null? (cdr compare)) (%assoc-by (car compare) obj alist))
-        (else (apply %assoc obj alist compare))))
+        (else (apply %assoc-by obj alist compare))))
 
 (define (%assoc-by same? obj alist)
   (and (pair? alist)

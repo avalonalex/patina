@@ -2,13 +2,11 @@
 //!
 //! Implements pair construction, list manipulation, and search operations.
 //!
-//! Each takes the context (#706), but for `member` and `assoc`, which call a
-//! comparator from Rust and convert with the other higher-order primitives.
-//! The mutators store through the context's funnel (`Cx::set_car`,
+//! Each takes the context (#706). `member` and `assoc` take no comparator:
+//! `(scheme base)`'s, which do, are Scheme (#471, #1503). The mutators store through the context's funnel (`Cx::set_car`,
 //! `Cx::set_cdr`).
 
 use super::{PAIR_BYTES, make_room};
-use crate::apply_context::ApplyContext;
 use patina_core::{Cx, SpineEnd, Value};
 use patina_runtime::EvalError;
 
@@ -319,51 +317,10 @@ pub(super) fn memv<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'
     Ok(member_by(cx, args[1], |key| cx.values_eqv(args[0], key)))
 }
 
-pub(super) fn member<'gc>(
-    cx: &mut Cx<'gc>,
-    ctx: &dyn ApplyContext,
-    args: &[Value<'gc>],
-) -> Result<Value<'gc>, EvalError> {
-    if args.len() < 2 || args.len() > 3 {
-        return Err(EvalError::WrongArity {
-            expected: "2 or 3".to_string(),
-            actual: args.len(),
-        });
-    }
-
-    if args.len() == 2 {
-        let same = |key| cx.tagged_values_equal(args[0], key);
-        Ok(member_by(cx, args[1], same))
-    } else {
-        // 3-arg path: custom comparator, called back through the context
-        let obj = args[0];
-        let compare_proc = args[2];
-
-        let mut current = args[1];
-
-        loop {
-            if current.is_null() {
-                break;
-            }
-
-            let saved = current;
-            let (car_tv, cdr) = match cx.try_pair(current) {
-                Some(pair) => pair,
-                None => break,
-            };
-
-            // Reached only by importing `(patina internal lists)`: the
-            // `(scheme base)` `member` calls its comparator as a frame (#471).
-            let result = ctx.apply_in(cx, compare_proc, &[obj, car_tv])? != Value::FALSE;
-
-            if result {
-                return Ok(saved);
-            }
-            current = cdr;
-        }
-
-        Ok(Value::FALSE)
-    }
+pub(super) fn member<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
+    crate::registry::expect_arity(args, 2)?;
+    let same = |key| cx.tagged_values_equal(args[0], key);
+    Ok(member_by(cx, args[1], same))
 }
 
 pub(super) fn assq<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
@@ -376,56 +333,10 @@ pub(super) fn assv<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'
     Ok(assoc_by(cx, args[1], |key| cx.values_eqv(args[0], key)))
 }
 
-pub(super) fn assoc<'gc>(
-    cx: &mut Cx<'gc>,
-    ctx: &dyn ApplyContext,
-    args: &[Value<'gc>],
-) -> Result<Value<'gc>, EvalError> {
-    if args.len() < 2 || args.len() > 3 {
-        return Err(EvalError::WrongArity {
-            expected: "2 or 3".to_string(),
-            actual: args.len(),
-        });
-    }
-
-    if args.len() == 2 {
-        let same = |key| cx.tagged_values_equal(args[0], key);
-        Ok(assoc_by(cx, args[1], same))
-    } else {
-        // 3-arg path: custom comparator, called back through the context
-        let obj = args[0];
-        let compare_proc = args[2];
-
-        let mut current = args[1];
-
-        loop {
-            if current.is_null() {
-                break;
-            }
-
-            // Get (entry, rest) from alist spine
-            let (entry, rest) = match cx.try_pair(current) {
-                Some(pair) => pair,
-                None => break,
-            };
-
-            // Get (entry_car, _) from entry pair
-            let entry_car_tv = cx.try_pair(entry).map(|(c, _)| c);
-            if let Some(entry_car_tv) = entry_car_tv {
-                // Reached only by importing `(patina internal lists)`: the
-                // `(scheme base)` `assoc` calls its comparator as a frame (#471).
-                let result = ctx.apply_in(cx, compare_proc, &[obj, entry_car_tv])? != Value::FALSE;
-
-                if result {
-                    return Ok(entry);
-                }
-            }
-
-            current = rest;
-        }
-
-        Ok(Value::FALSE)
-    }
+pub(super) fn assoc<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
+    crate::registry::expect_arity(args, 2)?;
+    let same = |key| cx.tagged_values_equal(args[0], key);
+    Ok(assoc_by(cx, args[1], same))
 }
 
 /// (make-list k [fill]) - Create list of k elements
@@ -752,12 +663,13 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
         memv,
     ));
 
-    // Member - member using equal? (or custom comparator)
-    registry.register(PrimitiveFn::new_higher_order(
+    // Member - member using equal?. `(scheme base)`'s takes a comparator too, and
+    // is Scheme for that (#471, #1503).
+    registry.register(PrimitiveFn::new_cx(
         "scheme.base",
         "member",
-        Arity::Range(2, 3),
-        "Returns the first sublist of list whose car is obj. Uses equal? or optional comparator.",
+        Arity::Exact(2),
+        "Returns the first sublist of list whose car is obj (compared using equal?), or #f if not found.",
         member,
     ));
 
@@ -779,12 +691,12 @@ pub(super) fn register(registry: &mut super::PrimitiveRegistry) {
         assv,
     ));
 
-    // Assoc - association list lookup using equal? (or custom comparator)
-    registry.register(PrimitiveFn::new_higher_order(
+    // Assoc - association list lookup using equal?, as `member` is
+    registry.register(PrimitiveFn::new_cx(
         "scheme.base",
         "assoc",
-        Arity::Range(2, 3),
-        "Returns the first pair in alist whose car is obj. Uses equal? or optional comparator.",
+        Arity::Exact(2),
+        "Returns the first pair in alist whose car is obj (compared using equal?), or #f if not found.",
         assoc,
     ));
 
