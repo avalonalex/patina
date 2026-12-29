@@ -185,12 +185,7 @@ impl<'e> NamespaceView<'e> {
     /// `scopes` denotes ([`Environment::name_reaches_binding_of`]). Borrows
     /// `heap` as [`scoped_binding_of`](Self::scoped_binding_of) does.
     #[inline]
-    pub fn name_reaches_binding_of(
-        self,
-        heap: &HeapCell,
-        name: &str,
-        scopes: &ScopeSet,
-    ) -> bool {
+    pub fn name_reaches_binding_of(self, heap: &HeapCell, name: &str, scopes: &ScopeSet) -> bool {
         self.env.name_reaches_binding_of(heap, name, scopes)
     }
 

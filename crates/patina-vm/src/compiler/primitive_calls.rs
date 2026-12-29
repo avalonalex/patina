@@ -479,9 +479,7 @@ mod tests {
             binding_scopes: Rc::new(ScopeSet::new()),
         });
 
-        let renamed = crate::compiler::alpha_rename::alpha_rename(&expr, Some(&env))
-            .unwrap()
-            .expr;
+        let renamed = crate::compiler::alpha_rename::alpha_rename(&expr, Some(&env)).expr;
         let analysis = pass1_analysis::Pass1Analysis::run(&renamed);
         let closed = pass2_closure::Pass2Closure::run(&renamed, &analysis, &literals);
         let tailed = pass3_tail::Pass3Tail::run(&closed);
@@ -605,9 +603,7 @@ mod tests {
     ) -> super::PrimitiveCallMap {
         use crate::compiler::{pass1_analysis, pass2_closure, pass3_tail, pass4_registers};
         let env = state.global_env();
-        let renamed = crate::compiler::alpha_rename::alpha_rename(expr, Some(env))
-            .unwrap()
-            .expr;
+        let renamed = crate::compiler::alpha_rename::alpha_rename(expr, Some(env)).expr;
         let analysis = pass1_analysis::Pass1Analysis::run(&renamed);
         let closed = pass2_closure::Pass2Closure::run(&renamed, &analysis, literals);
         let tailed = pass3_tail::Pass3Tail::run(&closed);

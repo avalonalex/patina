@@ -179,6 +179,3 @@ pub use tagged_value::TaggedValue;
 pub use thread::ThreadId;
 pub use value::Value;
 pub use vfs::{FileSystem, MemoryFs, NativeFs, OverlayFs};
-
-#[cfg(test)]
-pub use scope::reset_scope_counter;

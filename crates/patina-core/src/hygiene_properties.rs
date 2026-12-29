@@ -1,6 +1,7 @@
 //! Track H/H2, families 36, 38, 39. Bounded sampling, not a proof.
-//! Kernel: ordered tables of 0..12 masks over six scopes (including empty
-//! sets, duplicates and invisible candidates). Environments: 1..4 frames,
+//! Kernel: ordered tables of 0..12 masks over six scopes, binding forms' and
+//! expansions' by turns (including empty sets, duplicates and bindings that do
+//! not capture). Environments: 1..4 frames,
 //! 0..6 insertions/frame (13..47 for the indexed property's, #613), nonempty
 //! scope masks, optional plain `x`, both
 //! name-visible and scope-only bindings, and values in 0..3 (deliberate ties).
@@ -9,7 +10,7 @@
 //!
 //! Frames are stored root first; insertions oldest first. Redefining an
 //! identical scope set replaces its cell, retaining its insertion position.
-//! The independent oracle uses integer set inclusion and binding identities.
+//! The independent oracle uses bit arithmetic and binding identities.
 //! Every write is checked against a snapshot of *all* generated bindings.
 //! Replays use seed 284, 256 cases/property and at most 4096 shrink steps.
 //!
@@ -23,7 +24,6 @@
 use super::*;
 use crate::heap::new_shared_heap;
 use crate::scope::ScopeId;
-use crate::scope_resolve::resolve_index;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestCaseError, TestRunner};
 
@@ -58,22 +58,45 @@ fn scopes(mask: u8) -> ScopeSet {
     set
 }
 
-// Independent specification: the first eligible set containing *all*
-// eligible sets wins. No maximum-size heuristic or production scope helper.
-fn oracle(reference: u8, masks: &[u8]) -> Result<Option<usize>, ()> {
-    let eligible: Vec<_> = masks
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| **m & reference == **m)
-        .collect();
-    if eligible.is_empty() {
-        return Ok(None);
+/// The scopes that are expansions': the odd ones, as every `ScopeId`'s.
+const EXPANSIONS: u8 = 0b10_1010;
+
+/// The highest bit of a mask, which is the newest scope of its set.
+fn newest(mask: u8) -> u8 {
+    mask.checked_ilog2().map_or(0, |bit| 1 << bit)
+}
+
+// Independent specification, with no production scope helper: a mask captures
+// the reference if it is empty, or if its highest bit is one of the
+// reference's and the two agree in the expansions' bits below that one. The
+// highest such bit wins, and of two masks with it the first.
+fn oracle(reference: u8, masks: &[u8]) -> Option<usize> {
+    let captures = |mask: u8| {
+        let newest = newest(mask);
+        let differ = (reference ^ mask) & EXPANSIONS;
+        mask == 0 || (reference & newest != 0 && differ & (newest - 1) == 0)
+    };
+    let mut best: Option<usize> = None;
+    for (i, &mask) in masks.iter().enumerate() {
+        if captures(mask) && best.is_none_or(|best| newest(mask) > newest(masks[best])) {
+            best = Some(i);
+        }
     }
-    eligible
-        .iter()
-        .find(|(_, m)| eligible.iter().all(|(_, n)| **n & **m == **n))
-        .map(|(i, _)| Some(*i))
-        .ok_or(())
+    best
+}
+
+/// The place, in an ordered table, of what a reference names; stopping where
+/// the choice says that nothing further can win, or not.
+fn named(reference: u8, masks: &[u8], stop: bool) -> Option<usize> {
+    let reference = scopes(reference);
+    let mut choice = Choice::new(&reference);
+    for (i, &mask) in masks.iter().enumerate() {
+        choice.show(&scopes(mask), || i);
+        if stop && choice.is_settled() {
+            break;
+        }
+    }
+    choice.chosen()
 }
 
 #[test]
@@ -81,14 +104,9 @@ fn family39_ordered_tables_determinism_and_ties() {
     check(
         (0u8..64, prop::collection::vec(0u8..64, 0..13)),
         |(reference, masks)| {
-            // Equal payloads cannot stand in for binding identities.
-            let table: Vec<_> = masks.iter().map(|m| (scopes(*m), 0)).collect();
             let expected = oracle(reference, &masks);
-            for _ in 0..2 {
-                prop_assert_eq!(
-                    resolve_index("x", &scopes(reference), &table).map_err(|_| ()),
-                    expected
-                );
+            for stop in [false, true] {
+                prop_assert_eq!(named(reference, &masks, stop), expected);
             }
             Ok(())
         },
@@ -101,22 +119,9 @@ fn family39_chains_and_identical_scope_recency() {
         (0u8..64, prop::collection::vec(0u8..7, 0..13)),
         |(reference, levels)| {
             let masks: Vec<_> = levels.iter().map(|n| ((1u16 << n) - 1) as u8).collect();
-            let table: Vec<_> = masks
-                .iter()
-                .enumerate()
-                .map(|(i, m)| (scopes(*m), i))
-                .collect();
-            let expected = oracle(reference, &masks).expect("prefix sets form a chain");
-            prop_assert_eq!(
-                resolve_index("x", &scopes(reference), &table).unwrap(),
-                expected
-            );
+            prop_assert_eq!(named(reference, &masks, false), oracle(reference, &masks));
             // A guaranteed tie on every case, even when the generated table is empty.
-            let ties = [(scopes(reference), 10), (scopes(reference), 20)];
-            prop_assert_eq!(
-                resolve_index("x", &scopes(reference), &ties).unwrap(),
-                Some(0)
-            );
+            prop_assert_eq!(named(reference, &[reference, reference], false), Some(0));
             Ok(())
         },
     );
@@ -180,7 +185,7 @@ fn environments(heap: &SharedHeap, frames: &[Frame]) -> Vec<Rc<Environment>> {
 }
 
 // A cell's identity is (frame index, scope mask); zero denotes plain `x`.
-fn target(frames: &[Frame], reference: u8) -> Result<Option<(usize, u8)>, ()> {
+fn target(frames: &[Frame], reference: u8) -> Option<(usize, u8)> {
     let ordered: Vec<_> = frames
         .iter()
         .enumerate()
@@ -188,15 +193,13 @@ fn target(frames: &[Frame], reference: u8) -> Result<Option<(usize, u8)>, ()> {
         .flat_map(|(i, f)| f.bindings.iter().rev().map(move |b| (i, b.0)))
         .collect();
     let masks: Vec<_> = ordered.iter().map(|(_, mask)| *mask).collect();
-    if let Some(index) = oracle(reference, &masks)? {
-        return Ok(Some(ordered[index]));
+    if let Some(index) = oracle(reference, &masks) {
+        return Some(ordered[index]);
     }
-    Ok(frames
-        .iter()
-        .enumerate()
-        .rev()
+    let mut innermost = frames.iter().enumerate().rev();
+    innermost
         .find(|(_, f)| f.plain.is_some())
-        .map(|(i, _)| (i, 0)))
+        .map(|(i, _)| (i, 0))
 }
 
 fn snapshot(heap: &SharedHeap, envs: &[Rc<Environment>]) -> Vec<(usize, u8, i64)> {
@@ -228,21 +231,14 @@ fn read_matches(
     envs: &[Rc<Environment>],
 ) -> Result<(), TestCaseError> {
     let before = snapshot(heap, envs);
-    let expected = target(frames, reference).map(|id| {
-        id.map(|(i, mask)| {
-            before
-                .iter()
-                .find(|cell| cell.0 == i && cell.1 == mask)
-                .unwrap()
-                .2
-        })
+    let expected = target(frames, reference).map(|(i, mask)| {
+        let mut cells = before.iter();
+        cells.find(|cell| cell.0 == i && cell.1 == mask).unwrap().2
     });
-    let read = envs
-        .last()
-        .unwrap()
+    let innermost = envs.last().unwrap();
+    let read = innermost
         .get_with_scopes(heap, "x", &scopes(reference))
-        .map(|value| value.map(|v| v.as_fixnum().unwrap()))
-        .map_err(|_| ());
+        .map(|value| value.as_fixnum().unwrap());
     prop_assert_eq!(read, expected, "read disagrees with independent oracle");
     Ok(())
 }
@@ -252,7 +248,7 @@ fn symmetry(heap: &SharedHeap, frames: &[Frame], reference: u8) -> Result<(), Te
     read_matches(heap, frames, reference, &envs)?;
     let mut expected = snapshot(heap, &envs);
     let target = target(frames, reference);
-    if let Ok(Some((i, mask))) = target {
+    if let Some((i, mask)) = target {
         expected
             .iter_mut()
             .find(|c| c.0 == i && c.1 == mask)
@@ -266,13 +262,12 @@ fn symmetry(heap: &SharedHeap, frames: &[Frame], reference: u8) -> Result<(), Te
         TaggedValue::fixnum(SENTINEL),
     );
     let after = snapshot(heap, &envs);
-    let should_write = matches!(target, Ok(Some(_)));
+    let should_write = target.is_some();
     if written.is_ok() != should_write || after != expected {
         let kind = match target {
-            Err(()) => "H2-A ambiguous write",
-            Ok(None) => "H2-U unbound mutation",
-            Ok(Some((_, 0))) => "H2-C plain fallback",
-            Ok(Some(_)) => "H2-B binding identity",
+            None => "H2-U unbound mutation",
+            Some((_, 0)) => "H2-C plain fallback",
+            Some(_) => "H2-B binding identity",
         };
         return Err(TestCaseError::fail(format!(
             "{kind}: target={target:?}, result={written:?}, expected={expected:?}, actual={after:?}"
@@ -284,8 +279,7 @@ fn symmetry(heap: &SharedHeap, frames: &[Frame], reference: u8) -> Result<(), Te
         prop_assert_eq!(
             envs.last()
                 .unwrap()
-                .get_with_scopes(heap, "x", &scopes(reference))
-                .unwrap(),
+                .get_with_scopes(heap, "x", &scopes(reference)),
             Some(TaggedValue::fixnum(SENTINEL))
         );
     }
@@ -386,43 +380,43 @@ fn family36_rejected_scoped_binding_is_not_plain_fallback() {
     );
 }
 
-/// #289: two eligible bindings neither containing the other make the
-/// reference ambiguous. The write must refuse it and change nothing — the
-/// refusal is worth having only because no cell moves.
+/// #289, #1447: of two bindings that capture the reference, neither of whose
+/// sets contains the other, the newer form's is written, and no other cell
+/// moves. Refused as ambiguous until the rule was psyntax's.
 ///
 /// Both arrangements: the pair in one frame, and split across two, since the
-/// resolution is chain-wide and must see them the same way.
+/// resolution is chain-wide and must see them the same way; and in either
+/// order.
 #[test]
-fn h2_a_an_ambiguous_write_is_refused_without_mutating() {
+fn h2_a_of_two_unordered_bindings_the_newer_is_written() {
     let heap = new_shared_heap();
-    check((0i64..3, any::<bool>()), |(value, split)| {
-        let frames = if split {
-            vec![
-                Frame {
-                    plain: None,
-                    bindings: vec![(1, value, false)],
-                },
-                Frame {
-                    plain: None,
-                    bindings: vec![(2, value, false)],
-                },
-            ]
-        } else {
-            vec![Frame {
-                plain: None,
-                bindings: vec![(1, value, false), (2, value, false)],
-            }]
-        };
-        symmetry(&heap, &frames, 3)
-    });
+    let frame = |bindings| Frame {
+        plain: None,
+        bindings,
+    };
+    check(
+        (0i64..3, any::<bool>(), any::<bool>()),
+        |(value, split, turned)| {
+            let mut pair = [(0b1, value, false), (0b100, value, false)];
+            if turned {
+                pair.reverse();
+            }
+            let frames = if split {
+                pair.map(|binding| frame(vec![binding])).to_vec()
+            } else {
+                vec![frame(pair.to_vec())]
+            };
+            prop_assert_eq!(target(&frames, 0b101).map(|cell| cell.1), Some(0b100));
+            symmetry(&heap, &frames, 0b101)
+        },
+    );
 }
 
-/// #290: the greatest eligible scope set wins wherever it sits. The write
-/// used to stop at the first frame holding any candidate, so a child's
-/// less-specific binding beat a parent's more-specific one and the reference
-/// then read a cell it had not written.
+/// #290: the newest binding wins wherever it sits. The write used to stop at
+/// the first frame holding any candidate, so a child's older binding beat a
+/// parent's newer one and the reference then read a cell it had not written.
 #[test]
-fn h2_b_a_more_specific_binding_in_a_parent_wins() {
+fn h2_b_a_newer_binding_in_a_parent_wins() {
     let heap = new_shared_heap();
     check(0i64..3, |value| {
         symmetry(
@@ -473,8 +467,7 @@ fn h2_c_the_fallback_reaches_a_non_root_plain_binding() {
 /// `known_defect` classifier that recognised their input shapes so a failure
 /// on one counted as expected. All three are fixed, so the classifier is gone
 /// and every generated case is simply required to hold: the read and the write
-/// name the same binding, an ambiguous reference is refused without mutating,
-/// and an unbound one writes nothing.
+/// name the same binding, and an unbound reference writes nothing.
 #[test]
 fn family38_unrestricted_environment_symmetry() {
     let heap = new_shared_heap();
@@ -482,35 +475,4 @@ fn family38_unrestricted_environment_symmetry() {
         (prop::collection::vec(frame(), 1..5), 1u8..64),
         |(frames, reference)| symmetry(&heap, &frames, reference),
     );
-}
-
-#[test]
-fn family39_ties_remain_reportable() {
-    const CHILD: &str = "PATINA_H2_TIE_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        let table = [(scopes(1), 10), (scopes(1), 20)];
-        assert_eq!(
-            resolve_index("h2-tie", &scopes(3), &table).unwrap(),
-            Some(0)
-        );
-        return;
-    }
-    // The log sink is process-global and initialized once. Isolate it without
-    // changing environment variables underneath other Rust test threads.
-    let path = std::env::temp_dir().join(format!("patina-h2-ties-{}.log", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "environment::hygiene_properties::family39_ties_remain_reportable",
-        ])
-        .env(CHILD, "1")
-        .env("PATINA_AMBIGUITY_LOG", &path)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let log = std::fs::read_to_string(&path).unwrap();
-    std::fs::remove_file(path).unwrap();
-    assert!(log.contains("TIE name=\"h2-tie\""), "{log}");
-    assert!(!log.contains("AMBIG"), "{log}");
 }

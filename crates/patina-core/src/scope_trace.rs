@@ -640,13 +640,7 @@ mod tests {
                 Outcome::Relink
             ]
             .map(Outcome::as_str),
-            [
-                "scoped",
-                "byname",
-                "unbound",
-                "early-link",
-                "relink"
-            ]
+            ["scoped", "byname", "unbound", "early-link", "relink"]
         );
         assert_eq!(
             [

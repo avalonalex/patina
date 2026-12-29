@@ -22,16 +22,16 @@
 //! made are its scopes in the order they were put on it:
 //! - a binding form's is made as the form is entered, so it is newer than all
 //!   that the syntax in the form carries;
-//! - an expansion's is put on what its template wrote, which was written
-//!   before the use.
+//! - an expansion's is made at the use, so it is newer than all that the
+//!   template and the use carry.
 //!
-//! So where a reference carries a binder's newest scope, it stood in that
-//! binding form, and what it carries below that scope is what it carried as
-//! the form was entered. The binder was then in the same place. It is another
-//! identifier of that name exactly if one of the two had come out of an
-//! expansion that the other had not, and the expansions' scopes say so. This
-//! is what psyntax asks of the marks at each rib. The binding forms' scopes
-//! below decide nothing: they say only how deep each of the two was written.
+//! So where a reference carries a binder's newest scope, the two stood in one
+//! binding form, or came out of one expansion, and what each carries below
+//! that scope is what it carried as that happened. They are different
+//! identifiers of one name exactly if one of them had come out of an expansion
+//! by then that the other had not, and the expansions' scopes say so. This is
+//! what psyntax asks of the marks at each rib. The binding forms' scopes below
+//! decide nothing: they say only how deep each of the two was written.
 //!
 //! **What was here before.** Flatt's rule ("Binding as Sets of Scopes", POPL
 //! 2016): a binder captures a reference if the reference carries *all* the
@@ -159,5 +159,143 @@ impl<'a, T> Choice<'a, T> {
             None => otherwise,
         };
         crate::scope_trace::resolve(name, self.reference, shown.candidates, picked, op, outcome);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(ids: &[usize]) -> ScopeSet {
+        ids.iter().map(|&id| ScopeId(id)).collect()
+    }
+
+    /// What `reference` names among the binders at `scopes`, most recent first:
+    /// a place in the list.
+    fn named(reference: &[usize], binders: &[&[usize]]) -> Option<usize> {
+        let reference = set(reference);
+        let mut choice = Choice::new(&reference);
+        for (place, scopes) in binders.iter().enumerate() {
+            choice.show(&set(scopes), || place);
+        }
+        choice.chosen()
+    }
+
+    #[test]
+    fn the_innermost_form_around_the_reference_wins() {
+        let forms: &[&[usize]] = &[&[2, 4, 6], &[2, 4], &[2]];
+        assert_eq!(named(&[2, 4, 6, 8], forms), Some(0));
+        assert_eq!(named(&[2, 4], forms), Some(1));
+        assert_eq!(named(&[2], forms), Some(2));
+        // In whichever order they are shown.
+        assert_eq!(named(&[2, 4, 6], &[&[2], &[2, 4], &[2, 4, 6]]), Some(2));
+        assert_eq!(named(&[8], forms), None);
+        assert_eq!(named(&[2], &[]), None);
+    }
+
+    /// A binder with no scopes, one shown before the ones that have some
+    /// included, is what a reference names only where no other captures it.
+    #[test]
+    fn a_binder_without_scopes_is_the_last_resort() {
+        assert_eq!(named(&[2, 4], &[&[], &[2]]), Some(1));
+        assert_eq!(named(&[2, 4], &[&[2], &[]]), Some(0));
+        assert_eq!(named(&[2, 4], &[&[6], &[]]), Some(1));
+        assert_eq!(named(&[], &[&[2], &[]]), Some(1));
+    }
+
+    /// Two at the same newest scope are the most recent one's: the later of
+    /// two definitions in a body.
+    #[test]
+    fn of_two_at_one_newest_scope_the_most_recent_wins() {
+        assert_eq!(named(&[2, 4], &[&[2, 4], &[2, 4]]), Some(0));
+        assert_eq!(named(&[2, 4], &[&[4], &[2, 4]]), Some(0));
+        assert_eq!(named(&[2, 4], &[&[2, 4], &[4]]), Some(0));
+        assert_eq!(named(&[2, 4], &[&[], &[]]), Some(0));
+    }
+
+    /// The programs of #1447, by the scopes their names have. Until then the
+    /// first, second and fourth reference of the template named the name from
+    /// the use, or were ambiguous.
+    #[test]
+    fn a_name_that_a_use_gives_a_macro_captures_only_what_the_use_wrote() {
+        // #771: (let ((tmp 1)) (lambda (tmp) (list tmp tmp))), the first `tmp`
+        // and the first of the list from the template, the others from the use.
+        let binders: &[&[usize]] = &[&[2, 4], &[1, 2]];
+        assert_eq!(named(&[1, 2, 4], binders), Some(1));
+        assert_eq!(named(&[2, 4], binders), Some(0));
+
+        // #888 and #1381: (let ((car 1)) (procedure? car)), the binder from the
+        // use and the reference from the template, which means the global.
+        assert_eq!(named(&[1, 2], &[&[2]]), None);
+        assert_eq!(named(&[2], &[&[2]]), Some(0));
+
+        // `do` with a variable `loop`: a named `let` of the template around it.
+        let binders: &[&[usize]] = &[&[2, 4], &[1, 2]];
+        assert_eq!(named(&[1, 2, 4], binders), Some(1));
+
+        // `sum-from`: two variables `i` of one template, one form in the other,
+        // and a reference that a macro defined between the two makes to the
+        // outer one.
+        let binders: &[&[usize]] = &[&[1, 2, 4, 6], &[1, 2]];
+        assert_eq!(named(&[1, 2, 4, 7], binders), Some(1));
+        assert_eq!(named(&[1, 2, 4, 6], binders), Some(0));
+    }
+
+    /// A definition that an expansion made is reached by what that expansion
+    /// wrote, and by no other expansion of the same macro.
+    #[test]
+    fn a_definition_of_an_expansion_belongs_to_that_expansion() {
+        let binders: &[&[usize]] = &[&[2, 7], &[2, 5]];
+        assert_eq!(named(&[2, 5, 8], binders), Some(1));
+        assert_eq!(named(&[2, 7], binders), Some(0));
+        assert_eq!(named(&[2, 9], binders), None);
+        assert_eq!(named(&[2], binders), None);
+    }
+
+    /// A reference that a later expansion passed on, or made of what it was
+    /// given, still names what it did (triage family 39).
+    #[test]
+    fn a_later_expansion_does_not_hide_a_binder() {
+        assert_eq!(named(&[1, 2, 5, 8, 9], &[&[1, 2]]), Some(0));
+        assert_eq!(named(&[1, 2, 5, 8, 9], &[&[1, 2, 5, 8], &[1, 2]]), Some(0));
+    }
+
+    /// The choice is settled once nothing still to be shown can win, and not
+    /// before.
+    #[test]
+    fn a_choice_is_settled_by_the_references_newest_scope() {
+        let reference = set(&[2, 4]);
+        let mut choice = Choice::new(&reference);
+        assert!(!choice.is_settled() && !choice.is_scoped());
+        assert!(choice.show(&set(&[2]), || "outer"));
+        assert!(!choice.is_settled() && choice.is_scoped());
+        assert!(!choice.show(&set(&[6]), || "another"));
+        assert!(choice.show(&set(&[2, 4]), || "inner"));
+        assert!(choice.is_settled());
+        assert_eq!(choice.chosen(), Some("inner"));
+
+        // A reference with no scopes, by a binder with none.
+        let nowhere = ScopeSet::new();
+        let mut choice = Choice::new(&nowhere);
+        assert!(!choice.is_settled());
+        assert!(choice.show(&nowhere, || ()));
+        assert!(choice.is_settled());
+    }
+
+    /// The caller keeps something of the best binding alone.
+    #[test]
+    fn only_a_better_binding_is_kept() {
+        let reference = set(&[2, 4]);
+        let mut choice = Choice::new(&reference);
+        let kept = std::cell::RefCell::new(Vec::new());
+        for (name, scopes) in [
+            ("a", set(&[2])),
+            ("b", set(&[2])),
+            ("c", set(&[4])),
+            ("d", set(&[2])),
+        ] {
+            choice.show(&scopes, || kept.borrow_mut().push(name));
+        }
+        assert_eq!(kept.into_inner(), ["a", "c"]);
     }
 }

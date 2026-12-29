@@ -7,10 +7,10 @@
 //! - an **expansion's** scope ([`ScopeId::fresh_expansion`]), on the
 //!   identifiers that one use of a macro took from its template.
 //!
-//! What a reference names is decided by the marks and ribs of psyntax
-//! (Dybvig, Hieb and Bruggeman, "Syntactic Abstraction in Scheme", 1992), an
-//! expansion's scope being a mark and a binding form's a rib. Flatt's rule
-//! was the one here until #1447, and `scope_resolve.rs` says what it got wrong.
+//! What a reference names is decided as psyntax decides it (Dybvig, Hieb and
+//! Bruggeman, "Syntactic Abstraction in Scheme", 1993): an expansion's scope is
+//! its *mark*, and a binding form's its *rib*. Flatt's rule was the one here
+//! until #1447, and `scope_resolve.rs` says what it got wrong.
 //!
 //! - **[`ScopeId`]**: one scope. A larger one was made later.
 //! - **[`ScopeSet`]**: the scopes an identifier carries, oldest first.
@@ -25,17 +25,18 @@
 //! ## Example
 //!
 //! ```scheme
-//! (let ((x 'outer))                        ; S1 binds x at {S1}
-//!   (let-syntax ((m (syntax-rules ()       ; the template stands in {S1}
+//! (let ((x 'outer))                        ; binds x at {S2}
+//!   (let-syntax ((m (syntax-rules ()       ; the template stands in {S2}
 //!                     ((_) x))))
-//!     (let ((x 'inner))                    ; S3 binds x at {S1, S2, S3}
-//!       (m))))                             ; gives x at {S1, S4}
+//!     (let ((x 'inner))                    ; binds x at {S2, S4, S6}
+//!       (m))))                             ; gives x at {S2, S9}
 //! ```
 //!
-//! `S2` is the scope of the `let-syntax` body, and `S4` that of the expansion
-//! of `(m)`. The reference at `{S1, S4}` does not carry `S3`, the newest scope
-//! of the inner `x`, so the inner one does not capture it. It carries `S1`,
-//! and neither has an expansion's scope up to there, so it names the outer.
+//! `S4` is the scope of the `let-syntax` body, and `S9` that of the expansion
+//! of `(m)`: an expansion's is an odd number. The reference at `{S2, S9}` does
+//! not carry `S6`, the newest scope of the inner `x`, so the inner one does not
+//! capture it. It carries `S2`, and neither has an expansion's scope up to
+//! there, so it names the outer.
 
 use smallvec::SmallVec;
 use std::cell::RefCell;
@@ -419,28 +420,77 @@ impl From<ScopeSet> for HashSet<ScopeId> {
     }
 }
 
-/// Reset the scope counter (for testing only)
-#[cfg(test)]
-pub fn reset_scope_counter() {
-    SCOPE_COUNTER.store(1, Ordering::Relaxed);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_fresh_scope_ids() {
-        reset_scope_counter();
-        let s1 = ScopeId::fresh();
-        let s2 = ScopeId::fresh();
-        let s3 = ScopeId::fresh();
+    fn set(ids: &[usize]) -> ScopeSet {
+        ids.iter().map(|&id| ScopeId(id)).collect()
+    }
 
-        assert_eq!(s1.0, 1);
-        assert_eq!(s2.0, 2);
-        assert_eq!(s3.0, 3);
-        assert_ne!(s1, s2);
-        assert_ne!(s2, s3);
+    /// Of two scopes the one made later is larger, of whichever kinds the two
+    /// are, and a scope says its kind. The lookup rule rests on both.
+    #[test]
+    fn a_later_scope_is_larger_and_knows_its_kind() {
+        let made = [
+            ScopeId::fresh(),
+            ScopeId::fresh_expansion(),
+            ScopeId::fresh_expansion(),
+            ScopeId::fresh(),
+            ScopeId::fresh_expansion(),
+        ];
+        assert!(made.is_sorted_by(|a, b| a < b), "{made:?}");
+        assert_eq!(
+            made.map(ScopeId::is_expansion),
+            [false, true, true, false, true]
+        );
+        assert!(!ScopeId::TOP_LEVEL.is_expansion());
+    }
+
+    /// A binder captures what carries its newest scope, if the two came out of
+    /// the same expansions before it: even numbers are binding forms' scopes
+    /// here, and odd ones expansions'.
+    #[test]
+    fn a_binder_captures_by_its_newest_scope_and_the_expansions_below_it() {
+        let binds = |binder: &[usize], reference: &[usize]| set(binder).binds(&set(reference));
+
+        // The same place, and one further in.
+        assert!(binds(&[2], &[2]));
+        assert!(binds(&[2], &[2, 4, 7, 8]));
+        // Not one outside the form.
+        assert!(!binds(&[4], &[2]));
+        assert!(!binds(&[2, 4], &[2]));
+        assert!(!binds(&[4], &[]));
+
+        // The reference came out of an expansion that the binder had not come
+        // out of, before the form was entered, and the other way about.
+        assert!(!binds(&[4], &[1, 4]));
+        assert!(!binds(&[1, 4], &[4]));
+        assert!(!binds(&[1, 8], &[3, 8]));
+        assert!(binds(&[1, 4], &[1, 4]));
+        assert!(!binds(&[1, 3, 4], &[1, 4]));
+        assert!(!binds(&[3, 4], &[1, 3, 4]));
+        // One that ran later is no matter.
+        assert!(binds(&[4], &[4, 5]));
+        assert!(binds(&[1, 4], &[1, 4, 5, 6]));
+
+        // The binding forms around the two decide nothing: the binder was
+        // written further in, or the reference was.
+        assert!(binds(&[2, 6], &[6]));
+        assert!(binds(&[6], &[2, 4, 6]));
+        assert!(binds(&[1, 2, 6], &[1, 4, 6]));
+
+        // A definition that an expansion made, whose newest scope is the
+        // expansion's.
+        assert!(binds(&[2, 3], &[2, 3, 6]));
+        assert!(!binds(&[2, 3], &[2, 5]));
+        assert!(!binds(&[1, 5], &[5]));
+
+        // Without scopes a binder captures everything, and a reference without
+        // scopes is captured by nothing else.
+        assert!(binds(&[], &[]));
+        assert!(binds(&[], &[1, 2]));
+        assert!(!binds(&[2], &[]));
     }
 
     /// The introducing scope is the set's largest, whatever order its scopes
@@ -482,33 +532,16 @@ mod tests {
 
     #[test]
     fn test_hygiene_example() {
-        // Simulating:
-        // (let ((x 'outer))           ; S1
-        //   (let-syntax ((m ...))     ; S2
-        //     (let ((x 'inner))       ; S3
-        //       (m))))
-
-        let s1 = ScopeId(1);
-        let s2 = ScopeId(2);
-        let s3 = ScopeId(3);
-
-        // Outer x binding: introduced at S1
-        let outer_x_scopes = ScopeSet::singleton(s1);
-
-        // Inner x binding: inside S1, S2, S3
-        let inner_x_scopes = ScopeSet::from_iter([s1, s2, s3]);
-
-        // Free var x in macro m: inside S1, S2 (captured when macro was defined)
-        let free_x_scopes = ScopeSet::from_iter([s1, s2]);
-
-        // Lookup: find binding where binding.scopes ⊆ reference.scopes
-        // Outer x: {S1} ⊆ {S1, S2} - YES
-        assert!(outer_x_scopes.is_subset_of(&free_x_scopes));
-
-        // Inner x: {S1, S2, S3} ⊆ {S1, S2} - NO (S3 not in reference)
-        assert!(!inner_x_scopes.is_subset_of(&free_x_scopes));
-
-        // So the lookup correctly finds outer x!
+        // The example of this module's header.
+        let outer = set(&[2]);
+        let inner = set(&[2, 4, 6]);
+        let introduced = set(&[2, 9]);
+        assert!(outer.binds(&introduced));
+        assert!(!inner.binds(&introduced));
+        // An `x` written beside the use of the macro names the inner one.
+        let written = set(&[2, 4, 6, 8]);
+        assert!(outer.binds(&written) && inner.binds(&written));
+        assert!(inner.largest() > outer.largest());
     }
 
     #[test]

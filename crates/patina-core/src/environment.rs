@@ -5204,7 +5204,7 @@ mod tests {
         use crate::scope::ScopeId;
 
         let env = Environment::with_heap(&heap);
-        let s1 = ScopeId(1);
+        let s1 = ScopeId(2);
         let scopes = ScopeSet::singleton(s1);
 
         env.define_with_scopes(
@@ -5215,13 +5215,13 @@ mod tests {
         );
 
         // Lookup with matching scopes should find the binding
-        let result = env.get_with_scopes(&heap, "x", &scopes).unwrap();
+        let result = env.get_with_scopes(&heap, "x", &scopes);
         assert_eq!(result, Some(TaggedValue::fixnum(42)));
 
-        // Lookup with superset scopes should also find it (binding.scopes ⊆ ref.scopes)
-        let s2 = ScopeId(2);
+        // A reference from inside a form nested in that one finds it too.
+        let s2 = ScopeId(4);
         let larger_scopes = ScopeSet::from_iter([s1, s2]);
-        let result = env.get_with_scopes(&heap, "x", &larger_scopes).unwrap();
+        let result = env.get_with_scopes(&heap, "x", &larger_scopes);
         assert_eq!(result, Some(TaggedValue::fixnum(42)));
     }
 
@@ -5237,9 +5237,9 @@ mod tests {
 
         let heap = crate::heap::new_shared_heap();
         let env = Environment::with_heap(&heap);
-        let s1 = ScopeId(1);
-        let s2 = ScopeId(2);
-        let s3 = ScopeId(3);
+        let s1 = ScopeId(2);
+        let s2 = ScopeId(4);
+        let s3 = ScopeId(6);
 
         // Outer x binding: introduced at S1 (Symbol requires heap allocation)
         let outer_x_scopes = ScopeSet::singleton(s1);
@@ -5255,10 +5255,7 @@ mod tests {
         let macro_x_scopes = ScopeSet::from_iter([s1, s2]);
 
         // Lookup should find outer x, NOT inner x
-        let result_tv = env
-            .get_with_scopes(&heap, "x", &macro_x_scopes)
-            .unwrap()
-            .unwrap();
+        let result_tv = env.get_with_scopes(&heap, "x", &macro_x_scopes).unwrap();
         let name = heap
             .borrow()
             .get_symbol_name(result_tv)
@@ -5267,15 +5264,15 @@ mod tests {
     }
 
     #[test]
-    fn test_scoped_bindings_most_specific() {
+    fn test_scoped_bindings_innermost() {
         let heap = new_shared_heap();
         use crate::scope::ScopeId;
 
         let env = Environment::with_heap(&heap);
-        let s1 = ScopeId(1);
-        let s2 = ScopeId(2);
+        let s1 = ScopeId(2);
+        let s2 = ScopeId(4);
 
-        // Less specific binding
+        // The outer form's binding
         env.define_with_scopes(
             &heap,
             "x".to_string(),
@@ -5283,7 +5280,7 @@ mod tests {
             TaggedValue::fixnum(1),
         );
 
-        // More specific binding
+        // The inner form's
         env.define_with_scopes(
             &heap,
             "x".to_string(),
@@ -5291,17 +5288,17 @@ mod tests {
             TaggedValue::fixnum(2),
         );
 
-        // Lookup with {S1, S2} should find the more specific binding
+        // A reference inside both finds the inner form's
         let lookup_scopes = ScopeSet::from_iter([s1, s2]);
         assert_eq!(
-            env.get_with_scopes(&heap, "x", &lookup_scopes).unwrap(),
+            env.get_with_scopes(&heap, "x", &lookup_scopes),
             Some(TaggedValue::fixnum(2))
         );
 
-        // Lookup with just {S1} should find the less specific binding
+        // One inside the outer form alone finds that one's
         let lookup_scopes_s1 = ScopeSet::singleton(s1);
         assert_eq!(
-            env.get_with_scopes(&heap, "x", &lookup_scopes_s1).unwrap(),
+            env.get_with_scopes(&heap, "x", &lookup_scopes_s1),
             Some(TaggedValue::fixnum(1))
         );
     }
@@ -5320,10 +5317,7 @@ mod tests {
         // Lookup with scopes should fall back to unmarked binding
         let s1 = ScopeId(1);
         let scopes = ScopeSet::singleton(s1);
-        let result_tv = env
-            .get_with_scopes(&heap, "cons", &scopes)
-            .unwrap()
-            .unwrap();
+        let result_tv = env.get_with_scopes(&heap, "cons", &scopes).unwrap();
         let name = heap
             .borrow()
             .get_symbol_name(result_tv)
@@ -5331,53 +5325,78 @@ mod tests {
         assert_eq!(name.as_deref(), Some("primitive-cons"));
     }
 
-    /// Two bindings of one name, neither visible-from the other, are not
-    /// resolved to either — they are reported.
+    /// Two bindings of one name, neither in a scope of the other: a reference
+    /// that carries both newest scopes names the newer, whichever was bound
+    /// first and wherever on the chain it is.
     ///
-    /// `{S1}` and `{S2}` are both subsets of a `{S1,S2}` reference and are
-    /// unordered against each other, so no candidate is the most specific and
-    /// there is nothing to return. The old rule broke the tie by scope-set
-    /// size and, at equal size, by which environment was walked first: an
-    /// answer that depended on insertion order rather than on the program.
+    /// The sets are unordered by inclusion, which was the rule until #1447,
+    /// and the reference was refused as ambiguous.
     #[test]
-    fn two_unordered_bindings_do_not_resolve() {
+    fn of_two_unordered_bindings_the_newer_is_named() {
         let heap = new_shared_heap();
         use crate::scope::ScopeId;
 
-        let env = Environment::with_heap(&heap);
-        let (s1, s2) = (ScopeId(1), ScopeId(2));
+        let (older, newer) = (ScopeId(2), ScopeId(4));
+        let at = |env: &Environment, scope: ScopeId, value: i64| {
+            let scopes = ScopeSet::singleton(scope);
+            env.define_with_scopes(&heap, "x", scopes, TaggedValue::fixnum(value));
+        };
+        let one = Environment::with_heap(&heap);
+        at(&one, older, 2);
+        at(&one, newer, 4);
+        let other = Environment::with_heap(&heap);
+        at(&other, newer, 4);
+        at(&other, older, 2);
+        let root = Rc::new(Environment::with_heap(&heap));
+        at(&root, newer, 4);
+        let frame = Environment::child_frame(root);
+        at(&frame, older, 2);
 
-        env.define_with_scopes(
-            &heap,
-            "x".to_string(),
-            ScopeSet::singleton(s1),
-            TaggedValue::fixnum(1),
-        );
-        env.define_with_scopes(
-            &heap,
-            "x".to_string(),
-            ScopeSet::singleton(s2),
-            TaggedValue::fixnum(2),
-        );
+        for env in [one, other, frame] {
+            let read = |scopes: ScopeSet| env.get_with_scopes(&heap, "x", &scopes);
+            let both = ScopeSet::from_iter([older, newer]);
+            assert_eq!(read(both), Some(TaggedValue::fixnum(4)));
+            // Each is still reachable on its own.
+            assert_eq!(
+                read(ScopeSet::singleton(older)),
+                Some(TaggedValue::fixnum(2))
+            );
+            assert_eq!(
+                read(ScopeSet::singleton(newer)),
+                Some(TaggedValue::fixnum(4))
+            );
+        }
+    }
 
-        let both = ScopeSet::from_iter([s1, s2]);
-        let err = env
-            .get_with_scopes(&heap, "x", &both)
-            .expect_err("neither binding contains the other");
-        assert_eq!(err.name, "x");
+    /// The five programs of #1447, in scopes: a binder that a macro's template
+    /// wrote and one of the same name that the macro's use passed in, inside
+    /// it. A form's scope is even and an expansion's odd.
+    #[test]
+    fn a_name_from_the_use_does_not_capture_the_templates() {
+        let heap = new_shared_heap();
+        use crate::scope::ScopeId;
+        let set = |ids: &[usize]| ids.iter().map(|&id| ScopeId(id)).collect::<ScopeSet>();
 
-        // Each is still reachable on its own: ambiguity is a property of the
-        // reference, not of the bindings.
-        assert_eq!(
-            env.get_with_scopes(&heap, "x", &ScopeSet::singleton(s1))
-                .unwrap(),
-            Some(TaggedValue::fixnum(1))
-        );
-        assert_eq!(
-            env.get_with_scopes(&heap, "x", &ScopeSet::singleton(s2))
-                .unwrap(),
-            Some(TaggedValue::fixnum(2))
-        );
+        // (let ((tmp 1)) (lambda (tmp) (list tmp tmp))) from the expansion 1:
+        // the outer `tmp` and the first of the list are the template's.
+        let outer = Rc::new(Environment::with_heap(&heap));
+        outer.define_with_scopes(&heap, "tmp", set(&[1, 2]), TaggedValue::fixnum(10));
+        let inner = Environment::child_frame(outer);
+        inner.define_with_scopes(&heap, "tmp", set(&[2, 4]), TaggedValue::fixnum(20));
+
+        let read = |scopes: &[usize]| inner.get_with_scopes(&heap, "tmp", &set(scopes));
+        assert_eq!(read(&[1, 2, 4]), Some(TaggedValue::fixnum(10)));
+        assert_eq!(read(&[2, 4]), Some(TaggedValue::fixnum(20)));
+
+        // An assignment lands in the one that a read of it reaches.
+        let write = |scopes: &[usize], value: i64| {
+            let value = TaggedValue::fixnum(value);
+            inner.set_with_scopes(&heap, "tmp", &set(scopes), value)
+        };
+        assert_eq!(write(&[1, 2, 4], 11), Ok(()));
+        assert_eq!(write(&[2, 4], 21), Ok(()));
+        assert_eq!(read(&[1, 2, 4]), Some(TaggedValue::fixnum(11)));
+        assert_eq!(read(&[2, 4]), Some(TaggedValue::fixnum(21)));
     }
 }
 
@@ -5394,64 +5413,35 @@ mod scoped_write_tests {
         set
     }
 
-    /// #289. Two eligible bindings, neither containing the other: the write
-    /// must say *why* it refused, not merely that it did. The variant is the
-    /// whole reason this returns `ScopedSetError` rather than a string — the
-    /// tree-walker reports one as a syntax error and the other as an
-    /// undefined variable — so a test that checked only `is_err` would let
-    /// the two be swapped.
+    /// #289, #1447. Two bindings that capture the reference: the write lands
+    /// in the one a read of it reaches, and in no other.
     #[test]
-    fn an_ambiguous_write_reports_ambiguity() {
+    fn a_write_lands_where_the_read_looks() {
         let heap = new_shared_heap();
         let env = Environment::with_heap(&heap);
-        env.define_with_scopes(&heap, "x", scopes(&[1]), TaggedValue::fixnum(1));
-        env.define_with_scopes(&heap, "x", scopes(&[2]), TaggedValue::fixnum(2));
-        match env.set_with_scopes(&heap, "x", &scopes(&[1, 2]), TaggedValue::fixnum(9)) {
-            Err(ScopedSetError::Ambiguous(e)) => assert_eq!(e.name, "x"),
-            other => panic!("expected an ambiguity, got {other:?}"),
-        }
-        // And nothing moved.
+        env.define_with_scopes(&heap, "x", scopes(&[2]), TaggedValue::fixnum(1));
+        env.define_with_scopes(&heap, "x", scopes(&[4]), TaggedValue::fixnum(2));
+        env.set_with_scopes(&heap, "x", &scopes(&[2, 4]), TaggedValue::fixnum(9))
+            .unwrap();
         assert_eq!(
-            env.get_with_scopes(&heap, "x", &scopes(&[1])).unwrap(),
+            env.get_with_scopes(&heap, "x", &scopes(&[2])),
             Some(TaggedValue::fixnum(1))
         );
         assert_eq!(
-            env.get_with_scopes(&heap, "x", &scopes(&[2])).unwrap(),
-            Some(TaggedValue::fixnum(2))
+            env.get_with_scopes(&heap, "x", &scopes(&[4])),
+            Some(TaggedValue::fixnum(9))
         );
     }
 
-    /// The other arm: a name nothing binds is undefined, not ambiguous.
+    /// A write of a name that nothing binds answers the name.
     #[test]
-    fn a_write_to_nothing_reports_undefined() {
+    fn a_write_to_nothing_answers_the_name() {
         let heap = new_shared_heap();
         let env = Environment::with_heap(&heap);
-        match env.set_with_scopes(&heap, "absent", &scopes(&[1]), TaggedValue::fixnum(9)) {
-            Err(ScopedSetError::Undefined(name)) => assert_eq!(name, "absent"),
-            other => panic!("expected undefined, got {other:?}"),
-        }
-    }
-
-    /// Both arms render a sentence, so a caller that formats rather than
-    /// matching gets a diagnostic either way.
-    #[test]
-    fn both_arms_render_a_message() {
-        let heap = new_shared_heap();
-        let env = Environment::with_heap(&heap);
-        let undefined = env
-            .set_with_scopes(&heap, "absent", &scopes(&[1]), TaggedValue::fixnum(9))
-            .unwrap_err()
-            .to_string();
-        assert!(undefined.contains("undefined variable"), "{undefined}");
-        assert!(undefined.contains("absent"), "{undefined}");
-
-        env.define_with_scopes(&heap, "x", scopes(&[1]), TaggedValue::fixnum(1));
-        env.define_with_scopes(&heap, "x", scopes(&[2]), TaggedValue::fixnum(2));
-        let ambiguous = env
-            .set_with_scopes(&heap, "x", &scopes(&[1, 2]), TaggedValue::fixnum(9))
-            .unwrap_err()
-            .to_string();
-        assert!(ambiguous.contains("ambiguous reference"), "{ambiguous}");
+        assert_eq!(
+            env.set_with_scopes(&heap, "absent", &scopes(&[1]), TaggedValue::fixnum(9)),
+            Err("absent".to_string())
+        );
     }
 
     /// `set` writes a name-visible scoped definition by its name, as the
@@ -5471,7 +5461,7 @@ mod scoped_write_tests {
         ns.set(&heap, "vis", TaggedValue::fixnum(40)).unwrap();
         assert_eq!(ns.get(&heap, "vis"), Some(TaggedValue::fixnum(40)));
         assert_eq!(
-            ns.get_with_scopes(&heap, "vis", &scopes(&[2])).unwrap(),
+            ns.get_with_scopes(&heap, "vis", &scopes(&[2])),
             Some(TaggedValue::fixnum(40))
         );
 
@@ -5485,7 +5475,7 @@ mod scoped_write_tests {
         frame.set(&heap, "own", TaggedValue::fixnum(50)).unwrap();
         assert_eq!(frame.get(&heap, "own"), Some(TaggedValue::fixnum(50)));
         assert_eq!(
-            frame.get_with_scopes(&heap, "own", &scopes(&[3])).unwrap(),
+            frame.get_with_scopes(&heap, "own", &scopes(&[3])),
             Some(TaggedValue::fixnum(50))
         );
 
@@ -5496,7 +5486,7 @@ mod scoped_write_tests {
             Err("hidden".to_string())
         );
         assert_eq!(
-            ns.get_with_scopes(&heap, "hidden", &scopes(&[4])).unwrap(),
+            ns.get_with_scopes(&heap, "hidden", &scopes(&[4])),
             Some(TaggedValue::fixnum(6))
         );
     }
@@ -5515,10 +5505,11 @@ mod introduced_global_tests {
         set
     }
 
-    /// Every identity recorded for `name`: the candidates for a reference
-    /// carrying every scope these tests use.
+    /// Every identity recorded for `name`: what a reference carrying every
+    /// binding form's scope that these tests use can mean. So they record
+    /// theirs at such scopes, the even ones.
     fn recorded(env: &Environment, name: &str) -> Vec<(ScopeSet, Rc<str>)> {
-        let every_scope = scopes(&(0..256).collect::<Vec<_>>());
+        let every_scope = scopes(&(0..256).step_by(2).collect::<Vec<_>>());
         let mut out = Vec::new();
         env.for_each_introduced_candidate(name, &every_scope, |scopes, renamed| {
             out.push((scopes.clone(), renamed.clone()))
@@ -5542,19 +5533,19 @@ mod introduced_global_tests {
     fn two_expansions_of_one_spelling_are_two_entries() {
         let heap = new_shared_heap();
         let env = Environment::with_heap(&heap);
-        env.define_introduced_global("count".into(), scopes(&[1]), "count #1".into());
         env.define_introduced_global("count".into(), scopes(&[2]), "count #2".into());
+        env.define_introduced_global("count".into(), scopes(&[4]), "count #4".into());
         let entries = recorded(&env, "count");
         assert_eq!(entries.len(), 2);
         assert!(
             entries
                 .iter()
-                .any(|(s, n)| *s == scopes(&[1]) && &**n == "count #1")
+                .any(|(s, n)| *s == scopes(&[2]) && &**n == "count #2")
         );
         assert!(
             entries
                 .iter()
-                .any(|(s, n)| *s == scopes(&[2]) && &**n == "count #2")
+                .any(|(s, n)| *s == scopes(&[4]) && &**n == "count #4")
         );
     }
 
@@ -5564,11 +5555,11 @@ mod introduced_global_tests {
     fn the_same_identity_recorded_twice_overwrites() {
         let heap = new_shared_heap();
         let env = Environment::with_heap(&heap);
-        env.define_introduced_global("count".into(), scopes(&[1, 2]), "stale".into());
-        env.define_introduced_global("count".into(), scopes(&[1, 2]), "fresh".into());
+        env.define_introduced_global("count".into(), scopes(&[2, 4]), "stale".into());
+        env.define_introduced_global("count".into(), scopes(&[2, 4]), "fresh".into());
         assert_eq!(
             recorded(&env, "count"),
-            vec![(scopes(&[1, 2]), Rc::from("fresh"))]
+            vec![(scopes(&[2, 4]), Rc::from("fresh"))]
         );
     }
 
@@ -5581,7 +5572,7 @@ mod introduced_global_tests {
     fn identities_past_the_threshold_are_found_through_the_index() {
         let heap = new_shared_heap();
         let env = Environment::with_heap(&heap);
-        let identity = |i: usize| scopes(&[1, 100 + i]);
+        let identity = |i: usize| scopes(&[2, 100 + 2 * i]);
         for i in 0..20 {
             env.define_introduced_global("count".into(), identity(i), format!("count #{i}").into());
         }
@@ -5590,7 +5581,7 @@ mod introduced_global_tests {
             assert_eq!(renamed.as_deref(), Some(format!("count #{i}").as_str()));
         }
         let mut found = Vec::new();
-        env.for_each_introduced_candidate("count", &scopes(&[1, 105, 250]), |scopes, renamed| {
+        env.for_each_introduced_candidate("count", &scopes(&[2, 110, 250]), |scopes, renamed| {
             found.push((scopes.clone(), renamed.clone()))
         });
         assert_eq!(found, vec![(identity(5), Rc::from("count #5"))]);
@@ -5606,7 +5597,7 @@ mod introduced_global_tests {
             );
         }
 
-        let every_scope = scopes(&(0..256).collect::<Vec<_>>());
+        let every_scope = scopes(&(0..256).step_by(2).collect::<Vec<_>>());
         let mut order = Vec::new();
         env.for_each_introduced_candidate("count", &every_scope, |scopes, _| {
             order.push(scopes.clone())
@@ -5622,7 +5613,7 @@ mod introduced_global_tests {
     fn entries_are_local_to_the_environment_that_recorded_them() {
         let heap = new_shared_heap();
         let parent = Rc::new(Environment::with_heap(&heap));
-        parent.define_introduced_global("x".into(), scopes(&[1]), "x #1".into());
+        parent.define_introduced_global("x".into(), scopes(&[2]), "x #2".into());
         let child = Environment::child_frame(Rc::clone(&parent));
         assert!(recorded(&child, "x").is_empty());
         assert_eq!(recorded(&parent, "x").len(), 1);
@@ -5674,7 +5665,7 @@ mod scoped_index_tests {
         for (k, value) in [(0, 0), (2, -2), (7, 7), (11, -11)] {
             let reference = scopes(&[k, 100 + k, 500]);
             assert_eq!(
-                library.get_with_scopes(&heap, "count", &reference).unwrap(),
+                library.get_with_scopes(&heap, "count", &reference),
                 Some(n(value))
             );
         }
@@ -5743,13 +5734,11 @@ mod scoped_index_tests {
         frame.define_with_scopes(&heap, "x", scopes(&[5000]), n(-1));
         assert_eq!(indexed_len(&frame, "x"), Some(FRAME_INDEX_ABOVE + 1));
         assert_eq!(
-            frame
-                .get_with_scopes(&heap, "x", &scopes(&[1003, 9999]))
-                .unwrap(),
+            frame.get_with_scopes(&heap, "x", &scopes(&[1003, 9999])),
             Some(n(3))
         );
         assert_eq!(
-            frame.get_with_scopes(&heap, "x", &scopes(&[5000])).unwrap(),
+            frame.get_with_scopes(&heap, "x", &scopes(&[5000])),
             Some(n(-1))
         );
     }
@@ -5776,12 +5765,11 @@ mod scoped_index_tests {
             "the index is charged"
         );
         assert_eq!(
-            host.get_with_scopes(&heap, "x", &scopes(&[3, 9999]))
-                .unwrap(),
+            host.get_with_scopes(&heap, "x", &scopes(&[3, 9999])),
             Some(n(2))
         );
         assert_eq!(
-            host.get_with_scopes(&heap, "x", &scopes(&[100])).unwrap(),
+            host.get_with_scopes(&heap, "x", &scopes(&[100])),
             Some(n(-1))
         );
     }
@@ -5810,7 +5798,6 @@ mod name_view_tests {
 
     fn reaches(heap: &SharedHeap, env: &Environment, name: &str, ids: &[usize]) -> bool {
         env.name_reaches_binding_of(heap, name, &scopes(ids))
-            .expect("not ambiguous")
     }
 
     /// For two name-visible scoped definitions, the name means the most
@@ -5943,9 +5930,7 @@ mod shared_binding_tests {
         let slot = importer.local_slot("count").unwrap();
         assert_eq!(importer.slot_value(&heap, slot), n(2));
         assert_eq!(
-            importer
-                .get_with_scopes(&heap, "count", &ScopeSet::new())
-                .unwrap(),
+            importer.get_with_scopes(&heap, "count", &ScopeSet::new()),
             Some(n(2))
         );
         assert_eq!(importer.bindings(&heap), vec![("count".to_string(), n(2))]);
@@ -7464,12 +7449,12 @@ mod record_read_tests {
             let want = Some(n(value));
             assert_eq!(ns.get(&heap, name), want, "get {name}");
             assert_eq!(
-                ns.get_with_scopes(&heap, name, &unscoped).unwrap(),
+                ns.get_with_scopes(&heap, name, &unscoped),
                 want,
                 "get_with_scopes {name}"
             );
             assert_eq!(
-                ns.resolve_with_scopes(&heap, name, &unscoped).unwrap().0,
+                ns.resolve_with_scopes(&heap, name, &unscoped).0,
                 want,
                 "resolve_with_scopes {name}"
             );
@@ -7482,7 +7467,6 @@ mod record_read_tests {
                 let looked_up = cx.lookup(&ns, name).map(|value| value.tagged());
                 let resolved = cx
                     .resolve_with_scopes(&ns, name, &unscoped)
-                    .unwrap()
                     .0
                     .map(|value| value.tagged());
                 (looked_up, resolved)
@@ -7497,18 +7481,17 @@ mod record_read_tests {
             let want = Some(n(value));
             for reference in [scopes(&[identity]), scopes(&[identity, 40])] {
                 assert_eq!(
-                    ns.get_with_scopes(&heap, name, &reference).unwrap(),
+                    ns.get_with_scopes(&heap, name, &reference),
                     want,
                     "get_with_scopes {name} {reference}"
                 );
                 assert_eq!(
-                    ns.resolve_with_scopes(&heap, name, &reference).unwrap(),
+                    ns.resolve_with_scopes(&heap, name, &reference),
                     (want, true),
                     "resolve_with_scopes {name} {reference}"
                 );
                 let resolved = crate::NoGcScope::with_cx(&heap, |cx| {
                     cx.resolve_with_scopes(&ns, name, &reference)
-                        .unwrap()
                         .0
                         .map(|value| value.tagged())
                 });
@@ -8536,10 +8519,7 @@ mod read_through_tests {
         scopes.add_scope(crate::scope::ScopeId(7));
 
         assert_eq!(host.get(&heap, "x"), Some(n(1)));
-        assert_eq!(
-            host.get_with_scopes(&heap, "x", &scopes).unwrap(),
-            Some(n(1))
-        );
+        assert_eq!(host.get_with_scopes(&heap, "x", &scopes), Some(n(1)));
         assert!(host.binding_location(&heap, "x").is_some());
         assert_eq!(host.cell_of(&heap, "x"), None, "through the parent");
         assert!(host.has("x"));
@@ -9144,10 +9124,7 @@ mod placeholder_tests {
             assert!(placeholder.is_placeholder(&h));
             assert_eq!(placeholder.value(&h), TaggedValue::UNBOUND);
         }
-        assert_eq!(
-            ns.get_with_scopes(&heap, "foo", &scopes).unwrap(),
-            Some(n(4))
-        );
+        assert_eq!(ns.get_with_scopes(&heap, "foo", &scopes), Some(n(4)));
         assert_eq!(ns.local_slot("foo"), None);
         assert_eq!(ns.link_record(&heap, "foo"), Some(placeholder));
         assert_counts_agree(&heap, &[&ns]);
@@ -9324,10 +9301,7 @@ mod gc_edge_tests {
             parent: Some(parent),
         };
         assert_eq!(env.get(&heap, "plain"), Some(plain));
-        assert_eq!(
-            env.get_with_scopes(&heap, "hidden", &scopes).unwrap(),
-            Some(scoped)
-        );
+        assert_eq!(env.get_with_scopes(&heap, "hidden", &scopes), Some(scoped));
         assert_eq!(env.get(&heap, "exported"), Some(imported));
         assert_eq!(env.get(&heap, "inherited"), Some(inherited));
         let env = Rc::new(env);
@@ -9431,10 +9405,7 @@ mod gc_edge_tests {
         });
         s.assert_survived(&heap.borrow());
         assert_eq!(ns.get(&heap, "slotted"), Some(slotted));
-        assert_eq!(
-            ns.get_with_scopes(&heap, "scoped", &identity).unwrap(),
-            Some(scoped)
-        );
+        assert_eq!(ns.get_with_scopes(&heap, "scoped", &identity), Some(scoped));
     }
 
     /// A cell an importer's record names outlives the namespace that made
@@ -9570,13 +9541,11 @@ mod heap_step_tests {
         assert_eq!(frame.get(&heap, "unscoped"), Some(n(3)));
         assert_eq!(frame.get(&heap, "both"), Some(n(4)), "by name");
         assert_eq!(
-            frame
-                .get_with_scopes(&heap, "scoped", &scopes(&[7]))
-                .unwrap(),
+            frame.get_with_scopes(&heap, "scoped", &scopes(&[7])),
             Some(n(2))
         );
         assert_eq!(
-            frame.get_with_scopes(&heap, "both", &scopes(&[8])).unwrap(),
+            frame.get_with_scopes(&heap, "both", &scopes(&[8])),
             Some(n(4))
         );
     }
@@ -9719,10 +9688,7 @@ mod heap_step_tests {
         assert_eq!(ns.get(&heap, "own"), Some(n(2)));
         assert_eq!(ns.get(&heap, "imported"), Some(n(1)));
         assert_eq!(library.get(&heap, "lib"), Some(n(1)));
-        assert_eq!(
-            ns.get_with_scopes(&heap, "x", &scopes(&[1, 9])).unwrap(),
-            Some(n(3))
-        );
+        assert_eq!(ns.get_with_scopes(&heap, "x", &scopes(&[1, 9])), Some(n(3)));
         assert_eq!(ns.get(&heap, "vis"), Some(n(4)));
         assert_eq!(ns.local_slot("fresh"), None);
         assert_eq!(host.get(&heap, "host-own"), Some(n(9)));
@@ -9741,10 +9707,7 @@ mod heap_step_tests {
         drop(held);
         assert_eq!(frame.get(&heap, "frame-fresh"), Some(n(6)));
         assert_eq!(frame.get(&heap, "frame-import-2"), Some(n(1)));
-        assert_eq!(
-            frame.get_with_scopes(&heap, "y", &scopes(&[3])).unwrap(),
-            Some(n(8))
-        );
+        assert_eq!(frame.get_with_scopes(&heap, "y", &scopes(&[3])), Some(n(8)));
     }
 
     /// The step's borrow is checked against the environment's heap: a

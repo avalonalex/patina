@@ -672,7 +672,7 @@ mod tests {
                 collect(&heap, &ns, &carriers, true);
                 introduce(&heap, &ns, held, "state", at(&[99_999]), n(-1));
                 for i in 0..total {
-                    let found = ns.introduced_definition(&heap, "state", &at(&[7, 100 + i]));
+                    let found = ns.introduced_definition(&heap, "state", &at(&[8, 100 + i]));
                     assert_eq!(found.is_some(), i % step == 0, "{held:?} {kept} {i}");
                     if let Some(found) = found {
                         let link = ns
@@ -831,9 +831,6 @@ mod tests {
         assert_eq!(ns.get(&heap, "visible"), Some(n(3)));
         assert_eq!(ns.get(&heap, "both"), Some(n(5)));
         assert_eq!(ns.counted(), (2, 2));
-        assert_eq!(
-            frame.get_with_scopes(&heap, "x", &at(&[6])).unwrap(),
-            Some(n(8))
-        );
+        assert_eq!(frame.get_with_scopes(&heap, "x", &at(&[6])), Some(n(8)));
     }
 }

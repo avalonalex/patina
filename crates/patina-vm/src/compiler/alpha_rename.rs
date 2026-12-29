@@ -119,7 +119,12 @@ impl RenameEnv {
         // with that one about which binding wins a tie. The order is the one
         // it asks for: most recent first.
         let mut choice = Choice::new(ref_scopes);
-        for binding in self.frames.iter().rev().flat_map(|frame| frame.iter().rev()) {
+        for binding in self
+            .frames
+            .iter()
+            .rev()
+            .flat_map(|frame| frame.iter().rev())
+        {
             if binding.name.as_ref() == name {
                 choice.show(&binding.scopes, || binding.unique_name.clone());
             }
@@ -213,10 +218,7 @@ pub(crate) struct Renamed {
 /// to a definition another form introduced has no candidate, degrades to its
 /// bare spelling, and is answered at run time by whatever that spelling means
 /// there. Triage family 40.
-pub(crate) fn alpha_rename(
-    expr: &CoreExpr,
-    global_env: Option<&Rc<Environment>>,
-) -> Renamed {
+pub(crate) fn alpha_rename(expr: &CoreExpr, global_env: Option<&Rc<Environment>>) -> Renamed {
     let _phase = scope_trace::enter(scope_trace::Phase::Compile);
     let mut env = RenameEnv::new(global_env.cloned());
 
@@ -674,9 +676,7 @@ mod tests {
             vec![var("x")],
             ScopeSet::new(),
         );
-        let renamed = alpha_rename(&expr, None)
-            .expect("no ambiguous reference")
-            .expr;
+        let renamed = alpha_rename(&expr, None).expr;
         match &renamed.kind {
             CoreExprKind::Lambda { body, params, .. } => {
                 let Formals::Fixed(ps) = params else {
@@ -695,10 +695,10 @@ mod tests {
     #[test]
     fn hygiene_with_binding_scopes() {
         // outer lambda: x, binding_scopes={S1}
-        // inner lambda: x, binding_scopes={S1,S3} — accumulated, as the
-        //   desugarer now builds them, so the two are ordered
-        // var ref: x with scopes {S1, S2}
-        // → should resolve to outer x: {S1} ⊆ {S1,S2}, {S1,S3} ⊄
+        // inner lambda: x, binding_scopes={S1,S3}
+        // var ref: x with scopes {S1, S2}, from a macro defined between the
+        //   two and used inside the inner one, by the expansion S2
+        // → the outer x: the reference does not carry S3
 
         let s1 = ScopeId(100);
         let s2 = ScopeId(101);
@@ -730,9 +730,7 @@ mod tests {
             )))],
         });
 
-        let renamed = alpha_rename(&app, None)
-            .expect("no ambiguous reference")
-            .expr;
+        let renamed = alpha_rename(&app, None).expr;
 
         fn find_param(expr: &CoreExpr, depth: usize) -> Option<String> {
             match &expr.kind {
@@ -811,9 +809,7 @@ mod tests {
             ScopeSet::singleton(s1),
         );
 
-        let renamed = alpha_rename(&outer_lambda, None)
-            .expect("no ambiguous reference")
-            .expr;
+        let renamed = alpha_rename(&outer_lambda, None).expr;
 
         // The body var inside inner lambda should resolve to outer's temp
         fn find_inner_body_var(expr: &CoreExpr) -> Option<String> {
@@ -855,7 +851,7 @@ mod tests {
 
     /// C1 (#837): a linked reference, and a linked assignment, beside a
     /// top-level definition of the same spelling at the same scopes, which
-    /// makes that definition a candidate for an unlinked reference, keep
+    /// an unlinked reference there names, keep
     /// their spelling and their link: `alpha_rename` resolves neither, and
     /// clears their scopes as every node's. The unlinked reference beside
     /// them resolves to the definition's renamed global.
@@ -891,7 +887,7 @@ mod tests {
             )),
             var_scoped("f", scopes),
         ]));
-        let renamed = alpha_rename(&expr, None).expect("renames").expr;
+        let renamed = alpha_rename(&expr, None).expr;
         let CoreExprKind::Begin(forms) = &renamed.kind else {
             panic!("{renamed}")
         };
