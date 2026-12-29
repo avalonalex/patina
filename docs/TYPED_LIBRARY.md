@@ -4056,7 +4056,7 @@ a die: `<` becomes `<=`, two arguments change places, a part is left out or put 
 that was not. Most of what comes out is nonsense, and the checker refuses it. What it accepts is run. Each procedure
 gets arguments that fit its type line, made up at random, and what it returns has to be what the type line promises.
 
-In the last run 236,000 programs were checked. 25,700 of them were accepted, and none of these failed in a way that
+In the last run 208,000 programs were checked. 23,400 of them were accepted, and none of these failed in a way that
 the checker had excluded. What does that say? As much as the net is worth, and what it is worth, the weakened checkers
 of the gallery can tell. That comes [further down](#and-all-of-it-a-second-time).
 
