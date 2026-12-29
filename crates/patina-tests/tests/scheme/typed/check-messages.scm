@@ -435,8 +435,8 @@
          "   5 has to be A")
     (ann (lambda (x) (if (string? x) 5 x)) (All (A) (-> A A))))
   (says ("in (both string-length vector-length \"a\")"
-         "   vector-length is (-> (v : Vector) (n : Natural where (= n (vector-length v)))) and has to be (-> \"a\" Any)"
-         "   it takes Vector and may be given \"a\"")
+         "   vector-length is (-> (v : Vector) (n : Natural where (= n (vector-length v)))) and has to be (-> String Any)"
+         "   it takes Vector and may be given String")
     (let ((both (ann (lambda (f g x) (f x) (g x)) (All (A) (-> (-> A Any) (-> A Any) A Any)))))
       (both string-length vector-length "a")))
   (says ("in (twice (lambda (x) (vector x)) 1)"

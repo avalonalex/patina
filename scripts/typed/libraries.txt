@@ -228,6 +228,18 @@ wrong
 (bit-set? -1 5) => -1 has to be Natural
 strict
 (extract-bit-field -3 1 255) => -3 has to be Natural
+in srfi/33.sld
+- (bit-field-any? n position (+ position size))
++ (bit-field-any? size position n)
+= I cannot see that (<= 0 n)
+in srfi/33.sld
+- (bit-field-clear n position (+ position size))
++ (bit-field-clear size position n)
+= I cannot see that (<= 0 n)
+in srfi/33.sld
+- (bit-field-replace n newfield position (+ position size))
++ (bitwise-ior (bit-field-clear n position (+ position size)) (arithmetic-shift newfield position))
+= accepted: this was here until #1498; no type says that the new field has to be cut
 
 # srfi/60
 accepted; 4 procedures with type lines.  0 believed.
@@ -245,6 +257,18 @@ wrong
 (string-append "a" (integer->list 5)) => (integer->list 5) is (Listof Boolean) and has to be String
 strict
 (copy-bit-field 864 -1 4 0) => 0 has to be (end : Natural where (< 3 end))
+in srfi/60.sld
+- (list->bits (reverse bools))
++ (list->bits bools)
+= accepted: the bits in the wrong order are bits too
+in srfi/60.sld
+- (reverse (apply bits->list k len))
++ (reverse (bits->list k len))
+= len is '() and has to be Natural
+in srfi/60.sld
+- (list->integer bools))
++ (apply list->integer bools))
+= nobody knows how many elements bools has, and this does not take any number of Any
 
 # srfi/128
 accepted; 51 procedures with type lines; 5 without.  15 believed.  Passed on by scheme/comparator.
@@ -282,6 +306,52 @@ wrong
 strict
 (<? (make-pair-comparator real-comparator real-comparator) '(1 . 2) '(2 . "a")) => '(2 . "a") is (Pairof 2 "a") and has to be (Pairof Real Real)
 (comparator-register-default! by-x) => by-x is (comparator point) and has to be (comparator Any)
+in srfi/128/128.body1.scm
+- (if hash hash (lambda (obj . bound) (error "hashing not supported")))
++ (if hash hash (lambda (x y) (error "hashing not supported")))
+= this has to take 1 argument, and does not.  The type for it is (-> A Hash)
+in srfi/128/128.body1.scm
+-     ((not (real? obj))
+-      (+ (number-hash (real-part obj)) (number-hash (imag-part obj))))
+-     ((and (infinite? obj) (positive? obj)) (* 2 (%salt%)))
+-     ((infinite? obj) (* (%salt%) 3))
++     ((and (infinite? obj) (positive? obj)) (* 2 (%salt%)))
++     ((infinite? obj) (* (%salt%) 3))
++     ((not (real? obj))
++      (+ (number-hash (real-part obj)) (number-hash (imag-part obj))))
+= obj can be Complex and has to be Real
+in srfi/128/128.body1.scm
+- ((and (empty? a) (empty? b)) #f)
++ ((and (empty? a) (empty? b) #f))
+= accepted: this was in the library of others that this one comes from; that no list is smaller than itself, no type says
+in srfi/128/128.body1.scm
+- (acc (comparator-hash cdr-comparator (cdr obj)))
++ (acc (comparator-hash cdr-comparator (car obj)))
+= (car obj) is A and has to be B
+in srfi/128/128.body1.scm
+- (<? cdr-comparator (cdr a) (cdr b))
++ (<? car-comparator (cdr a) (cdr b))
+= (cdr a) is B and has to be A
+in srfi/128/128.body1.scm
+- (<? car-comparator (car a) (car b))
++ (<? car-comparator a b)
+= a is (Pairof A B) and has to be A
+in srfi/128/128.body1.scm
+- (binary<? comparator b a))
++ (binary<? comparator a b))
+= accepted: which of the two is smaller, no type says
+in srfi/128/128.body1.scm
+- ((elem<? (head a) (head b)) #t)
++ ((elem<? (head a) (tail b)) #t)
+= (tail b) is (Listof A) and has to be A
+in srfi/128/128.body1.scm
+- (acc (char->integer (string-ref obj n)))
++ (acc (string-ref obj n))
+= (string-ref obj n) is Char and has to be Integer
+in srfi/128/162-impl.scm
+- (loop (car list) (cdr list))
++ (loop list (cdr list))
+= max can be (Pairof A (Listof A)) and has to be A
 
 # srfi/141
 accepted; 16 procedures with type lines; 2 without.  0 believed.  Passed on by scheme/division.
@@ -303,6 +373,30 @@ wrong
 (balanced/ 5) => by its type this takes 2 arguments and gets 1
 (ceiling-quotient 5 1.5) => 1.5 is Float and has to be Divisor
 (string-append "a" (round-quotient 5 2)) => (round-quotient 5 2) is Integer and has to be String
+in srfi/141/division.scm
+- (values (- 0 (quotient n d)) (- 0 (remainder n d)))
++ (- 0 (quotient n d))
+= (- 0 (quotient n d)) is Integer and has to be (Values Integer Integer)
+in srfi/141/division.scm
+- (and (odd? q) (even? d) (divisible? n (quotient d 2)))
++ (and (odd? q) (divisible? n (quotient d 2)))
+= accepted: how to round, no type says; and as the remainder is not 0 here, d is 2 or more
+in srfi/141/division.scm
+- (and (odd? q) (even? d) (divisible? n (quotient d 2)))
++ (and (odd? q) (even? d) (divisible? n (quotient d 3)))
+= I cannot see that (< 0 d)
+in srfi/141/division.scm
+- (receive (q r) (ceiling+/+ n d) q r)
++ (receive (q) (ceiling+/+ n d) q)
+= this takes 1 argument and gets 2
+in srfi/141/division.scm
+- (lambda (q r) (values q (- 0 r)))
++ (lambda (q) (values q 0))
+= this takes 1 argument and gets 2
+in srfi/141/division.scm
+- (receive (q r) (ceiling-/- n d) q r)
++ (receive (q r) (ceiling-/- n d) r q)
+= accepted: the quotient in the place of the remainder is an integer too
 
 # srfi/142
 accepted; 1 procedure with a type line.  0 believed.
@@ -344,6 +438,26 @@ strict
 (fx+ 1 2 3) => by its type this takes 2 arguments and gets 3
 (fxabs -1/2) => -1/2 is Fraction and has to be Integer
 (fxarithmetic-shift-left 8 -1) => -1 has to be Natural
+in srfi/143/fixnum.scm
+- (define fxsqrt exact-integer-sqrt)
++ (define fxsqrt square)
+= square is (case-> (-> Integer Natural) (-> Rational Rational) (-> Real Real) (-> Number Number)) and has to be (-> Natural (Values Natural Natural))
+in srfi/143/fixnum.scm
+- (define fxquotient quotient)
++ (define fxquotient /)
+= / is (case-> (-> (U Fraction (b : Integer where (not (= b 0)))) Rational)
+in srfi/143/fixnum.scm
+- (define fx-modulus (expt 2 fx-width))
++ (define fx-modulus (- fx-width 61))
+= I cannot see that (< 61 fx-width)
+in srfi/143/fixnum.scm
+- (define fx<=? <=)
++ (define fx<=? <)
+= accepted: the wrong test for the same numbers
+in srfi/143/fixnum.scm
+- (define (fxneg x) (- x))
++ (define (fxneg x) (not x))
+= (not x) is Boolean and has to be Integer
 
 # srfi/151
 accepted; 34 procedures with type lines.  8 believed.  Passed on by scheme/bitwise.
@@ -375,3 +489,44 @@ wrong
 strict
 (bit-field 214 5 2) => 2 has to be (end : Natural where (< 4 end))
 (bit-field-rotate 6 1 4 0) => 0 has to be (end : Natural where (< 3 end))
+in srfi/151/bitwise.scm
+-   (if (= start end)
+-       n
+-       (let* (
++   (begin
++       (let* (
+= I cannot see that (< start end)
+in srfi/151/bitwise.scm
+-   (let lp ((left (integer-length i)) (i i) (acc knil))
+-     (if (zero? left)
+-         acc
+-         (lp (- left 1) (arithmetic-shift i -1) (kons (odd? i) acc)))))
++   (let lp ((i i) (acc knil))
++     (if (zero? i)
++         acc
++         (lp (arithmetic-shift i -1) (kons (odd? i) acc)))))
+= accepted: this was here until #1495, and has no end for a negative number; no type says that a loop ends
+in srfi/151/bitwise.scm
+- (kons (odd? i) acc)
++ (kons acc (odd? i))
+= acc is A and has to be Boolean
+in srfi/151/bitwise.scm
+- ((>= i len) res)
++ ((> i len) res)
+= I cannot see that (< i (vector-length res))
+in srfi/151/bitwise.scm
+- (make-vector len #f)
++ (make-vector len 0)
+= res is (Vectorof (U Integer Boolean)) and has to be (Vectorof Boolean)
+in srfi/151/bitwise.scm
+- (arithmetic-shift (mask (- end start)) start)
++ (arithmetic-shift (mask (- start end)) start)
+= (- start end) is Integer and has to be Natural
+in srfi/151/bitwise.scm
+- (bit-set? i2 i)
++ (bit-set? i i2)
+= i is Integer and has to be Natural
+in srfi/151/bitwise.scm
+- (bit-field-replace i (if boolean 1 0) index (+ index 1))
++ (bit-field-replace i boolean index (+ index 1))
+= boolean is Any and has to be Integer

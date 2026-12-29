@@ -84,17 +84,21 @@
           ((null? (cdr ms)) (apply-one (car ms)))
           (else (value (join* (map-in-order (lambda (m) (result-type (apply-one m))) ms)))))))
 ;; The first that takes these.  If there is none, the complaint is about one where only a condition is
-;; not true, or about the last one.
+;; not true, or about the one with the fewest complaints, and of those the last.
 (define (apply-first fs args sc want)
   (let* ((n (length args)) (fs (filter (lambda (f) (parameters-for f n)) fs)))
     (define (try f) (apply-procedure f args sc want))
     (define (nearly? f) (attempt (lambda () (try (without-any-condition f)))))
+    (define (least-wrong)
+      (let next ((best #f) (least 2000) (fs fs))
+        (let ((n (if (null? fs) 0 (faults-in (lambda () (try (car fs)))))))
+          (cond ((null? fs) best) ((<= n least) (next (car fs) n (cdr fs))) (else (next best least (cdr fs)))))))
     (if (null? fs) (wrong (list "by its type this does not take" (counted n "argument"))))
     (let next ((l fs))
       (cond ((pair? (cdr l)) (or (attempt (lambda () (try (car l)))) (next (cdr l))))
             ((or (null? (cdr fs)) (not (list? complaints))) (try (car l)))
             (else (or (attempt (lambda () (try (car l))))
-                      (try (or (any? (lambda (f) (and (nearly? f) f)) fs) (car l)))))))))
+                      (try (aside (lambda () (or (any? (lambda (f) (and (nearly? f) f)) fs) (least-wrong)))))))))))
 (define (parameters-for f n)            ; the types of n arguments, or #f: it does not take so many
   (let* ((ps (fn-params f)) (more (- n (length ps))))
     (cond ((< more 0) #f)
