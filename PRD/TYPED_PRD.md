@@ -270,7 +270,7 @@ the part had in the prototype, without comments and tests, and then what it had 
 | [T7](#t7), built | Guards at the border | 290, built with 619 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312); [#1440](https://github.com/avalonalex/patina/pull/1440) |
 | [T8](#t8), built | Your own tests in types, computed types, lemmas | 250, built with 940 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313); [#1455](https://github.com/avalonalex/patina/pull/1455) |
 | [B1](#b1), built | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314); [#1491](https://github.com/avalonalex/patina/pull/1491), [#1493](https://github.com/avalonalex/patina/pull/1493) |
-| [L1](#l1), built | Types for ten of the libraries that Patina ships; the course is in `docs/` | tests, and files of types | B1 | 14, 19, 20, 21 | [#1315](https://github.com/avalonalex/patina/issues/1315) |
+| [L1](#l1), built | Types for ten of the libraries that Patina ships; the course is in `docs/` | tests, and files of types | B1 | 14, 19, 20, 21 | [#1315](https://github.com/avalonalex/patina/issues/1315); [#1513](https://github.com/avalonalex/patina/pull/1513) |
 
 **How long it has become.** The stages up to T5, types for everyday Scheme in programs and in files, were planned with
 4,900 lines and had 5,201. After T6, with types that mention values, there were 6,649, after T7 7,268, after T8 8,208.
