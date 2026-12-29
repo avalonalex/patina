@@ -10,7 +10,8 @@
 //!
 //! **Today's collector** is non-moving and whole-heap, with no barrier, and
 //! compiled code allocates through the runtime. Its attributes are
-//! [`GcAttrs::non_moving`]'s.
+//! [`GcAttrs::non_moving`]'s, or, behind the switch of stage 7a (#1492),
+//! [`GcAttrs::generational`]'s, with the barrier.
 //!
 //! **Arms no heap constructs yet.** [`BarrierKind::Card`] waits for stage
 //! 7 and [`BarrierKind::Call`] for stage 6, which fix their operands; they

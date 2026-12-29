@@ -2749,9 +2749,17 @@ mod tests {
         let pair = heap.pair(fixnum(1), fixnum(2));
         let old = heap.old_pair(fixnum(1), fixnum(2));
         let three = heap.vector(&[fixnum(0); 3]);
+        let five = heap.vector(&[fixnum(0); 5]);
         let nine = heap.vector(&[fixnum(0); 9]);
         let big = large(&heap, 2047, fixnum(0));
-        let all = [(pair, 2), (old, 2), (three, 4), (nine, 10), (big, 2048)];
+        let all = [
+            (pair, 2),
+            (old, 2),
+            (three, 4),
+            (five, 6),
+            (nine, 10),
+            (big, 2048),
+        ];
         for (object, words) in all {
             assert_eq!(armed(&heap, object, words), [0usize; 0], "{object:?}, new");
         }

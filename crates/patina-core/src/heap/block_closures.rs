@@ -441,7 +441,7 @@ impl Heap {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(debug_assertions, feature = "gc-check")))]
 impl Heap {
     /// The vector that a closure of too many free variables keeps them in.
     pub(super) fn closure_spilled(&self, closure: TaggedValue) -> Option<TaggedValue> {
