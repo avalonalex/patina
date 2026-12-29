@@ -1550,3 +1550,43 @@ in expand.scm
   (define-syntax defm (syntax-rules () ((_) (define-syntax k (syntax-rules () ((_) 5))))))
   (defm)
   (string-length (k)))
+
+# a-name-in-a-vector-of-a-template
+Code can stand in a vector, if that is a part of a template.  Here nobody finds a name in it.
+in texts.scm
+- ((vector? e) (mentions? x (vector->list e)))
++ ((vector? e) #f)
+(: back (U #f (-> Integer Nothing))) (define back #f)
+  (: first? Boolean) (define first? #t)
+  (: later (-> Any)) (define later (lambda () 0))
+  (: x Integer) (define x (call/cc (lambda (k) (set! back (vector-ref `#(,k) 0)) 1)))
+  (: y (U Integer String)) (define y (if first? "a" 5))
+  (if (string? y) (set! later (lambda () (string-length y))))
+  (let ((k back)) (set! back #f) (set! first? #f) (if k (k 2)))
+  (later)
+
+# an-assignment-in-a-vector-of-a-template
+The same for an assignment: then a test seems to give the same answer for ever.
+in steady.scm
+- (cond ((vector? e) (assigned (vector->list e)))
++ (cond ((vector? e) '())
+(: limit Integer) (define limit 10)
+  (: small? (-> Integer Boolean)) (define (small? n) (< n limit))
+  (: f (-> (n : Integer where (small? n)) Integer)) (define (f n) (if (small? n) 1 (car '())))
+  (: g (-> Integer Integer))
+  (define (g n) (if (small? n) (begin `#(,(set! limit 5)) (f n)) 0))
+  (g 7)
+
+# an-assignment-in-a-vector-of-a-believed-procedure
+And for a procedure that nobody looks at: it gives a variable another value, and nobody says so.
+in front.scm
+- (cond ((vector? e) (vector->list e))
++ (cond ((vector? e) '())
+== b.types
+(believe f (-> Any))
+== b.scm
+(import (scheme base) (scheme write))
+(define x 1)
+(define (f) `#(,(set! x "a")))
+(f)
+(display (+ x 1))

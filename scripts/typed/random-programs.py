@@ -401,6 +401,10 @@ class Change:
             ['call-with-values', ['lambda', [], ['values', form, constant]], ['lambda', ['it', 'it2'], 'it']],
             ['case', form, [['1', 'a'], constant], ['else', form]],
             ['ann', form, some_type], ['force', ['delay', form]], ['cadr', ['list', '1', form]],
+            # through a template: after a comma comes code, also in a vector
+            ['car', ['quasiquote', [['unquote', form]]]], ['cdr', ['quasiquote', ['a', '.', ['unquote', form]]]],
+            ['vector-ref', ['quasiquote', ['#(', 'a', ['unquote', form]]], '1'],
+            ['cadr', ['quasiquote', ['a', ['unquote-splicing', ['list', form, constant]]]]],
             # it comes back, with another value
             ['let*', [['n', '0'], ['k', ['ann', '#f', 'Any']], ['it', ['call/cc', ['lambda', ['c'], ['set!', 'k', 'c'], form]]]],
              ['set!', 'n', ['+', 'n', '1']], ['if', ['and', ['=', 'n', '1'], ['procedure?', 'k']], ['k', constant]], 'it'],
@@ -443,8 +447,8 @@ class Change:
             modifier, t = self.modifier_of_a_field(types, kind)
             changes += [[modifier, x, new(t)]]
         change = rnd.choice(changes)
-        # Sometimes a procedure makes the change, or it is made by another name.
-        # Or something is written into it as a thing of a wider type.
+        # Sometimes a procedure makes the change, or it is made by another name, or it stands in a
+        # template.  Or something is written into it as a thing of a wider type.
         if element != 'Any' or rnd.random() < .5:
             wide = rnd.choice(WIDER.get(element if isinstance(element, str) else 'Any') or ['Any'])
             as_t = rnd.choice([['Vectorof', wide], ['Listof', wide]] if kind == 'Any' else
@@ -453,6 +457,7 @@ class Change:
                 how = ['vector-set!', 'it', '0'] if as_t[0] == 'Vectorof' else ['set-car!', 'it']
                 return ['let', [['it', ['ann', x, as_t]]], how + [new(wide)]]
         return rnd.choice([change, change, change, [['lambda', [], change]],
+                           ['quasiquote', rnd.choice([['#(', ['unquote', change]], [['unquote', change], '.', 'a']])],
                            ['let', [['it', x]], with_at(change, (1,), 'it')]])
 
     def modifier_of_a_field(self, types, record):
@@ -530,7 +535,8 @@ KEEPS = [read(way)[0] for way in """
     (with-exception-handler (lambda (e) (set! back k) 0) (lambda () (raise-continuable 1)))
     (dynamic-wind (lambda () 0) (lambda () (set! back k) 0) (lambda () 0))
     (let ((p (delay (begin (set! back k) 0)))) (force p))   (call-with-values (lambda () (values k 0)) (lambda (j n) (set! back j) n))
-    (parameterize ((p k)) (set! back (p)) 0)   (cond (k => (lambda (j) (set! back j) 0)) (else 0))""".strip().replace('   ', '\n').split('\n') if way.strip()]
+    (parameterize ((p k)) (set! back (p)) 0)   (cond (k => (lambda (j) (set! back j) 0)) (else 0))
+    (begin (set! back (vector-ref `#(,k) 0)) 0)   (begin (set! back (cdr `(1 . ,k))) 0)""".strip().replace('   ', '\n').split('\n') if way.strip()]
 
 def comes_back(rnd):
     """Something is defined, tested and used, and then it is defined once more by a continuation."""
