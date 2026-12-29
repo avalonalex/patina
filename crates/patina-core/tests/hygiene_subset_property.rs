@@ -43,21 +43,22 @@ fn family38_proper_subset_write_reaches_read_binding() {
                 env.define_with_scopes(&heap, "x", scopes(32), TaggedValue::fixnum(value));
                 envs.push(env);
             }
-            // Probe from the root so its proper-subset target is unambiguous;
-            // inspect each descendant separately to detect writes to equal values.
+            // Probe from the root, since in a descendant the binding of its own
+            // is the newer; inspect each descendant separately to detect writes
+            // to equal values.
             prop_assert_eq!(
-                envs[0].get_with_scopes(&heap, "x", &reference).unwrap(),
+                envs[0].get_with_scopes(&heap, "x", &reference),
                 Some(TaggedValue::fixnum(value))
             );
             let write = envs[0].set_with_scopes(&heap, "x", &reference, TaggedValue::fixnum(999));
             prop_assert!(write.is_ok(), "proper-subset write rejected: {:?}", write);
             prop_assert_eq!(
-                envs[0].get_with_scopes(&heap, "x", &binding).unwrap(),
+                envs[0].get_with_scopes(&heap, "x", &binding),
                 Some(TaggedValue::fixnum(999))
             );
             for env in &envs[1..] {
                 prop_assert_eq!(
-                    env.get_with_scopes(&heap, "x", &scopes(32)).unwrap(),
+                    env.get_with_scopes(&heap, "x", &scopes(32)),
                     Some(TaggedValue::fixnum(value))
                 );
             }
@@ -76,21 +77,15 @@ fn family38_scoped_write_updates_a_proper_subset_binding() {
     // Track H's PRD records the command, seed and compatibility adaptations.
     let binding = scopes(0b000001);
     let reference = scopes(0b100001);
-    assert!(binding.is_proper_subset_of(&reference));
+    assert!(binding.binds(&reference));
 
     let env = Environment::with_heap(&heap);
     let original = TaggedValue::fixnum(7);
     let sentinel = TaggedValue::fixnum(999);
     env.define_with_scopes(&heap, "x", binding.clone(), original);
-    assert_eq!(
-        env.get_with_scopes(&heap, "x", &reference).unwrap(),
-        Some(original)
-    );
+    assert_eq!(env.get_with_scopes(&heap, "x", &reference), Some(original));
 
     env.set_with_scopes(&heap, "x", &reference, sentinel)
         .unwrap();
-    assert_eq!(
-        env.get_with_scopes(&heap, "x", &binding).unwrap(),
-        Some(sentinel)
-    );
+    assert_eq!(env.get_with_scopes(&heap, "x", &binding), Some(sentinel));
 }

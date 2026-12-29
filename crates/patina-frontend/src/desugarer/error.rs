@@ -36,14 +36,6 @@ pub enum DesugarError {
     /// Invalid formal parameter syntax
     InvalidFormals(String),
 
-    /// A reference set-of-scopes resolution does not determine.
-    ///
-    /// Two bindings are visible and neither is more specific than the other,
-    /// so no answer is justified. Raised here rather than at runtime because
-    /// it is a property of the program's binding structure, which is settled
-    /// once expansion is done. See `patina_core::scope_resolve`.
-    AmbiguousReference(String),
-
     /// A form nested deeper than [`MAX_FORM_DEPTH`], counting the forms
     /// macros expanded it into, named in brief (#617).
     ///
@@ -119,7 +111,6 @@ impl DesugarError {
             DesugarError::ExpectedProperList(_) => ErrorKind::Syntax,
             DesugarError::DuplicateParameter { .. } => ErrorKind::Syntax,
             DesugarError::InvalidFormals(_) => ErrorKind::Syntax,
-            DesugarError::AmbiguousReference(_) => ErrorKind::Syntax,
             DesugarError::NestedTooDeeply(_) => ErrorKind::Syntax,
             DesugarError::Other(_) => ErrorKind::Internal,
             DesugarError::WithLocation { error, .. }
@@ -140,9 +131,6 @@ impl fmt::Display for DesugarError {
         match self {
             DesugarError::InvalidSyntax(msg) => {
                 write!(f, "Invalid syntax: {}", msg)
-            }
-            DesugarError::AmbiguousReference(msg) => {
-                write!(f, "{}", msg)
             }
             DesugarError::WrongArgCount {
                 form,

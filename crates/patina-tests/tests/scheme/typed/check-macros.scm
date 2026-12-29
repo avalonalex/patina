@@ -48,7 +48,7 @@
 (test-group "what comes out"
   (test-equal "each variable gets a name that nobody else has"
     '((define (f |tmp 1| |other 2|)
-        (let ((|tmp 4| |tmp 1|)) (set! |tmp 1| |other 2|) (set! |other 2| |tmp 4|))
+        (let ((|tmp 3| |tmp 1|)) (set! |tmp 1| |other 2|) (set! |other 2| |tmp 3|))
         (list |tmp 1| |other 2|)))
     (expand-forms
       '((define-syntax swap!
@@ -267,9 +267,13 @@
         (5 2))
   (good (define-syntax m (syntax-rules () ((_ x) (let () (define y x) (define (g) y) (g)))))
         (let ((y 3)) (m y)) 3)
-  ;; two variables with one name, of the macro and of the user: #771
-  (refused (define-syntax m (syntax-rules () ((_ x e) (let ((x 1) (y 2)) (list x y e)))))
-        (let ((y 5)) (m y y))))
+  ;; two variables with one name, of the macro and of the user (#771)
+  (good (define-syntax m (syntax-rules () ((_ x e) (let ((x 1) (y 2)) (list x y e)))))
+        (let ((y 5)) (m y y)) (1 2 1))
+  (good (define-syntax m (syntax-rules () ((_ f x) (define (f x own) (list x own)))))
+        (m g own) (g 1 "2") (1 "2"))
+  (bad (define-syntax m (syntax-rules () ((_ p) (let ((p 1) (own "a")) (string-length p)))))
+       (m own)))
 
 (test-group "what the template mentions is what stands around the macro"
   (good (define-syntax both (syntax-rules () ((_ a b) (list a b))))
@@ -296,21 +300,24 @@
            (f)
            (procedure 1))
   (expands (define (f y) (define-syntax m (syntax-rules () ((_) y))) (define y 2) (m)) (f 1) 2)
-  ;; the last y of these templates is that of the program, and not the one that is bound: but Patina
-  ;; does not see it (#1381)
-  (refused (define y "1")
-           (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) (string-length y)))))
-           (m y))
-  (refused (define y "1")
-           (define-syntax m (syntax-rules () ((_ w) (let () (define w 2) (string-length y)))))
-           (m y))
-  (refused (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) (if #t 1 w))))) (m if))
-  (refused (define y "1")
-           (define-syntax make
-             (syntax-rules ()
-               ((_ m w) (define-syntax m (syntax-rules () ((_) (let ((w 2)) (string-length y))))))))
-           (make m y)
-           (m))
+  ;; the last y of these templates is that of the program, and not the one that is bound (#1381)
+  (good (define y "1")
+        (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) (string-length y)))))
+        (m y) 1)
+  (good (define y "1")
+        (define-syntax m (syntax-rules () ((_ w) (let () (define w 2) (string-length y)))))
+        (m y) 1)
+  (bad (define y "1")
+       (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) (+ w y)))))
+       (m y))
+  (good (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) (if #t 1 w))))) (m if) 1)
+  (good (define y "1")
+        (define-syntax make
+          (syntax-rules ()
+            ((_ m w) (define-syntax m (syntax-rules () ((_) (let ((w 2)) (string-length y))))))))
+        (make m y)
+        (m)
+        1)
   (good (define y 1)
         (define-syntax make
           (syntax-rules ()
@@ -646,15 +653,7 @@
   ;; chibi: _ as a variable
   (refused (: f (-> Integer Integer))
            (define (f _) (define-syntax m (syntax-rules () ((m _) (+ 1 _)))) (m "a"))
-           (f 1))
-  ;; Patina: #771
-  (refused (define-syntax n
-             (syntax-rules () ((_ p) (let ((p 1) (own "a")) (string-length own)))))
-           (n own))
-  (good (define-syntax n
-          (syntax-rules () ((_ p) (let ((p 1)) (let ((own "a")) (string-length own))))))
-        (n own)
-        1))
+           (f 1)))
 
 (test-group "macros and types"
   ;; the A of the macro is not the A that it gets
@@ -767,7 +766,7 @@
         (defm k)
         (+ 1 (k))
         6)
-  ;; a macro that makes a macro: Patina, Gauche (#1447)
+  ;; a macro that makes a macro: Gauche takes the nearer one of two variables that have one name
   (refused (define-syntax w
              (syntax-rules ()
                ((_) (let ((a 1))
@@ -807,15 +806,14 @@
   (refused (guard (else (else (if else 1 (car '())))) (raise #f)))
   (refused (guard (else (else 2)) (raise #f)))
   (good (guard (e (else (if e 1 2))) (raise #f)) 2)
-  ;; Patina, at the top of a program (#1447)
-  (refused (do ((loop 0 (+ loop 1))) ((= loop 2) loop)))
-  (refused (let lambda ((z 0)) (if (< z 2) (lambda (+ z 1)) z)))
-  (refused (let set! ((z 0)) (if (< z 2) (set! (+ z 1)) z)))
-  (refused (let* ((let* 1) (z 2)) let*))
-  (refused (let*-values (((let*-values) (values 1)) ((z) (values 2))) let*-values))
-  (refused (letrec ((set! 1)) set!))
-  (refused (letrec* ((set! 1)) set!))
-  (good (let loop ((i 0)) (if (< i 2) (loop (+ i 1)) i)) 2)
+  ;; the words of a form are names like others (#1447)
+  (good (do ((loop 0 (+ loop 1))) ((= loop 2) loop)) 2)
+  (good (let lambda ((z 0)) (if (< z 2) (lambda (+ z 1)) z)) 2)
+  (good (let set! ((z 0)) (if (< z 2) (set! (+ z 1)) z)) 2)
+  (good (let* ((let* 1) (z 2)) let*) 1)
+  (good (let*-values (((let*-values) (values 1)) ((z) (values 2))) let*-values) 1)
+  (good (letrec ((set! 1)) set!) 1)
+  (good (letrec* ((set! 1)) set!) 1)
   ;; Gauche
   (refused (define (g) (define (f :key) (+ :key 1)) (f 5)) (g))
   (refused (guard (:e (#t :e)) (raise 1))))

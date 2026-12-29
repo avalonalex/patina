@@ -6,7 +6,7 @@
 use super::error::{DesugarError, Result};
 use patina_core::{Cx, SpineEnd, Value};
 use patina_ir::{Formals, ScopedParam, Symbol};
-use patina_runtime::ScopeSet;
+use patina_runtime::{ScopeId, ScopeSet};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -105,6 +105,28 @@ pub fn convert_formals_tagged<'gc>(formals: Value<'gc>, cx: &Cx<'gc>) -> Result<
         "expected a symbol or a list of symbols, got {}",
         cx.format(formals)
     )))
+}
+
+/// `formals` with `binding_scope`, their lambda's own, on each parameter that a
+/// macro introduced, the one kind that has scopes: what it is bound at
+/// (`ScopedParam::scopes`).
+///
+/// One template can write two lambdas, one in the other, with a parameter of
+/// the same name. Both have the template's scopes, and without the lambda's own
+/// a reference could not tell them apart: the inner one captured what a macro
+/// defined between the two says of the outer (#1447).
+pub fn formals_in_scope(mut formals: Formals, binding_scope: ScopeId) -> Formals {
+    let (params, rest) = match &mut formals {
+        Formals::Fixed(params) => (&mut params[..], None),
+        Formals::Variadic(rest) => (&mut [][..], Some(rest)),
+        Formals::Mixed { fixed, rest } => (&mut fixed[..], Some(rest)),
+    };
+    for param in params.iter_mut().chain(rest) {
+        if !param.scopes.is_empty() {
+            param.scopes.add_scope(binding_scope);
+        }
+    }
+    formals
 }
 
 /// Strip identifiers from a datum, replacing them with plain symbols.

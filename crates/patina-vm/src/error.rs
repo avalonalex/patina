@@ -24,12 +24,6 @@ pub enum CompileError {
 
     #[error("internal compiler error: {0}")]
     Internal(String),
-
-    /// A reference set-of-scopes resolution does not determine: two bindings
-    /// are visible and neither is more specific. The message is the rule's
-    /// own, from `patina_core::scope_resolve::AmbiguousReference`.
-    #[error("{0}")]
-    AmbiguousReference(String),
 }
 
 /// Errors produced during VM execution.
@@ -194,7 +188,7 @@ impl patina_runtime::HasDiagnostic for CompileError {
                 d.kind = K::UnboundIdentifier;
                 d.identifier = Some(name.to_string());
             }
-            Self::InvalidSyntax { .. } | Self::AmbiguousReference(_) => d.kind = K::Syntax,
+            Self::InvalidSyntax { .. } => d.kind = K::Syntax,
             _ => {}
         }
         d

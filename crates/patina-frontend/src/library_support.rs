@@ -117,9 +117,8 @@ pub fn top_level_import_sets(
 ///
 /// This is the one place a backend asks what a top-level form's head means
 /// before the desugarer does: `define-library` (#610) and a bare `import`
-/// (#677) are recognized here, by the same rule. A head that is not a name,
-/// or whose reference the set-of-scopes rule leaves ambiguous, answers
-/// `None`, so the form goes to the desugarer, which reports the ambiguity.
+/// (#677) are recognized here, by the same rule. A head that is not a name
+/// answers `None`, and the form goes to the desugarer.
 fn top_level_head(
     tv: TaggedValue,
     env: &Environment,
@@ -133,7 +132,7 @@ fn top_level_head(
             None => heap.get_identifier_data_any(head)?,
         }
     };
-    let binding = env.get_with_scopes(heap, &name, &scopes).ok()?;
+    let binding = env.get_with_scopes(heap, &name, &scopes);
     Some((name, binding))
 }
 

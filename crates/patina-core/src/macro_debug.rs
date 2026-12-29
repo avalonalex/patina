@@ -5,7 +5,7 @@
 //! - Macro expansion steps (pattern matching, template expansion)
 //! - Hygiene transformations (flip-scope operations)
 //! - Scoped binding lookups (which candidates, which one wins)
-//! - Scope set operations (flip, subset checks)
+//! - Scope set operations (flip)
 //! - Binding creation with scopes
 //!
 //! Enable via `(macro-debug-mode 'on)` in Scheme code.

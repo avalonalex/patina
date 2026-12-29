@@ -113,7 +113,7 @@ pub use core_syntax::{ALL_CORE_FORMS, CoreForm};
 pub use cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive};
 pub use environment::{
     BindingLocation, Environment, IntroducedDefinition, IntroducedRecord, RelinkTarget,
-    ScopedBinding, ScopedSetError,
+    ScopedBinding,
 };
 pub use error::{ErrorDetail, ErrorKind, ExceptionKind, ExceptionObject, SourceLocation};
 pub use heap::PromiseState;
@@ -182,6 +182,3 @@ pub use tagged_value::TaggedValue;
 pub use thread::ThreadId;
 pub use value::Value;
 pub use vfs::{FileSystem, MemoryFs, NativeFs, OverlayFs};
-
-#[cfg(test)]
-pub use scope::reset_scope_counter;

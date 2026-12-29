@@ -1610,19 +1610,64 @@ fn a_relinked_keyword_used_as_a_value_is_named_as_written() {
     }
 }
 
-/// An ambiguous reference to a relinked identifier is named as its
-/// template wrote it too. `(t amb)`'s `gen` defines its private `x` at top
-/// level, at its expansion's scopes, and a macro `g` whose template reads
-/// `x` and defines the name `gen`'s use handed it. The program reads the
-/// spelling relinking gives `x` and hands it to `gen`, so `(g)` defines
-/// that spelling at `g`'s own scopes, and the template's `x`, which carries
-/// both expansions' scopes, names neither binding more specifically than
-/// the other. The error names `x`, where without the rewrite it named the
-/// spelling. (chibi 0.12 and Gauche 0.9.15 answer `g` undefined: the macro
-/// a template defines at top level is the expansion's own there, where
-/// Patina binds an unrelinked keyword by name, #269's remaining half.)
+/// A template of a library binds the word it is given, and mentions a name of
+/// the library's. Where the use gives that very name, the reference is still
+/// the library's, at top level as in a procedure (#888). A program can also
+/// give the spelling that relinking gave the reference, which it reads out of
+/// a macro that carries it. chibi 0.12 and Gauche 0.9.15 answer alike for the
+/// words that a program can write.
 #[test]
-fn an_ambiguous_relinked_reference_is_named_as_written() {
+fn a_word_from_the_use_does_not_capture_a_library_templates_name() {
+    fn check<B: patina_runtime::Backend>(interp: patina_interpreter::Interpreter<B>, backend: &str)
+    where
+        B::Error: std::fmt::Display,
+    {
+        interp
+            .eval_program(
+                "(define-library (t pv)
+  (export with-word keep-secret)
+  (import (scheme base))
+  (begin
+    (define secret 42)
+    (define-syntax with-word
+      (syntax-rules () ((_ v) (let ((v 1)) (list v secret (procedure? car))))))
+    (define-syntax keep-secret
+      (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) secret))))))))
+(import (scheme base) (t pv))",
+            )
+            .expect("the library");
+        let spelling = spelling_given(&interp, "keep-secret", "secret");
+        for given in ["x", "car", "secret", spelling.as_str()] {
+            for (place, code) in [
+                ("at top level", format!("(with-word {given})")),
+                (
+                    "in a procedure",
+                    format!("((lambda () (with-word {given})))"),
+                ),
+            ] {
+                assert_eq!(
+                    answer_or_error(&interp, &code),
+                    Ok("(1 42 #t)".to_string()),
+                    "{backend}, {place}: {given}"
+                );
+            }
+        }
+    }
+    check(common::vm_interpreter(), "VM");
+    check(common::tree_walker_interpreter(), "tree-walker");
+}
+
+/// A definition of the very spelling that relinking gave a template's name,
+/// made by a name that the macro's use passed in, does not capture it. `(t
+/// amb)`'s `gen` defines its private `x` at top level, at its expansion's
+/// scopes, and a macro `g` whose template reads `x` and defines the name that
+/// `gen`'s use handed it. The program reads the spelling relinking gives `x`
+/// and hands it to `gen`, so `(g)` defines that spelling at its own scopes,
+/// and the template's `x` carries the scopes of both expansions. It means
+/// `gen`'s, as in chibi 0.12 and Gauche 0.9.15 for a use that hands `x`
+/// itself. Until #1447 the reference was ambiguous.
+#[test]
+fn a_definition_of_a_relinked_spelling_does_not_capture_the_templates_name() {
     fn check<B: patina_runtime::Backend>(interp: patina_interpreter::Interpreter<B>, backend: &str)
     where
         B::Error: std::fmt::Display,
@@ -1638,7 +1683,7 @@ fn an_ambiguous_relinked_reference_is_named_as_written() {
       (syntax-rules () ((_ name) (define-syntax name (syntax-rules () ((_) x))))))
     (define-syntax gen
       (syntax-rules ()
-        ((_ u)
+        ((_ g u)
          (begin
            (define x 1)
            (define-syntax g
@@ -1647,16 +1692,14 @@ fn an_ambiguous_relinked_reference_is_named_as_written() {
             )
             .expect("the library");
         let spelling = spelling_given(&interp, "keep-x", "x");
-        answer_or_error(&interp, &format!("(gen {spelling})")).expect("gen");
-        let message = answer_or_error(&interp, "(g)").expect_err("an ambiguous reference");
-        assert!(
-            message.contains("ambiguous reference: `x` at"),
-            "{backend}: {message}"
-        );
-        assert!(
-            !message.contains(&spelling),
-            "{backend}: the message names the spelling {spelling}: {message}"
-        );
+        for given in [spelling.as_str(), "x"] {
+            answer_or_error(&interp, &format!("(gen g {given})")).expect("gen");
+            assert_eq!(
+                answer_or_error(&interp, "(g)"),
+                Ok("1".to_string()),
+                "{backend}: {given}"
+            );
+        }
     }
     check(common::vm_interpreter(), "VM");
     check(common::tree_walker_interpreter(), "tree-walker");

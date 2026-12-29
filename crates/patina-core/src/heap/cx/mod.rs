@@ -160,7 +160,6 @@ use crate::literal_pool::{Link, LinkKind, LiteralPool};
 use crate::namespace_view::NamespaceView;
 use crate::port::Port;
 use crate::scope::{ScopeId, ScopeSet};
-use crate::scope_resolve::AmbiguousReference;
 use crate::tagged_value::TaggedValue;
 use crate::value::Value;
 use crate::{CoreModel, RootProvider, RootToken};
@@ -644,13 +643,13 @@ impl<'gc> Cx<'gc> {
         env: &Environment,
         name: &str,
         scopes: &ScopeSet,
-    ) -> Result<(Option<Value<'gc>>, bool), Box<crate::scope_resolve::AmbiguousReference>> {
+    ) -> (Option<Value<'gc>>, bool) {
         debug_assert!(
             env.heap_id() == self.heap().id(),
             "Cx::resolve_with_scopes: an environment of another heap"
         );
-        let (word, selected) = env.resolve_with_scopes(self.heap, name, scopes)?;
-        Ok((word.map(|word| self.brand(word)), selected))
+        let (word, selected) = env.resolve_with_scopes(self.heap, name, scopes);
+        (word.map(|word| self.brand(word)), selected)
     }
 
     /// [`Environment::scoped_macro_binding`] on this context's heap, which
@@ -691,7 +690,7 @@ impl<'gc> Cx<'gc> {
         ns: NamespaceView<'_>,
         name: &str,
         scopes: &ScopeSet,
-    ) -> Result<Option<ScopeSet>, Box<AmbiguousReference>> {
+    ) -> Option<ScopeSet> {
         ns.scoped_binding_of(self.heap, name, scopes)
     }
 
@@ -704,7 +703,7 @@ impl<'gc> Cx<'gc> {
         ns: NamespaceView<'_>,
         name: &str,
         scopes: &ScopeSet,
-    ) -> Result<bool, Box<AmbiguousReference>> {
+    ) -> bool {
         ns.name_reaches_binding_of(self.heap, name, scopes)
     }
 

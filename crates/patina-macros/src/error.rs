@@ -68,12 +68,6 @@ pub enum MacroError {
     #[error("No matching pattern for macro {0}")]
     NoMatchingPattern(String),
 
-    /// A literal comparison the set-of-scopes rule does not determine. Kept
-    /// apart from `InvalidSyntax` so the desugarer can report it as the
-    /// ambiguous reference it is, the way every other such resolution is.
-    #[error("{0}")]
-    AmbiguousReference(String),
-
     /// What the expansion would substitute nests past
     /// `patina_core::walk::MAX_FORM_DEPTH` (#617). Kept apart so the desugarer
     /// refuses it as it refuses every form nested past the limit.

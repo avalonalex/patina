@@ -58,7 +58,7 @@ in rules.scm
 A name of a let-values is known in the next binding.
 in expand.scm
 - (list 'let-values (lambda (l env) (expand-together l env)))
-+ (list 'let-values (lambda (l env) (expand-one-by-one l env 'let*-values)))
++ (list 'let-values (lambda (l env) (expand-one-by-one l env)))
 in table.scm
 - (list 'let-values look-at-let-values)
 + (list 'let-values look-at-let*-values)
@@ -392,7 +392,7 @@ in table.scm
 # two-names-that-look-the-same
 A name in the template of a macro is the name that the program uses.
 in macros.scm
-- (let ((a (make-alias x (macro-env m) names-made)))
+- (let ((a (make-alias x (macro-env m))))
 + (let ((a x))
 (define-syntax add-one (syntax-rules () ((_ e) (let ((x 1)) (+ x e)))))
 (define (f x) (add-one x))

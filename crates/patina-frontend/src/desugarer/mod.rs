@@ -826,45 +826,32 @@ impl<'a> Desugarer<'a> {
             .collect()
     }
 
-    /// Put `keyword_scope`, a new one, on the names of the `keywords` that a
-    /// body defines, wherever its `forms` have them: where they are defined and
-    /// where they are used (#1508). It answers whether that changed a form.
+    /// Put `binding_scope`, the scope of a body, on the names of the `keywords`
+    /// that it defines, as [`scope_body`] does on those of its variables
+    /// (#1508). It answers whether that changed a form.
     ///
     /// A template gives one scope set to all that it writes. A keyword that it
     /// defines in a body, and a definition of the same name that it writes
     /// outside of that body, therefore had the same scopes, and no reference
-    /// could say which of them it means. With the new scope, a reference that
+    /// could say which of them it means. With the body's scope, a reference that
     /// is written in the body means the body's, and one that a macro from
     /// outside puts there has not got the scope and means the one outside.
     ///
-    /// Only an identifier with the very scopes of the definition is the same
-    /// name. One that the use of the macro passed in is another, however it is
-    /// spelled. That is also why the scope is not the body's, which the body's
-    /// variables get: what the use passed in stands in that one too, so where
-    /// it is bound, a reference with the body's scope is ambiguous (#771).
+    /// [`scope_body`]: Self::scope_body
     fn scope_keywords<'gc>(
         keywords: &[(Rc<str>, ScopeSet)],
-        forms: &mut [Value<'gc>],
-        keyword_scope: ScopeId,
+        forms: &mut Vec<Value<'gc>>,
+        binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> bool {
-        let mut unscoped = patina_macros::SameIdentifiers::new();
-        for (name, scopes) in keywords {
-            if !scopes.contains(&keyword_scope) {
-                let same_name = unscoped.entry(Rc::clone(name)).or_default();
-                same_name.push(scopes.clone());
-            }
-        }
-        if unscoped.is_empty() {
-            return false;
-        }
-        let mut changed = false;
-        for form in forms {
-            let scoped =
-                patina_macros::add_scope_to_identifiers(*form, &unscoped, keyword_scope, cx);
-            changed |= scoped != *form;
-            *form = scoped;
-        }
+        let unscoped: Vec<_> = keywords
+            .iter()
+            .filter(|(_, scopes)| !scopes.contains(&binding_scope))
+            .cloned()
+            .collect();
+        let scoped = Self::scope_body(&unscoped, forms, binding_scope, cx);
+        let changed = scoped != *forms;
+        *forms = scoped;
         changed
     }
 
@@ -879,9 +866,10 @@ impl<'a> Desugarer<'a> {
 
         // A local binding is a binding. Recording it in the environment at the
         // body's scope set is what lets `resolve_syntax` answer by ordinary
-        // set-of-scopes resolution — innermost wins, because the innermost
-        // binder's scope set is the largest one the reference contains — with
-        // no separate shadowing rule to keep in step. The value is a marker:
+        // resolution (`patina_core::scope_resolve`) — innermost wins, because
+        // the innermost form's scope is the newest that the reference carries
+        // — with no separate shadowing rule to keep in step. The value is a
+        // marker:
         // nothing reads it, and all that matters is that it is neither core
         // syntax nor a macro, so a name bound here answers "not syntax".
         // An empty scope set would not make a narrow binding, it would make a
@@ -917,7 +905,15 @@ impl<'a> Desugarer<'a> {
                 // Each binder at the scopes it was *written* with plus this
                 // form's — the rule `desugar_let_syntax_impl_tagged` states
                 // for a keyword. A binder written in source carries none of
-                // its own and stands in the accumulated scopes.
+                // its own and stands in the accumulated scopes. The form's has
+                // to be the newest (`patina_core::scope_resolve`), so a name
+                // that a later expansion made is no binder here.
+                debug_assert!(
+                    as_written
+                        .largest()
+                        .is_none_or(|newest| *newest <= binding_scope),
+                    "{name} at {as_written} is newer than its form's scope, {binding_scope}"
+                );
                 let scopes = if as_written.is_empty() {
                     new_scopes.clone()
                 } else {
@@ -990,18 +986,14 @@ impl<'a> Desugarer<'a> {
         binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> (Self, Vec<Value<'gc>>) {
-        let keyword_scope = ScopeId::fresh();
         let mut scan = BodyScan::default();
         let mut forms = body_tvs.to_vec();
         let defined = self.body_definition_names(&forms, cx, &mut scan);
         if !scan.rebound {
-            // Before the variables: each of them puts the body's scope on every
-            // name that is spelled like it, and a keyword among these would no
-            // longer be found by the scopes of its definition.
-            Self::scope_keywords(&defined.keywords, &mut forms, keyword_scope, cx);
+            Self::scope_keywords(&defined.keywords, &mut forms, binding_scope, cx);
             let (body, mut forms) =
                 self.enter_found_names(defined.variables, &forms, binding_scope, cx);
-            let produced = body.produced_definition_names(&mut forms, keyword_scope, cx, &mut scan);
+            let produced = body.produced_definition_names(&mut forms, binding_scope, cx, &mut scan);
             if !scan.rebound {
                 return body.enter_found_names(produced, &forms, binding_scope, cx);
             }
@@ -1015,7 +1007,7 @@ impl<'a> Desugarer<'a> {
             ..BodyScan::default()
         };
         let mut forms = body_tvs.to_vec();
-        let names = self.produced_definition_names(&mut forms, keyword_scope, cx, &mut scan);
+        let names = self.produced_definition_names(&mut forms, binding_scope, cx, &mut scan);
         self.enter_found_names(names, &forms, binding_scope, cx)
     }
 
@@ -1072,7 +1064,7 @@ impl<'a> Desugarer<'a> {
     /// In order (`BodyScan::in_order`), it is asked of the body alone, and
     /// takes the written definitions too.
     ///
-    /// It can find a keyword that has not got `keyword_scope` yet
+    /// It can find a keyword that has not got the body's scope yet
     /// ([`scope_keywords`]). A use of it may then have been taken for one of
     /// another definition, so `body_tvs` get the scope and are read again.
     /// That ends, since fewer names are without the scope each time.
@@ -1081,14 +1073,14 @@ impl<'a> Desugarer<'a> {
     /// [`scope_keywords`]: Self::scope_keywords
     fn produced_definition_names<'gc>(
         &self,
-        body_tvs: &mut [Value<'gc>],
-        keyword_scope: ScopeId,
+        body_tvs: &mut Vec<Value<'gc>>,
+        binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
         scan: &mut BodyScan,
     ) -> Vec<(Rc<str>, ScopeSet)> {
         loop {
             let names = self.scan_produced_names(body_tvs, cx, scan);
-            if !Self::scope_keywords(&names.keywords, body_tvs, keyword_scope, cx) {
+            if !Self::scope_keywords(&names.keywords, body_tvs, binding_scope, cx) {
                 return names.variables;
             }
         }
@@ -1181,11 +1173,7 @@ impl<'a> Desugarer<'a> {
         let Some((head_name, head_scopes)) = self.identifier_of(head, cx) else {
             return;
         };
-        match self
-            .resolve_syntax(&head_name, &head_scopes, cx)
-            .ok()
-            .flatten()
-        {
+        match self.resolve_syntax(&head_name, &head_scopes, cx) {
             Some(SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)) => {
                 // A body can define a macro that generates a later variable
                 // definition, or that hides an outer one which would (#1406,
@@ -1334,16 +1322,7 @@ impl<'a> Desugarer<'a> {
         let Some((head_name, head_scopes)) = self.identifier_of(head, cx) else {
             return;
         };
-        // A pre-pass, so an ambiguous head is not raised here: it reads as
-        // "not a definition form", the body is scoped without that name, and
-        // the dispatch that actually desugars the form resolves the same head
-        // and reports it. Raising twice for one defect, once from a scan the
-        // program did not ask for, would only make the message worse.
-        match self
-            .resolve_syntax(&head_name, &head_scopes, cx)
-            .ok()
-            .flatten()
-        {
+        match self.resolve_syntax(&head_name, &head_scopes, cx) {
             Some(SyntaxRef::CoreSyntax(CoreForm::Define)) => {
                 out.variables.extend(self.defined_name(cdr, cx));
             }
@@ -1385,13 +1364,13 @@ impl<'a> Desugarer<'a> {
         };
         scan.rebound |= matches!(
             self.resolve_syntax(&name, &scopes, cx),
-            Ok(Some(SyntaxRef::CoreSyntax(
+            Some(SyntaxRef::CoreSyntax(
                 CoreForm::Define
                     | CoreForm::Begin
                     | CoreForm::CondExpand
                     | CoreForm::Include
                     | CoreForm::IncludeCi
-            )))
+            ))
         );
     }
 
@@ -1477,9 +1456,10 @@ impl<'a> Desugarer<'a> {
     ///
     /// There is no shadowing rule here, and that is the point. A local variable
     /// is an ordinary binding in the environment, recorded at the scopes of the
-    /// body that binds it, so shadowing is just resolution: the binding with
-    /// the largest scope set the reference contains wins, which orders an inner
-    /// keyword ahead of an outer variable without anything having to say so.
+    /// body that binds it, so shadowing is just resolution
+    /// (`patina_core::scope_resolve`): the binding of the innermost form wins,
+    /// which orders an inner keyword ahead of an outer variable without anything
+    /// having to say so.
     ///
     /// This used to be a set of *spellings* consulted before the lookup, which
     /// had no ordering and applied only to a reference written without scopes.
@@ -1493,19 +1473,13 @@ impl<'a> Desugarer<'a> {
     /// site, so `(let ((if 'captured)) (my-cond #t 'ok))` resolves the
     /// template's `if` where the template was written — the special form. That
     /// is `test_special_form_not_captured` in `patina-tests`' hygiene suite.
-    ///
-    /// `Err` when two visible bindings of the name are unordered by subset, so
-    /// resolution has no most specific one to return. That is a defect in the
-    /// program's binding structure and it is settled by the time expansion
-    /// reaches here, which is why it is reported now and not at runtime.
     fn resolve_syntax<'gc>(
         &self,
         name: &str,
         scopes: &ScopeSet,
         cx: &FormCx<'_, 'gc>,
-    ) -> Result<Option<SyntaxRef<'gc>>> {
-        self.resolve_reference(name, scopes, cx)
-            .map(|(syntax, _)| syntax)
+    ) -> Option<SyntaxRef<'gc>> {
+        self.resolve_reference(name, scopes, cx).0
     }
 
     /// [`resolve_syntax`], also saying how the name was answered
@@ -1533,7 +1507,7 @@ impl<'a> Desugarer<'a> {
         name: &str,
         scopes: &ScopeSet,
         cx: &FormCx<'_, 'gc>,
-    ) -> Result<(Option<SyntaxRef<'gc>>, Reached)> {
+    ) -> (Option<SyntaxRef<'gc>>, Reached) {
         // A reference written in source carries no scopes of its own, but it is
         // not therefore at top level: the scopes it stands in are the ones the
         // desugarer has accumulated on the way here. Passing those is what lets
@@ -1546,14 +1520,8 @@ impl<'a> Desugarer<'a> {
         } else {
             own
         };
-        let (mut value, selected) = cx
-            .resolve_with_scopes(&self.expansion_env(&self.env, cx), name, scopes)
-            .map_err(|mut ambiguous| {
-                if let Some(written) = self.written_spelling(name, own) {
-                    ambiguous.name = written.to_string();
-                }
-                DesugarError::AmbiguousReference(ambiguous.to_string())
-            })?;
+        let (mut value, selected) =
+            cx.resolve_with_scopes(&self.expansion_env(&self.env, cx), name, scopes);
         let mut reached = if selected {
             Reached::Scoped
         } else {
@@ -1570,15 +1538,13 @@ impl<'a> Desugarer<'a> {
             reached = Reached::Relinked(link);
         }
         let Some(tv) = value else {
-            return Ok((None, reached));
+            return (None, reached);
         };
         if let Some(form) = cx.get_core_syntax(tv) {
-            return Ok((Some(SyntaxRef::CoreSyntax(form)), reached));
+            return (Some(SyntaxRef::CoreSyntax(form)), reached);
         }
-        Ok((
-            cx.get_macro(tv).map(|body| SyntaxRef::Macro(tv, body)),
-            reached,
-        ))
+        let mac = cx.get_macro(tv).map(|body| SyntaxRef::Macro(tv, body));
+        (mac, reached)
     }
 
     /// The spelling a template wrote for the identifier `name` at `scopes`,
@@ -1635,7 +1601,7 @@ impl<'a> Desugarer<'a> {
         scopes: &ScopeSet,
         cx: &FormCx<'_, '_>,
     ) -> Result<Reached> {
-        match self.resolve_reference(name, scopes, cx)? {
+        match self.resolve_reference(name, scopes, cx) {
             (None, reached) => Ok(reached),
             (Some(found), _) => {
                 // A relinked identifier is named as its template wrote it.
@@ -2005,17 +1971,14 @@ impl<'a> Desugarer<'a> {
             // this macro from a global `f` somewhere above — it answers with the
             // global either way. Asking again with the mention's own scopes is
             // what distinguishes them: a different binding means something
-            // shadows the by-name view here, and ordinary set-of-scopes
-            // resolution is what should decide the reference. Without this, a
+            // shadows the by-name view here, and ordinary resolution by scopes
+            // is what should decide the reference. Without this, a
             // `let-syntax` transformer's `(f x)` inside `(let ((f …)) …)` was
             // relinked to whatever `f` the enclosing program happened to define
             // — Larceny's `base` measured it as `number->string`.
             //
             // An empty scope set *is* the name-only view, so the top-level
             // and library case — the common one — answers without a walk.
-            //
-            // An ambiguous answer is also a disagreement: it has not
-            // identified a binding, so there is none to relink to.
             //
             // The question is asked of the *binding*, not of its value
             // (`Environment::name_reaches_binding_of`). It compared values
@@ -2069,10 +2032,7 @@ impl<'a> Desugarer<'a> {
                 // keyword. Its scopes identify a real expansion-time binding,
                 // even when the bare name has no binding at either site.
                 if let Some((home, scopes)) = cx.scoped_macro_binding(def_env, name, identity) {
-                    if cx
-                        .scoped_binding_of(NamespaceView::of(&self.env), name, identity)
-                        .ok()
-                        .flatten()
+                    if cx.scoped_binding_of(NamespaceView::of(&self.env), name, identity)
                         != Some(scopes.clone())
                     {
                         // The keyword's record, asked of the environment
@@ -2103,7 +2063,7 @@ impl<'a> Desugarer<'a> {
                     match cx.name_reaches_binding_of(NamespaceView::of(def_env), name, identity) {
                         // The name is the binding. Nothing to do where the use
                         // site's is the same one, or where it reaches nothing.
-                        Ok(true) if def_location.is_none() || same_by_name => continue,
+                        true if def_location.is_none() || same_by_name => continue,
                         // Nor for a mention the form's table already
                         // answers: an identifier an earlier expansion
                         // relinked, which this macro carries with its record
@@ -2113,9 +2073,9 @@ impl<'a> Desugarer<'a> {
                         // the macro's own environment has since defined, is
                         // a definition of the program's, and no binding of
                         // the identifier's (#837).
-                        Ok(true) if self.early.relinked(name, identity).is_some() => continue,
-                        Ok(true) => None,
-                        Ok(false) => {
+                        true if self.early.relinked(name, identity).is_some() => continue,
+                        true => None,
+                        false => {
                             match cx.introduced_definition(
                                 NamespaceView::of(def_env),
                                 name,
@@ -2134,7 +2094,6 @@ impl<'a> Desugarer<'a> {
                                 None => continue,
                             }
                         }
-                        Err(_) => continue,
                     };
                 // The target's record (#837), asked of the real definition
                 // environment, never of its declarations view: a
@@ -2492,9 +2451,7 @@ impl<'a> Desugarer<'a> {
             emits: &[RelinkedEmit],
         ) -> CoreExpr {
             let introduced_here = |name: &Rc<str>, scopes: &ScopeSet| {
-                introduced.iter().any(|(defined, at)| {
-                    defined == name && patina_core::scope_resolve::is_candidate(at, scopes)
-                })
+                (introduced.iter()).any(|(defined, at)| defined == name && at.binds(scopes))
             };
             // Grown with the depth of the code (#617). The rebuild carries
             // every other node's link (`map_children`).
@@ -3026,7 +2983,7 @@ impl<'a> Desugarer<'a> {
         // and falls through to an ordinary application, which is what lets a
         // definition shadow a keyword.
         let (macro_to_expand, core_form) = match &name {
-            Some(sym) => match self.resolve_syntax(sym, &head_scopes, cx)? {
+            Some(sym) => match self.resolve_syntax(sym, &head_scopes, cx) {
                 Some(SyntaxRef::Macro(mac, m)) => (Some((mac, m)), None),
                 Some(SyntaxRef::CoreSyntax(form)) => (None, Some(form)),
                 None => (None, None),
@@ -3054,11 +3011,6 @@ impl<'a> Desugarer<'a> {
             } = self
                 .expand_macro(mac, &compiled_macro, list, cx, stamp.as_ref())
                 .map_err(|e| match e {
-                    // Refused as every resolution the rule does not determine is,
-                    // not reported as a failed expansion.
-                    patina_macros::MacroError::AmbiguousReference(message) => {
-                        DesugarError::AmbiguousReference(message)
-                    }
                     // Every `syntax-rules` rule refused the form. The expander's
                     // message says so; wrapping it as "Macro expansion failed:
                     // Invalid syntax: …" said "Invalid syntax" twice and nothing
@@ -3213,14 +3165,13 @@ impl<'a> Desugarer<'a> {
             return Err(DesugarError::EmptyBody("lambda".to_string()));
         }
 
-        let params = utils::convert_formals_tagged(formals_tv, cx)?;
-
-        // Create a fresh scope for this lambda's bindings
-        // This is used for:
-        // 1. Non-macro parameters (they have no scopes, need fresh scope)
-        // 2. let-syntax inside the lambda (to capture lexical context)
+        // A fresh scope for this lambda's bindings. Every parameter is bound at
+        // it: one that a macro introduced beside the scopes it was written with,
+        // and one written in source beside those it stands in.
         let binding_scope = ScopeId::fresh();
         let body_scopes = self.current_scopes.with_scope(binding_scope);
+        let params = utils::convert_formals_tagged(formals_tv, cx)?;
+        let params = utils::formals_in_scope(params, binding_scope);
 
         // Desugar body with:
         // 1. The new scope set (for hygiene)
@@ -3307,7 +3258,7 @@ impl<'a> Desugarer<'a> {
         }
         let head = { cx.get_pair(form).0 };
         self.identifier_of(head, cx)
-            .and_then(|(name, scopes)| self.resolve_syntax(&name, &scopes, cx).ok().flatten())
+            .and_then(|(name, scopes)| self.resolve_syntax(&name, &scopes, cx))
             .is_some_and(|found| matches!(found, SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)))
     }
 
@@ -3415,7 +3366,9 @@ impl<'a> Desugarer<'a> {
                 return Err(DesugarError::EmptyBody("define".to_string()));
             }
 
+            let binding_scope = ScopeId::fresh();
             let params = utils::convert_formals_tagged(formals_tv, cx)?;
+            let params = utils::formals_in_scope(params, binding_scope);
             self.declare_top_level_variable(&name, &name_scopes, cx);
 
             // Create a fresh binding scope for this lambda, and give the body
@@ -3429,7 +3382,6 @@ impl<'a> Desugarer<'a> {
             // `if` that shadowed the special form for every macro-introduced
             // reference as well as its own body. `a_generated_macro_keeps_its_
             // keywords_under_a_shorthand_parameter` pins it.
-            let binding_scope = ScopeId::fresh();
             let body_scopes = self.current_scopes.with_scope(binding_scope);
 
             // Create the body's desugarer, binding the formals and the body's
@@ -3523,7 +3475,7 @@ impl<'a> Desugarer<'a> {
         } else {
             scopes
         };
-        let Ok((Some(value), _)) =
+        let (Some(value), _) =
             cx.resolve_with_scopes(&self.expansion_env(&self.env, cx), name, scopes)
         else {
             return false;
@@ -3966,9 +3918,7 @@ impl<'a> Desugarer<'a> {
         // A `letrec-syntax` macro does need `body_env`: its literals are looked
         // up in this environment, and do not find the form's keywords, and nor
         // does a reference of its template where an enclosing body has a macro
-        // of that name (#1296). That waits for #771: with the keywords in reach,
-        // a literal that names a variable around the form is ambiguous if the
-        // form binds a name of the same spelling that a macro's use passed in.
+        // of that name. That is what is left of #1296.
         let compile_env = env.clone();
         let transformer_scopes = if is_letrec {
             definition_scopes.clone()
@@ -3982,9 +3932,8 @@ impl<'a> Desugarer<'a> {
             // case), where identifiers introduced by different expansions of
             // one rule collapse into a single identity —
             // `test_generated_template_capture_keeps_expansions_distinct`.
-            // Extra scopes on a reference are harmless to resolution: a
-            // binding matches when its scopes are a *subset* of the
-            // reference's, so this only withholds the one binding it should.
+            // It is harmless to resolution: nothing is bound at it, and it is
+            // no expansion's (`ScopeSet::binds`).
             self.current_scopes.with_scope(ScopeId::fresh())
         };
 
@@ -4033,9 +3982,9 @@ impl<'a> Desugarer<'a> {
         //
         // Bound *with* the body's scopes, not unscoped: a local variable is a
         // scoped binding now, so a keyword left unscoped could never outrank an
-        // enclosing variable of the same spelling — set-of-scopes resolution
-        // prefers the largest scope set the reference contains, and an unscoped
-        // binding is only reached when nothing scoped matches at all. Binding
+        // enclosing variable of the same spelling — of the bindings that capture
+        // a reference the one of the newest form wins, and an unscoped
+        // binding is only reached when nothing scoped does at all. Binding
         // the keyword at `definition_scopes` is what makes the inner
         // `let-syntax` win over an outer `(let ((f …)) …)`, which is R7RS
         // §4.3.1 and what `let_syntax_body_definitions_and_transformer_scope`
@@ -4065,8 +4014,9 @@ impl<'a> Desugarer<'a> {
             // Racket's rule for a binder — where a binder written in source
             // carries none of its own and stands in the scopes accumulated
             // so far, exactly as a reference written in source does. A
-            // reference reaches the binding when the binding's scopes are a
-            // subset of its own, which is: a symbol in the body (resolved
+            // reference reaches the binding when it carries this form's
+            // scope, and came through the same expansions before it, which is:
+            // a symbol in the body (resolved
             // with `definition_scopes`); an empty-scoped identifier in the
             // body, which is a user's symbol that passed through a pattern
             // variable and resolves the same way; and a scoped identifier in
@@ -4582,7 +4532,7 @@ impl<'a> Desugarer<'a> {
                 "expected a `syntax-rules` transformer".to_string(),
             ));
         };
-        let found = self.resolve_syntax(&head, &head_scopes, cx)?;
+        let found = self.resolve_syntax(&head, &head_scopes, cx);
         if !matches!(found, Some(SyntaxRef::CoreSyntax(CoreForm::SyntaxRules))) {
             // A relinked head is named as its template wrote it.
             let written = self.written_spelling(&head, &head_scopes);

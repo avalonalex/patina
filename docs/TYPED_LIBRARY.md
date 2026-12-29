@@ -3985,7 +3985,7 @@ away, and see that something breaks. A rule for which nothing breaks is either n
 it.
 
 But who says that no rule has been forgotten? A small program does. It looks for all the places in the
-checker where it can say no. There are 295. Then it compares them with
+checker where it can say no. There are 294. Then it compares them with
 [a list](../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
 is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
 Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
@@ -5326,8 +5326,7 @@ The first is what the program says, and the second what the macro has made of it
 |---|---|---|
 | `no rule of this macro fits here.  It has rules for: ...` | the use does not have the form of any of its patterns | the line shows the patterns |
 | `outside there is a macro m too, and with both of them the systems do not agree` | a macro in a body has the name of one outside | another name |
-| `a macro mentions y in its template and also binds a y that it has got` | in `(let ((w 2)) y)` the `w` is what the user has given, and it is called `y`. The two are different variables, but [not in Patina](https://github.com/avalonalex/patina/issues/1381) | another name for the variable of the program |
-| `a macro makes two variables here that have one name` | `(let ((p 1) (x "a")) x)` in the template, and somebody gives `x` for `p`. Again these are two, and [Patina says that this is ambiguous](https://github.com/avalonalex/patina/issues/771) | another name for the variable of the program, or two `let` in the template, one in the other |
+| `a macro that comes from a macro mentions a and where it is used there is another a that Gauche takes for it` | a template has `(let ((a 1)) (define-syntax t (syntax-rules () ((_) a))) (let ((a 2)) (t)))` in it. The `a` that `t` mentions is the first one, and Gauche takes the second | another name for one of the two |
 | `a macro looks for x here, and finds another x that comes from a macro` | `x` is a literal of the one macro, and another macro has made a variable `x`. They are two, but [not always in Patina](https://github.com/avalonalex/patina/issues/1389) | another name for that variable |
 | `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
 | `a macro has a A of its own in this type, and gets another one` | the template has `(All (A) (-> A t))`, and `A` comes in for `t`. In `syntax-rules` nobody knows that types have letters. So the two would become one | another letter in the macro |
@@ -5438,7 +5437,7 @@ order the files are easiest to read:
 | `steady.scm` | 484 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 872 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `macros.scm`, `expand.scm` | 853 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 565 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 455 | what is remembered of the forms before, `use`, and what is defined again | 16 |
@@ -5549,7 +5548,7 @@ With `(export name ...)` the forms go into a body, and what comes out of it is g
        (define-values (typed:values)
          (let ()
            (with-behind used form) ...
-           (guarded typed:run (in-a-list name ...) (values-named value-named form ...))))
+           (guarded typed:run (list name ...) (values-named value-named form ...))))
        (define-in-turn typed:values name ...)
 ```
 
@@ -5560,9 +5559,8 @@ guard has to read it. And the test of a record type may be a secret of the body,
 has said which types can be guarded before anything runs. For that it makes each guard once with nothing in it, and
 looks whether one of the types refuses.
 
-`in-a-list` does what `list` does. But the forms can define a `list` of their own. By the rules of Scheme that changes
-nothing here, since this word is the macro's. Patina takes the two for one if they stand in one body
-([#771](https://github.com/avalonalex/patina/issues/771)), and so the `list` of the macro is kept somewhere else.
+The forms can define a `list` of their own. That changes nothing here, since this `list` is the macro's, and means
+what it means where `typed` is defined.
 
 `with-behind` is there for names that come through `use`. If a guard is found under one of them, the definitions of
 the form stand in a `let` that gives the name to the procedure behind it.
@@ -5576,7 +5574,7 @@ it has an expander of its own. `(expand-forms '(form ...))` shows what comes out
 ```scheme crates/patina-tests/tests/scheme/typed/check-macros.scm
   (test-equal "each variable gets a name that nobody else has"
     '((define (f |tmp 1| |other 2|)
-        (let ((|tmp 4| |tmp 1|)) (set! |tmp 1| |other 2|) (set! |other 2| |tmp 4|))
+        (let ((|tmp 3| |tmp 1|)) (set! |tmp 1| |other 2|) (set! |other 2| |tmp 3|))
         (list |tmp 1| |other 2|)))
     (expand-forms
       '((define-syntax swap!
@@ -5605,11 +5603,13 @@ another program wrote 12,000 small programs with macros, in which nearly all var
 or `t`. The checker had an answer to 5,525 of them, and none was wrong. The others it refused. Many of these had a
 mistake, and with the rest the systems do not agree, or might not.
 
-Some of what it found was not about the checker, because the systems often disagree about macros. Patina takes two
-variables for one, if their names are the same and a macro binds only one of them. In chibi, a body that a macro has
-made can change a macro of the whole program, when it defines one with the same name. In Gauche, a symbol quoted by a
-macro can be different from the same symbol written by hand. Each time the standard says what is right. But the
-promise of the checker is about programs that run, on systems as they are. So it refuses these programs, and says why.
+Some of what it found was not about the checker, because the systems often disagree about macros. Patina took two
+variables for one, if their names were the same and a macro had bound only one of them. That
+[has been repaired](https://github.com/avalonalex/patina/issues/1447). In chibi, a body that a macro has made can
+change a macro of the whole program, when it defines one with the same name. In Gauche, a symbol quoted by a macro can
+be different from the same symbol written by hand, and a macro that comes from a macro can take the wrong one of two
+variables. Each time the standard says what is right. But the promise of the checker is about programs that run, on
+systems as they are. So it refuses these programs, and says why.
 
 ### The tests
 
@@ -5640,7 +5640,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 140 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 295 | the same |
+| places that say no, each with its reason | 294 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 

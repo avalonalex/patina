@@ -138,11 +138,6 @@ fn expand_macro_core_tagged<'gc>(
 
                 return Ok(expanded);
             }
-            // Not a failed match: the literal comparison has no answer, and
-            // trying the next rule would give it one by rule order.
-            Err(MatchError::AmbiguousLiteral(message)) => {
-                return Err(crate::error::MacroError::AmbiguousReference(message));
-            }
             Err(e) => {
                 // This rule didn't match, try next one
                 debug_ctx.log_match_failure(&e);
@@ -208,28 +203,6 @@ pub fn add_scope_to_scoped_identifiers<'gc>(
     edit_scopes(tv, scope, ScopeEdit::AddToScoped, cx)
 }
 
-/// Add `scope` to every identifier in `tv` that is one of `identifiers`: one
-/// of the same name with the *same* scopes.
-///
-/// For the keywords a body defines (#1508), which get a scope of their own.
-/// What a template wrote as one identifier has one scope set all over the
-/// body. An identifier of that spelling with other scopes, from another
-/// expansion or from the use of the macro, is another name. It must not get
-/// the scope, unlike in [`add_scope_to_bound_names`], which goes by the
-/// spelling alone.
-pub fn add_scope_to_identifiers<'gc>(
-    tv: Value<'gc>,
-    identifiers: &SameIdentifiers,
-    scope: patina_runtime::ScopeId,
-    cx: &mut Cx<'gc>,
-) -> Value<'gc> {
-    edit_scopes(tv, scope, ScopeEdit::AddToSame(identifiers), cx)
-}
-
-/// Identifiers by name, each with its scopes, for [`add_scope_to_identifiers`].
-pub type SameIdentifiers =
-    std::collections::HashMap<std::rc::Rc<str>, Vec<patina_runtime::ScopeSet>>;
-
 /// What a scope walk does to each identifier it meets.
 #[derive(Clone, Copy)]
 enum ScopeEdit<'a> {
@@ -241,8 +214,6 @@ enum ScopeEdit<'a> {
     /// Add the scope to identifiers that already have scopes; leave
     /// empty-scoped ones as they are.
     AddToScoped,
-    /// Add the scope to identifiers that are one of these, scopes and all.
-    AddToSame(&'a SameIdentifiers),
 }
 
 impl ScopeEdit<'_> {
@@ -252,9 +223,6 @@ impl ScopeEdit<'_> {
             ScopeEdit::Flip => true,
             ScopeEdit::AddToScoped => !scopes.is_empty(),
             ScopeEdit::AddToBound(names) => !scopes.is_empty() && names.contains(name),
-            ScopeEdit::AddToSame(identifiers) => identifiers
-                .get(name)
-                .is_some_and(|sets| sets.contains(scopes)),
         }
     }
 }
@@ -273,12 +241,37 @@ fn edit_scopes<'gc>(
         tv,
         |name, scopes| edit.affects(name, scopes),
         |scopes| match edit {
-            ScopeEdit::Flip => scopes.flip_scope(scope),
-            ScopeEdit::AddToScoped | ScopeEdit::AddToBound(_) | ScopeEdit::AddToSame(_) => {
+            ScopeEdit::Flip => flipped(scopes, scope),
+            ScopeEdit::AddToScoped | ScopeEdit::AddToBound(_) => {
+                assert_newest(scopes, scope);
                 scopes.with_scope(scope)
             }
         },
     )
+}
+
+/// `scopes` with `scope` added, or taken off again.
+fn flipped(
+    scopes: &patina_runtime::ScopeSet,
+    scope: patina_runtime::ScopeId,
+) -> patina_runtime::ScopeSet {
+    assert_newest(scopes, scope);
+    scopes.flip_scope(scope)
+}
+
+/// Check, in a debug build, that an identifier at `scopes` has none newer than
+/// `scope`, which goes on it or comes off.
+///
+/// What a name means rests on that (`patina_core::scope_resolve`): the order in
+/// which an identifier's scopes were made has to be the order in which they
+/// were put on it. So a form's scope goes on the syntax in the form as it was
+/// when the form was entered, and on nothing that a later expansion makes.
+#[inline]
+fn assert_newest(scopes: &patina_runtime::ScopeSet, scope: patina_runtime::ScopeId) {
+    debug_assert!(
+        scopes.largest().is_none_or(|newest| *newest <= scope),
+        "{scope} is not the newest scope of an identifier at {scopes}"
+    );
 }
 
 /// The identifiers relinking renamed in the form being expanded (#837),
@@ -402,7 +395,7 @@ pub fn expand_macro_at_sites<'gc>(
     MacroTracer::enter_expansion();
 
     // Create a fresh macro scope for this expansion (Racket-style hygiene)
-    let macro_scope = patina_runtime::ScopeId::fresh();
+    let macro_scope = patina_runtime::ScopeId::fresh_expansion();
 
     // Step 1: Flip input scopes
     let flipped_args = flip_scope_on_tagged(args, macro_scope, cx);
@@ -432,7 +425,7 @@ pub fn expand_macro_at_sites<'gc>(
         Some(stamp) => cx.rescope_identifiers_stamped(
             expanded,
             |_, _| true,
-            |scopes| scopes.flip_scope(macro_scope),
+            |scopes| flipped(scopes, macro_scope),
             stamp,
             &compiled_macro.name,
         ),
@@ -463,12 +456,10 @@ pub(crate) fn test_macro_object<'gc>(cx: &mut Cx<'gc>, literals: Vec<Value<'gc>>
     cx.alloc_macro(std::rc::Rc::new(body), literals)
 }
 
-/// A literal comparison the set-of-scopes rule cannot decide stops the
-/// expansion and is reported as an ambiguous reference, rather than failing
-/// the rule and letting a later one decide it by order; a comparison it can
-/// decide picks a rule as usual.
+/// A literal matches an input of its name unless the input means a binding of
+/// the use site, which the lookup rule decides (`patina_core::scope_resolve`).
 #[cfg(test)]
-mod ambiguous_literal_tests {
+mod local_literal_tests {
     use super::*;
     use patina_core::TaggedValue;
     use patina_runtime::{Environment, ScopeId, ScopeSet};
@@ -537,32 +528,42 @@ mod ambiguous_literal_tests {
         })
     }
 
+    /// Two forms around the input bind `else`, neither inside a scope of the
+    /// other: until #1447 no rule was taken, and the input was "ambiguous".
     #[test]
-    fn an_undecidable_literal_stops_the_expansion_as_an_ambiguous_reference() {
+    fn an_else_that_two_forms_bind_takes_the_fallback_rule() {
         let (s1, s2) = (ScopeId::fresh(), ScopeId::fresh());
-        let result = expand_against_local_elses(
+        let form = expand_against_local_elses(
             &[ScopeSet::singleton(s1), ScopeSet::singleton(s2)],
             ScopeSet::singleton(s1).with_scope(s2),
-        );
-        match result {
-            Err(crate::error::MacroError::AmbiguousReference(message)) => {
-                assert!(message.contains("ambiguous"), "{message}");
-            }
-            other => panic!(
-                "expected an ambiguous reference, with the fallback rule never tried: {other:?}"
-            ),
-        }
+        )
+        .expect("expands");
+        assert!(form.contains("fallback"), "{form}");
     }
 
     #[test]
-    fn a_local_else_the_rule_decides_takes_the_fallback_rule() {
+    fn a_local_else_takes_the_fallback_rule() {
         let (s1, s2) = (ScopeId::fresh(), ScopeId::fresh());
         let form = expand_against_local_elses(
             &[ScopeSet::singleton(s1)],
             ScopeSet::singleton(s1).with_scope(s2),
         )
-        .expect("one candidate is not ambiguous");
+        .expect("expands");
         assert!(form.contains("fallback"), "{form}");
+    }
+
+    /// The input stands in a form that binds `else`, but came out of an
+    /// expansion that the form's `else` had not: it is another name.
+    #[test]
+    fn a_local_else_of_another_expansion_leaves_the_literal_rule() {
+        let expansion = ScopeId::fresh_expansion();
+        let form_scope = ScopeId::fresh();
+        let form = expand_against_local_elses(
+            &[ScopeSet::singleton(form_scope)],
+            ScopeSet::singleton(expansion).with_scope(form_scope),
+        )
+        .expect("expands");
+        assert!(form.contains("literal"), "{form}");
     }
 
     #[test]

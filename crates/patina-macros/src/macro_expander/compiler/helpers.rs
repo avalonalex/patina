@@ -121,25 +121,15 @@ impl<'gc> Compiler<'gc> {
                 None => self.definition_scopes.clone(),
             }
         };
-        // An ambiguous `...` keeps its default meaning. This asks whether a
-        // *binding* displaces the ellipsis, and an ambiguous reference has
-        // not identified one; treating it as bound away would silence the
-        // ellipsis on the strength of a binding we cannot name. Nothing
-        // raises it later either — `...` is a marker in a template, never
-        // resolved as a variable — so it is a guess in only this direction,
-        // and this is the direction that leaves the spelling alone. It takes
-        // two unordered `let-syntax` binders of `...` to reach.
-        //
         // Since the family-36 fix, `get_with_scopes` also answers `None` when
         // the only by-name binding of `...` is a scoped definition these
         // scopes reject (a macro expansion's own top-level `(define ... v)`)
         // — the ellipsis then *stays* the ellipsis where it was previously
         // treated as bound away. That is the hygienic reading (a rejected
-        // binding is not visible to these scopes), it matches the default-
-        // meaning direction of every other guess in this function, and no
-        // program in the suites reaches it; noted so the next audit of this
-        // caller does not rediscover the dependency.
-        let Ok((Some(tv), _)) = cx.resolve_with_scopes(env, super::super::utils::ELLIPSIS, &scopes)
+        // binding is not visible to these scopes), and no program in the
+        // suites reaches it; noted so the next audit of this caller does not
+        // rediscover the dependency.
+        let (Some(tv), _) = cx.resolve_with_scopes(env, super::super::utils::ELLIPSIS, &scopes)
         else {
             return false;
         };

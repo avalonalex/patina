@@ -544,9 +544,9 @@
 (test-equal "nor does a keyword named by the use hide it" '((theirs outside) (theirs inside))
   (list (keeps-outside) (keeps-both)))
 
-;; So is one that the body binds as a variable. This was right before, too. It
-;; says that the keyword needs a scope of its own: with the scope that the body
-;; gives to its variables, the template's reference could mean either (#771).
+;; So is one that the body binds as a variable. This was right before, too. Both
+;; stand in the body and have its scope, and so has the template's reference.
+;; What tells the two apart is the expansion that each of them comes from.
 (define-syntax define-beside-bound
   (syntax-rules ()
     ((_ name given)
@@ -562,8 +562,7 @@
 ;; The body can have both, a keyword whose name another macro has supplied and
 ;; a variable that is spelled like it. If a body in it defines the first name
 ;; again, then the second still means the variable. This was refused as
-;; ambiguous (#771), and it is again if the body's variables get their scope
-;; before its keywords do.
+;; ambiguous (#771).
 (define-syntax define-both
   (syntax-rules ()
     ((_ name)

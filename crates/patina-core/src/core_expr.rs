@@ -24,7 +24,10 @@ pub type LambdaBody = Vec<CoreExpr>;
 pub struct ScopedParam {
     /// The parameter name
     pub name: Symbol,
-    /// Scopes from macro expansion (empty for non-macro-introduced params)
+    /// Of a parameter that a macro introduced, the scopes it is bound at: the
+    /// ones it was written with, and its lambda's own, which tells it from a
+    /// parameter of an outer lambda that the same template wrote. Empty for one
+    /// written in source, which stands in the lambda's `binding_scopes`.
     pub scopes: ScopeSet,
 }
 
@@ -171,8 +174,8 @@ pub enum CoreExprKind {
     /// Variable reference (with optional hygiene scopes)
     /// Example: x, my-function
     /// For hygienic macros, scopes carries scope information from macro expansion.
-    /// The evaluator uses scope-based lookup when scopes is non-empty:
-    /// finds binding where binding.scopes ⊆ reference.scopes.
+    /// The evaluator uses scope-based lookup when scopes is non-empty, by the
+    /// rule of `scope_resolve.rs`.
     /// Empty scopes means simple name lookup (non-macro code).
     ///
     /// `link`, where set, is the binding the reference means, which no
@@ -211,16 +214,11 @@ pub enum CoreExprKind {
         /// enclosing this lambda, plus one minted for it. Empty when there is
         /// no scope information (a hand-built tree).
         ///
-        /// Accumulated, not a single fresh scope. A binder scoped `{fresh}`
-        /// alone is unordered against its own enclosing binders, so a
-        /// macro-introduced reference that reaches two of them has no most
-        /// specific candidate and set-of-scopes resolution cannot decide —
-        /// Larceny triage family 39. Accumulating makes the nesting a chain:
-        /// an inner binder's scopes strictly contain an outer's, which is
-        /// what lets the rule answer on its own.
+        /// The one minted for it, the newest, is what tells this lambda's
+        /// parameter from an enclosing one of the same name (`scope_resolve.rs`).
         ///
-        /// A parameter a macro introduced keeps its own scopes instead
-        /// (`ScopedParam::scopes`); those already say where it was written.
+        /// A parameter a macro introduced has scopes of its own instead
+        /// (`ScopedParam::scopes`).
         binding_scopes: Rc<ScopeSet>,
     },
 

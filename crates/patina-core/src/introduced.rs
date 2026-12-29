@@ -15,8 +15,8 @@
 //! - by its **record**, from the code that links it: a unit's link table, a
 //!   carried relink, a linked node of the tree-walker's;
 //! - by its **scopes**, from a reference not compiled yet. Such a reference
-//!   reaches a binder only if it carries every scope of the binder's
-//!   (`scope_resolve::is_candidate`), the introducing expansion's among them
+//!   reaches a binder only if it carries the binder's newest scope
+//!   ([`ScopeSet::binds`]), which is the introducing expansion's
 //!   ([`ScopeSet::introducing_scope`]), so a definition whose introducing
 //!   scope nothing live carries is one no later form can name.
 //!
@@ -214,8 +214,8 @@ impl IntroducedGlobals {
             .map_or(&[], |introduced| &introduced.identities)
     }
 
-    /// Call `f` with each definition of `name` that is a candidate for
-    /// `reference`, newest first.
+    /// Call `f` with each definition of `name` that captures `reference`,
+    /// newest first.
     pub(crate) fn for_each_candidate(
         &self,
         name: &str,
@@ -227,11 +227,10 @@ impl IntroducedGlobals {
         };
         visit_candidates(
             &introduced.identities,
-            |(scopes, _)| scopes,
             introduced.index.as_deref(),
             reference,
-            |_, (scopes, renamed_to), candidate| {
-                if candidate {
+            |_, (scopes, renamed_to)| {
+                if scopes.binds(reference) {
                     f(scopes, renamed_to);
                 }
             },
@@ -673,7 +672,7 @@ mod tests {
                 collect(&heap, &ns, &carriers, true);
                 introduce(&heap, &ns, held, "state", at(&[99_999]), n(-1));
                 for i in 0..total {
-                    let found = ns.introduced_definition(&heap, "state", &at(&[7, 100 + i]));
+                    let found = ns.introduced_definition(&heap, "state", &at(&[8, 100 + i]));
                     assert_eq!(found.is_some(), i % step == 0, "{held:?} {kept} {i}");
                     if let Some(found) = found {
                         let link = ns
@@ -832,9 +831,6 @@ mod tests {
         assert_eq!(ns.get(&heap, "visible"), Some(n(3)));
         assert_eq!(ns.get(&heap, "both"), Some(n(5)));
         assert_eq!(ns.counted(), (2, 2));
-        assert_eq!(
-            frame.get_with_scopes(&heap, "x", &at(&[6])).unwrap(),
-            Some(n(8))
-        );
+        assert_eq!(frame.get_with_scopes(&heap, "x", &at(&[6])), Some(n(8)));
     }
 }

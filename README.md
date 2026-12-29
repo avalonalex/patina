@@ -580,7 +580,8 @@ All derived forms (`let`, `cond`, `case`, `do`, `and`, `or`, `when`,
 
 ### Hygienic Macros
 
-Racket-style scope sets hygiene (based on "Binding as Sets of Scopes", Flatt 2016):
+Hygiene with scope sets ("Binding as Sets of Scopes", Flatt 2016), looked up as
+psyntax does ("Syntactic Abstraction in Scheme", Dybvig, Hieb and Bruggeman 1993):
 
 - Pattern matching with ellipsis
 - Flip-scope algorithm for use-site vs introduced identifier discrimination

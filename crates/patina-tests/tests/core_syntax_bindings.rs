@@ -593,32 +593,41 @@ fn a_librarys_head_is_named_as_its_template_wrote_it() {
     );
 }
 
-/// A head that two bindings could be is reported as ambiguous, as any other
-/// reference is, and not as a head that is no `syntax-rules`. `gen` defines the
-/// word at its expansion's scopes, and `g` defines it, as `gen`'s use wrote it, at
-/// its own, so the head `g`'s template writes carries the scopes of both.
+/// A transformer's head means what the template that wrote it means by it, and
+/// not a variable that the macro's use named so: `(g)` defines the word it was
+/// handed, `syntax-rules`, and writes a transformer beside it. chibi and Gauche
+/// answer alike. Until #1447 the word captured the head.
 #[test]
-fn a_head_two_bindings_could_be_is_reported_as_ambiguous() {
+fn a_word_from_the_use_does_not_capture_a_templates_head() {
+    let program = |own: &str| {
+        format!(
+            "(import (scheme base)
+                     (rename (only (scheme base) syntax-rules) (syntax-rules rules)))
+             (define-syntax gen
+               (rules ()
+                 ((_ g word)
+                  (begin
+                    {own}
+                    (define-syntax g
+                      (rules ()
+                        ((_)
+                         (begin
+                           (define word 2)
+                           (let ()
+                             (define-syntax five (syntax-rules () ((_) 5)))
+                             (five))))))))))
+             (gen g syntax-rules)
+             (g)"
+        )
+    };
+    // Where `gen` defines the word too, the template's head is that variable.
     assert_program_eval_error_at(
-        "(import (scheme base)
-                 (rename (only (scheme base) syntax-rules) (syntax-rules rules)))
-         (define-syntax gen
-           (rules ()
-             ((_ word)
-              (begin
-                (define syntax-rules 1)
-                (define-syntax g
-                  (rules ()
-                    ((_)
-                     (begin
-                       (define word 2)
-                       (define-syntax five (syntax-rules () ((_) 5)))))))))))
-         (gen syntax-rules)
-         (g)",
+        &program("(define syntax-rules 1)"),
         ErrorClass::BeforeRun,
         ErrorClass::BeforeRun,
-        "ambiguous reference: `syntax-rules` at",
+        &not_the_keyword("syntax-rules"),
     );
+    assert_program_eval_to(&program(""), "5");
 }
 
 /// A bundled library whose macro writes a transformer into the library that

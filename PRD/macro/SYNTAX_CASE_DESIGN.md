@@ -182,7 +182,7 @@ once more which binding a name means.
 | Binding records, placeholders and links ([#834], [#836], [#438]) | Stay. A resolved global carries its name and its home. The VM links it to its record when the code is linked, and the tree-walker looks it up when it runs, both as today |
 | Suspended primitives: `resume_stub`, `load_stub`, `ResumePrimitive` | Stay. Expansion becomes one more user |
 | The desugarer's recursive walk | Replaced by the new expander |
-| The subset rule and its "ambiguous reference" error | Replaced by one lookup rule |
+| The subset rule and its "ambiguous reference" error | Replaced by one lookup rule. Done in today's expander on 2026-12-29 ([#1447]) |
 | Relinked identifiers ([#837]) | Replaced by the identifier's *home*. This sets aside the owner's ruling of 2026-11-20 (Q1 (a)), which kept the link out of the identifier ([decision 14](#decisions-for-the-owner)) |
 | Lookups by scope in `alpha_rename.rs` and in the tree-walker's frames | Go |
 
@@ -253,10 +253,12 @@ out, since nothing is filed under them.
 | reference `tmp`, from the template | {1, 2, 3} | at 3 the marks differ ({1} against none); at 2 they are equal, so the value is 1 |
 | reference `tmp`, from the use | {2, 3} | at 3 the marks are equal, so the value is 2 |
 
-Today a binder captures a reference when its scopes are a subset of the
+Until [#1447] a binder captured a reference when its scopes were a subset of the
 reference's. Both binders pass that test for the first reference and neither
-contains the other, so Patina answers "ambiguous reference" ([#771]). In other
-shapes only the wrong binder passes, and it captures silently ([#888]).
+contains the other, so Patina answered "ambiguous reference" ([#771]). In other
+shapes only the wrong binder passed, and it captured silently ([#888]). Today's
+expander asks the new question of the same scope sets (`ScopeSet::binds`): its
+scopes are of two kinds now, and an expansion's is a mark.
 
 ### What follows from the rule
 
@@ -817,11 +819,11 @@ scopes for it. Every defect in triage families 33–39 was an interaction betwee
 two of these, while chibi's suite read 1226 of 1226 on both backends, because
 both share the desugarer.
 
-The two resolutions still disagree. The desugarer resolves each reference to
-refuse syntax used as a value. It keeps the answer, as a link, only for what a
-library's macro refers to ([#438], [#837]), and throws every other answer away.
-For a parameter that a macro introduced it counts the `lambda`'s scope, and the
-backends do not:
+Each reference is resolved twice. The desugarer does it to refuse syntax used as
+a value. It keeps the answer, as a link, only for what a library's macro refers
+to ([#438], [#837]), and throws every other answer away. Until [#1447] the two
+could disagree: for a parameter that a macro introduced, the desugarer counted
+the `lambda`'s scope, and the backends did not.
 
 ```scheme
 (define-syntax sum-from
@@ -833,8 +835,8 @@ backends do not:
 (sum-from 3)                          ; 300
 ```
 
-Chez, Racket, Guile and chibi answer 300. Patina answers 3 on both backends, and
-so does Gauche.
+Chez, Racket, Guile and chibi answer 300, and so does Patina since. Before, it
+answered 3 on both backends, as Gauche does.
 
 **What the expander hands over.** A local variable gets an identity beside its
 spelling. The names that are generated today, such as `x__#0` and `a_4`, are
@@ -857,10 +859,10 @@ What the decision had to settle first, by its old numbers:
    `syntax-rules` template, and its table lives for one form. [Scoped Relinking,
    Sized](#scoped-relinking-sized) keeps the measurements of 2026-09.
 3. **Cross-backend contract.** Resolved code becomes the interface.
-   `hygiene_matrix.rs` and Track H's harnesses H1 and H3 hold the answers. H2
-   checks the subset rule itself and is written anew. So are the tests that
-   expect an "ambiguous reference", and four of the matrix that read the scope
-   trace or the relinking records.
+   `hygiene_matrix.rs` and Track H's harnesses H1 and H3 hold the answers. H2,
+   which checks the lookup rule itself, and the tests that expected an
+   "ambiguous reference" were written anew with [#1447]. Four of the matrix that
+   read the scope trace or the relinking records still have to be.
 
 **Why not in today's code.** Stamping every identifier with all its scopes under
 today's backends would be wrong and slow. The backends bind an introduced
@@ -1016,7 +1018,7 @@ Racket's `expand/` and `syntax/` are 13,700. No time is estimated here.
   `cond-expand`, `include` and exports, `--dump` and `(vm-compile …)`,
   `macro-debug-mode`, `PATINA_SCOPE_TRACE`, and what lanes pin: the calls into
   the expander in `reentry_lint_control.rs`, the `Trace` derive of the context,
-  the Miri subset. `PATINA_AMBIGUITY_LOG` goes.
+  the Miri subset. `PATINA_AMBIGUITY_LOG` went with [#1447].
 - **Documents that change with stages 1 and 2:** `AGENTS.md` (the line on
   `patina-macros`, and the rules on fast paths, walks of code and traced scope
   sets), `docs/MACRO_SYSTEM.md`, `docs/VM_COMPILER.md` §5,
@@ -1070,7 +1072,8 @@ it for the new expander, so the record has to come first.
 [#1394], [#1508], [#1406], [#1380], [#1421] and [#1426]. With [#1508] came the
 half of [#1296] that is about the macros of a body. Their tests hold for the new
 expander too. The last four repaired how today's desugarer looks ahead in a body
-for its definitions, which the order in [A body](#a-body) replaces.
+for its definitions, which the order in [A body](#a-body) replaces. And on
+2026-12-29 the lookup rule itself, [#1447], with [#771], [#888] and [#1381].
 
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
@@ -1089,7 +1092,7 @@ for its definitions, which the order in [A body](#a-body) replaces.
 - the engine's [repairs](#repairs-of-the-pattern-and-template-engine).
 
 Two more were on this list. A variable that a macro binds and its own inner
-macros do not see (`sum-from`) is part of [#1447] now, and a body that uses a
+macros do not see (`sum-from`) was part of [#1447], and a body that uses a
 macro above its definition, and gets an outer one, is [#1515].
 
 **Fixes in today's expander need not wait for this.** Their tests carry over,
@@ -1098,9 +1101,8 @@ and so do the rules, though not the code.
 | Fix | Size | Waits for |
 |---|---|---|
 | [#1286] | a few lines in the desugarer | nothing |
-| [#1447]: [#771] with [#888] and [#1381] | about 50 new lines in three files, tried in the copy, with 20 more in two files for `sum-from`. The "ambiguous reference" error goes, and eight Rust tests and Track H's specification are written anew | nothing |
-| [#1296], the half that is left: `letrec-syntax` | a few lines: compile its transformers where its keywords are bound. Tried with [#1508] | [#1447]. Without it, some literals become ambiguous that are right today |
-| [#1448]: [#874] with [#890] | 120 to 180 lines in five files, the literal matcher among them | [#1447] |
+| [#1296], the half that is left: `letrec-syntax` | a few lines: compile its transformers where its keywords are bound. Tried with [#1508] | nothing, since [#1447] is in. Without that, some literals became ambiguous that were right |
+| [#1448]: [#874] with [#890] | 120 to 180 lines in five files, the literal matcher among them | nothing, since [#1447] is in |
 | The engine's repairs | not sized | their issues |
 
 ### Other tracks and risks
@@ -1278,16 +1280,16 @@ added later. Chez, Racket and Guile have one. Three places here would use it:
 the proof library, whose manual expects it of this plan, the bundled SRFI 64,
 and the plan for types. Error messages do not need it.
 
-**11. The lookup rule now.** *Decided 2026-12-27: yes, as [#1447].* It closes
-[#771], [#888] and [#1381], and it makes the fixes of [#1296] and [#874]
-simpler. With a no, such programs stay refused or wrong until stage 1 is done, a
-`do` loop at top level with a variable `loop` among them. The price: about 70
-new lines, and eight Rust tests and Track H's specification written anew. On the
-tree-walker, loading 24 libraries takes 1.2% more instructions, and a loop
-through a recursive macro 6% more. On the VM the loading takes 0.06% more, and
-the loop the same ([Evidence](#evidence)). A pull request that costs the
-tree-walker more than 0.5% on the average of the benchmarks goes to the owner
-(§11.4 of the GC plan). That average was not measured.
+**11. The lookup rule now.** *Decided 2026-12-27: yes, as [#1447]. Built
+2026-12-29.* It closes [#771], [#888] and [#1381], and it makes the fixes of
+[#1296] and [#874] simpler. With a no, such programs would have stayed refused
+or wrong until stage 1, a `do` loop at top level with a variable `loop` among
+them. The trial made the tree-walker slower, by 1.2% in loading 24 libraries and
+by 6% in a loop through a recursive macro ([Evidence](#evidence)). The change
+itself does not. On the average of the benchmarks the tree-walker takes 0.8%
+fewer instructions, and it takes 0.9% fewer for the libraries and 7% fewer for
+such a loop. The VM takes 0.3% fewer for the libraries, and the same as before
+on the standard set.
 
 **12. Definitions in expressions.** *Decided 2026-12-27: as proposed.* The
 Procedural Fascicle calls them a violation, and chibi, Guile, Chez and Racket
@@ -1324,7 +1326,8 @@ meaning or get the right one. All of the following comes with stage 1 at the
 latest, but for the last four rows: three come with the engine's repairs, and
 syntax errors with stage 3. What is cheap comes earlier, in [today's
 expander](#issues-that-this-closes): what the rows say of [#887], [#1285] and
-[#1295] is so since 2026-12-26.
+[#1295] is so since 2026-12-26, and what they say of [#771], [#888] and `sum-from`
+since 2026-12-29 ([#1447]).
 
 | What | Today | Then |
 |---|---|---|

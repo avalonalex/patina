@@ -1,7 +1,7 @@
 //! Where to look among one spelling's scoped bindings (#613).
 //!
 //! A reference to a macro-introduced definition is resolved against every
-//! binding of its spelling (`scope_resolve::resolve_index`), and a spelling a
+//! binding of its spelling (`scope_resolve::Choice`), and a spelling a
 //! macro introduces again at each expansion has one binding per expansion. A
 //! scan of them all made `n` expansions cost time quadratic in `n` on both
 //! backends, and on the tree-walker every read of such a variable cost time
@@ -24,7 +24,7 @@ use smallvec::SmallVec;
 ///
 /// Below it a scan visits fewer bindings than the index would probe scopes:
 /// a reference carries a few scopes, each a hash probe, where a short list is
-/// a few subset tests over inline sets.
+/// a few tests over inline sets.
 pub(crate) const INDEX_ABOVE: usize = 8;
 
 /// A frame's list of more than this many scoped bindings of one spelling is
@@ -47,26 +47,21 @@ pub(crate) const FRAME_INDEX_ABOVE: usize = 64;
 const NONE: u32 = u32::MAX;
 
 /// The positions of a list of bindings, each filed under its set's *key*:
-/// its largest scope.
+/// its largest scope, the newest.
 ///
-/// **Why one scope is enough.** A binding is a candidate for a reference
-/// when its scope set is a subset of the reference's
-/// (`scope_resolve::is_candidate`), so every scope of a candidate's set, its
-/// key among them, is one the reference carries. The buckets of the
-/// reference's own scopes therefore hold every candidate, and a binding filed
-/// anywhere else is not one. What the buckets hold is a superset: a binding
-/// whose key the reference carries may still lack another of its scopes, so
-/// the caller tests each position with `is_candidate` as before. The index
-/// only removes bindings that test would refuse.
+/// **Why that one.** It is the scope a reference has to carry for the binding
+/// to capture it ([`ScopeSet::binds`]). The buckets of the reference's own
+/// scopes therefore hold every binding that does, and one filed anywhere else
+/// does not. A binding whose key the reference carries may still have come out
+/// of another expansion, so the caller asks `binds` of each position. The index
+/// only removes bindings that it would refuse.
 ///
-/// **Why the largest.** Scopes are numbered as they are made, so a set's
-/// largest is the one minted last, which for a macro-introduced definition is
-/// typically the scope of the expansion that introduced it, and at top level
-/// always is (`ScopeSet::introducing_scope` says why, and where it is not):
-/// the scope its rivals of the same spelling do not share. `n` expansions of
-/// one macro file `n` bindings of one spelling under `n` keys, one each, and
-/// a reference from inside one expansion probes one bucket that holds one
-/// binding. Any scope of the set would be correct; this one is selective.
+/// It is selective too. A macro-introduced definition's newest scope is
+/// typically that of the expansion that introduced it, and at top level always
+/// is (`ScopeSet::introducing_scope` says why, and where it is not): the scope
+/// its rivals of the same spelling do not share. `n` expansions of one macro
+/// file `n` bindings of one spelling under `n` keys, one each, and a reference
+/// from inside one expansion probes one bucket that holds one binding.
 ///
 /// **Positions, not bindings.** The list a position points into stays the
 /// one copy of the bindings, and this only says where in it to look. Two
@@ -82,7 +77,7 @@ const NONE: u32 = u32::MAX;
 pub(crate) struct ScopeIndex {
     /// Key scope → the newest position filed under it.
     heads: FxHashMap<ScopeId, u32>,
-    /// The newest position whose set is empty, which is a candidate for every
+    /// The newest position whose set is empty, which captures every
     /// reference and has no key. The lists indexed today hold none — a scoped
     /// binding at the empty set is stored by name instead — so this stays
     /// `NONE`; it is here so that the index is correct for any list.
@@ -141,10 +136,10 @@ impl ScopeIndex {
             + self.previous.capacity() * size_of::<u32>()
     }
 
-    /// The positions whose binding can be a candidate for `reference`, newest
-    /// first — the order `scope_resolve::resolve_index` wants within one
-    /// environment. Every candidate's position is among them; so may be some
-    /// that the caller's `is_candidate` test refuses.
+    /// The positions whose binding can capture `reference`, newest first — the
+    /// order `scope_resolve::Choice` wants within one environment. Every one
+    /// that captures it is among them; so may be some that [`ScopeSet::binds`]
+    /// refuses.
     pub(crate) fn candidates(&self, reference: &ScopeSet) -> SmallVec<[u32; 8]> {
         let mut out: SmallVec<[u32; 8]> = SmallVec::new();
         self.extend_chain(self.unkeyed, &mut out);
@@ -196,17 +191,17 @@ impl ScopeIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scope_resolve::is_candidate;
 
     fn set(scopes: &[usize]) -> ScopeSet {
         scopes.iter().map(|&s| ScopeId(s)).collect()
     }
 
-    /// What a scan answers: every candidate's position, newest first.
+    /// What a scan answers: the position of every one that captures the
+    /// reference, newest first.
     fn scanned(sets: &[ScopeSet], reference: &ScopeSet) -> Vec<usize> {
         (0..sets.len())
             .rev()
-            .filter(|&i| is_candidate(&sets[i], reference))
+            .filter(|&i| sets[i].binds(reference))
             .collect()
     }
 
@@ -216,7 +211,7 @@ mod tests {
             .candidates(reference)
             .into_iter()
             .map(|position| position as usize)
-            .filter(|&i| is_candidate(&sets[i], reference))
+            .filter(|&i| sets[i].binds(reference))
             .collect()
     }
 
@@ -240,9 +235,10 @@ mod tests {
         }
     }
 
-    /// The index answers a reference with the candidates a scan finds, in the
-    /// scan's order, over lists with shared scopes, repeated keys, equal sets
-    /// and empty sets, and references from empty to larger than any binding.
+    /// The index answers a reference with the bindings a scan finds, in the
+    /// scan's order, over lists with scopes of both kinds, shared scopes,
+    /// repeated keys, equal sets and empty sets, and references from empty to
+    /// larger than any binding.
     #[test]
     fn the_index_answers_as_a_scan_does() {
         let mut rng = Lcg(0x613);

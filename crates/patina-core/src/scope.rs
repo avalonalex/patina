@@ -1,30 +1,42 @@
 //! Scope sets for macro hygiene
 //!
-//! This module implements the scope sets approach to macro hygiene, based on
-//! Matthew Flatt's "Binding as Sets of Scopes" (POPL 2016).
+//! An identifier carries the *scopes* it has come through, as in Matthew
+//! Flatt's "Binding as Sets of Scopes" (POPL 2016). There are two kinds:
+//! - a **binding form's** scope ([`ScopeId::fresh`]), on the identifiers that
+//!   stand in a `lambda`, a body or a `let-syntax`;
+//! - an **expansion's** scope ([`ScopeId::fresh_expansion`]), on the
+//!   identifiers that one use of a macro took from its template.
 //!
-//! Key concepts:
-//! - **ScopeId**: A unique identifier for each binding form (lambda, let, let-syntax, etc.)
-//! - **ScopeSet**: The set of scopes an identifier is "inside of"
-//! - **Lookup rule**: A binding matches a reference if `binding.scopes ⊆ reference.scopes`
+//! What a reference names is decided as psyntax decides it (Dybvig, Hieb and
+//! Bruggeman, "Syntactic Abstraction in Scheme", 1993): an expansion's scope is
+//! its *mark*, and a binding form's its *rib*. Flatt's rule was the one here
+//! until #1447, and `scope_resolve.rs` says what it got wrong.
 //!
-//! This approach solves hygiene without renaming - the same name can have different
-//! bindings distinguished by their scope sets.
+//! - **[`ScopeId`]**: one scope. A larger one was made later.
+//! - **[`ScopeSet`]**: the scopes an identifier carries, oldest first.
+//! - **The lookup rule** ([`ScopeSet::binds`]): a binder captures a reference
+//!   if the reference carries the binder's *newest* scope, and both carry the
+//!   same expansions' scopes up to that one. Of several such binders, the one
+//!   whose newest scope is newest wins.
+//!
+//! No identifier is renamed: one name can have many bindings, told apart by
+//! their scopes.
 //!
 //! ## Example
 //!
 //! ```scheme
-//! (let ((x 'outer))           ; creates scope S1, binds x with scopes {S1}
-//!   (let-syntax ((m ...))     ; creates scope S2
-//!     (let ((x 'inner))       ; creates scope S3, binds x with scopes {S1, S2, S3}
-//!       (m))))                ; m's free var x has scopes {S1, S2}
+//! (let ((x 'outer))                        ; binds x at {S2}
+//!   (let-syntax ((m (syntax-rules ()       ; the template stands in {S2}
+//!                     ((_) x))))
+//!     (let ((x 'inner))                    ; binds x at {S2, S4, S6}
+//!       (m))))                             ; gives x at {S2, S9}
 //! ```
 //!
-//! When looking up `x` with scopes {S1, S2}:
-//! - Outer x: {S1} ⊆ {S1, S2} ✓ (matches!)
-//! - Inner x: {S1, S2, S3} ⊈ {S1, S2} ✗ (doesn't match - S3 not in reference)
-//!
-//! Result: correctly finds outer x, achieving hygiene.
+//! `S4` is the scope of the `let-syntax` body, and `S9` that of the expansion
+//! of `(m)`: an expansion's is an odd number. The reference at `{S2, S9}` does
+//! not carry `S6`, the newest scope of the inner `x`, so the inner one does not
+//! capture it. It carries `S2`, and neither has an expansion's scope up to
+//! there, so it names the outer.
 
 use smallvec::SmallVec;
 use std::cell::RefCell;
@@ -32,7 +44,9 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Global counter for generating unique scope IDs
+/// How many scopes were made, plus one: the next one's place in the order.
+/// One counter for both kinds, so that of any two scopes the larger was made
+/// later.
 static SCOPE_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
 // Thread-local storage for scope origins (for debugging)
@@ -40,17 +54,29 @@ thread_local! {
     static SCOPE_ORIGINS: RefCell<HashMap<usize, &'static str>> = RefCell::new(HashMap::new());
 }
 
-/// A unique identifier for a lexical scope (binding form)
+/// One scope: a binding form's, or one expansion's of a macro.
 ///
-/// Each binding form (lambda, let, let-syntax, etc.) creates a fresh ScopeId.
-/// Scope 0 is reserved for the "top-level" or "empty" scope.
+/// Each binding form (`lambda`, a body, `let-syntax`) and each expansion makes
+/// a fresh one. They are numbered in the order they are made, and an
+/// expansion's is odd. Scope 0 is reserved for the top level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScopeId(pub usize);
 
 impl ScopeId {
-    /// Create a fresh, unique scope ID
+    /// A fresh scope for a binding form.
     pub fn fresh() -> Self {
-        ScopeId(SCOPE_COUNTER.fetch_add(1, Ordering::Relaxed))
+        ScopeId(SCOPE_COUNTER.fetch_add(1, Ordering::Relaxed) << 1)
+    }
+
+    /// A fresh scope for one expansion of a macro.
+    pub fn fresh_expansion() -> Self {
+        ScopeId(Self::fresh().0 | 1)
+    }
+
+    /// Whether this is an expansion's scope, and not a binding form's.
+    #[inline]
+    pub fn is_expansion(self) -> bool {
+        self.0 & 1 == 1
     }
 
     /// Create a fresh scope ID with origin tracking (for debugging)
@@ -97,8 +123,9 @@ impl std::fmt::Display for ScopeId {
 /// An identifier introduced at top-level has an empty scope set.
 ///
 /// This implementation uses SmallVec to store up to 3 scopes inline (24 bytes),
-/// avoiding heap allocation for the common case. Scopes are kept sorted
-/// for efficient subset checking.
+/// avoiding heap allocation for the common case. Scopes are kept sorted, which
+/// is the order they were made in, and the order they were put on the
+/// identifier: `scope_resolve.rs` says why the lookup rule can rely on that.
 ///
 /// # Future Optimization Opportunities
 ///
@@ -108,9 +135,14 @@ impl std::fmt::Display for ScopeId {
 /// - Use u32 for ScopeId instead of usize (4B vs 8B per scope)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ScopeSet {
-    // Inline storage for up to 3 scopes (most identifiers have 0-3 scopes)
-    // Kept sorted for efficient is_subset_of operation
+    // Inline storage for up to 3 scopes (most identifiers have 0-3 scopes),
+    // kept sorted: `binds`, `is_subset_of` and `largest` rely on it
     scopes: SmallVec<[ScopeId; 3]>,
+}
+
+/// The expansions' scopes among `scopes`.
+fn expansions(scopes: &[ScopeId]) -> impl Iterator<Item = &ScopeId> {
+    scopes.iter().filter(|scope| scope.is_expansion())
 }
 
 impl ScopeSet {
@@ -183,10 +215,10 @@ impl ScopeSet {
         ScopeSet { scopes }
     }
 
-    /// Check if this scope set is a subset of another
+    /// Whether every scope of this set is in `other`.
     ///
-    /// This is the key operation for hygiene: a binding matches a reference
-    /// if `binding.scopes ⊆ reference.scopes`
+    /// Not what decides whether a binding captures a reference, since #1447:
+    /// that is [`binds`](Self::binds).
     ///
     /// Since both sets are sorted, we can use a merge-like algorithm in O(n+m).
     pub fn is_subset_of(&self, other: &ScopeSet) -> bool {
@@ -227,9 +259,28 @@ impl ScopeSet {
         self_curr.is_none()
     }
 
-    /// Check if this scope set is a proper subset of another
-    pub fn is_proper_subset_of(&self, other: &ScopeSet) -> bool {
-        self.is_subset_of(other) && self.scopes.len() < other.scopes.len()
+    /// Whether a binder at these scopes captures a reference at `reference`:
+    /// the reference carries this set's newest scope, and the two carry the
+    /// same expansions' scopes up to it. The rule of `scope_resolve.rs`, which
+    /// says why.
+    ///
+    /// A binder with no scopes captures every reference.
+    ///
+    /// Asked of every binding that a scoped reference is resolved against, on
+    /// the tree-walker at each read of a variable, so it allocates nothing.
+    #[inline]
+    pub fn binds(&self, reference: &ScopeSet) -> bool {
+        let Some((newest, older)) = self.scopes.split_last() else {
+            return true;
+        };
+        // From the newest end, where a reference to a binding nearby has it.
+        let not_newer = |scope: &ScopeId| scope <= newest;
+        match reference.scopes.iter().rposition(not_newer) {
+            Some(at) if reference.scopes[at] == *newest => {
+                expansions(older).eq(expansions(&reference.scopes[..at]))
+            }
+            _ => false,
+        }
     }
 
     /// The scopes of this set that were made before `scope`.
@@ -261,8 +312,10 @@ impl ScopeSet {
         }
     }
 
-    /// The largest scope in the set, the one made last: what a scoped
-    /// binding is indexed under (`scope_index::ScopeIndex`).
+    /// The largest scope in the set, the newest: the one a reference has to
+    /// carry for a binder at this set to capture it ([`binds`](Self::binds)),
+    /// so what a scoped binding is indexed under (`scope_index::ScopeIndex`).
+    #[inline]
     pub fn largest(&self) -> Option<&ScopeId> {
         self.scopes.last()
     }
@@ -280,10 +333,10 @@ impl ScopeSet {
     /// run only in bodies.
     ///
     /// **Namespace-level only.** A frame's introduced define carries its
-    /// body's binding scope, minted later, a keyword that a template defines in
-    /// a body the scope of the body's keywords (#1508), and a splicing keyword
-    /// its `let-syntax` scope: do not apply this to any of them. Stored nowhere
-    /// (#834, ruling D9); 5c's live-scope test (#789) asks it of an identity.
+    /// body's binding scope, minted later, as a keyword that a template defines
+    /// in a body does (#1508), and a splicing keyword its `let-syntax` scope: do
+    /// not apply this to any of them. Stored nowhere (#834, ruling D9); 5c's
+    /// live-scope test (#789) asks it of an identity.
     pub fn introducing_scope(&self) -> Option<ScopeId> {
         self.largest().copied()
     }
@@ -362,28 +415,77 @@ impl From<ScopeSet> for HashSet<ScopeId> {
     }
 }
 
-/// Reset the scope counter (for testing only)
-#[cfg(test)]
-pub fn reset_scope_counter() {
-    SCOPE_COUNTER.store(1, Ordering::Relaxed);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_fresh_scope_ids() {
-        reset_scope_counter();
-        let s1 = ScopeId::fresh();
-        let s2 = ScopeId::fresh();
-        let s3 = ScopeId::fresh();
+    fn set(ids: &[usize]) -> ScopeSet {
+        ids.iter().map(|&id| ScopeId(id)).collect()
+    }
 
-        assert_eq!(s1.0, 1);
-        assert_eq!(s2.0, 2);
-        assert_eq!(s3.0, 3);
-        assert_ne!(s1, s2);
-        assert_ne!(s2, s3);
+    /// Of two scopes the one made later is larger, of whichever kinds the two
+    /// are, and a scope says its kind. The lookup rule rests on both.
+    #[test]
+    fn a_later_scope_is_larger_and_knows_its_kind() {
+        let made = [
+            ScopeId::fresh(),
+            ScopeId::fresh_expansion(),
+            ScopeId::fresh_expansion(),
+            ScopeId::fresh(),
+            ScopeId::fresh_expansion(),
+        ];
+        assert!(made.is_sorted_by(|a, b| a < b), "{made:?}");
+        assert_eq!(
+            made.map(ScopeId::is_expansion),
+            [false, true, true, false, true]
+        );
+        assert!(!ScopeId::TOP_LEVEL.is_expansion());
+    }
+
+    /// A binder captures what carries its newest scope, if the two came out of
+    /// the same expansions before it: even numbers are binding forms' scopes
+    /// here, and odd ones expansions'.
+    #[test]
+    fn a_binder_captures_by_its_newest_scope_and_the_expansions_below_it() {
+        let binds = |binder: &[usize], reference: &[usize]| set(binder).binds(&set(reference));
+
+        // The same place, and one further in.
+        assert!(binds(&[2], &[2]));
+        assert!(binds(&[2], &[2, 4, 7, 8]));
+        // Not one outside the form.
+        assert!(!binds(&[4], &[2]));
+        assert!(!binds(&[2, 4], &[2]));
+        assert!(!binds(&[4], &[]));
+
+        // The reference came out of an expansion that the binder had not come
+        // out of, before the form was entered, and the other way about.
+        assert!(!binds(&[4], &[1, 4]));
+        assert!(!binds(&[1, 4], &[4]));
+        assert!(!binds(&[1, 8], &[3, 8]));
+        assert!(binds(&[1, 4], &[1, 4]));
+        assert!(!binds(&[1, 3, 4], &[1, 4]));
+        assert!(!binds(&[3, 4], &[1, 3, 4]));
+        // One that ran later is no matter.
+        assert!(binds(&[4], &[4, 5]));
+        assert!(binds(&[1, 4], &[1, 4, 5, 6]));
+
+        // The binding forms around the two decide nothing: the binder was
+        // written further in, or the reference was.
+        assert!(binds(&[2, 6], &[6]));
+        assert!(binds(&[6], &[2, 4, 6]));
+        assert!(binds(&[1, 2, 6], &[1, 4, 6]));
+
+        // A definition that an expansion made, whose newest scope is the
+        // expansion's.
+        assert!(binds(&[2, 3], &[2, 3, 6]));
+        assert!(!binds(&[2, 3], &[2, 5]));
+        assert!(!binds(&[1, 5], &[5]));
+
+        // Without scopes a binder captures everything, and a reference without
+        // scopes is captured by nothing else.
+        assert!(binds(&[], &[]));
+        assert!(binds(&[], &[1, 2]));
+        assert!(!binds(&[2], &[]));
     }
 
     /// The introducing scope is the set's largest, whatever order its scopes
@@ -425,33 +527,16 @@ mod tests {
 
     #[test]
     fn test_hygiene_example() {
-        // Simulating:
-        // (let ((x 'outer))           ; S1
-        //   (let-syntax ((m ...))     ; S2
-        //     (let ((x 'inner))       ; S3
-        //       (m))))
-
-        let s1 = ScopeId(1);
-        let s2 = ScopeId(2);
-        let s3 = ScopeId(3);
-
-        // Outer x binding: introduced at S1
-        let outer_x_scopes = ScopeSet::singleton(s1);
-
-        // Inner x binding: inside S1, S2, S3
-        let inner_x_scopes = ScopeSet::from_iter([s1, s2, s3]);
-
-        // Free var x in macro m: inside S1, S2 (captured when macro was defined)
-        let free_x_scopes = ScopeSet::from_iter([s1, s2]);
-
-        // Lookup: find binding where binding.scopes ⊆ reference.scopes
-        // Outer x: {S1} ⊆ {S1, S2} - YES
-        assert!(outer_x_scopes.is_subset_of(&free_x_scopes));
-
-        // Inner x: {S1, S2, S3} ⊆ {S1, S2} - NO (S3 not in reference)
-        assert!(!inner_x_scopes.is_subset_of(&free_x_scopes));
-
-        // So the lookup correctly finds outer x!
+        // The example of this module's header.
+        let outer = set(&[2]);
+        let inner = set(&[2, 4, 6]);
+        let introduced = set(&[2, 9]);
+        assert!(outer.binds(&introduced));
+        assert!(!inner.binds(&introduced));
+        // An `x` written beside the use of the macro names the inner one.
+        let written = set(&[2, 4, 6, 8]);
+        assert!(outer.binds(&written) && inner.binds(&written));
+        assert!(inner.largest() > outer.largest());
     }
 
     #[test]

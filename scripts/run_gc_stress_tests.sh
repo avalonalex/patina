@@ -109,6 +109,7 @@ fi
 # #1066 gave escape_from_primitive four, measured 2026-12-29, and #1503
 # three, measured the same day, and scheme_suite one that collects nothing.
 # #1517 has seven of its tests ask the tree-walker too (the same day).
+# #1447 gave macro_definition_env one, measured that day too.
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
 # raise_site_matrix's, which are midway between their two.
 TARGETS=(
@@ -124,7 +125,7 @@ TARGETS=(
     "hygiene_matrix 3 16037 34"               # 32075 (2197)
     "interpreter_api 3 2298 28"               # 4596 (8)
     "library_loading 3 100 9"                 # 201 (0): see the header
-    "macro_definition_env 3 19607 69"         # 39214 (64): see the header
+    "macro_definition_env 3 20654 70"         # 41308 (68): see the header
     "owned_handles 101 59419 9"               # 118838 (14)
     "raise_site_matrix 3 135495 7"            # 159549 (111441)
     "rooted_loading 3 645 9"                  # 1291 (22)
