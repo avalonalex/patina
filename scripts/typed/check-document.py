@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check the examples of PRD/typed/TYPED_DESIGN.md, the course and design of typed Patina.
+"""Check the examples of docs/TYPED_LIBRARY.md, the manual of (patina typed) and a course on type checkers.
 
-    check-document.py [--hosts] [--update] [--chapter=WORDS] [--document=FILE] [--part]
+    check-document.py [--hosts] [--all-hosts] [--update] [--chapter=WORDS] [--document=FILE] [--part]
 
 In the document:
 
@@ -11,37 +11,29 @@ In the document:
                        be broken: what is indented by more than the line before goes on it.
   ```text Patina       the same, but the message is Patina's own: other systems are not asked.
   ```scheme FILE       code: this stands in FILE, but for line breaks.  FILE is a path in the
-                       repository, or the name of a file in lib/patina/typed/, of the repository
-                       or of the prototype, in tests/ or in tests/files/.  If two of these have
-                       the name, it has to be a path.  "..." alone on a line stands for lines
-                       left out.  Lines that are the same are indented in the same way.
+                       repository, or the name of a file in examples/typed/.  "..." alone on a
+                       line stands for lines left out.  Lines that are the same are indented in
+                       the same way.
   ```scheme + FILE     both: a part of the session, and it stands in FILE
   ```scheme -          code that is only shown, with a reason in the text
 
 A refused (typed ...) ends with an error that says so; that line is left out here.
 Links are checked too: to a heading of the document, and to a file of the repository.
 PATINA is the binary (default: target/release/patina of this checkout).  --hosts also runs the
-sessions on Patina's tree-walker, and on chibi and Gauche if they are there.  --update writes what
-is printed into the text blocks.  --part is for a piece of the document: its links are not looked at.
-The exit status is 1 if anything is not as the document says.
+sessions on Patina's tree-walker, and on chibi and Gauche if they are there; with --all-hosts a
+missing one is a mistake.  --update writes what is printed into the text blocks.  --part is for a
+piece of the document: its links are not looked at.  JOBS sessions run at a time (default 4).  The
+exit status is 1 if anything is not as the document says.
 """
 import concurrent.futures, os, pathlib, re, shutil, subprocess, sys, tempfile
 
-HERE = pathlib.Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 PATINA = os.environ.get('PATINA', str(ROOT / 'target/release/patina'))
-SOURCES = [ROOT / 'crates/patina-repl/tests/fixtures/typed', ROOT / 'lib/patina/typed', HERE / 'lib/patina/typed', HERE / 'tests', HERE / 'tests/files', HERE]
 MARK = '=-=-= block '
-# The sessions of these chapters and sections use the (patina typed) of lib/, but not those of these sections.
-# All others have the one of the prototype.
-OF_PATINA = ('1. ', '2. ', '3. ', '4. ', '5. ', '6. ', '7. ', '8. ', '9. ', '10. ', '11. ', '12. ', '13. ', '15. ', '16. ')
-SECTIONS = ('Running the examples', 'And all of it again, for Patina', 'From one `typed` to another', 'A checker for files', 'A whole program')
-OF_THE_PROTOTYPE = ('Two fields that belong together', 'Names for such types')
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files forget-program! forget-files! watch-loops! type-rule! set-prover! theorem def
            inductive axiom example check print reduce display newline for-each set! vector-set! begin'''.split()
-PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load)' # what the reader is told to import,
-OURS, PATINAS = '(patina typed)', '(patina typed check)'                    # and one of these two checkers
+PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load) (patina typed)' # what the reader imports
 HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
 (define libraries '((scheme base) %s))
 (define env
@@ -75,12 +67,11 @@ class Block:
 
 def blocks_of(lines):
     """The fenced blocks, each with its chapter and the text block that belongs to it."""
-    chapter = whole = ''; block, out = None, []
+    chapter = ''; block, out = None, []
     for i, line in enumerate(lines):
         if block is None:
-            m = re.match(r'^##(#?) (.*)', line)
-            if m and not m.group(1): chapter = whole = m.group(2)
-            elif m: chapter = '%s: %s' % (whole, m.group(2)) if m.group(2) in SECTIONS + OF_THE_PROTOTYPE else whole
+            m = re.match(r'^## (.*)', line)
+            if m: chapter = m.group(1)
             m = re.match(r'^```(\S*)\s*(.*)$', line)
             if m: block = Block(m.group(1), m.group(2).strip(), i); block.chapter = chapter
         elif line.startswith('```'): block.end = i; out.append(block); block = None
@@ -127,13 +118,8 @@ def has_value(form, head):
         return not m or has_value(last, m.group(1))
     return head not in QUIET
 
-def of_patina(blocks):
-    c = blocks[0].chapter
-    return c.endswith(SECTIONS) or c.startswith(OF_PATINA) and not c.endswith(OF_THE_PROTOTYPE)
-
 def program(blocks):
     libraries, body = forms(PROMPT), []
-    if not any(PATINAS in line for b in blocks for line in b.lines): libraries.append(OURS)
     for k, b in enumerate(blocks):
         body.append('(newline) (display "%s%d") (newline)' % (MARK, k))
         for f in forms('\n'.join(b.lines)):
@@ -143,12 +129,11 @@ def program(blocks):
             else: body.append("(run '%s\n %s)" % (f, '#t' if has_value(f, head) else '#f'))
     return HEADER % ' '.join(libraries) + '\n'.join(body) + '\n'
 
-def run(command, source, ours):
+def run(command, source):
     with tempfile.NamedTemporaryFile('w', suffix='.scm', delete=False, encoding='utf-8') as f: f.write(source)
     try:
-        # The prototype comes first.  An -I would not do that here, because it is ./lib too (#1358).
-        env = dict(os.environ, PATINA_LIBRARY_PATH=str(ROOT / 'lib') if ours else '%s:%s' % (HERE / 'lib', ROOT / 'lib'))
-        r = subprocess.run(command + [f.name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=HERE, env=env, timeout=120)
+        env = {k: v for k, v in os.environ.items() if k != 'PATINA_LIBRARY_PATH'}
+        r = subprocess.run(command + [f.name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=ROOT, env=env, timeout=300)
     finally: os.unlink(f.name)
     text = r.stdout.decode('utf-8').replace('(quote ())', "'()")
     parts = re.split('^' + re.escape(MARK) + r'(\d+)\n', text, flags=re.M)
@@ -182,40 +167,31 @@ def bad_links(document, lines):
 
 def main():
     options = dict(a.partition('=')[::2] for a in sys.argv[1:])
-    document = pathlib.Path(options.get('--document', ROOT / 'PRD/typed/TYPED_DESIGN.md'))
+    document = pathlib.Path(options.get('--document', ROOT / 'docs/TYPED_LIBRARY.md'))
     lines = document.read_text(encoding='utf-8').split('\n')
     blocks, bad, updates = blocks_of(lines), 0, []
     if '--part' not in options and '--chapter' not in options:
         for line, to, why in bad_links(document, lines): print('line %d: %s: %s' % (line, to, why)); bad += 1
-        if '`(import %s %s)`' % (PROMPT, OURS) not in unbroken('\n'.join(lines)): print('the reader is told to import something else'); bad += 1
+        if '`(import %s)`' % PROMPT not in unbroken('\n'.join(lines)): print('the reader is told to import something else'); bad += 1
     if '--chapter' in options: blocks = [b for b in blocks if options['--chapter'].lower() in b.chapter.lower()]
-    lib = HERE / 'lib'
     hosts = [('Patina', [PATINA])]
     with tempfile.TemporaryDirectory() as only:         # what chibi and Gauche find of lib/, and nothing else
-        os.makedirs(only + '/patina/typed'); os.symlink(ROOT / 'lib/patina', only + '/there')
-        os.makedirs(only + '/own/patina')
-        for name in ('typed.sld', 'typed', 'proof.sld', 'proof'):
-            os.symlink(ROOT / 'lib/patina' / name, only + '/own/patina/' + name)
-        for name in ('proof.sld', 'proof'): os.symlink(ROOT / 'lib/patina' / name, only + '/patina/' + name)
-        # chibi looks for "types.scm" in every place, and would take the one of the prototype
-        for library in (ROOT / 'lib/patina/typed').glob('*.sld'):
-            if (lib / 'patina/typed' / library.name).exists(): continue     # (patina typed words) is that of the prototype
-            text = re.sub(r'"([\w-]+\.scm)"', r'"../../there/typed/\1"', library.read_text(encoding='utf-8'))
-            pathlib.Path(only, 'patina/typed', library.name).write_text(text, encoding='utf-8')
-        if '--hosts' in options:
+        os.mkdir(only + '/patina')
+        for name in ('typed.sld', 'typed', 'proof.sld', 'proof'): os.symlink(ROOT / 'lib/patina' / name, only + '/patina/' + name)
+        if '--hosts' in options or '--all-hosts' in options:
             hosts.append(('Patina --tree-walker', [PATINA, '--tree-walker']))
-            for name, command in (('chibi', ['chibi-scheme']), ('Gauche', ['gosh', '-r7'])):
+            for name, command in (('chibi', ['chibi-scheme', '-I', only]), ('Gauche', ['gosh', '-r7', '-I', only])):
                 if shutil.which(command[0]): hosts.append((name, command))
+                elif '--all-hosts' in options: print('no %s here' % name); bad += 1
                 else: print('no %s here: skipped' % name)
         for b in blocks:
             if b.file:
                 pieces = [p for p in re.split(r'^\s*\.\.\.\n?', '\n'.join(b.lines) + '\n', flags=re.M) if p.strip()]
-                places = [ROOT] if '/' in b.file else SOURCES
-                texts = [(place / b.file).read_text() for place in places if (place / b.file).is_file()]
-                if len(texts) > 1: print('line %d: there are %d files %s: say which' % (b.start + 1, len(texts), b.file)); bad += 1
-                texts = [t for t in texts if all(unbroken(p) in unbroken(t) for p in pieces)]
-                if not texts: print('line %d: this is not what %s says' % (b.start + 1, b.file)); bad += 1
-                elif not any(all(same_layout(p, t) for p in pieces) for t in texts):
+                file = ROOT / ('' if '/' in b.file else 'examples/typed') / b.file
+                text = file.read_text(encoding='utf-8') if file.is_file() else ''
+                if not all(unbroken(p) in unbroken(text) for p in pieces):
+                    print('line %d: this is not what %s says' % (b.start + 1, b.file)); bad += 1
+                elif not all(same_layout(p, text) for p in pieces):
                     print('line %d: %s indents this in another way' % (b.start + 1, b.file)); bad += 1
         chapters = []
         for b in blocks:
@@ -223,10 +199,7 @@ def main():
                 if not chapters or chapters[-1][0].chapter != b.chapter: chapters.append([])
                 chapters[-1].append(b)
         with concurrent.futures.ThreadPoolExecutor(int(os.environ.get('JOBS', 4))) as pool:
-            def where(name, c):
-                if name.startswith('Patina'): return []
-                return ['-I', only + '/own'] if of_patina(c) else ['-I', str(lib), '-I', only]
-            runs = [(c, name, pool.submit(run, command + where(name, c), program(c), of_patina(c))) for c in chapters for name, command in hosts]
+            runs = [(c, name, pool.submit(run, command, program(c))) for c in chapters for name, command in hosts]
             for chapter, name, running in runs:
                 out = running.result()
                 if 'failed' in out:

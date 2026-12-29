@@ -127,6 +127,33 @@
          "   x is Integer and has to be String")
     (ann (case-lambda ((x . l) (string-length x)))
          (case-> (-> Integer Integer) (-> Integer Integer Integer))))
+  ;; no case fits, and the complaint is about the one that is nearest, wherever it stands
+  (says ("in (f 1 2 \"c\")"
+         "   \"c\" has to be Integer")
+    (ann (lambda (f) (f 1 2 "c"))
+         (-> (case-> (-> Integer Integer Integer Any) (-> String String String Any)) Any)))
+  (says ("in (f 1 \"b\" \"c\")"
+         "   1 has to be String")
+    (ann (lambda (f) (f 1 "b" "c"))
+         (-> (case-> (-> Integer Integer Integer Any) (-> String String String Any)) Any)))
+  ;; of two that are as near, the last one
+  (says ("in (f 1 \"b\")"
+         "   1 has to be String")
+    (ann (lambda (f) (f 1 "b")) (-> (case-> (-> Integer Integer Any) (-> String String Any)) Any)))
+  ;; and where only a condition is not true, that is what to say
+  (says ("in (f v 7)"
+         "   I cannot see that (< 7 (vector-length v))"
+         "   it is not so if (= (vector-length v) 0)")
+    (ann (lambda (f v) (f v 7))
+         (-> (case-> (-> String String Any)
+                     (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any)
+                     (-> Vector String Any))
+             Vector Any)))
+  ;; the arguments are looked at for each case, and a mistake inside of one is still said once
+  (says ("in (string-length 5)"
+         "   5 has to be String")
+    (ann (lambda (f) (f (string-length 5) 2))
+         (-> (case-> (-> String Integer Any) (-> Integer Integer Any)) Any)))
   ;; after a complaint about x the look goes on as if x was right
   (says ("in (string-length x)"
          "   x is Any and has to be String"
