@@ -53,14 +53,14 @@
         (else (and (pair? params) (takes-all? (cdr formals) (cdr params) rest)))))
 
 (define (look-at-body c ts f sc)        ; c: (formals form ...), and ts the types of the names
-  (let* ((limit (fresh 'body)) (xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
+  (let* ((limit (fresh 'body)) (xs (names-of (car c)))
          (untyped? (and (not (fn-result f)) (or (name-of-clause c) (loop-of-clause c) #t)))
-         (vs (map (lambda (x) (new-variable x (cdr c) untyped?)) xs))
+         (vs (map (lambda (x) (new-variable x untyped?)) xs))
          (rs (values-given (car c) xs ts f)) (places (places-of (car c) rs f))
          (r (begin
               (settled vs
                 (lambda ()
-                  (with-variables xs vs forms rs (map result-after rs) sc
+                  (with-variables xs vs rs (map result-after rs) sc
                     (lambda (sc)
                       (body (cdr c) sc (with-objects-in-type places (fn-result f))))))))))
     (define (says)                      ; the test
@@ -76,16 +76,17 @@
 (define (values-given formals xs ts f)
   (let next ((xs xs) (ts ts) (rs '()))
     (if (null? xs) (reverse rs)
-        (next (cdr xs) (cdr ts)
-              (cons (with-object (car xs)
-                      (value (with-objects-in-type (places-of formals (reverse rs) f) (car ts))))
-                    rs)))))
-(define (places-of formals rs f)
-  (let next ((ids (fn-names f)) (formals formals) (rs rs))
+        (let* ((o (result-object (with-object (car xs) (value 'any)))) (rs (cons (named o 'any) rs))
+               (t (with-objects-in-type (places-of formals (reverse rs) f) (car ts))))
+          (next (cdr xs) (cdr ts) (cons (named o t) (cdr rs)))))))
+(define (named o t)
+  (let ((r (value t))) (make-result t (result-then r) (result-else r) (list 'is o t) o)))
+(define (places-of formals rs f)        ; what the name of the rest has no room for is in its list
+  (let next ((ids (fn-names f)) (formals formals) (os (map result-object rs)))
     (cond ((null? ids) '())
-          ((and (pair? formals) (pair? rs))
-           (cons (cons (car ids) (result-object (car rs))) (next (cdr ids) (cdr formals) (cdr rs))))
-          (else (cons (cons (car ids) (fresh 'argument)) (next (cdr ids) '() '()))))))
+          ((null? os) (map (lambda (id) (cons id (fresh 'argument))) ids))
+          ((pair? formals) (cons (cons (car ids) (car os)) (next (cdr ids) (cdr formals) (cdr os))))
+          (else (map cons ids (places-in (car os) (numbers-below (length ids))))))))
 ;; And back: of what else was in the body, nobody outside knows what it is at the next call.
 (define (seen-from-outside t places limit)
   (forgotten limit

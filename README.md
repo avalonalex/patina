@@ -656,14 +656,13 @@ libraries that it imports, and runs none of them. Type lines can stand in a file
 `area.types` for `area.sld`, so that code which knows nothing of types can stay as it is:
 
 ```sh
-./target/release/patina scripts/typed/check.scm examples/sudoku.scm \
-  crates/patina-repl/tests/fixtures/typed/sudoku.types
+./target/release/patina scripts/typed/check.scm examples/sudoku.scm examples/typed/sudoku.types
 ```
 
-It is an experiment: until [it is finished](https://github.com/avalonalex/patina/issues/1315)
-its names may change without notice. [Its design](PRD/typed/TYPED_DESIGN.md) is also a
-course on type checkers, from their beginnings up to dependent types, and
-[the plan](PRD/TYPED_PRD.md) says what comes when.
+Ten of the libraries that come with Patina have such a file, so the checker knows what they
+take and give. The names of `(patina typed)`, of its words and of its types are settled now.
+[Its manual](docs/TYPED_LIBRARY.md) is also a course on type checkers, from their beginnings
+up to dependent types, with exercises. No type theory is needed for it.
 
 A limited Snow workflow is available for an explicitly selected set of source archives:
 

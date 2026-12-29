@@ -1,4 +1,4 @@
-;; Programs that define macros, chapter 20 of PRD/typed/TYPED_DESIGN.md (#1307).  The checker puts
+;; Programs that define macros, chapter 20 of docs/TYPED_LIBRARY.md (#1307).  The checker puts
 ;; in the place of each use what it stands for, and looks at the program that comes out.
 ;;
 ;; (good form ... value)     is accepted, and gives the value.  So does the program without macros
@@ -697,6 +697,55 @@
   (refused (define (f) (define g 1) (parameterize () (define g "s") g) (+ g 1)) (f))
   (good (define g 1) (parameterize () (+ g 1)) 2)
   (good (define g 1) (define p (make-parameter 1)) (parameterize ((p 2)) (define g "s") g) (+ g 1) 2)
+  ;; at the top of a program each k is the macro that a template calls k: Patina (#1499)
+  (refused (define (k) "s")
+           (define-syntax defm (syntax-rules () ((_) (define-syntax k (syntax-rules () ((_) 5))))))
+           (defm)
+           (string-length (k)))
+  (refused (define-syntax defm
+             (syntax-rules ()
+               ((_ f v)
+                (begin (define-syntax k (syntax-rules () ((_) v)))
+                       (define-syntax f (syntax-rules () ((_) (k))))))))
+           (defm f "s")
+           (defm g 5)
+           (string-length (f)))
+  (good (define (f)
+          (define (k) "s")
+          (define-syntax defm (syntax-rules () ((_) (define-syntax k (syntax-rules () ((_) 5))))))
+          (defm)
+          (string-length (k)))
+        (f)
+        1)
+  ;; and a macro in a body does not hide the variable that the same template has at the top (#1508)
+  (refused (define-syntax defm
+             (syntax-rules ()
+               ((_ f)
+                (begin (define (k) "s")
+                       (define (f) (define-syntax k (syntax-rules () ((_) 4))) (k))))))
+           (defm f)
+           (+ 1 (f)))
+  (refused (define-syntax make-f
+             (syntax-rules () ((_ f k) (define (f) (define-syntax k (syntax-rules () ((_) 4))) (k)))))
+           (define-syntax defm (syntax-rules () ((_ f) (begin (define k "s") (make-f f k)))))
+           (defm f)
+           (+ 1 (f)))
+  (good (define-syntax defm
+          (syntax-rules ()
+            ((_ f) (begin (define (k) "s") (define (f) (define (k) 4) (k))))))
+        (defm f)
+        (+ 1 (f))
+        5)
+  (good (define-syntax defm
+          (syntax-rules ()
+            ((_ f k) (begin (define (k) "s") (define (f) (define-syntax k (syntax-rules () ((_) 4))) (k))))))
+        (defm f k)
+        (+ 1 (f))
+        5)
+  (good (define-syntax defm (syntax-rules () ((_ k) (define-syntax k (syntax-rules () ((_) 5))))))
+        (defm k)
+        (+ 1 (k))
+        6)
   ;; a macro that makes a macro: Patina, Gauche (#1447)
   (refused (define-syntax w
              (syntax-rules ()

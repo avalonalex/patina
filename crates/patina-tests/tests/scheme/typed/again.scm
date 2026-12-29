@@ -1,5 +1,5 @@
 ;; Typed forms of `(patina typed)` one after the other, as at a prompt; chapter 16 of
-;; PRD/typed/TYPED_DESIGN.md (#1308).  What was checked before relies on what a name was then.  So
+;; docs/TYPED_LIBRARY.md (#1308).  What was checked before relies on what a name was then.  So
 ;; if the name is defined again, the new thing has to be good for the old code.  And a refused form
 ;; defines nothing, runs nothing, and changes nothing that the checker remembers.
 ;;
@@ -48,6 +48,12 @@
        (run '(typed form ...))))))
 
 (test-begin "typed-again")
+
+(test-group "another form cannot give it a value, also where nobody looks" ; #1509
+  (fine (: pair (Listof Integer)) (define pair (list 1 2)))
+  (says ("change: in (set! pair '())" "   pair is defined outside, and cannot be assigned here")
+    (use pair) (: change (-> Integer Integer)) (define (change x) (if (string? x) (begin (set! pair '()) 1) 1)))
+  (gives 1 (typed (use pair) (if (pair? pair) (car pair) 0))))
 
 (test-group "a procedure that is defined again"
   (gives 2 (typed (: next (-> Integer Integer)) (define (next n) (+ n 1)) (next 1)))

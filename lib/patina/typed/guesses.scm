@@ -83,7 +83,7 @@
     (string-set! . string-length) (bytevector-u8-ref . bytevector-length)
     (bytevector-u8-set! . bytevector-length)))
 (define (calls-in e)                    ; all forms in e that are no data
-  (if (or (not (pair? e)) (eq? 'quote (car e)) (not (list? e))) '() (cons e (append-map calls-in e))))
+  (let ((more (append-map calls-in (code-parts e)))) (if (and (pair? e) (list? e)) (cons e more) more)))
 (define (handed-on? x t c)              ; does each call of itself hand x on as it is?
   (define (place l) (let next ((l l) (i 1)) (if (eq? x (car l)) i (next (cdr l) (+ i 1)))))
   (and (text-name t) (list? (car c))

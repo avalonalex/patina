@@ -1,0 +1,9 @@
+;; For lib/srfi/60.sld.  Most are those of SRFI 151 under other names, and have their types from there.
+(: integer->list
+   (case-> (-> Integer (Listof Boolean))
+           (-> Integer (len : Natural) (l : (Listof Boolean) where (= (length l) len)))))
+(: list->integer (-> (Listof Any) Natural))
+(: booleans->integer (-> Any * Natural))
+(: copy-bit-field
+   (case-> (-> Natural Integer (start : Natural) (end : Natural where (<= start end)) Natural)
+           (-> Integer Integer (start : Natural) (end : Natural where (<= start end)) Integer)))

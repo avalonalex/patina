@@ -6,10 +6,9 @@
 ;;   size: in (string-length x)
 ;;      x can be #f and has to be String
 ;;
-;; #t means: nothing is called that is no procedure, no procedure gets a value of a kind that it
-;; does not take, and the type of each expression is right.  It says nothing about an index that is
-;; too large, or a division by 0.  When it cannot be sure the answer is #f, and it says what it
-;; misses.
+;; #t means: nothing is called that is no procedure, no procedure gets an argument that it does not
+;; take, be it of a wrong kind, an index out of range or a 0 to divide by, and nothing is used before
+;; it is there.  When the checker cannot be sure the answer is #f, and it says what it misses.
 ;;
 ;; This one gets the program without its imports.  `(patina typed)` checks a program where it stands
 ;; and then runs it.  In `(patina typed notation)` type lines stand for nothing.
@@ -18,8 +17,7 @@
 ;; is guessed, see texts.scm.  (watch-loops! #t) prints the guesses.  (expand-forms '(form ...)) is
 ;; the program without its macros.
 ;;
-;; An experiment: until #1315 is finished, names here may change without notice.
-;; PRD/typed/TYPED_DESIGN.md explains the code: tests are in chapter 4 (rules.scm), calls in chapters
+;; docs/TYPED_LIBRARY.md explains the code: tests are in chapter 4 (rules.scm), calls in chapters
 ;; 5 and 6 (calls.scm), what can change in chapter 7 (cells.scm), loops in chapters 8 and 11 (texts.scm
 ;; and guesses.scm), and what happens to a program in chapter 20 (definitions.scm), and to its macros
 ;; (expand.scm).
@@ -32,7 +30,7 @@
           all-names                     ; for a test, of the names that `typed` finds
           ;; the rest is for `(patina typed files)`
           begin-files! end-files! note-place! place-in-a-file place-now at splice! note-behind! wrong code as-data
-          complaints-of quiet separate-look typed-word print print-place last
+          complaints-of with-nothing-asked quiet separate-look typed-word print print-place last
           standard-library unchecked-library unchecked-meaning import-names library-in
           import-all library? library-unchecked? look-at-part)
   (include "complain.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "texts.scm"

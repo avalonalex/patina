@@ -27,32 +27,6 @@
 
 ;;; Standard comparators and their functions
 
-;; The unknown-object comparator, used as a fallback to everything else
-;; PATINA LOCAL EDIT: #1206. Upstream takes all of these objects for equal and
-;; hashes them to 0, so a table keeps one record out of many and answers for the
-;; others with its value. Here they compare with `equal?` and hash with
-;; `equal-hash`, which agrees with it. So a table does not find a record again
-;; that was changed after it went in, as it does not find a list again.
-;;
-;; SRFI 128 wants all objects of one type before all objects of another, so the
-;; types have an order. Two objects of one type have none: `<?` raises an error
-;; if they are not equal, since `#f` both ways would say that they are, and an
-;; ordered table would lose one of them without a word.
-(define unknown-object-comparator
-  (make-comparator
-    (lambda (obj) #t)
-    equal?
-    (lambda (a b)
-      (let ((a-type (unknown-object-type a))
-            (b-type (unknown-object-type b)))
-        (cond
-          ((unknown-object-type<? a-type b-type) #t)
-          ((unknown-object-type<? b-type a-type) #f)
-          ((equal? a b) #f)
-          (else
-           (error "the default comparator has no order for these objects" a b)))))
-    (lambda (obj) ((make-hasher) (equal-hash obj)))))
-
 ;; The type of an unknown object: a number, or the type itself for a record. The
 ;; last number is for an environment, which no predicate tells from the rest.
 (define (unknown-object-type obj)
@@ -78,6 +52,32 @@
     ((symbol=? (%record-type-name a) (%record-type-name b))
      (< (identity-hash a) (identity-hash b)))
     (else (symbol<? (%record-type-name a) (%record-type-name b)))))
+
+;; The unknown-object comparator, used as a fallback to everything else
+;; PATINA LOCAL EDIT: #1206. Upstream takes all of these objects for equal and
+;; hashes them to 0, so a table keeps one record out of many and answers for the
+;; others with its value. Here they compare with `equal?` and hash with
+;; `equal-hash`, which agrees with it. So a table does not find a record again
+;; that was changed after it went in, as it does not find a list again.
+;;
+;; SRFI 128 wants all objects of one type before all objects of another, so the
+;; types have an order. Two objects of one type have none: `<?` raises an error
+;; if they are not equal, since `#f` both ways would say that they are, and an
+;; ordered table would lose one of them without a word.
+(define unknown-object-comparator
+  (make-comparator
+    (lambda (obj) #t)
+    equal?
+    (lambda (a b)
+      (let ((a-type (unknown-object-type a))
+            (b-type (unknown-object-type b)))
+        (cond
+          ((unknown-object-type<? a-type b-type) #t)
+          ((unknown-object-type<? b-type a-type) #f)
+          ((equal? a b) #f)
+          (else
+           (error "the default comparator has no order for these objects" a b)))))
+    (lambda (obj) ((make-hasher) (equal-hash obj)))))
 
 ;; Next index for added comparator
 

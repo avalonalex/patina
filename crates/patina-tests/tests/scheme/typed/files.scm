@@ -1,4 +1,4 @@
-;; Programs and libraries in files, chapter 19 of PRD/typed/TYPED_DESIGN.md (#1310): what
+;; Programs and libraries in files, chapter 19 of docs/TYPED_LIBRARY.md (#1310): what
 ;; `(patina typed files)` says to them.  The files are not on the disk, but in the test.
 ;; `crates/patina-repl/tests/typed_check.rs` has the same with real files and real libraries.
 ;;
@@ -133,6 +133,34 @@
      "    a.types:1:1: (believe v String)"
      "main.scm:1:23: in (a)"
      "   (a) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "nor more than the type line of a variable says" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define f (let ((n 1)) (lambda (x) (if (integer? x) (+ x n) 0))))"
+       "(f 1)")
+      ("main.types" "(: f (-> Integer Integer))"
+       "(believe f (-> Any Integer))"))
+     "main.types:2:1: in (believe f (-> Any Integer))"
+     "   more than its type line says can be believed only of a procedure, and this is none"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Any Integer))")
+  (refused "it cannot give another value to what it imports" ("main.scm")
+     (("data.sld" "(define-library (data) (export l) (import (scheme base)) (begin (define l (list 1 2))))")
+      ("data.types" "(: l (Listof Integer))")
+      ("a.sld" "(define-library (a) (export f) (import (scheme base) (data))"
+       "  (begin (define (f x) (set! l '()) x)))")
+      ("a.types" "(believe f (-> Integer Integer))")
+      ("main.scm" "(import (scheme base) (data) (a))"
+       "(if (pair? l) (begin (f 1) (car l)))"))
+     "data.sld (data): accepted"
+     "a.sld:2:24: f: in (set! l '())"
+     "   l is defined outside, and cannot be assigned here"
+     "a.sld (a): refused, 1 complaint"
+     "  nobody has checked this:"
+     "    a.types:1:1: (believe f (-> Integer Integer))"
+     "main.scm:1:30: in (a)"
+     "   (a) was refused, so nobody looks at what imports it"
      "main.scm: refused, 1 complaint"))
 
 (test-group "what a library lets others see"
@@ -144,7 +172,7 @@
      "a.sld:2:24: f: in (car x)"
      "   x is Any and has to be (Pairof Any Any)"
      "   nobody has said what x is: f needs a type line, such as (: f (-> ...))"
-     "a.sld (a): refused, 1 complaint; 1 without"
+     "a.sld (a): refused, 1 complaint; 1 procedure without a type line"
      "main.scm:1:23: in (a)"
      "   (a) was refused, so nobody looks at what imports it"
      "main.scm: refused, 1 complaint")
@@ -155,7 +183,7 @@
        "(f \"five\")"))
      "a.sld:2:10: f: in (define (f x) (+ 1 x))"
      "   this is exported, so it needs a type line, such as (: f (-> ...))"
-     "a.sld (a): refused, 1 complaint; 1 without"
+     "a.sld (a): refused, 1 complaint; 1 procedure without a type line"
      "main.scm:1:23: in (a)"
      "   (a) was refused, so nobody looks at what imports it"
      "main.scm: refused, 1 complaint")
@@ -164,7 +192,7 @@
       ("main.scm" "(import (scheme base) (a))"
        "(f 5)"
        "(+ 1 (f 5))"))
-     "a.sld (a): accepted; 1 without"
+     "a.sld (a): accepted; 1 procedure without a type line"
      "main.scm:3:1: in (+ 1 (f 5))"
      "   (f 5) is Any and has to be Number"
      "main.scm: refused, 1 complaint")
@@ -318,7 +346,7 @@
      (("main.scm" "(import (except (scheme base) list))"
        "(define (list) 5)"
        "(+ 1 (list))"))
-     "main.scm: accepted; 1 without")
+     "main.scm: accepted; 1 procedure without a type line")
   (refused "a library that nobody has checked" ("main.scm")
      (("a.sld" "(define-library (a) (export f (rename car first)) (import (scheme base)) (begin (define (f x) x)))")
       ("main.scm" "(import (scheme base) (a))"
@@ -407,7 +435,7 @@
      "main.scm:4:1: in (half \"five\")"
      "   this stands for (by-two \"five\")"
      "   \"five\" has to be Number"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (accepted "only macros, so no types are needed" ("main.scm")
      (("a.sld" "(define-library (a) (export while) (import (scheme base))"
        "  (begin (define-syntax while"
@@ -416,7 +444,7 @@
        "(define (f) (let ((x 5)) (while (> x 0) (set! x (- x 1)))))"
        "(f)"))
      "a.sld (a): accepted"
-     "main.scm: accepted; 1 without")
+     "main.scm: accepted; 1 procedure without a type line")
   (refused "a word of the macro that is defined here" ("main.scm")
      (("a.sld" "(define-library (a) (export is) (import (scheme base))"
        "  (begin (define-syntax is (syntax-rules (in) ((_ x in l) (member x l)) ((_ x y l) 5)))))")
@@ -495,7 +523,7 @@
       ("body.scm" "(define x \"body\")"))
      "main.scm:3:1: in (+ 1 (f))"
      "   (f) is \"body\" and has to be Number"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (refused "and with the value of the body: #f in chibi" ("main.scm")
      (("main.scm" "(import (scheme base))"
        "(define (f) (include \"body.scm\"))"
@@ -943,7 +971,7 @@
        "(define v 1)")
       ("main.types" "(believe f (-> Number))"))
      "main.types:1:1: in (believe f (-> Number))"
-     "   nobody looks at f then, and it needs v which comes further down: put it below that"
+     "   nobody looks at all of f then, and it needs v which comes further down: put it below that"
      "main.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    main.types:1:1: (believe f (-> Number))")
@@ -1069,7 +1097,7 @@
        "(typed (export f) (define (f s) (string-length s)))"))
      "main.scm:3:1: in (typed (export f) (define (f s) (string-length s)))"
      "   this is exported, so it needs a type line, such as (: f (-> ...))"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (refused "a record type that a macro makes in the form: when it runs, nobody sees its test" ("main.scm")
      (("main.scm" "(import (scheme base) (patina typed))"
        "(typed (export mk)"
@@ -1290,7 +1318,7 @@
        "(string-length (f 5))"))
      "main.scm:4:1: in (string-length (f 5))"
      "   (f 5) is 5 and has to be String"
-     "main.scm: refused, 1 complaint; 2 without")
+     "main.scm: refused, 1 complaint; 2 procedures without type lines")
   (refused "and where somebody does" ("main.scm")
      (("main.scm" "(import (scheme base))"
        "(define (f x) (if x (cond-expand (debugging (display \"f\")) (else)) 0))"))
@@ -1437,7 +1465,7 @@
        "(typed (export f) (define Integer 5) (: f (-> Integer Integer)) (define (f x) (+ x Integer)))"))
      "main.scm:2:38: f: in (: f (-> Integer Integer))"
      "   there is no type with this name: Integer"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (refused "a private type has the name of a letter" ("main.scm")
      (("main.scm"
        "(import (scheme base) (scheme write) (patina typed))"
@@ -1476,7 +1504,7 @@
      "main.scm:2:1: g: in (: g (-> S Integer))"
      "   there is no type with this name (for any type, write (All (S) (-> ...)) or (define-type (name S) ...)): S"
      "   the typed form that defines it does not export it"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (accepted "a condition about a variable, and another one is assigned" ("main.scm")
      (("main.scm"
        "(import (scheme base) (scheme write) (patina typed))"
@@ -1501,7 +1529,7 @@
        "(typed (export f) (: f (-> Foo Integer)) (define (f x) 1))"))
      "main.scm:2:19: f: in (: f (-> Foo Integer))"
      "   there is no type with this name: Foo"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (refused "two type lines, one of them outside" ("main.scm")
      (("main.scm"
        "(import (scheme base) (scheme write) (patina typed))"
@@ -1554,7 +1582,100 @@
      "other.scm:2:1: f: in (: f (-> (n : Integer where (now? n)) Integer))"
      "   I do not see that now? always gives the same answer for the same arguments, so a type cannot speak of it"
      "   this is in the way: limit"
-     "other.scm: refused, 1 complaint; 1 without"))
+     "other.scm: refused, 1 complaint; 1 procedure without a type line"))
+
+(test-group "a believed procedure, and code in a vector of a template"                 ; #1502
+  (refused "it assigns there" ("a.scm" "a.types")
+     (("a.scm" "(import (scheme base))" "(define x 1)" "(define (f) `#(,(set! x \"a\")))" "(f)" "(+ x 1)")
+      ("a.types" "(believe f (-> Any))"))
+     "a.types:1:1: in (believe f (-> Any))"
+     "   nobody looks at f then, and it gives other values to x"
+     "   give it a type line, and put a trust where one is needed"
+     "a.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    a.types:1:1: (believe f (-> Any))")
+  (refused "it needs what comes later" ("a.scm" "a.types")
+     (("a.scm" "(import (scheme base))" "(define (f) `(1 #(,y) . 2))" "(f)" "(define y 1)")
+      ("a.types" "(believe f (-> Any))"))
+     "a.types:1:1: in (believe f (-> Any))"
+     "   nobody looks at all of f then, and it needs y which comes further down: put it below that"
+     "a.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    a.types:1:1: (believe f (-> Any))"))
+
+;; The type line of f says that x is an Integer.  So nobody looks at what happens to a string, but what is
+;; believed of f lets a string in.
+(test-group "what nobody looks at can still run"        ; #1509
+  (refused "it assigns there" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define n 5)" "(define (f x) (if (string? x) (set! n 0)) 5)" "(f \"s\")" "(quotient 10 n)")
+      ("main.types" "(: f (-> Integer Integer))" "(believe f (-> Any Integer))"))
+     "main.scm:2:1: n: in (define n 5)"
+     "   n is assigned somewhere, and so it needs a type line here: (: n ...)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Any Integer))")
+  (refused "with a type line, it is a number, and may be 0" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define n 5)" "(define (f x) (if (string? x) (set! n 0)) 5)" "(f \"s\")" "(quotient 10 n)")
+      ("main.types" "(: n Integer)" "(: f (-> Integer Integer))" "(believe f (-> Any Integer))"))
+     "main.scm:5:1: in (quotient 10 n)"
+     "   I cannot see that (not (= n 0))"
+     "   it is not so if (= n 0)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:3:1: (believe f (-> Any Integer))")
+  (accepted "and to add 1 is right" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define n 5)" "(define (f x) (if (string? x) (set! n 0)) 5)" "(f \"s\")" "(+ 1 n)")
+      ("main.types" "(: n Integer)" "(: f (-> Integer Integer))" "(believe f (-> Any Integer))"))
+     "main.scm: accepted; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:3:1: (believe f (-> Any Integer))")
+  (refused "a procedure that the believed one calls assigns" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define n 5)" "(define (g x) (if (string? x) (set! n 0)) x)" "(g 3)" "(define (f x) (g x) 5)"
+       "(f \"s\")" "(quotient 10 n)")
+      ("main.types" "(believe f (-> Any Integer))"))
+     "main.scm:2:1: n: in (define n 5)"
+     "   n is assigned somewhere, and so it needs a type line here: (: n ...)"
+     "main.scm: refused, 1 complaint; 1 procedure without a type line"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe f (-> Any Integer))")
+  (refused "it needs what comes later" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f x) (if (string? x) (string-length later) 5))" "(define y (f \"s\"))" "(define later \"abc\")")
+      ("main.types" "(: f (-> Integer Integer))" "(believe f (-> Any Integer))"))
+     "main.types:2:1: in (believe f (-> Any Integer))"
+     "   nobody looks at all of f then, and it needs later which comes further down: put it below that"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Any Integer))")
+  (refused "a quote in a template hides nothing" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f) (length `',later))" "(define y (f))" "(define later \"abc\")")
+      ("main.types" "(believe f (-> Integer))"))
+     "main.types:1:1: in (believe f (-> Integer))"
+     "   nobody looks at all of f then, and it needs later which comes further down: put it below that"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe f (-> Integer))"))
+
+(test-group "one file after the other"                  ; #1501
+  (refused "the first asks for a test, and that is nothing to the second" ("asks.scm" "at.scm")
+     (("asks.scm" "(import (scheme base) (patina typed notation))"
+       "(: small? (-> Integer Boolean))"
+       "(define (small? n) (< n 10))"
+       "(: f (-> (n : Integer where (small? n)) Integer))"
+       "(define (f n) n)")
+      ("at.scm" "(import (scheme base) (patina typed notation))"
+       "(: at (-> (v : (Vectorof Integer)) (i : Natural where (< i (vector-length v))) Integer))"
+       "(define (at v i) (let ((p (cons i v))) (vector-ref (cdr p) (car p))))"))
+     "asks.scm: accepted; 2 procedures with type lines"
+     "at.scm:3:40: at: in (vector-ref (cdr p) (car p))"
+     "   I cannot see that (< (car p) (vector-length (cdr p)))"
+     "   it is not so if (= (vector-length (cdr p)) 0) and (= (car p) 0)"
+     "at.scm: refused, 1 complaint; 1 procedure with a type line"))
 
 (test-group "a library that only defines macros"        ; #1449
   (accepted "it cannot be read, but what it imports is in the summary all the same" ("main.scm")
@@ -1579,8 +1700,8 @@
        "(+ 1 (one 1))"
        "(set! one (lambda (x) \"s\"))")
       ("main.types" "(believe one (-> Any Any) by one-type)"))
-     "main.scm:4:1: in (set! one (lambda (x) \"s\"))"
-     "   one has a type that a rule computes, and what is assigned here is another procedure"
+     "main.scm:2:1: one: in (define (one x) 1)"
+     "   one has a type that a rule computes, and it is assigned somewhere"
      "main.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    main.types:1:1: (believe one (-> Any Any) by one-type)")
@@ -1706,7 +1827,7 @@
      (("b.scm" "(import (scheme base) (scheme write))" "(define (f) (+ n 1))" "(define n (f))" "(display n)")
       ("b.types" "(believe f (-> Integer))"))
      "b.types:1:1: in (believe f (-> Integer))"
-     "   nobody looks at f then, and it needs n which comes further down: put it below that"
+     "   nobody looks at all of f then, and it needs n which comes further down: put it below that"
      "b.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    b.types:1:1: (believe f (-> Integer))")
@@ -1716,6 +1837,80 @@
      "b.scm: accepted"
      "  nobody has checked this:"
      "    b.types:1:1: (believe f (-> Integer))"))
+
+(test-group "a type line that is checked, and more that is believed"
+  ;; The checker does not see that every place of the new vector is filled.  It sees that no index is wrong.
+  (accepted "both for one procedure" ("main.scm")
+     (("a.sld" "(define-library (a) (export turned) (import (scheme base))"
+       "  (begin (define (turned v)"
+       "           (let* ((n (vector-length v)) (new (make-vector n)))"
+       "             (do ((i 0 (+ i 1))) ((= i n) new) (vector-set! new i (vector-ref v (- n i 1))))))))")
+      ("a.types" "(: turned (-> (v : Vector) (r : Vector where (= (vector-length r) (vector-length v)))))"
+       "(believe turned (All (A) (-> (v : (Vectorof A)) (r : (Vectorof A) where (= (vector-length r) (vector-length v))))))")
+      ("main.scm" "(import (scheme base) (a))" "(+ 1 (vector-ref (turned (vector 1 2 3)) 2))"))
+     "a.sld (a): accepted; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    a.types:2:1: (believe turned (All (A) (-> (v : (Vectorof A)) (r : (Vectorof ...) ...))))"
+     "main.scm: accepted")
+  (refused "the type line is wrong" ("a.sld")
+     (("a.sld" "(define-library (a) (export turned) (import (scheme base))"
+       "  (begin (define (turned v)"
+       "           (let* ((n (vector-length v)) (new (make-vector n)))"
+       "             (do ((i 0 (+ i 1))) ((= i n) new) (vector-set! new i (vector-ref v (- n i))))))))")
+      ("a.types" "(: turned (-> (v : Vector) (r : Vector where (= (vector-length r) (vector-length v)))))"
+       "(believe turned (All (A) (-> (v : (Vectorof A)) (r : (Vectorof A) where (= (vector-length r) (vector-length v))))))"))
+     "a.sld:4:67: turned: in (vector-ref v (- n i))"
+     "   I cannot see that (< 0 i)"
+     "   it is not so if (= i 0)"
+     "a.sld (a): refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    a.types:2:1: (believe turned (All (A) (-> (v : (Vectorof A)) (r : (Vectorof ...) ...))))")
+  (refused "it calls itself by what is believed, and others call it so too" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (down n) (if (= n 0) 0 (down (- n 1))))"
+       "(string-append \"a\" (down 3))"
+       "(down 'three)")
+      ("main.types" "(: down (-> Natural Any))" "(believe down (-> Natural Natural))"))
+     "main.scm:3:1: in (string-append \"a\" (down 3))"
+     "   (down 3) is Natural and has to be String"
+     "main.scm:4:1: in (down 'three)"
+     "   'three has to be Natural"
+     "main.scm: refused, 2 complaints; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe down (-> Natural Natural))")
+  (refused "it assigns, and one can see that" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define v 1)" "(define (f) (set! v \"s\") #t)" "(define (g) (f) (+ 1 v))" "(g)")
+      ("main.types" "(: f (-> Any))" "(believe f (-> Boolean))"))
+     "main.scm:2:1: v: in (define v 1)"
+     "   v is assigned somewhere, and so it needs a type line here: (: v ...)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line; 1 without"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Boolean))")
+  (refused "and what it needs further down" ("main.scm")
+     (("main.scm" "(import (scheme base))" "(define (f) (g))" "(define (g) v)" "(f)" "(define v 1)")
+      ("main.types" "(: f (-> Any))" "(believe f (-> Number))"))
+     "main.types:2:1: in (believe f (-> Number))"
+     "   nobody looks at all of f then, and it needs v which comes further down: put it below that"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Number))")
+  (refused "two type lines are one too many" ("main.scm")
+     (("main.scm" "(import (scheme base))" "(define (f) 1)" "(f)")
+      ("main.types" "(: f (-> Any))" "(: f (-> Integer))" "(believe f (-> Natural))"))
+     "main.types:3:1: in (believe f (-> Natural))"
+     "   f has a type line already"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:3:1: (believe f (-> Natural))")
+  (refused "a type line that is no type" ("main.scm")
+     (("main.scm" "(import (scheme base))" "(define (f) 1)" "(f)")
+      ("main.types" "(: f (-> Something))" "(believe f (-> Natural))"))
+     "main.types:1:1: f: in (: f (-> Something))"
+     "   there is no type with this name: Something"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Natural))"))
 
 (test-group "a continuation that is kept, in files"                             ; #1490
   ;; The system goes on with the next form, and x has no value.
@@ -1879,5 +2074,62 @@
       ("main.scm" "(import (scheme base) (find))" "(define x (find number? '(1 2)))"))
      "find.sld (find): accepted; 1 procedure with a type line"
      "main.scm: accepted"))
+
+;; What the types of the libraries need (#1315).
+(test-group "what a library hands on"
+  (refused "the names of the types too" ("main.scm")
+     (("shapes.sld" "(define-library (shapes) (export area make-square) (import (scheme base) (patina typed notation))"
+       "  (begin (: make-square (-> Number shape)) (define-record-type shape (make-square side) shape? (side side))"
+       "         (define-type Sizes (Listof Number))"
+       "         (: area (-> shape Number)) (define (area s) (* (side s) (side s)))))")
+      ("all.sld" "(define-library (all) (export area make-square) (import (shapes)))")
+      ("main.scm" "(import (scheme base) (all) (patina typed notation))"
+       "(: sizes (-> (Listof shape) Sizes))"
+       "(define (sizes l) (map area l))"
+       "(sizes (list (make-square 2) 3))"))
+     "shapes.sld (shapes): accepted; 1 procedure with a type line"
+     "all.sld (all): accepted"
+     "main.scm:4:1: in (sizes (list (make-square 2) 3))"
+     "   (list (make-square 2) 3) is (List shape 3) and has to be (Listof shape)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line")
+  (refused "but no others" ("main.scm")
+     (("shapes.sld" "(define-library (shapes) (export make-square) (import (scheme base) (patina typed notation))"
+       "  (begin (: make-square (-> Number shape)) (define-record-type shape (make-square side) shape? (side side))))")
+      ("all.sld" "(define-library (all) (export one) (import (scheme base) (shapes)) (begin (define one 1)))")
+      ("main.scm" "(import (scheme base) (all) (patina typed notation))"
+       "(: s (-> shape Integer))"
+       "(define (s x) one)"))
+     "main.scm:2:1: s: in (: s (-> shape Integer))"
+     "   there is no type with this name: shape"
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
+  (refused "or it says what is wrong there" ("main.scm")
+     (("shapes.sld" "(define-library (shapes) (export make-square) (import (scheme base) (patina typed notation))"
+       "  (begin (: make-square (-> Number Number)) (define (make-square side) (* side \"2\"))))")
+      ("all.sld" "(define-library (all) (export make-square) (import (shapes)))")
+      ("main.scm" "(import (scheme base) (all))" "(make-square 5)"))
+     "shapes.sld:2:72: make-square: in (* side \"2\")"
+     "   \"2\" has to be Number"
+     "shapes.sld (shapes): refused, 1 complaint; 1 procedure with a type line"
+     "all.sld:1:52: in (shapes)"
+     "   (shapes) was refused, so nobody looks at what imports it"
+     "all.sld (all): refused, 1 complaint"
+     "main.scm:1:23: in (all)"
+     "   (all) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "a type can read a field of its records" ("main.scm")
+     (("rooms.sld" "(define-library (rooms) (export make-room (rename size room-size)) (import (scheme base) (patina typed notation))"
+       "  (begin (: make-room (-> Natural room)) (define-record-type room (make-room size) room? (size size))))")
+      ("main.scm" "(import (scheme base) (rooms) (patina typed notation))"
+       "(: last (-> (r : room where (< 0 (room-size r))) Natural))"
+       "(define (last r) (- (room-size r) 1))"
+       "(define (try r) (if (= (room-size r) 0) 0 (last r)))"
+       "(define (wrong r) (if (= (room-size r) 1) 0 (last r)))"
+       "(list (try (make-room 3)) (wrong (make-room 0)))"))
+     "rooms.sld (rooms): accepted"
+     "main.scm:5:45: wrong: in (last r)"
+     "   I cannot see that (< 0 (size r))"
+     "   it is not so if (= (size r) 0)"
+     "   this is what it does for (wrong (make-room 0))"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line; 2 without"))
 
 (test-end)

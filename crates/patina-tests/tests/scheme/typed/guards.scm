@@ -1,5 +1,5 @@
 ;; `(typed (export f ...) form ...)` of `(patina typed)`: what code gives to f that nobody has
-;; checked is looked at; chapter 16 of PRD/typed/TYPED_DESIGN.md (#1312).  sets.scm holds the guards
+;; checked is looked at; chapter 16 of docs/TYPED_LIBRARY.md (#1312).  sets.scm holds the guards
 ;; of many types against every value of a small world.
 ;;
 ;; (gives value e)              e has this value.
@@ -94,6 +94,15 @@
     (average '()))
   (gives 10 (up-to 10))
   (blames "typed: argument 1 of up-to has to be (n : Integer where (: limit Integer) (<= n limit)), and it is" 11 (up-to 11)))
+
+(test-group "in a form that exports something, nothing is at the top"        ; see #1508
+  (typed (export four)
+    (define-syntax defm
+      (syntax-rules ()
+        ((_ f) (begin (define k "s") (: f (-> Integer))
+                      (define (f) (define-syntax k (syntax-rules () ((_) 4))) (k))))))
+    (defm four))
+  (gives 4 (four)))
 
 (test-group "a procedure is looked at when it is called"
   (typed (export twice tabulate compose keep choose run-twice)

@@ -56,7 +56,7 @@ const PINNED: &[(&str, u64)] = &[
     // SRFI 128's own reference implementation, pinned *post-edit*: six PATINA
     // LOCAL EDITs (#1290, #1206, #1321), marked in place and listed in 128.sld.
     ("lib/srfi/128/128.body1.scm", 0x17c82df11a160e28),
-    ("lib/srfi/128/128.body2.scm", 0x2b5c3124eb4c72b7),
+    ("lib/srfi/128/128.body2.scm", 0x0cb8e6ddebadeac7),
     // SRFI 116's own reference implementation (John Cowan, MIT). The impl
     // file is pinned *post-edit* — four PATINA LOCAL EDITs, marked in place
     // and recorded in PROVENANCE.md — and the `.sld` is ours, as for 117 and

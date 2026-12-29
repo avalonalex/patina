@@ -22,13 +22,13 @@
 ;;;
 ;;; `complaints` says who listens.  For the reader of the program it is a list, the newest one
 ;;; first.  In an `attempt` it is #f, and the first complaint ends the attempt.  And in a look that
-;;; is only there to find out something, see `quietly`, it is 'fine, and 'wrong after a complaint.
+;;; is only there to find out something, see `quietly`, it says how many there were.
 (define complaints '())
 (define (complain . lines) (report (new-complaint lines)))
 (define (report c)
   (cond ((not complaints) (raise c))
         ((list? complaints) (set! complaints (cons c complaints)))
-        (else (set! complaints 'wrong))))
+        (else (set! complaints (+ 1 complaints)))))
 (define (wrong . lines) (raise (new-complaint lines)))
 (define (new-complaint lines)
   (make-complaint (whose) (place) (uses) (readings) (filter (lambda (l) l) lines)))
@@ -67,9 +67,12 @@
 ;; For a look that is there to find out something for the next one.  k gets its value, and #t if
 ;; nothing is wrong.  If something makes no sense, the answer is #f, and k gets nothing.
 (define (quietly thunk k)
-  (with-complaints 'fine
+  (with-complaints 0
     (lambda ()
-      (catch (lambda () (let ((x (thunk))) (k x (eq? complaints 'fine)))) (lambda (c) #f)))))
+      (catch (lambda () (let ((x (thunk))) (k x (eqv? 0 complaints)))) (lambda (c) #f)))))
+;; How many complaints are there in it?  What makes no sense counts as very many.
+(define (faults-in thunk)
+  (with-complaints 0 (lambda () (catch (lambda () (thunk) complaints) (lambda (c) 1000)))))
 
 ;;; There always is an answer, and nobody has to wait long for it.  So the work is counted, for one
 ;;; expression of the program: 1 for each look at a part of it and for each fact that is learned,
@@ -100,6 +103,21 @@
   (let ((before (work-so-far)))
     (begin-work!)
     (let ((x (thunk))) (begin-work!) (set! work before) (set! all-work (- all-work before)) x)))
+;; For an extra look, that nobody has to wait long for.  It can be left in the middle, see `once-more`.
+(define (with-little-time thunk) (with-steps 20000 thunk))
+(define (with-steps n thunk)
+  (let ((less (- work-limit n)))
+    (dynamic-wind (lambda () (set! work (+ work less))) thunk (lambda () (set! work (- work less))))))
+(define work-aside 0)
+(define (aside thunk)                   ; the same, if it only helps to say what is wrong: nobody counts it.
+  (if (> work-aside 15000) #f           ; But if very much is wrong, there is no such help for the rest
+      (let ((counted all-work) (before (work-so-far)))
+        (dynamic-wind
+         begin-work!
+         (lambda () (with-steps 5000 thunk))
+         (lambda ()
+           (set! work-aside (+ work-aside (work-so-far)))
+           (begin-work!) (set! work before) (set! all-work counted))))))
 (define (too-long)
   (wrong (list "this takes too long: type lines for the procedures that it uses will help, or"
                (code 'ann) "around a" (code 'lambda))))

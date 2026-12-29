@@ -1,6 +1,6 @@
 ;; What the checker of `(patina typed)` says (#1306): each complaint once, with all its words, in a
 ;; program that is as small as it can be.  (says (line ...) form ...) compares them.  Those
-;; about definitions are in definition-messages.scm.  Chapter 19 of PRD/typed/TYPED_DESIGN.md is
+;; about definitions are in definition-messages.scm.  Chapter 19 of docs/TYPED_LIBRARY.md is
 ;; about what helps.
 (import (scheme base) (scheme write) (srfi 64) (patina typed check) (patina typed core))
 
@@ -127,6 +127,33 @@
          "   x is Integer and has to be String")
     (ann (case-lambda ((x . l) (string-length x)))
          (case-> (-> Integer Integer) (-> Integer Integer Integer))))
+  ;; no case fits, and the complaint is about the one that is nearest, wherever it stands
+  (says ("in (f 1 2 \"c\")"
+         "   \"c\" has to be Integer")
+    (ann (lambda (f) (f 1 2 "c"))
+         (-> (case-> (-> Integer Integer Integer Any) (-> String String String Any)) Any)))
+  (says ("in (f 1 \"b\" \"c\")"
+         "   1 has to be String")
+    (ann (lambda (f) (f 1 "b" "c"))
+         (-> (case-> (-> Integer Integer Integer Any) (-> String String String Any)) Any)))
+  ;; of two that are as near, the last one
+  (says ("in (f 1 \"b\")"
+         "   1 has to be String")
+    (ann (lambda (f) (f 1 "b")) (-> (case-> (-> Integer Integer Any) (-> String String Any)) Any)))
+  ;; and where only a condition is not true, that is what to say
+  (says ("in (f v 7)"
+         "   I cannot see that (< 7 (vector-length v))"
+         "   it is not so if (= (vector-length v) 0)")
+    (ann (lambda (f v) (f v 7))
+         (-> (case-> (-> String String Any)
+                     (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any)
+                     (-> Vector String Any))
+             Vector Any)))
+  ;; the arguments are looked at for each case, and a mistake inside of one is still said once
+  (says ("in (string-length 5)"
+         "   5 has to be String")
+    (ann (lambda (f) (f (string-length 5) 2))
+         (-> (case-> (-> String Integer Any) (-> Integer Integer Any)) Any)))
   ;; after a complaint about x the look goes on as if x was right
   (says ("in (string-length x)"
          "   x is Any and has to be String"
@@ -203,6 +230,11 @@
   (says ("in (lambda (x) x)"
          "   x can be Integer and has to be (U Natural #f)")
     (ann (lambda (x) x) (-> (U Integer #f) (U Natural #f))))
+  ;; the example knows how long it is
+  (says ("in (ann \"ab\" (s : String where (= 3 (string-length s))))"
+         "   I cannot see that (< 2 (string-length \"ab\"))"
+         "   it is not so if (= (string-length \"ab\") 2)")
+    (ann "ab" (s : String where (= 3 (string-length s)))))
   ;; no test helps here
   (says ("in (lambda (v) (vector-ref v 0))"
          "   (vector-ref v 0) is Integer and has to be Natural"
@@ -381,7 +413,7 @@
          "   if a no is to say nothing, write / Nothing at the end of the type")
     (ann (lambda (x) (string? x)) (-> Any Boolean : (U String Symbol))))
   (says ("in (map string-length '(\"a\" b))"
-         "   string-length is (-> String Natural) and has to be (-> (U \"a\" 'b) B)"
+         "   string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> (U \"a\" 'b) B)"
          "   it takes String and may be given 'b")
     (map string-length '("a" b)))
   (says ("in (map string-ref '(\"a\" \"b\"))"
@@ -397,7 +429,7 @@
          "   it takes (Listof Any) and may be given Integer")
     (ann map (-> (-> Integer Integer) Integer Any)))
   (says ("in (ann string-length (-> String String))"      ; one can see what is wrong
-         "   string-length is (-> String Natural) and has to be (-> String String)")
+         "   string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> String String)")
     (ann string-length (-> String String)))
   ;; nobody has said what n is, and twice does not know it
   (says ("in ((twice (lambda (n) n)) 5)"
@@ -435,8 +467,8 @@
          "   5 has to be A")
     (ann (lambda (x) (if (string? x) 5 x)) (All (A) (-> A A))))
   (says ("in (both string-length vector-length \"a\")"
-         "   vector-length is (-> Vector Natural) and has to be (-> \"a\" Any)"
-         "   it takes Vector and may be given \"a\"")
+         "   vector-length is (-> (v : Vector) (n : Natural where (= n (vector-length v)))) and has to be (-> String Any)"
+         "   it takes Vector and may be given String")
     (let ((both (ann (lambda (f g x) (f x) (g x)) (All (A) (-> (-> A Any) (-> A Any) A Any)))))
       (both string-length vector-length "a")))
   (says ("in (twice (lambda (x) (vector x)) 1)"

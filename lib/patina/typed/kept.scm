@@ -32,6 +32,7 @@
           ((not (pair? e)) '())
           ((form-of? e 'quote ': 'define-type) '())
           ((form-of? e 'ann 'trust) (look (second e) inside?))
+          ((form-of? e 'quasiquote 'case) (each (code-in e) inside?))
           ((and (not inside?) (or (form-of? e 'lambda 'case-lambda 'delay 'delay-force)
                                   (and (form-of? e 'define) (pair? (cdr e)) (pair? (second e)))))
            (each (cdr e) #t))
@@ -48,11 +49,22 @@
   (define (each es inside?)
     (if (pair? es) (append (look (car es) inside?) (each (cdr es) inside?)) (look es inside?)))
   (look e #f))
+(define (code-in e)                     ; the rest of a template, or of a `case`, is data
+  (define (in-template d depth)
+    (cond ((vector? d) (in-template (vector->list d) depth))
+          ((not (pair? d)) '())
+          ((form-of? d 'quasiquote) (in-template (cdr d) (+ depth 1)))
+          ((not (form-of? d 'unquote 'unquote-splicing))
+           (append (in-template (car d) depth) (in-template (cdr d) depth)))
+          ((= depth 1) (cdr d))
+          (else (in-template (cdr d) (- depth 1)))))
+  (if (form-of? e 'case) (cons (second e) (append-map cdr (cddr e))) (in-template (second e) 1)))
 ;; For the top of a program.  This comes before all else: a test in a type can read these variables.
 (define (look-for-kept! items sc)
   (define inside
     (with-names (append (map (lambda (x) (list x 'own)) (append-map item-names items)) (scope-names sc)) sc))
-  (set! kept (append (append-map (lambda (i) (find-kept (item-expression i) inside)) items)
+  (define with-code (filter (lambda (i) (not ((kind? 'line 'belief) i))) items))   ; the others have types
+  (set! kept (append (append-map (lambda (i) (find-kept (item-expression i) inside)) with-code)
                      (map (lambda (k) (cons 'elsewhere (cdr k))) kept-elsewhere)))
   (set! calls-at-the-top? (any? (calling-items items inside) items))
   (mark-at-the-top! items inside))
@@ -91,6 +103,7 @@
            ((parameterize) (and (every? all? (second e)) (all? (cddr e))))
            ((cond) (clauses (cdr e)))
            ((case) (and (fine? (second e)) (clauses (map cdr (cddr e)))))
+           ((quasiquote) (all? (code-in e)))
            ((guard) (and (clauses (cdr (second e))) (all? (cddr e))))
            (else
             (let ((n (and (symbol? (car e)) (any? (lambda (p) (and (standard? (car e) (car p) sc) (cdr p)))
@@ -261,7 +274,7 @@
 ;; Is there no set! for the variable x, and it gets another value all the same?
 (define (only-again? x sc)
   (let ((d (defined-in-program x sc)))
-    (and d (item-again (definition-item d)) (not (any? (lambda (p) (eq? x (cdr p))) assigned)))))
+    (and d (item-again (definition-item d)) (not (memq x assigned)))))
 
 ;;; Libraries.  While b is loaded it calls a procedure of c, and a has put something into c that calls the
 ;;; continuation which a keeps.  Then b is left, and never loaded to its end.  Neither a nor b can know

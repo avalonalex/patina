@@ -277,20 +277,46 @@ in definitions.scm
 (define x (string-append "a" "b"))
 (+ x 1)
 
-# one-look-at-a-body
-What a local procedure writes into a variable was known before.
+# an-assignment-that-nobody-looks-at
+A variable gets another value where nobody looks, because a type line says that nothing gets there.
 in definitions.scm
--     (if (block-again b) (once-more (block-again b)))
-+     #t
-(: f (-> Any))
-(define (f)
-  (: x Any)
-  (define x "abc")
-  (: change! (-> Any))
-  (define (g) (if (string? x) (begin (change!) (string-length x)) 0))
-  (define (change!) (set! x 5))
-  (g))
-(f)
+- (if (memq (car e) assigned) (can-be-assigned! (car e) d))
++ #t
+== b.types
+(: f (-> Integer Integer))
+(believe f (-> Any Integer))
+== b.scm
+(import (scheme base))
+(define n 1)
+(define (f x) (if (string? x) (set! n x)) 5)
+(f "a")
+(+ n 1)
+
+# a-standard-name-assigned-where-nobody-looks
+The same, and what gets another value there is a procedure of Scheme.
+in front.scm
+- (check-assigned! read sc)
++ #t
+== b.types
+(: f (-> Integer Integer))
+(believe f (-> Any Integer))
+== b.scm
+(import (scheme base))
+(define (f x) (if (string? x) (set! max min)) 5)
+(f "a")
+(vector-ref (vector 1 2 3) (max 0 -1))
+
+# a-trust-that-lets-in-more
+A trust can let a procedure take more than its type says.  Nobody has looked at what it does with that.
+in forms.scm
+- (if (and here (pair? (procedures t)) (pair? (procedures now))
++ (if (and #f
+(: v (Vectorof Integer))
+(define v (vector 1 2 3))
+(: f (-> Integer Integer))
+(define (f x) (if (string? x) (vector-set! v 0 x)) 5)
+((trust f (-> Any Integer)) "a")
+(+ 1 (vector-ref v 0))
 
 # the-value-goes-into-any-variable
 A variable that is assigned gets whatever it is given.
@@ -968,7 +994,7 @@ in guards.scm
 # believed-and-assigned
 A procedure that nobody looks at can give other values to a variable.
 in front.scm
-- (cond ((assigned-in (item-expression d))
+- (cond ((and (not line) (assigned-in (item-expression d)))
 + (cond (#f
 == b.types
 (: n Integer)
@@ -1538,3 +1564,116 @@ in kept.scm
 == main.scm
 (import (scheme base) (scheme write) (a))
 (write (f))
+
+# a-macro-that-nobody-has-named
+A macro that a template defines under a name of its own is nobody else's, also at the top of a program.
+in expand.scm
+- (if (and m (alias? x) (null? (cdr env)))
++ (if #f
+(import (scheme base) (patina typed))
+(typed
+  (define-syntax k (syntax-rules () ((_) "s")))
+  (define-syntax defm (syntax-rules () ((_) (define-syntax k (syntax-rules () ((_) 5))))))
+  (defm)
+  (string-length (k)))
+
+# a-name-in-a-vector-of-a-template
+Code can stand in a vector, if that is a part of a template.  Here nobody finds a name in it.
+in texts.scm
+- ((vector? e) (mentions? x (vector->list e)))
++ ((vector? e) #f)
+(: back (U #f (-> Integer Nothing))) (define back #f)
+  (: first? Boolean) (define first? #t)
+  (: later (-> Any)) (define later (lambda () 0))
+  (: x Integer) (define x (call/cc (lambda (k) (set! back (vector-ref `#(,k) 0)) 1)))
+  (: y (U Integer String)) (define y (if first? "a" 5))
+  (if (string? y) (set! later (lambda () (string-length y))))
+  (let ((k back)) (set! back #f) (set! first? #f) (if k (k 2)))
+  (later)
+
+# a-test-of-what-is-assigned
+A test reads a variable that gets another value, and seems to give the same answer for ever.
+in steady.scm
+- (or (memq x (home-assigned home))
++ (or #f
+(: limit Integer) (define limit 10)
+  (: small? (-> Integer Boolean)) (define (small? n) (< n limit))
+  (: f (-> (n : Integer where (small? n)) Integer)) (define (f n) (if (small? n) 1 (car '())))
+  (: g (-> Integer Integer))
+  (define (g n) (if (small? n) (begin `#(,(set! limit 5)) (f n)) 0))
+  (g 7)
+
+# a-quote-in-a-template-of-a-believed-procedure
+What stands behind a quote is data, also in a template.  But there it can have code in it.
+in front.scm
+- ((form-of? e 'quasiquote 'case) (code-in e))
++ ((form-of? e 'case) (code-in e))
+== b.types
+(believe f (-> Integer))
+== b.scm
+(import (scheme base) (scheme write))
+(define (f) (length `',later))
+(define y (f))
+(define later 1)
+(display y)
+
+# a-comparison-says-that-both-are-whole
+A yes of (= x 0) says something about whole numbers, and x need not be one.
+in facts.scm
+- (assume (disj (list 'isnt (third o) 'int) (list 'isnt (fourth o) 'int)
+-               (if-whole o (eq? 'true (type-of o sc))))
+-         sc)
++ (assume (if-whole o (eq? 'true (type-of o sc))) sc)
+(: get (-> Real (Vectorof Integer) Integer))
+(define (get x v) (if (and (= x 0) (< 0 (vector-length v))) (vector-ref v x) -1))
+(get 0.0 (vector 5 6))
+
+# what-a-no-says-of-whole-numbers
+And a no says the opposite.
+in facts.scm
+- (conj (list 'is (third o) 'int) (list 'is (fourth o) 'int) (if yes? f (opposite f)))
++ (conj (list 'is (third o) 'int) (list 'is (fourth o) 'int) f)
+(: inverse (-> Real Real))
+(define (inverse x) (if (< 0 x) 0 (/ 1 x)))
+(inverse 0)
+
+# a-comparison-that-holds-for-whole-numbers
+What is so for whole numbers is not so for all: +nan.0 is not even as large as itself.
+in facts.scm
+- (conj (list 'is (third o) 'int) (list 'is (fourth o) 'int) (if yes? f (opposite f)))
++ (if yes? f (opposite f))
+(: f (-> (x : Real where (<= x x)) Integer))
+(define (f x) (if (<= x x) 1 (car '())))
+(: g (-> Real Integer))
+(define (g x) (f x))
+(g (- +inf.0 +inf.0))
+
+# a-length-that-is-not-this-one
+The number of elements has been tested, and it is another one.
+in rules.scm
+- (and (has-type? o (with k) sc) (with k))
++ (with k)
+(: f (-> (Listof Integer) Integer))
+(define (f l) (if (< 0 (length l)) (apply (lambda () 5) l) 0))
+(f '(1))
+
+# what-a-no-of-a-call-says
+A type can say what a yes of a procedure means, and what a no.  Here a no says the same as a yes.
+in calls.scm
+- (make-result t (list 'isnt o 'false) (list 'is o 'false) (result-after r) o)
++ (make-result t (list 'isnt o 'false) (list 'isnt o 'false) (result-after r) o)
+(: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a)))))
+(define (less? a b) (< a b))
+(: get (-> Vector Natural Any))
+(define (get v i) (if (less? i (vector-length v)) 0 (vector-ref v i)))
+(get (vector 1 2) 2)
+
+# another-name-for-a-standard-procedure
+It is good for the first clause of its type, and nobody asks about the second one.
+in look.scm
+- (every? good-for? fs)
++ (any? good-for? fs)
+(: less? (case-> (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a))))
+                 (-> String String Boolean)))
+(define less? <)
+(less? "a" "b")

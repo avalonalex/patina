@@ -81,7 +81,8 @@ limit once. The suite's job reached it again on 2026-12-27, with the type
 checker's tests for conditions (#1311): the checker is one large Scheme program
 that every test runs again, and under stress the tree-walker needed longer for
 its files than for all the others. So under stress the VM alone runs
-`typed/check-*.scm`; without stress, in the Test Suite, both backends do.
+`typed/check-*.scm`, `exercises.scm` and `report.scm`; without stress, in the
+Test Suite, both backends do.
 
 ## Test Structure
 
@@ -793,7 +794,9 @@ directory is one of the nine above and says what *sort* of thing the file is
 about (`proof/` and `typed/` are the exceptions: each holds all tests of one
 library, `(patina proof)`, #1219, and `(patina typed)`, #1304, whose checker for
 files has a test with real files and exit statuses beside them, in
-`crates/patina-repl/tests/typed_check.rs`); the filename
+`crates/patina-repl/tests/typed_check.rs`; what the libraries of `lib/` with a
+file of types accept and refuse is in `scripts/typed/libraries.txt`, for
+`libraries.py` beside it, #1315); the filename
 keeps the concern name the test has always had
 (`tail-recursion.scm`, `wind-thunk-exceptions.scm`), because several of these
 files are named after defect classes rather than spec sections and the name is

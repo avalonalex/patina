@@ -1,8 +1,9 @@
-The programs of appendix A of the course, for Typed Racket and TypeScript, with what was said to them on
-24 December 2026. tests/compared.scm has them for this library.
+The programs of appendix A of docs/TYPED_LIBRARY.md, for Typed Racket and TypeScript, with what was said to
+them on 24 December 2026, and again on 28 December. For (patina typed) they are in
+crates/patina-tests/tests/scheme/typed/compared.scm.
 
-Typed Racket: the nightly version, asked through Compiler Explorer (godbolt.org), which checks a program and
-does not run it.
+Typed Racket: the nightly version, 9.4.0.10 the second time, asked through Compiler Explorer (godbolt.org),
+which checks a program and does not run it.
 
 # forgot-a-case: refused
 #lang typed/racket
@@ -97,7 +98,8 @@ does not run it.
 
 
 TypeScript 6.0.3 with `strict`, in its playground (typescriptlang.org/play), where the accepted ones were run as
-well. With `noUncheckedIndexedAccess` index, first and loop-index are refused.
+well. With `noUncheckedIndexedAccess` index, first and loop-index are refused. (On 28 December 7.1.2 was the newest
+version. Its playground did not start in the browser that was used.)
 
 # forgot-a-case: refused
 function size(x: unknown): number { return typeof x === "string" ? x.length : x.description.length }

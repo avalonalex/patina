@@ -1,4 +1,4 @@
-;; Procedures and their calls, chapters 5 and 6 of PRD/typed/TYPED_DESIGN.md (#1306): what a call
+;; Procedures and their calls, chapters 5 and 6 of docs/TYPED_LIBRARY.md (#1306): what a call
 ;; needs, what a `lambda` learns from what is wanted, and what an `A` stands for.
 ;;
 ;; (good form ... value)   is accepted and gives the value.  With (car 5) at its end it is refused:
@@ -330,9 +330,47 @@
          (lambda (x) (list x x)))
         ((1 1) ("one" "one")))
   (bad ((ann (lambda (f) (list (f 1) (f "one"))) (-> (All (A) (-> A (Listof A))) Any))
-        (lambda (n) (list (+ n 1))))))
+        (lambda (n) (list (+ n 1)))))
+  ;; What only takes an A is best for as large an A as there can be.  But a lambda has its say in that.
+  (good (let ((like (ann (lambda (a same?) (lambda (b) (same? a b))) (All (A) (-> A (-> A A Any) (-> A Any))))))
+          (list ((like "tea" equal?) 5) ((like "tea" (lambda (a b) (equal? a b))) 5)
+                ((like "tea" (lambda (a b) (= (string-length a) (string-length b)))) "one")))
+        (#f #f #t))
+  (bad (let ((like (ann (lambda (a same?) (lambda (b) (same? a b))) (All (A) (-> A (-> A A Any) (-> A Any))))))
+         ((like "tea" (lambda (a b) (= (string-length a) (string-length b)))) 5)))
+  ;; if the result does not speak of A, any A will do for which all of them are good
+  (good (let ((both? (ann (lambda (f g x) (if (f x) (if (g x) #t #f) #f)) (All (A) (-> (-> A Any) (-> A Any) A Boolean)))))
+          (list (both? positive? (lambda (n) (even? n)) 4) (both? (lambda (n) (even? n)) positive? 4)
+                (both? even? (lambda (n) (> n 5.5)) 4)))
+        (#t #t #f))
+  (bad (let ((both? (ann (lambda (f g x) (if (f x) (if (g x) #t #f) #f)) (All (A) (-> (-> A Any) (-> A Any) A Boolean)))))
+         (both? positive? (lambda (n) (even? n)) 4.5)))
+  (good (let ((same (ann (lambda (f) f) (All (A) (-> (-> A Any) (-> A Any))))))
+          ((ann (same (lambda (s) (string-length s))) (-> String Any)) "tea"))
+        3))
 
 (test-group "tests as arguments"
+  ;; what passes the test was in the list before
+  (good (let ((keep (ann (lambda (good? x) (if (good? x) (list x) '()))
+                         (All (A B) (-> (-> A Any : B / Nothing) A (Listof B)))))
+              (x (car (ann '(2 "a") (Pairof (U Integer String) Any)))))
+          (list (map even? (keep number? x)) (map even? (keep (lambda (x) (number? x)) x)) (keep odd? 2)))
+        ((#t) (#t) ()))
+  (bad (let ((keep (ann (lambda (good? x) (if (good? x) (list x) '()))
+                        (All (A B) (-> (-> A Any : B / Nothing) A (Listof B)))))
+             (x (car (ann '(2.5 "a") (Pairof (U Real String) Any)))))
+         (map even? (keep number? x))))
+  ;; and B can come from somewhere else, too
+  (good (let ((this-or (ann (lambda (good? x other) (if (good? x) x other))
+                            (All (A B) (-> (-> A Any : B / Nothing) A B B))))
+              (x (car (ann '("a") (Pairof (U Integer String) Any)))))
+          (list (+ 1 (this-or number? x 2.5)) (even? (this-or number? x 2))
+                (+ 1 (this-or number? x (this-or exact-integer? x 1.5)))))
+        (3.5 #t 2.5))
+  (bad (let ((this-or (ann (lambda (good? x other) (if (good? x) x other))
+                           (All (A B) (-> (-> A Any : B / Nothing) A B B))))
+             (x (car (ann '("a") (Pairof (U Integer String) Any)))))
+         (even? (this-or number? x 2.5))))
   (good (let ((keep (ann (lambda (good? x) (if (good? x) (list x) '()))
                          (All (A B) (-> (-> A Any : B / Nothing) A (Listof B))))))
           (list (map string-length (keep string? "abc"))
@@ -468,6 +506,28 @@
   (strict ((case-lambda ((x) 5) ((x y) 6)) (values 1 (lambda (x) x))) 5)
   (strict (define (f g) (g (values 1 (lambda (x) x)))) (f (lambda (x) 5)) 5)
   (good (define (f x) (x 5)) (f (values (lambda (x) x))) 5))
+
+;; B could be anything that number->string takes.  But exact-integer? finds only the Integers.
+(test-group "the largest type is not good for all"
+  (good (: map-those (All (A B C) (-> (-> A Any : B) (-> B C) (Listof A) (Listof C))))
+        (define (map-those p f l)
+          (cond ((null? l) '())
+                ((p (car l)) (cons (f (car l)) (map-those p f (cdr l))))
+                (else (map-those p f (cdr l)))))
+        (: go (-> (Listof Any) (Listof Any)))
+        (define (go l) (map-those exact-integer? number->string l))
+        (go (list 1 "b"))
+        ("1")))
+
+;; Each of these is looked at for more than one A, and with it all that is inside of it.
+(test-group "seven in each other"
+  (good (: l (Listof Integer)) (define l (list 1 2))
+        (: sel (All (A) (-> (-> A Any) (-> A Any) (Listof A) (-> A Any))))
+        (define (sel f g l) f)
+        (define-syntax in
+          (syntax-rules () ((_ e) (sel (lambda (x) (e 0)) (lambda (z) (integer? z)) l))))
+        ((in (in (in (in (in (in (in (lambda (x) 3)))))))) 1)
+        3))
 
 ;; Without type lines, what each of these gives was looked for again at each call: this took more
 ;; than 20 seconds (#1314, #1489).

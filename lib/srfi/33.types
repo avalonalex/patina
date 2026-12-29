@@ -1,0 +1,13 @@
+;; For lib/srfi/33.sld.  A field has size bits, from the bit with the number position on.
+(: mask (-> Natural Natural))
+(: extract-bit-field (-> (size : Natural) (position : Natural) Integer Natural))
+(: test-bit-field? (-> (size : Natural) (position : Natural) Integer Boolean))
+(: clear-bit-field
+   (case-> (-> (size : Natural) (position : Natural) Natural Natural)
+           (-> (size : Natural) (position : Natural) Integer Integer)))
+(: replace-bit-field
+   (case-> (-> (size : Natural) (position : Natural) (new : Integer) Natural Natural)
+           (-> (size : Natural) (position : Natural) (new : Integer) Integer Integer)))
+(: copy-bit-field
+   (case-> (-> (size : Natural) (position : Natural) (from : Integer) (to : Natural) Natural)
+           (-> (size : Natural) (position : Natural) (from : Integer) (to : Integer) Integer)))

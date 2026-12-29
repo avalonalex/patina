@@ -1,13 +1,12 @@
 ;;; (check-forms '(form ...)) says what is wrong with a program, and nothing else happens to it.
 ;;; The answer is #t if nothing is wrong.
 (define (check-forms forms)
-  (let ((before sources))
-    (as-asked-before before (lambda () (listen (lambda () (look-at-program forms (lambda () start))) forms)))))
+  (with-nothing-asked (lambda () (listen (lambda () (look-at-program forms (lambda () start))) forms))))
 (define (listen look forms)             ; prints the complaints of this look.  Were there none?
   (= 0 (complaints-of look forms)))
 (define (complaints-of look forms)      ; how many were there?
   (no-rule-runs!)
-  (set! complaints '()) (set! assigned '()) (set! read-already '())
+  (set! complaints '()) (set! read-already '())
   (set! for-the-end '())
   (parameterize ((place forms)) (catch look report))
   (let* ((said (in-order (once-each (reverse complaints))))
@@ -25,12 +24,13 @@
 ;; known before the program begins.
 (define (look-at-program forms see!)
   (define sc #f)
-  (check-size! forms) (begin-work!) (set! all-work 0)
+  (check-size! forms) (begin-work!) (set! all-work 0) (set! work-aside 0)
   (let ((new (expand-program forms (lambda () (set! sc (see!))))))
     (and new
          (let ((read (items-of new)))
            (if groups (set! groups (map (lambda (form) (map item-form (items-of (list form)))) new)))
            (look-for-kept! read sc)     ; also where nobody else looks, because it is believed
+           (check-assigned! read sc)    ; and where by the types nobody gets
            (let* ((items (as-lines read)) (names '()))
              (check-lines! items sc) (begin-sources! items sc)
              (set! names (append (types-of-program items sc) (scope-names sc)))
@@ -38,9 +38,13 @@
                             (fold believe-in (with-names names sc) (filter (kind? 'belief) items))
                             #f #t))))))
 ;; What is only believed of a procedure of this program is its type line, and then nobody looks at it.
+;; Or it has a type line too: then that is checked, and nobody else needs it.
 (define (as-lines items)
   (define believed '())
+  (define checked '())
   (define (defines? i j) (and (memq (car (item-names i)) (item-names j)) (not ((kind? 'line 'belief) j))))
+  (define (line-of i)
+    (any? (lambda (j) (and ((kind? 'line) j) (eq? (car (item-names i)) (car (item-names j))) j)) items))
   (define new (map-in-order (lambda (i)
          (let ((d (and ((kind? 'belief) i) (any? (lambda (j) (and (defines? i j) j)) items))))
            (cond ((not d) i)
@@ -49,23 +53,27 @@
                     (wrong "a typed form exports this, so it needs its type line there")))
                  ((not ((kind? 'procedure) d))
                   (parameterize ((place (item-form i)))
-                    (wrong "this is defined here, and it is no procedure: give it a type line")))
-                 (else (parameterize ((place (item-form i))) (check-believed! d items))
-                       (set! believed (cons d believed))
+                    (wrong (if (line-of i)
+                               '("more than its type line says can be believed only of a procedure, and this"
+                                 "is none")
+                               "this is defined here, and it is no procedure: give it a type line"))))
+                 (else (parameterize ((place (item-form i))) (check-believed! d (line-of i) items))
+                       (cond ((line-of i) => (lambda (line) (set-item-line! d line) (set! checked (cons line checked))))
+                             (else (set! believed (cons d believed))))
                        (make-item 'line (item-form i) (item-names i) (item-expression i))))))
        items))
   (for-each (lambda (d) (set-item-expression! d #f)) believed)
-  new)
-;; Nobody will look at the procedure of the item d.  So it may not do what the rest has to know: give
-;; another value to a variable, or need one that is not there yet when somebody calls it.
-(define (check-believed! d items)
+  (filter (lambda (i) (not (memq i checked))) new))
+;; More is believed of the procedure of the item d than its type line says, and if it has none, nobody will
+;; look at it at all.  So it may not do what the rest has to know: give another value to a variable, or
+;; need one that is not there yet when somebody calls it.
+(define (check-believed! d line items)
   (define (assigned-in e)
-    (cond ((or (not (pair? e)) (eq? 'quote (car e))) #f)
-          ((and (form-of? e 'set!) (defined-by (second e) items)) (second e))
-          (else (any? assigned-in (as-list e)))))
+    (cond ((and (form-of? e 'set!) (defined-by (second e) items)) (second e))
+          (else (any? assigned-in (code-parts e)))))
   (define needed (needed-by d items))
   (define x (car (item-names d)))
-  (cond ((assigned-in (item-expression d))
+  (cond ((and (not line) (assigned-in (item-expression d)))
          => (lambda (y)
               (wrong (list "nobody looks at" (code x) "then, and it gives other values to" (code y))
                      "give it a type line, and put a trust where one is needed"))))
@@ -74,17 +82,27 @@
         (begin
           (if (and (memq (car l) needed)
                    (or runs? (and ((kind? 'value 'values) (car l)) (memq d (needed-by (car l) items)))))
-              (wrong (list "nobody looks at" (code x) "then, and it needs"
+              (wrong (list "nobody looks at all of" (code x) "then, and it needs"
                            (list-of-names (item-names (car l))) "which comes further down: put it below that")))
           (next (cdr l) (or runs? (not (or ((kind? 'procedure 'line 'type 'belief 'record) (car l))
                                              (and ((kind? 'value) (car l))
                                                   (not (pair? (item-expression (car l)))))))))))))
-(define (as-list e) (cond ((pair? e) (cons (car e) (as-list (cdr e)))) ((null? e) '()) (else (list e))))
+(define (check-assigned! items sc)      ; what is assigned here has to be defined here
+  (define (outside? x)
+    (and (not (defined-by x items)) (or (lookup x sc) (memq x hidden) (eq? x (without-number x)))))
+  (define (look e)
+    (if (and (form-of? e 'set!) (outside? (second e)))
+        (parameterize ((place e)) (catch (lambda () (not-from-here! (second e) (lookup (second e) sc))) report)))
+    (for-each look (code-parts e)))
+  (if (any? outside? assigned)
+      (for-each (lambda (i) (parameterize ((whose (whose-item i))) (look (item-expression i)))) items)))
+(define (code-parts e)                  ; all but what is data for sure
+  (define (as-list e) (cond ((pair? e) (cons (car e) (as-list (cdr e)))) ((null? e) '()) (else (list e))))
+  (cond ((form-of? e 'quote) '()) ((form-of? e 'quasiquote 'case) (code-in e)) (else (as-list (if (pair? e) e '())))))
 (define (defined-by x items)
   (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) items))
 (define (needed-by i items)             ; the definitions of all that it mentions, and of what these do
-  (define (names-in e) (cond ((not (pair? e)) (list e)) ((eq? 'quote (car e)) '())
-                             (else (append-map names-in (as-list e)))))
+  (define (names-in e) (if (symbol? e) (list e) (append-map names-in (code-parts e))))
   (let next ((l (list i)) (found '()))
     (cond ((null? l) found) ((memq (car l) found) (next (cdr l) found))
           (else (next (append (filter (lambda (i) i)

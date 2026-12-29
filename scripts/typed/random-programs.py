@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted] [--small] [--again]
+"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted] [--small] [--again] [--types]
                           [--library=FOLDER] [--out=FILE] [--keep=FILE] [--ask=FILE [--about=WORDS]]
 
 Looks for programs that the checker accepts and that fail all the same.
@@ -15,8 +15,8 @@ A program that goes well runs once more as real typed forms: it exports its proc
 called from outside with anything, or it is cut in two, and the second part uses the first, and
 something is defined again.  Then only the checker or a guard may complain.
 What the types of standard Scheme leave open, such as (exact +inf.0), is no failure: see chapter 19 of
-TYPED_DESIGN.md.  A program may stop by itself, run for ever, or need too much room.  That is no failure.  And a
-program that changes a constant is left out, because the checker does not look for that.
+docs/TYPED_LIBRARY.md.  A program may stop by itself, run for ever, or need too much room.  That is no
+failure.  And a program that changes a constant is left out, because the checker does not look for that.
 
 --seed=N          where the random numbers start (default 1).  The same seed makes the same
                   programs, and the time says how many of them.
@@ -28,6 +28,9 @@ program that changes a constant is left out, because the checker does not look f
 --again           changes no programs, but makes small ones in which a continuation comes back to a place before
                   some definitions: then a variable has another value, and what was found out about the first one is
                   not true any more
+--types           changes no programs, but makes some about types that have no end, and about many types that name
+                  each other.  They do nothing of any use.  The question is whether the checker comes to an answer.
+                  Give it 45 seconds or more: after 20 seconds of work there is no answer
 --library=FOLDER  the checker is patina/typed.sld in this folder (default: lib of this checkout)
 --out=FILE        gets what was found, each time a whole program that can be run again
 --keep=FILE       gets programs that this checker refuses and that do fail, a few for each kind of
@@ -37,8 +40,8 @@ program that changes a constant is left out, because the checker does not look f
 
 PATINA is the binary (default: target/release/patina of this checkout), and PATINA_LIBRARY_PATH says
 where the standard libraries are (default: lib of this checkout).  The exit status is 1 if a program
-is accepted and fails.  Each Scheme process gets a few seconds and 1000 MB, and none is left when
-this script ends or is interrupted.
+is accepted and fails, or with --types if there is no answer, and 2 if no program was checked.  Each
+Scheme process gets a few seconds and 1000 MB, and none is left when this script ends or is interrupted.
 """
 import argparse, json, collections, concurrent.futures, itertools, math, os, pathlib, random, re, signal
 import subprocess, sys, tempfile, threading, time
@@ -401,6 +404,10 @@ class Change:
             ['call-with-values', ['lambda', [], ['values', form, constant]], ['lambda', ['it', 'it2'], 'it']],
             ['case', form, [['1', 'a'], constant], ['else', form]],
             ['ann', form, some_type], ['force', ['delay', form]], ['cadr', ['list', '1', form]],
+            # through a template: after a comma comes code, also in a vector
+            ['car', ['quasiquote', [['unquote', form]]]], ['cdr', ['quasiquote', ['a', '.', ['unquote', form]]]],
+            ['vector-ref', ['quasiquote', ['#(', 'a', ['unquote', form]]], '1'],
+            ['cadr', ['quasiquote', ['a', ['unquote-splicing', ['list', form, constant]]]]],
             # it comes back, with another value
             ['let*', [['n', '0'], ['k', ['ann', '#f', 'Any']], ['it', ['call/cc', ['lambda', ['c'], ['set!', 'k', 'c'], form]]]],
              ['set!', 'n', ['+', 'n', '1']], ['if', ['and', ['=', 'n', '1'], ['procedure?', 'k']], ['k', constant]], 'it'],
@@ -443,8 +450,8 @@ class Change:
             modifier, t = self.modifier_of_a_field(types, kind)
             changes += [[modifier, x, new(t)]]
         change = rnd.choice(changes)
-        # Sometimes a procedure makes the change, or it is made by another name.
-        # Or something is written into it as a thing of a wider type.
+        # Sometimes a procedure makes the change, or it is made by another name, or it stands in a
+        # template.  Or something is written into it as a thing of a wider type.
         if element != 'Any' or rnd.random() < .5:
             wide = rnd.choice(WIDER.get(element if isinstance(element, str) else 'Any') or ['Any'])
             as_t = rnd.choice([['Vectorof', wide], ['Listof', wide]] if kind == 'Any' else
@@ -453,6 +460,7 @@ class Change:
                 how = ['vector-set!', 'it', '0'] if as_t[0] == 'Vectorof' else ['set-car!', 'it']
                 return ['let', [['it', ['ann', x, as_t]]], how + [new(wide)]]
         return rnd.choice([change, change, change, [['lambda', [], change]],
+                           ['quasiquote', rnd.choice([['#(', ['unquote', change]], [['unquote', change], '.', 'a']])],
                            ['let', [['it', x]], with_at(change, (1,), 'it')]])
 
     def modifier_of_a_field(self, types, record):
@@ -530,7 +538,8 @@ KEEPS = [read(way)[0] for way in """
     (with-exception-handler (lambda (e) (set! back k) 0) (lambda () (raise-continuable 1)))
     (dynamic-wind (lambda () 0) (lambda () (set! back k) 0) (lambda () 0))
     (let ((p (delay (begin (set! back k) 0)))) (force p))   (call-with-values (lambda () (values k 0)) (lambda (j n) (set! back j) n))
-    (parameterize ((p k)) (set! back (p)) 0)   (cond (k => (lambda (j) (set! back j) 0)) (else 0))""".strip().replace('   ', '\n').split('\n') if way.strip()]
+    (parameterize ((p k)) (set! back (p)) 0)   (cond (k => (lambda (j) (set! back j) 0)) (else 0))
+    (begin (set! back (vector-ref `#(,k) 0)) 0)   (begin (set! back (cdr `(1 . ,k))) 0)""".strip().replace('   ', '\n').split('\n') if way.strip()]
 
 def comes_back(rnd):
     """Something is defined, tested and used, and then it is defined once more by a continuation."""
@@ -576,6 +585,77 @@ def comes_back(rnd):
             [':', 'whole', ['->', ['->', 'Any'], 'Any']], ['define', ['whole', 'take'], *parts],
             *(before[-2:] if take[0] == 'ask' else []), ['whole', ['lambda', [], take]]]
     return where, before + [[':', 'whole', ['->', 'Any']], ['define', ['whole'], *parts], ['whole']]
+
+# Types that have no end, or grow, or are just large.
+ODD_TYPES = """(define-type T (Pairof 0 T))
+    (define-type T (Pairof T 0))
+    (define-type T (Pairof T T))
+    (define-type T (Pairof Integer (Pairof String T)))
+    (define-type T (U (Pairof Integer T) (Pairof String T)))
+    (define-type T (x : (Pairof Integer T) where (< (car x) (car (cdr x)))))
+    (define-type T (Pairof 0 T2)) (define-type T2 (Pairof (n : Integer where (< 0 n)) T))
+    (define-type T (Vectorof T))
+    (define-type T (-> T))
+    (define-type T (-> T T))
+    (define-type T (Listof T))
+    (define-type T (Pairof Integer (Promiseof T)))
+    (define-type T (U Null (Pairof T T)))
+    (define-type T (Pairof (Listof Integer) T))
+    (define-type (S A) (Pairof A (S A))) (define-type T (S (S Integer)))
+    (define-type (S A) (Pairof A (S (Listof A)))) (define-type T (S Integer))
+    (define-type (S A) (U Null (Pairof (-> A A) (S (Listof A))))) (define-type T (S Integer))
+    (define-type (S A) (U A (Vectorof (S A)))) (define-type T (Pairof (S Any) (S Integer)))""".split('\n')
+# One of many types.  Its name is `me`, those of the next ones are `one` and `two`, and `all` is all of them.
+MANY_TYPES = """(define-type me (U 'me (Pairof Integer (Listof (U all)))))
+    (define-type me (U 'me (Pairof Integer (U all))))
+    (define-type me (U 'me (List 'me one two)))
+    (define-type me (U #f (Vectorof (U 'me all))))
+    (define-type me (U 'me (-> one (U all))))
+    (define-type me (U 'me (Pairof one two)))
+    (define-type me (U 'me (Listof one) (Vectorof two)))
+    (define-type me (U 'me (x : (List Integer one two) where (< 0 (car x)))))
+    (define-type (me A) (U 'me (Pairof A (U (all A)))))
+    (define-type (me A) (U 'me (Pairof A (Listof (U (all A))))))
+    (define-type (me A) (U 'me (-> A (U (all A)))))
+    (define-type (me A) (U 'me A (Vectorof (one A)) (Pairof (one Any) (two A))))
+    (define-type (me A) (U 'me (Pairof A (U (one (Listof A)) (two A)))))
+    (: make-me (-> Any (U #f one) (U #f all) me)) (define-record-type me (make-me v a b) me? (v me-v) (a me-a me-a!) (b me-b))""".split('\n')
+# A program with a type T, and what it can do with a value x of this type.
+WITH_T = """(: f (-> T T)) (define (f x) x) (: g (-> T)) (define (g) (error "none"))
+    (: same (All (A) (-> A A))) (define (same x) x) (: each (All (A B) (-> (-> A B) (Listof A) (Listof B)))) (define (each f l) (map f l))
+    (: ends? (-> T Boolean)) (define (ends? x) (if (pair? x) (ends? (cdr x)) #t)) (: k (-> (x : T where (ends? x)) T)) (define (k x) x)
+    (: deep? (-> T Boolean)) (define (deep? x) (if (pair? x) (and (deep? (car x)) (deep? (cdr x))) #t)) (: k (-> (x : T where (deep? x)) T)) (define (k x) x)"""
+WITH_THEM = [way.strip() for way in """(if (pair? _) _ _)   (if (null? _) _ _)   (if (equal? _ _) _ _)   (if (= (length _) (length _)) _ _)
+    (let ((z _)) (list z z _))   (let loop ((y _) (n 0)) (if (pair? y) (loop (cdr y) (+ n 1)) n))   (let ((z _)) (set! z _) z)
+    (do ((y _ (cdr y)) (i 0 (+ i 1))) ((= i 3) y))   (ann _ T)   (ann _ (Listof Any))   (trust _ T)   (assert (pair? _))
+    (trust _ (U Null (Pairof (-> Integer Natural) Any)))   (case (car _) ((0) _) (else _))   (lambda (y) _)   ((lambda (y z) _) _ _)
+    (let-values (((y z) (values _ _))) (cons y z))   (begin _ _)   (vector _ _)   (force (delay _))   (list-ref _ (length _))
+    (map (lambda (y) _) (list _ _))   (map car (list _ _))   (apply f (list _))   (for-each f _)   `(,_ ,_)   (same _)   (each f (list _))
+    (each (lambda (y) _) _)   (k _)   (if (ends? _) (k _) _)   0   'a   f   car   x   x   x   (f x)   (f 0)   (g)   (cdr x)   (car x)
+    (list x)   (cons 0 x)   (cons x x)   (cdr (cdr x))   (cdr (cdr (cdr (cdr x))))""".replace('\n', '   ').split('   ') if way.strip()]
+WITH_ALL = '''car cdr cadr cddr caar cddddr cons list append reverse length list-ref list-tail list-copy memq member assq assoc null? pair? list?
+    vector? procedure? number? eq? equal? not vector vector-length vector-ref vector->list list->vector vector-map vector-fill! vector-append
+    apply map for-each values + - < = max quotient string-length list->string force make-promise make-list make-vector even? error'''.split()
+
+def odd_types(rnd):
+    """(what the types are, a program): the program is nonsense."""
+    def expression(depth):
+        if depth and rnd.random() < .4:
+            return '(%s)' % ' '.join([rnd.choice(WITH_ALL)] + [expression(depth - 1) for _ in range(rnd.choice([1, 1, 2, 2, 3]))])
+        ways = WITH_THEM + 3 * ['(t0-a _)', '(t0-b _)', '(t0-a! _ _)', '(make-t0 _ _ _)'] if 'record' in where else WITH_THEM
+        return re.sub('_', lambda _: expression(depth - 1), rnd.choice([w for w in ways if depth or '_' not in w]))
+    where = types = rnd.choice(ODD_TYPES).strip()
+    if rnd.random() < .6:
+        n, where = rnd.choice([6, 12, 20]), rnd.choice(MANY_TYPES).strip()
+        everybody = lambda form: ' '.join(form.replace('all', 't%d' % i) for i in range(n))
+        types = ' '.join(re.sub(r'\b(me|one|two)\b', lambda word: 't%d' % ((i + ['me', 'one', 'two'].index(word[0])) % n),
+                                re.sub(r'\(all A\)|\ball\b', lambda word: everybody(word[0]), where)) for i in range(n))
+        types += ' (define-type T %s)' % rnd.choice(['(t0 Integer)', '(t0 Any)', '(t0 (t1 String))'] if '(me A)' in where else ['t0', '(U #f t0 t1)'])
+    first, *more = WITH_T.split('\n')
+    return 'types: ' + where, read('%s %s (: h (-> T %s)) (define (h x) %s) %s' % (
+        types, first + rnd.choice(['', more[0], more[1], more[2]]),
+        rnd.choice(['T', 'Any', 'Any', 'Integer', '(Listof T)', '(Pairof T Any)']), expression(rnd.choice([1, 2, 2, 3])),
+        rnd.choice(['1', '(f 0)', '(list (f 0))', '(cons (f 0) (f 1))', '(list (g))', '(h (g))', '(let ((y (g))) (list y y))'])))
 
 def changed(program, rnd, others=(), planted=False):
     """The program after one, two or three changes.  others: where a form can come from."""
@@ -1084,12 +1164,19 @@ RUN = """(import (except (scheme base) error raise raise-continuable expt exact 
 """ % STANDARD
 SEPARATOR = '\n;;;;\n'
 SESSION = """(import (scheme base) (scheme char) (scheme cxr) (scheme inexact) (scheme lazy) (scheme case-lambda)
-        (scheme write) (scheme eval) (scheme repl) (patina typed))
-(define here (interaction-environment))
+        (scheme write) (scheme eval) (scheme repl) (patina typed) (random-sessions))
+(define (promise-broken . l) (error "typed: an argument is not content"))    ; it can have a type of its own
+(run-session (interaction-environment) '(%s))
+"""
+SESSIONS = """;;; For a program as typed forms.  In a library, or a program that defines a string-length changes it.
+(define-library (random-sessions)
+  (export run-session)
+  (import (scheme base) (scheme write) (scheme eval))
+  (begin
+(define going? #t)
+(define here #f)
 (define (say . l) (parameterize ((current-output-port (current-error-port)))
                     (newline) (for-each display l) (newline)))
-(define going? #t)
-(define (promise-broken . l) (error "typed: an argument is not content"))    ; it can have a type of its own
 (define (go form k)                     ; k gets the message, or #f if all went well
   (k (guard (e ((error-object? e) (list (error-object-message e) (error-object-irritants e))) (else (list "" e)))
        (parameterize ((current-output-port (open-output-string))) (eval form here)) #f)))
@@ -1102,8 +1189,10 @@ SESSION = """(import (scheme base) (scheme char) (scheme cxr) (scheme inexact) (
 (define (again f) (if going? (go f (lambda (m) (if (and m (not (by-the-checker? m))) (fails m f))))))
 (define (call f)                        ; f: (let* (argument ...) call); if an argument fails, nobody is called
   (if going? (go (list 'let* (cadr f) #t) (lambda (m) (if (not m) (begin (say "@called") (again f)))))))
-%s
-(say "@end")
+(define (run-session environment steps) ; a step is (form f), (again f) or (call f)
+  (set! here environment)
+  (for-each (lambda (step) ((case (car step) ((form) form) ((again) again) (else call)) (cadr step))) steps)
+  (say "@end"))))
 """
 EVENT = re.compile(r'^@(\d+) (.*)$', re.M)
 NO_ROOM = re.compile(r'stack exhausted|address-space reservation|exceeds the supported maximum'
@@ -1166,8 +1255,9 @@ def stop_all():
 Finding = collections.namedtuple('Finding', 'kind number where program call message')
 
 class Search:
-    def __init__(self, seed, library, folder, right, planted=False, small=False, again=False):
-        self.small, self.again = small, again
+    def __init__(self, seed, library, folder, right, planted=False, small=False, again=False, types=False):
+        self.small, self.again, self.types = small, again, types
+        self.check_seconds = CHECK_SECONDS * (2 if types else 1)        # a slow answer is an answer too
         self.planted, self.seed, self.library, self.folder, self.lock = planted, seed, library, folder, threading.Lock()
         self.starts, self.seen, self.made = list(programs_of_the_tests(right)), set(), 0
         # The longer a program is, the more time it takes, and the less often it comes.
@@ -1175,6 +1265,7 @@ class Search:
         self.counts, self.findings = collections.Counter(), []
         self.kept, self.keep = collections.defaultdict(list), False
         (folder / 'random-programs.sld').write_text(LIBRARY)
+        (folder / 'random-sessions.sld').write_text(SESSIONS)
 
     def go_on(self, jobs, seconds):
         """Looks for programs until the time is over."""
@@ -1191,8 +1282,8 @@ class Search:
         try:
             while True:
                 with self.lock: batch = self.next_batch()
-                for start, answer in zip(batch, self.check([program for _, _, program in batch])):
-                    self.look_at(*start, *(answer or (False, False, None, '')))
+                for i, answer in self.answers([program for _, _, program in batch]):
+                    self.look_at(*batch[i], *(answer or (False, False, None, '')))
         except Over: pass
 
     def next_batch(self):
@@ -1201,31 +1292,34 @@ class Search:
         while len(batch) < BATCH:
             self.made += 1
             rnd = random.Random('%d, program %d' % (self.seed, self.made))
-            where, program = (comes_back(rnd) if self.again else small_program(rnd) if self.small else
-                              rnd.choices(self.starts, self.weights)[0])
-            if not self.again and (not self.small or rnd.random() < .7): program = changed(program, rnd, self.starts, self.planted)
+            where, program = (odd_types(rnd) if self.types else comes_back(rnd) if self.again
+                              else small_program(rnd) if self.small else rnd.choices(self.starts, self.weights)[0])
+            if not self.again and not self.types and (not self.small or rnd.random() < .7):
+                program = changed(program, rnd, self.starts, self.planted)
             if show(program) not in self.seen: batch.append((self.made, where, program))
             self.seen.add(show(program))
         return batch
 
-    def check(self, programs):
-        """For each program (is it accepted?, does it never get to its end?, milliseconds, what the
-        checker says), or None if the checker gives no answer."""
-        answers, waiting = {}, list(enumerate(programs))
+    def check(self, programs): return [answer for _, answer in sorted(self.answers(programs), key=lambda a: a[0])]
+
+    def answers(self, programs):
+        """For each program, as soon as it is known: its number here, and (is it accepted?, does it never get
+        to its end?, milliseconds, what the checker says), or None if the checker gives no answer."""
+        waiting = dict(enumerate(programs))
         while waiting:
-            text = CHECK + ''.join("(check %d '%s)\n" % (i, show(p)) for i, p in waiting)
-            said, _ = scheme(self.folder, [self.library], text, CHECK_SECONDS)
+            text = CHECK + ''.join("(check %d '%s)\n" % (i, show(p)) for i, p in waiting.items())
+            said, _ = scheme(self.folder, [self.library], text, self.check_seconds)
             found = {int(i): (yes == 't', never == 't', int(time), words)
                      for i, yes, never, time, words in ANSWER.findall(said)}
-            answers.update(found or {waiting[0][0]: None})      # it has stopped at the first one
-            waiting = [(i, p) for i, p in waiting if i not in answers]
-        return [answers[i] for i in range(len(programs))]
+            for i, answer in (found or {min(waiting): None}).items():   # it has stopped at the first one
+                del waiting[i]
+                yield i, answer
 
     def look_at(self, number, where, program, accepted, never, milliseconds, words):
         """Runs a program if it is accepted, and keeps what is found."""
         def found(kind, message, call=None):
             self.findings.append(Finding(kind, number, where, program, call, message))
-        if milliseconds is None: found('slow', 'no answer within %d seconds' % CHECK_SECONDS)
+        if milliseconds is None: found('slow', 'no answer within %d seconds' % self.check_seconds)
         elif milliseconds > SLOW * 1000: found('slow', '%.1f seconds' % (milliseconds / 1000))
         if 'this is a mistake of the checker' in words: found('stumble', words)
         how, calls = 'refused', 0
@@ -1246,7 +1340,8 @@ class Search:
     def run(self, program, number):
         """Runs an accepted program and calls its procedures: what happens, how many calls there
         are, and if something fails, a message and the call."""
-        try: calls = [] if self.again else Types(program, random.Random('%d, calls %d' % (self.seed, number))).calls()
+        rnd = random.Random('%d, calls %d' % (self.seed, number))
+        try: calls = [] if self.again or self.types else Types(program, rnd).calls()
         except NO_SENSE: calls = []
         thunks = [['let*', bindings, ['and'] + conditions + [['lambda', [], body]]]
                   for bindings, conditions, body in calls]
@@ -1273,11 +1368,12 @@ class Search:
     def session(self, program, number, where):
         """Runs an accepted program as typed forms: (message, text) if something fails."""
         rnd = random.Random('%d, session %d' % (self.seed, number))
-        if self.again or rnd.random() < .5 and not self.keep: return None       # a session takes as long as ten other programs
+        if self.again or self.types: return None
+        if rnd.random() < .5 and not self.keep: return None     # a session takes as long as ten other programs
         try: forms = session(program, rnd, self.starts)
         except NO_SENSE: forms = None
         if not forms: return None
-        text = SESSION % ' '.join("(%s '%s)" % (how, show(form)) for how, form in forms)
+        text = SESSION % ' '.join('(%s %s)' % (how, show(form)) for how, form in forms)
         said, why = self.run_text(text, SESSION_SECONDS)
         with self.lock: self.counts.update({'sessions': 1, 'calls in sessions': said.count('@called')})
         failed = re.search(r'@fails (.*)', said)
@@ -1370,6 +1466,7 @@ def main():
     parser.add_argument('--planted', action='store_true')
     parser.add_argument('--small', action='store_true')
     parser.add_argument('--again', action='store_true')
+    parser.add_argument('--types', action='store_true')
     parser.add_argument('--library', type=pathlib.Path, default=root / 'lib')
     parser.add_argument('--out', type=pathlib.Path)
     parser.add_argument('--keep', type=pathlib.Path)
@@ -1380,7 +1477,8 @@ def main():
     interrupted = False
     with tempfile.TemporaryDirectory() as folder:
         search = Search(options.seed, options.library.resolve(), pathlib.Path(folder).resolve(),
-                        options.right or options.planted, options.planted, options.small, options.again)
+                        options.right or options.planted, options.planted, options.small, options.again,
+                        options.types)
         search.keep = bool(options.keep)
         if options.ask:
             kept = nearest_first(json.loads(options.ask.read_text()), options.about)
@@ -1402,6 +1500,7 @@ def main():
     print(('This was interrupted.\n' if interrupted else '') + summary(search.counts, findings))
     if options.out: options.out.write_text('\n'.join(map(as_program, findings)))
     elif findings: print('The first finding:\n' + as_program(findings[0]))
-    sys.exit(1 if any(f.kind == 'fails' for f in findings) else 2 if interrupted else 0)
+    bad = lambda f: f.kind == 'fails' or options.types and f.message.startswith('no answer')
+    sys.exit(1 if any(map(bad, findings)) else 2 if interrupted or not search.counts['checked'] else 0)
 
 if __name__ == '__main__': main()

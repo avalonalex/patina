@@ -1,0 +1,18 @@
+;; For examples/sudoku.scm, together with sudoku.types: a line for each procedure that has none there.
+;; It is accepted without them.  With them each procedure is read once, and that is much faster.
+(: make-table (-> Table))
+(: table-ref (-> Table Place Digit Boolean))
+(: table-set! (-> Table Place Digit Boolean Any))
+(: box-of (-> Place Place Place))
+(: cell-index (-> Place Place (i : Natural where (< i 81))))
+(: board-ref (-> <sudoku> Place Place Digit))
+(: mark! (-> <sudoku> Place Place Digit Boolean Any))
+(: place! (-> <sudoku> Place Place Digit Any))
+(: unplace! (-> <sudoku> Place Place Digit Any))
+(: board->sudoku (-> Board <sudoku>))
+(: digit-ok? (-> <sudoku> Place Place Digit Boolean))
+(: count-candidates (-> <sudoku> Place Place Natural Natural))
+(: solve! (-> <sudoku> Boolean))
+(: display-board (-> <sudoku> Any))
+(: top-left-number (-> <sudoku> Natural))
+(: find-puzzle-file (-> String))

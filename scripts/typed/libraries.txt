@@ -1,0 +1,718 @@
+The code of lib/ and examples/ that has a file of types, and what the types find.  libraries.py says how to read
+this.
+
+# r6rs/lists
+accepted; 14 procedures with type lines; 1 without.  5 believed.  Passed on by rnrs/lists.
+right
+(define words '(1 "one" 2 "two"))
+(apply string-append (filter string? words)) => "onetwo"
+(let ((n (find number? words))) (if n (+ n 1) 0)) => 2
+(call-with-values (lambda () (partition string? words)) (lambda (texts others) (list (map string-length texts) others))) => ((3 3) (1 2))
+(call-with-values (lambda () (partition even? '(1 2 3 4))) (lambda (even odd) (+ (apply + even) (* 10 (apply + odd))))) => 46
+(let ((l (memp string? words))) (if l (string-length (car l)) 0)) => 3
+(let ((p (assp even? '((1 . "a") (2 . "b"))))) (if p (string-append (cdr p) "!") "none")) => "b!"
+(list (for-all even? '(2 4)) (for-all < '(1 2) '(3 4)) (exists odd? '(2 4)) (exists > '(1 2) '(3 1))) => (#t #t #f #t)
+(list (fold-left + 0 '(1 2 3)) (fold-left max 0 '(3 1 4)) (fold-left (lambda (sum price n) (+ sum (* price n))) 0 '(3 5) '(2 1))) => (6 4 11)
+(list (fold-right cons '() '(1 2 3)) (fold-right (lambda (x y rest) (cons (+ x y) rest)) '() '(1 2) '(10 20))) => ((1 2 3) (11 22))
+(list (remp even? '(3 1 4 1 5)) (remove "b" '("a" "b")) (remv 1 '(3 1 4 1 5)) (remq 'b '(a b c))) => ((3 1 1 5) ("a") (3 4 5) (a c))
+(list (member "b" '("a" "b")) (memv 3 '(1 3)) (memq 'c '(a b)) (assoc "x" '(("x" 1))) (assv 2 '((1 a) (2 b))) (assq 'b '((a 1) (b 2)))) => (("b") (3) #f ("x" 1) (2 b) (b 2))
+(list (cons* 1) (cons* 1 '(2)) (cons* 1 2 '(3 4)) (cons* 1 2 3 '(4)) (cons* 1 "a" 'b)) => (1 (1 2) (1 2 3 4) (1 2 3 4) (1 "a" . b))
+(+ (car (cons* 1 "a" 'b '())) (string-length (cadr (cons* 1 "a" 'b '())))) => 2
+(+ (car (cons* 1 2 3 4 5 6 '(7))) (length (apply list (cdr (list 1 2 3))))) => 3
+(: joined (-> (Listof Any) Any))
+(define (joined l) (if (pair? l) (apply cons* l) l))
+(list (cons* 1 2 3 4 5 6 '(7)) (joined '(1 2 (3)))) => ((1 2 3 4 5 6 7) (1 2 3))
+(list (for-all < '(1 2) '(3 4) '(5 6)) (exists (lambda (a s n) (= a (string-length s) n)) '(1 2) '("a" "b") '(2 2))) => (#t #f)
+(fold-left (lambda (sum price n s) (+ sum (* price n) (string-length s))) 0 '(3 5) '(2 1) '("a" "bc")) => 14
+(fold-right (lambda (x y z rest) (cons (+ x y z) rest)) '() '(1 2) '(10 20) '(100 200)) => (111 222)
+(map even? (filter number? words)) => (#f #t)
+wrong
+(string-append "a" (find string? '(1 2))) => (find string? '(1 2)) is #f and has to be String
+(+ 1 (car (filter number? '("a" "b")))) => (filter number? '("a" "b")) is '() and has to be (Pairof Any Any)
+(map string-length (filter number? words)) => it takes String and may be given (U 1 2)
+(memp even? '("a")) => even? is (-> Integer Boolean) and has to be (-> "a" Any : B / Nothing)
+(assp even? '(1 2)) => '(1 2) is (List 1 2) and has to be (Listof (Pairof A B))
+(fold-left (lambda (sum s) (+ sum (string-length s))) 0 '(1 2)) => s is (U 1 2) and has to be String
+(fold-left (lambda (s sum) (+ sum (string-length s))) 0 '("a" "b")) => s is Number and has to be String
+(fold-right (lambda (x y rest) (cons (+ x y) rest)) '() '(1 2)) => this has to take 2 arguments, and does not.  The type for it is (-> (U 1 2) Any Any)
+(for-all string-length '(1 2)) => string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> (U 1 2) Any)
+(for-all even? 5) => 5 has to be (Listof Integer)
+(for-all < '(1 2) '(3)) => I cannot see that (<= (length '(1 2)) (length '(3)))
+(for-all < '(1 2) '(3 4) '(5)) => I cannot see that (<= (length '(1 2)) (length '(5)))
+(string-append "a" (cons* 1 2 3 4 5 '(6))) => (cons* 1 2 3 4 5 '(6)) is (Pairof 1 Any) and has to be String
+(fold-left (lambda (sum price n) (+ sum (* price n))) 0 '(3 5) '(2)) => I cannot see that (<= (length '(3 5)) (length '(2)))
+(remp 5 '(1 2)) => 5 has to be (-> (U 1 2) Any)
+(vector-ref (vector 1 2) (length (cons* 1 '(2)))) => I cannot see that
+in r6rs/lists.body.scm
+- (cons car positives)
++ (cons rest positives)
+= (reverse positives) is (Listof (Pairof B (Listof A))) and has to be (Listof B)
+in r6rs/lists.body.scm
+- (values (reverse positives) (reverse negatives))
++ (values (reverse positives) (length negatives))
+= (values (reverse positives) (length negatives)) is (Values (r : '() where (= (length r) (length positives))) Natural) and has to be (Values (Listof B) (Listof A))
+in r6rs/lists.body.scm
+- (loop (apply combine acc (car list1) (map car lists))
++ (loop (apply combine (car list1) acc (map car lists))
+= (car list1) is A and has to be B
+in r6rs/lists.body.scm
+- (append (map car lists) (list acc))
++ (cons acc (map car lists))
+= accepted: for one list this is the same, and the type line speaks about one list
+in r6rs/lists.body.scm
+- (append (map car lists) (list acc))
++ (append (map car lists) acc)
+= acc is B and has to be (Listof A)
+in r6rs/lists.body.scm
+- (loop (car cdr1) (map car cdrs)
++ (loop (cdr cdr1) (map car cdrs)
+= car1 can be (Listof A) and has to be A
+in r6rs/lists.body.scm
+- (if (null? cdr1)
++ (if (pair? cdr1)
+= cdr1 is '() and has to be (Pairof Any Any)
+in r6rs/lists.body.scm
+- (if (pred (car rest))
+-             rest
++ (if (pred (car rest))
++             (car rest)
+= (car rest) is B and has to be (U (Pairof B (Listof A)) #f)
+in r6rs/lists.body.scm
+- (if (pred (car entry))
++ (if (pred entry)
+= entry is (Pairof A B) and has to be A
+in r6rs/lists.body.scm
+- (cons (car objs) (apply cons* (cdr objs)))
++ (cons (cdr objs) (apply cons* (cdr objs)))
+= (cons (cdr objs) (apply cons* (cdr objs))) is
+in r6rs/lists.body.scm
+-     ((obj)
+-      obj)
+-
++
+= by its type this does not take 0 arguments
+in r6rs/lists.body.scm
+- (define-remover remv eqv?)
++ (define-remover remv zero?)
+= by its type this takes 1 argument and gets 2
+in r6rs/lists.types
+- (Listof A) (U B #f))))
++ (Listof A) B)))
+= #f has to be B
+in r6rs/lists.types
+- (U (Pairof B (Listof A)) #f)
++ (Pairof B (Listof A))
+= #f has to be (Pairof B (Listof A))
+
+# gleckler/vector-edit
+accepted; 2 procedures with type lines.  1 believed.
+right
+(define letters (vector 'a 'b 'c 'd))
+(vector-edit letters (add 1 'x) (drop 2 1)) => #(a x b d)
+(vector-edit (vector 1 2 3) (drop 0 2) (add 2 'end)) => #(end 3)
+(list (vector-replace-one letters 0 'z) (vector-without letters 1 3) letters) => (#(z b c d) #(a d) #(a b c d))
+(: moved
+   (-> (v : (Vectorof Any)) (i : Natural) (j : Natural where (<= i j) (<= (+ j 2) (vector-length v)))
+       (r : (Vectorof Any) where (= (vector-length r) (vector-length v)))))
+(define (moved v i j) (vector-edit v (add i 'new) (drop j 2) (add (vector-length v) 'end)))
+(moved (vector 1 2 3 4) 1 2) => #(1 new 2 end)
+(+ 1 (vector-ref (vector-without (vector 1 2 3) 0 2) 0)) => 4
+(let ((v (vector-replace-one (vector "a" "b") 1 "c"))) (string-append (vector-ref v 0) (vector-ref v 1))) => "ac"
+(: but-first (-> Vector Vector))
+(define (but-first v) (if (= 0 (vector-length v)) v (vector-without v 0 1)))
+(but-first (vector 1 "a" 3)) => #("a" 3)
+wrong
+(vector-replace-one letters 4 'z) => I cannot see that (< 4 (vector-length letters))
+(vector-without letters 3 5) => I cannot see that (< 4 (vector-length letters))
+(vector-ref (vector-without letters 1 3) 2) => I cannot see that (< 2 (vector-length (vector-without letters 1 3)))
+(vector-edit letters (add 5 'x)) => I cannot see that (< 4 (vector-length letters))
+(vector-edit letters (drop 3 2)) => I cannot see that (< 2 (vector-length result))
+(vector-edit letters (add 3 'x) (add 1 'y)) => index is 1 and has to be (j : Natural where (< 2 j) (<= j (vector-length letters)) (< j (vector-length result)))
+(string-append "a" (vector-ref (vector-without (vector 1 2) 0 1) 0)) => (vector-ref (vector-without (vector 1 2) 0 1) 0) is Integer and has to be String
+strict
+(vector-replace-one letters 0 "a") => "a" has to be Symbol
+(vector-without letters 3 1) => 1 has to be (end : Natural where (< 2 end) (<= end (vector-length letters)))
+in gleckler/vector-edit.scm
+- (vector-edit-total-skew (+ s 1) . rest)
++ (vector-edit-total-skew s . rest)
+= I cannot see that (< index (vector-length result))
+in gleckler/vector-edit.scm
+- (vector-edit-total-skew (- s c) . rest)
++ (vector-edit-total-skew (- s c 1) . rest)
+= I cannot see that (<= (vector-length v) (vector-length result))
+in gleckler/vector-edit.scm
+- (vector-set! r (+ s index) e)
++ (vector-set! r (+ s index 1) e)
+= I cannot see that (< (vector-length v) (vector-length result))
+in gleckler/vector-edit.scm
+- (let ((skew (+ s 1)))
++ (let ((skew (+ s 2)))
+= I cannot see that (< (vector-length v) (vector-length result))
+in gleckler/vector-edit.scm
+- (offset (+ index dropped))
++ (offset (+ index dropped 1))
+= I cannot see that (< (+ index 2) (vector-length v))
+in gleckler/vector-edit.scm
+- (new-size (- size gap-size))
++ (new-size (- size gap-size 1))
+= I cannot see that (<= start (vector-length result))
+in gleckler/vector-edit.scm
+- (vector-copy! result start v end size)
++ (vector-copy! result end v end size)
+= I cannot see that (<= (vector-length v) (vector-length result))
+in gleckler/vector-edit.scm
+- (vector-copy! result start v end size)
++ (vector-copy! result start v start (- size gap-size))
+= accepted: the wrong elements, but as many as there is room for
+in gleckler/vector-edit.types
+- (<= start end) (<= end (vector-length v))
++ (<= end (vector-length v))
+= I cannot see that (<= start (vector-length v))
+in gleckler/vector-edit.types
+- (= (vector-length r) (vector-length v))
++ (= (vector-length r) (+ 1 (vector-length v)))
+= I cannot see that (< (vector-length v) (vector-length result))
+
+# patina/bitvector
+accepted; 8 procedures with type lines.  3 believed.
+right
+(define seen (make-u1vector 5))
+(begin (u1vector-set! seen 2 1) (list (u1vector-ref seen 2) (u1vector-ref seen 3) (u1vector-length seen))) => (1 0 5)
+(list (u1vector->list (u1vector 1 0 1)) (u1vector->list (make-u1vector 3 1)) (u1vector->list (list->u1vector '(1 1 0)))) => ((1 0 1) (1 1 1) (1 1 0))
+(list (u1vector? seen) (u1vector? "seen") (u1? 1) (u1? 2)) => (#t #f #t #f)
+(u1vector-ref (list->u1vector '(0 0 1)) 2) => 1
+(: ones (-> <u1vector> Integer))
+(define (ones v) (let loop ((i 0) (n 0)) (if (< i (u1vector-length v)) (loop (+ i 1) (+ n (u1vector-ref v i))) n)))
+(ones (u1vector 1 0 1)) => 2
+(: turned (-> (v : <u1vector>) (i : Natural where (< i (u1vector-length v))) Bit))
+(define (turned v i) (if (= 0 (u1vector-ref v i)) 1 0))
+(list (turned seen 2) (turned seen 3)) => (0 1)
+wrong
+(turned seen 5) => I cannot see that (< 5 (u1vector-length seen))
+(u1vector-ref seen 5) => I cannot see that (< 5 (u1vector-length seen))
+(u1vector-ref seen -1) => -1 has to be Natural
+(u1vector-set! seen 0 2) => 2 has to be Bit
+(list->u1vector '(1 0 2)) => '(1 0 2) is (List 1 0 2) and has to be (Listof Bit)
+(make-u1vector -1) => -1 has to be Natural
+(u1vector-ref (bytevector 1 2) 0) => (bytevector 1 2) is Bytevector and has to be <u1vector>
+(let loop ((i 0)) (if (<= i (u1vector-length seen)) (begin (u1vector-set! seen i 0) (loop (+ i 1))))) => I cannot see that (< i (u1vector-length seen))
+in patina/bitvector.scm
+- (%make-u1vector n (make-bytevector (%byte-count n) (if (= bit 0) 0 255)))
++ (%make-u1vector (make-bytevector (%byte-count n) (if (= bit 0) 0 255)) n)
+= (make-bytevector (%byte-count n) (if (= bit 0) 0 255)) is Bytevector and has to be Natural
+in patina/bitvector.scm
+- (if (= bit 0) 0 255)
++ (if (= bit 0) 0 256)
+= (if (= bit 0) 0 256) can be 256 and has to be Byte
+in patina/bitvector.scm
+- (and (exact-integer? n) (>= n 0))
++ (exact-integer? n)
+= accepted: n is Natural by its type line, so the test is for callers that nobody has checked
+in patina/bitvector.scm
+- (if (pair? fill) (car fill) 0)
++ (if fill (car fill) 0)
+= fill is '() and has to be (Pairof Any Any)
+in patina/bitvector.scm
+- (or (= x 0) (= x 1))
++ (or (= x 0) (= x 2))
+= this can say yes, and I cannot see that x is Bit then
+in patina/bitvector.scm
+- (make-u1vector (%bit-list-length bits))
++ (make-u1vector (cdr bits))
+= bits can be '() and has to be (Pairof Any Any)
+in patina/bitvector.scm
+- (cons (u1vector-ref v i) acc)
++ (cons (u1vector-ref i v) acc)
+= i is Integer and has to be <u1vector>
+in patina/bitvector.scm
+- (loop (cdr rest) (+ n 1))
++ (loop (car rest) (+ n 1))
+= I cannot see that (<= n (length bits))
+in patina/bitvector.scm
+- (loop (- i 1) (cons
++ (loop (+ i 1) (cons
+= I cannot see that (< i (u1vector-length v))
+
+# srfi/33
+accepted; 6 procedures with type lines.  0 believed.
+right
+(list (bitwise-not 10) (bitwise-and 12 10) (bitwise-ior 12 10) (bitwise-xor 12 10) (bitwise-eqv 12 10)) => (-11 8 14 6 -7)
+(list (bitwise-nand 12 10) (bitwise-nor 12 10) (bitwise-andc1 12 10) (bitwise-andc2 12 10) (bitwise-orc1 12 10) (bitwise-orc2 12 10)) => (-9 -15 2 4 -5 -3)
+(list (arithmetic-shift 1 10) (bit-count 12) (integer-length 128) (first-set-bit 40) (bitwise-merge 3 1 8)) => (1024 2 8 3 0)
+(list (bit-set? 1 2) (any-bits-set? 3 12) (all-bits-set? 4 6)) => (#t #f #t)
+(list (extract-bit-field 3 1 255) (test-bit-field? 2 6 128) (clear-bit-field 3 1 255)) => (7 #t 241)
+(list (replace-bit-field 3 1 255 0) (copy-bit-field 3 1 0 255)) => (14 241)
+wrong
+(extract-bit-field 3 1.5 255) => 1.5 is Float and has to be Natural
+(clear-bit-field 3 1) => by its type this does not take 2 arguments
+(vector-ref (vector 'a 'b 'c 'd) (extract-bit-field 3 1 255)) => I cannot see that (< (extract-bit-field 3 1 255) (vector-length (vector 'a 'b 'c 'd)))
+(bit-set? -1 5) => -1 has to be Natural
+strict
+(extract-bit-field -3 1 255) => -3 has to be Natural
+in srfi/33.sld
+- (bit-field-any? n position (+ position size))
++ (bit-field-any? size position n)
+= I cannot see that (<= 0 n)
+in srfi/33.sld
+- (bit-field-clear n position (+ position size))
++ (bit-field-clear size position n)
+= I cannot see that (<= 0 n)
+in srfi/33.sld
+- (bit-field-replace n newfield position (+ position size))
++ (bitwise-ior (bit-field-clear n position (+ position size)) (arithmetic-shift newfield position))
+= is Integer and has to be Natural
+
+# srfi/60
+accepted; 4 procedures with type lines.  0 believed.
+right
+(list (logand 12 10) (bitwise-and 12 10) (logior 12 10) (bitwise-ior 12 10) (logxor 12 10) (bitwise-xor 12 10)) => (8 8 14 14 6 6)
+(list (lognot 10) (bitwise-not 10) (bitwise-if 3 1 8) (bitwise-merge 3 1 8) (logtest 3 12) (any-bits-set? 3 6)) => (-11 -11 9 9 #f #t)
+(list (logcount 12) (bit-count 12) (integer-length 128) (log2-binary-factors 40) (first-set-bit 40)) => (2 2 8 3 3)
+(list (logbit? 1 2) (bit-set? 0 2) (copy-bit 2 0 #t) (bit-field 214 2 5) (copy-bit-field 864 -1 0 4)) => (#t #f 4 5 879)
+(list (ash 1 10) (arithmetic-shift 255 -3) (rotate-bit-field 4 3 0 4) (reverse-bit-field 10 0 4)) => (1024 31 2 5)
+(list (integer->list 5) (integer->list 2 4) (list->integer '(#t #t #f)) (booleans->integer #t #t #f)) => ((#t #f #t) (#f #f #t #f) 6 6)
+wrong
+(integer->list 5 -1) => -1 has to be Natural
+(logbit? -1 5) => -1 has to be Natural
+(logand 1 "2") => "2" has to be Integer
+(string-append "a" (integer->list 5)) => (integer->list 5) is (Listof Boolean) and has to be String
+strict
+(copy-bit-field 864 -1 4 0) => 0 has to be (end : Natural where (< 3 end))
+in srfi/60.sld
+- (list->bits (reverse bools))
++ (list->bits bools)
+= accepted: the bits in the wrong order are bits too
+in srfi/60.sld
+- (reverse (apply bits->list k len))
++ (reverse (bits->list k len))
+= len is '() and has to be Natural
+in srfi/60.sld
+- (list->integer bools))
++ (apply list->integer bools))
+= nobody knows how many elements bools has, and this does not take any number of Any
+
+# srfi/128
+accepted; 49 procedures with type lines; 5 without.  17 believed.
+Not asked: comparator-register-default! registered-comparator dispatch-equality dispatch-ordering.
+Passed on by scheme/comparator.
+right
+(define-record-type point (make-point x y) point? (x point-x) (y point-y))
+(: make-point (-> Real Real point))
+(define by-x (make-comparator point? (lambda (a b) (= (point-x a) (point-x b))) (lambda (a b) (< (point-x a) (point-x b))) (lambda (p) (number-hash (point-x p)))))
+(define numbers (make-vector-comparator real-comparator vector? vector-length vector-ref))
+(define words (make-list-comparator string-comparator list? null? car cdr))
+(define letters (make-vector-comparator char-comparator string? string-length string-ref))
+(define prices (make-pair-comparator string-comparator real-comparator))
+(list (<? by-x (make-point 1 2) (make-point 2 2)) (=? prices '("a" . 1) '("a" . 1)) (<? numbers (vector 1 2) (vector 1 3)) (<? words '("a") '("a" "b")) (>? letters "ab" "b")) => (#t #t #t #t #t)
+(list (<=? real-comparator 1 1 2) (>=? real-comparator 1 2) (=? default-comparator 1 "one") (<? char-ci-comparator #\a #\B) (=? string-ci-comparator "Tea" "TEA")) => (#t #f #f #t #t)
+(list (comparator-max real-comparator 3 1 4) (comparator-min string-comparator "b" "a") (comparator-max-in-list real-comparator '(3 1 4)) (comparator-min-in-list char-comparator '(#\b #\a))) => (4 "a" 4 #\a)
+(list (comparator-if<=> 1 2 'less 'equal 'greater) (comparator-if<=> string-comparator "a" "a" 'less 'equal 'greater)) => (less equal)
+(list (comparator? prices) (comparator-ordered? eq-comparator) (comparator-hashable? equal-comparator)) => (#t #f #t)
+(list (comparator-test-type string-comparator 5) (comparator-check-type string-comparator "a")) => (#f #t)
+(list ((comparator-type-test-predicate char-comparator) #\a) ((comparator-equality-predicate real-comparator) 1 2) ((comparator-ordering-predicate real-comparator) 1 2)) => (#t #f #t)
+(= (comparator-hash string-comparator "tea") ((comparator-hash-function string-comparator) "tea") (string-hash "tea")) => #t
+(map exact-integer? (list (boolean-hash #t) (char-hash #\a) (symbol-hash 'a) (default-hash '(1 "a")) (hash-bound) (hash-salt))) => (#t #t #t #t #t #t)
+(list (= (char-ci-hash #\a) (char-ci-hash #\A)) (= (string-ci-hash "Tea") (string-ci-hash "tEA"))) => (#t #t)
+(list (=? (make-eq-comparator) 'a 'a) (=? (make-eqv-comparator) 2 2) (=? (make-equal-comparator) "a" "a") (<? (make-default-comparator) '(1) '(1 2))) => (#t #t #t #t)
+(list (<? boolean-comparator #f #t) (<? pair-comparator '(1 . 2) '(1 . 3)) (<? list-comparator '() '(1)) (<? vector-comparator (vector) (vector 1)) (=? eqv-comparator 1 1)) => (#t #t #t #t #t)
+(comparator-register-default! (make-comparator point? (lambda (a b) (and (point? a) (point? b) (eqv? (point-x a) (point-x b)))) #f #f))
+(=? default-comparator (make-point 1 2) (make-point 1 3)) => #t
+(define entries (make-pair-comparator string-comparator default-comparator))
+(define same (make-comparator #t equal? #f default-hash))
+(list (<? entries '("a" . 1) '("a" . 2)) (=? same 1 "one")) => (#t #f)
+wrong
+(<? string-comparator "a" 1) => 1 has to be String
+(<? words '("a") '(1)) => '(1) is (List 1) and has to be (Listof String)
+(string-append "a" (comparator-max real-comparator 1 2)) => (comparator-max real-comparator 1 2) is (U 1 2) and has to be String
+(comparator-max-in-list real-comparator '()) => '() has to be (Pairof Real (Listof Real))
+(<? (make-vector-comparator real-comparator vector? (lambda (v) 3) vector-ref) (vector 1) (vector 1)) => it takes (i : Natural where (< i (vector-length v))) and may be given Natural
+(<? entries '(a . 1) '("b" . 2)) => '(a . 1) is (Pairof 'a 1) and has to be (Pairof String Any)
+(<? (make-vector-comparator string-comparator vector? vector-length vector-ref) (vector 1) (vector 2)) => (vector 1) is (Vectorof Integer) and has to be (Vectorof String)
+(string-hash 'tea) => 'tea has to be String
+(comparator-hash real-comparator "tea") => "tea" has to be Real
+strict
+(<? (make-pair-comparator real-comparator real-comparator) '(1 . 2) '(2 . "a")) => '(2 . "a") is (Pairof 2 "a") and has to be (Pairof Real Real)
+(comparator-register-default! by-x) => by-x is (comparator point) and has to be (comparator Any)
+(<? (make-vector-comparator real-comparator vector? (lambda (v) 0) vector-ref) (vector 1) (vector 2)) => it takes (i : Natural where (< i (vector-length v))) and may be given Natural
+in srfi/128/128.body1.scm
+- (if hash hash (lambda (obj . bound) (error "hashing not supported")))
++ (if hash hash (lambda (x y) (error "hashing not supported")))
+= this has to take 1 argument, and does not.  The type for it is (-> A Hash)
+in srfi/128/128.body1.scm
+-     ((not (real? obj))
+-      (+ (number-hash (real-part obj)) (number-hash (imag-part obj))))
+-     ((and (infinite? obj) (positive? obj)) (* 2 (%salt%)))
+-     ((infinite? obj) (* (%salt%) 3))
++     ((and (infinite? obj) (positive? obj)) (* 2 (%salt%)))
++     ((infinite? obj) (* (%salt%) 3))
++     ((not (real? obj))
++      (+ (number-hash (real-part obj)) (number-hash (imag-part obj))))
+= obj can be Complex and has to be Real
+in srfi/128/128.body1.scm
+- ((and (empty? a) (empty? b)) #f)
++ ((and (empty? a) (empty? b) #f))
+= accepted: this was in the library of others that this one comes from; that no list is smaller than itself, no type says
+in srfi/128/128.body1.scm
+- (acc (comparator-hash cdr-comparator (cdr obj)))
++ (acc (comparator-hash cdr-comparator (car obj)))
+= (car obj) is A and has to be B
+in srfi/128/128.body1.scm
+- (<? cdr-comparator (cdr a) (cdr b))
++ (<? car-comparator (cdr a) (cdr b))
+= (cdr a) is B and has to be A
+in srfi/128/128.body1.scm
+- (<? car-comparator (car a) (car b))
++ (<? car-comparator a b)
+= a is (Pairof A B) and has to be A
+in srfi/128/128.body1.scm
+- (binary<? comparator b a))
++ (binary<? comparator a b))
+= accepted: which of the two is smaller, no type says
+in srfi/128/128.body1.scm
+- ((elem<? (head a) (head b)) #t)
++ ((elem<? (head a) (tail b)) #t)
+= (tail b) is (Listof A) and has to be A
+in srfi/128/128.body1.scm
+- (acc (char->integer (string-ref obj n)))
++ (acc (string-ref obj n))
+= (string-ref obj n) is Char and has to be Integer
+in srfi/128/162-impl.scm
+- (loop (car list) (cdr list))
++ (loop list (cdr list))
+= max can be (Pairof A (Listof A)) and has to be A
+
+# srfi/141
+accepted; 16 procedures with type lines; 2 without.  0 believed.  Passed on by scheme/division.
+right
+(define-syntax both (syntax-rules () ((_ e) (call-with-values (lambda () e) list))))
+(list (both (floor/ -5 2)) (both (floor/ 5 -2)) (both (ceiling/ -5 2)) (both (ceiling/ 5 2)) (both (truncate/ -5 2))) => ((-3 1) (-3 -1) (-2 -1) (3 -1) (-2 -1))
+(list (both (round/ 7 2)) (both (round/ 5 2)) (both (euclidean/ -5 2)) (both (euclidean/ 5 -2)) (both (balanced/ 5 2)) (both (balanced/ -5 3))) => ((4 -1) (2 1) (-3 1) (-2 1) (3 -1) (-2 1))
+(list (floor-quotient -5 2) (ceiling-quotient -5 2) (truncate-quotient -5 2)) => (-3 -2 -2)
+(list (round-quotient -5 2) (euclidean-quotient -5 2) (balanced-quotient -5 2)) => (-2 -3 -2)
+(list (floor-remainder -5 2) (ceiling-remainder -5 2) (truncate-remainder -5 2)) => (1 -1 -1)
+(list (round-remainder -5 2) (euclidean-remainder -5 2) (balanced-remainder -5 2)) => (-1 1 -1)
+(: share (-> Integer (Listof Symbol) Integer))
+(define (share sweets people) (if (null? people) 0 (euclidean-quotient sweets (length people))))
+(share 10 '(ann bob eve)) => 3
+(define days (vector 'mon 'tue 'wed 'thu 'fri 'sat 'sun))
+(: day (-> Integer Symbol))
+(define (day n) (vector-ref days (euclidean-remainder n (vector-length days))))
+(list (day 8) (day -1)) => (tue sun)
+wrong
+(vector-ref days (balanced-remainder 6 (vector-length days))) => I cannot see that (<= 0 (balanced-remainder 6 (vector-length days)))
+(vector-ref days (euclidean-remainder 8 9)) => I cannot see that (< (euclidean-remainder 8 9) (vector-length days))
+(ceiling/ 5 0) => I cannot see that (not (= 0 0))
+(let ((people '())) (balanced-quotient 10 (length people))) => I cannot see that (not (= (length people) 0))
+(euclidean-remainder "5" 2) => "5" has to be Integer
+(balanced/ 5) => by its type this takes 2 arguments and gets 1
+(ceiling-quotient 5 1.5) => 1.5 is Float and has to be Divisor
+(string-append "a" (round-quotient 5 2)) => (round-quotient 5 2) is Natural and has to be String
+in srfi/141/division.scm
+- (values (- 0 (quotient n d)) (- 0 (remainder n d)))
++ (- 0 (quotient n d))
+= (- 0 (quotient n d)) is Integer and has to be (Values Integer Integer)
+in srfi/141/division.scm
+- (and (odd? q) (even? d) (divisible? n (quotient d 2)))
++ (and (odd? q) (divisible? n (quotient d 2)))
+= accepted: how to round, no type says; and as the remainder is not 0 here, d is 2 or more
+in srfi/141/division.scm
+- (and (odd? q) (even? d) (divisible? n (quotient d 2)))
++ (and (odd? q) (even? d) (divisible? n (quotient d 3)))
+= I cannot see that (not (= d 0))
+in srfi/141/division.scm
+- (receive (q r) (ceiling+/+ n d) q r)
++ (receive (q) (ceiling+/+ n d) q)
+= this takes 1 argument and gets 2
+in srfi/141/division.scm
+- (lambda (q r) (values q (- 0 r)))
++ (lambda (q) (values q 0))
+= this takes 1 argument and gets 2
+in srfi/141/division.scm
+- (receive (q r) (ceiling-/- n d) q r)
++ (receive (q r) (ceiling-/- n d) r q)
+= accepted: the quotient in the place of the remainder is an integer too
+
+# srfi/142
+accepted; 1 procedure with a type line.  0 believed.
+right
+(list (bitwise-not 10) (bitwise-and 12 10) (bitwise-ior 12 10) (bitwise-xor 12 10) (bitwise-eqv 12 10)) => (-11 8 14 6 -7)
+(list (bitwise-nand 12 10) (bitwise-nor 12 10) (bitwise-andc1 12 10) (bitwise-andc2 12 10) (bitwise-orc1 12 10) (bitwise-orc2 12 10)) => (-9 -15 2 4 -5 -3)
+(list (arithmetic-shift 1 10) (bit-count 12) (integer-length 128) (bitwise-if 3 1 8) (first-set-bit 40)) => (1024 2 8 0 3)
+(list (bit-set? 1 2) (any-bit-set? 3 12) (every-bit-set? 4 6) (copy-bit 2 0 #t) (bit-swap 0 2 4)) => (#t #f #t 4 1)
+(list (bit-field 214 2 5) (bit-field-any? 214 0 1) (bit-field-every? 214 1 3) (bit-field-clear 42 1 4) (bit-field-set 42 1 4)) => (5 #f #t 32 46)
+(list (bit-field-replace 42 2 1 4) (bit-field-replace-same 42 0 1 4) (bit-field-rotate 6 1 0 4) (bit-field-reverse 6 1 4)) => (36 32 12 12)
+(list (integer->list 6 5) (list->integer '(#f #t #t)) (integer->vector 6) (vector->integer (vector #t #f #t)) (bits #f #t #t)) => ((#f #t #t #f #f) 6 #(#f #t #t) 5 6)
+(let ((n 0)) (bitwise-for-each (lambda (b) (if b (set! n (+ n 1)))) 7) (list n (bitwise-fold cons '() 6))) => (3 (#t #t #f))
+(bitwise-unfold (lambda (i) (= i 5)) even? (lambda (i) (+ i 1)) 0) => 21
+(let ((next (make-bitwise-generator 2))) (let* ((a (next)) (b (next))) (list a b))) => (#f #t)
+wrong
+(bitwise-if 3 "1" 8) => "1" has to be Integer
+(integer->list 6 -1) => -1 has to be Natural
+
+# srfi/143
+accepted; 27 procedures with type lines.  1 believed.  Passed on by scheme/fixnum.
+right
+(list (fixnum? 5) (fixnum? 1.5) (fixnum? (* 2 (+ 1 fx-greatest))) (= fx-greatest (- (expt 2 (- fx-width 1)) 1)) (= fx-least (- -1 fx-greatest))) => (#t #f #f #t #t)
+(list (fx=? 1 1 1) (fx<? 1 2 2) (fx>? 2 1) (fx<=? 1 2 2) (fx>=? 1 2)) => (#t #f #t #t #f)
+(list (fxzero? 0) (fxpositive? -1) (fxnegative? -1) (fxodd? 3) (fxeven? 3)) => (#t #f #t #t #f)
+(list (fxmax 1 3 2) (fxmin 1 3 2) (fx+ 3 4) (fx- 3 4) (fx* 3 4) (fxneg 3) (fxabs -3) (fxsquare -3)) => (3 1 7 -1 12 -3 3 9)
+(define-syntax both (syntax-rules () ((_ e) (call-with-values (lambda () e) list))))
+(list (fxquotient -7 2) (fxremainder -7 2) (both (fxsqrt 17)) (both (fx+/carry 1 2 3)) (both (fx-/carry 1 2 3)) (both (fx*/carry 2 3 4))) => (-3 -1 (4 1) (6 0) (-4 0) (10 0))
+(call-with-values (lambda () (fx+/carry fx-greatest 1 0)) (lambda (sum carry) (list (= sum fx-least) carry))) => (#t 1)
+(list (fxnot 0) (fxand 12 10) (fxior 12 10) (fxxor 12 10) (fxif 3 1 8) (fxbit-count 7) (fxlength 8) (fxfirst-set-bit 8)) => (-1 8 14 6 9 3 4 3)
+(list (fxarithmetic-shift 1 3) (fxarithmetic-shift 8 -3) (fxarithmetic-shift-left 1 3) (fxarithmetic-shift-right 8 3)) => (8 1 8 1)
+(: sum (-> (Vectorof Integer) Integer))
+(define (sum v) (let loop ((i 0) (n 0)) (if (fx<? i (vector-length v)) (loop (fx+ i 1) (fx+ n (vector-ref v i))) n)))
+(sum (vector 1 2 3)) => 6
+(list (fxbit-set? 1 2) (fxcopy-bit 2 0 #t) (fxbit-field 214 2 5) (fxbit-field-rotate 6 1 0 4) (fxbit-field-reverse 6 1 4)) => (#t 4 5 12 12)
+wrong
+(fxquotient 5 0) => I cannot see that (not (= 0 0))
+(let loop ((i 0)) (if (fx<=? i 3) (begin (vector-ref (vector 1 2 3) i) (loop (fx+ i 1))))) => I cannot see that (< i (vector-length (vector 1 2 3)))
+(fxsqrt -4) => -4 has to be Natural
+(fxbit-set? -1 5) => -1 has to be Natural
+(fx<? 1 'two) => 'two has to be Integer
+strict
+(fx+ 1.5 1) => 1.5 is Float and has to be Integer
+(fx+ 1 2 3) => by its type this takes 2 arguments and gets 3
+(fxabs -1/2) => -1/2 is Fraction and has to be Integer
+(fxarithmetic-shift-left 8 -1) => -1 has to be Natural
+in srfi/143/fixnum.scm
+- (define fxsqrt exact-integer-sqrt)
++ (define fxsqrt square)
+= square is (case-> (-> Integer Natural) (-> Rational Rational) (-> Real Real) (-> Number Number)) and has to be (-> Natural (Values Natural Natural))
+in srfi/143/fixnum.scm
+- (define fxquotient quotient)
++ (define fxquotient /)
+= / is (case-> (-> (U Fraction (b : Integer where (not (= b 0)))) Rational)
+in srfi/143/fixnum.scm
+- (define fx-modulus (expt 2 fx-width))
++ (define fx-modulus (- fx-width 61))
+= I cannot see that (not (= fx-width 61))
+in srfi/143/fixnum.scm
+- (define fx<=? <=)
++ (define fx<=? <)
+= < is (-> Real Real Real * Boolean) and has to be
+in srfi/143/fixnum.scm
+- (define fxmax max)
++ (define fxmax min)
+= accepted: the wrong one of two numbers is a number too
+in srfi/143/fixnum.scm
+- (define (fxneg x) (- x))
++ (define (fxneg x) (not x))
+= (not x) is Boolean and has to be Integer
+
+# srfi/151
+accepted; 34 procedures with type lines.  8 believed.  Passed on by scheme/bitwise.
+right
+(list (bitwise-not 10) (bitwise-and 12 10) (bitwise-ior 12 10) (bitwise-xor 12 10) (bitwise-eqv 12 10)) => (-11 8 14 6 -7)
+(list (bitwise-nand 12 10) (bitwise-nor 12 10) (bitwise-andc1 12 10) (bitwise-andc2 12 10) (bitwise-orc1 12 10) (bitwise-orc2 12 10)) => (-9 -15 2 4 -5 -3)
+(list (arithmetic-shift 1 10) (arithmetic-shift 255 -3) (bit-count 12) (integer-length 128) (bitwise-if 3 1 8)) => (1024 31 2 8 9)
+(list (bit-set? 1 2) (bit-set? 0 2) (copy-bit 2 0 #t) (copy-bit 2 15 #f) (bit-swap 0 2 4)) => (#t #f 4 11 1)
+(list (any-bit-set? 3 6) (any-bit-set? 3 12) (every-bit-set? 4 6) (every-bit-set? 7 6) (first-set-bit 40) (first-set-bit 0)) => (#t #f #t #f 3 -1)
+(list (bit-field 214 2 5) (bit-field-any? 214 0 1) (bit-field-every? 214 1 3) (bit-field-clear 42 1 4) (bit-field-set 42 1 4)) => (5 #f #t 32 46)
+(list (bit-field-replace 42 2 1 4) (bit-field-replace-same 42 0 1 4) (bit-field-rotate 6 1 0 4) (bit-field-reverse 6 1 4)) => (36 32 12 12)
+(list (bits->list 6) (bits->list 6 5) (list->bits '(#f #t #t)) (bits #f #t #t)) => ((#f #t #t) (#f #t #t #f #f) 6 6)
+(list (bits->vector 6) (vector->bits (vector #t #f #t)) (vector-ref (bits->vector 6 5) 4)) => (#(#f #t #t) 5 #f)
+(list (bitwise-fold cons '() 6) (bitwise-fold (lambda (one? n) (if one? (+ n 1) n)) 0 7)) => ((#t #t #f) 3)
+(: digit (-> Integer Char))
+(define (digit n) (vector-ref (vector #\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7) (bitwise-and n 7)))
+(list (digit 100) (digit (arithmetic-shift 100 -3)) (digit -1)) => (#\4 #\4 #\7)
+(bytevector (bitwise-and 1234 255) (bitwise-and (arithmetic-shift 1234 -8) 255)) => #u8(210 4)
+(let ((n 0)) (bitwise-for-each (lambda (b) (if b (set! n (+ n 1)))) 7) n) => 3
+(bitwise-unfold (lambda (i) (= i 5)) even? (lambda (i) (+ i 1)) 0) => 21
+(let ((next (make-bitwise-generator 2))) (let* ((a (next)) (b (next)) (c (next))) (list a b c))) => (#f #t #f)
+wrong
+(bit-set? -1 5) => -1 has to be Natural
+(bitwise-and 1 1.5) => 1.5 is Float and has to be Integer
+(arithmetic-shift 1 0.5) => 0.5 is Float and has to be Integer
+(bits->list 6 -1) => -1 has to be Natural
+(vector-ref (vector 'a 'b 'c) (bitwise-and 7 3)) => I cannot see that (< (bitwise-and 7 3) (vector-length (vector 'a 'b 'c)))
+(vector-ref (vector 'a 'b 'c 'd) (bitwise-xor 7 3)) => I cannot see that (< (bitwise-xor 7 3) (vector-length (vector 'a 'b 'c 'd)))
+(bytevector (bitwise-ior 200 300)) => (bitwise-ior 200 300) is Natural and has to be Byte
+(vector-ref (bits->vector 6 5) 5) => I cannot see that (< 5 (vector-length (bits->vector 6 5)))
+(vector-ref (bits->vector 6) 4) => I cannot see that (< 4 (vector-length (bits->vector 6)))
+(+ 1 (bits->list 6)) => (bits->list 6) is (Listof Boolean) and has to be Number
+(bitwise-fold (lambda (n one?) (+ n 1)) 0 7) => n is Boolean and has to be Number
+(list->bits 6) => 6 has to be (Listof Any)
+(bitwise-unfold (lambda (i) (= i 5)) even? 1 0) => 1 has to be (-> Integer Integer)
+strict
+(bit-field 214 5 2) => 2 has to be (end : Natural where (< 4 end))
+(bit-field-rotate 6 1 4 0) => 0 has to be (end : Natural where (< 3 end))
+in srfi/151/bitwise.scm
+-   (if (= start end)
+-       n
+-       (let* (
++   (begin
++       (let* (
+= I cannot see that (not (= end start))
+in srfi/151/bitwise.scm
+-   (let lp ((left (integer-length i)) (i i) (acc knil))
+-     (if (zero? left)
+-         acc
+-         (lp (- left 1) (arithmetic-shift i -1) (kons (odd? i) acc)))))
++   (let lp ((i i) (acc knil))
++     (if (zero? i)
++         acc
++         (lp (arithmetic-shift i -1) (kons (odd? i) acc)))))
+= accepted: this was here until #1495, and has no end for a negative number; no type says that a loop ends
+in srfi/151/bitwise.scm
+- (kons (odd? i) acc)
++ (kons acc (odd? i))
+= acc is A and has to be Boolean
+in srfi/151/bitwise.scm
+- ((>= i len) res)
++ ((> i len) res)
+= I cannot see that (< i (vector-length res))
+in srfi/151/bitwise.scm
+- (make-vector len #f)
++ (make-vector len 0)
+= res is (Vectorof (U Integer Boolean)) and has to be (Vectorof Boolean)
+in srfi/151/bitwise.scm
+- (arithmetic-shift (mask (- end start)) start)
++ (arithmetic-shift (mask (- start end)) start)
+= (- start end) is Integer and has to be Natural
+in srfi/151/bitwise.scm
+- (bit-set? i2 i)
++ (bit-set? i i2)
+= i is Integer and has to be Natural
+in srfi/151/bitwise.scm
+- (bit-field-replace i (if boolean 1 0) index (+ index 1))
++ (bit-field-replace i boolean index (+ index 1))
+= boolean is Any and has to be Integer
+
+# examples/typed/sorts.sld
+accepted; 13 procedures with type lines.  2 believed.
+right
+(let ((v (vector 3 1 4 1 5))) (vector-heap-sort! < v) (vector-ref v 0)) => 1
+(let ((v (vector 3 1 4 1 5))) (vector-heap-sort! > v 1) v) => #(3 5 4 1 1)
+(let ((v (vector 3 1 4 1 5))) (vector-heap-sort! < v 0 3) v) => #(1 3 4 1 5)
+(let ((v (vector "b" "c" "a"))) (vector-insert-sort! string<? v) v) => #("a" "b" "c")
+(let ((v (vector 3 1 4 1 5))) (vector-insert-sort! < v 2) v) => #(3 1 1 4 5)
+(let ((v (vector 3 1 4 1 5))) (vector-insert-sort! < v 5 5) v) => #(3 1 4 1 5)
+(+ 1 (vector-ref (vector-heap-sort < (vector 3 1 2)) 0)) => 2
+(let ((v (vector 3 1 4 1 5))) (list (vector-heap-sort < v 3) (vector-heap-sort > v 1 4) v)) => (#(1 5) #(4 1 1) #(3 1 4 1 5))
+(let ((v (vector 3 1 4 1 5))) (list (vector-insert-sort < v) (vector-insert-sort < v 3) (vector-insert-sort > v 1 4) v)) => (#(1 1 3 4 5) #(1 5) #(4 1 1) #(3 1 4 1 5))
+wrong
+(vector-heap-sort! < (vector 3 1 2) 0 10) => I cannot see that (< 9 (vector-length (vector 3 1 2)))
+(vector-insert-sort! < (vector 3 1 2) 0 10) => I cannot see that (< 9 (vector-length (vector 3 1 2)))
+(vector-heap-sort < (vector 3 1 2) 4) => I cannot see that (< 3 (vector-length (vector 3 1 2)))
+(vector-heap-sort < (vector 3 1 2) 2 1) => 1 has to be (end : Natural where (< 1 end) (<= end (vector-length (vector 3 1 2))))
+(vector-heap-sort! string<? (vector 3 1 2)) => string<? is (-> String String String * Boolean) and has to be (-> Integer Integer Any)
+(string-append "a" (vector-ref (vector-insert-sort < (vector 3 1 2)) 0)) => is Integer and has to be String
+strict
+(begin (vector-heap-sort! < (vector 3 1 2) 2 1) 1) => 1 has to be (end : Natural where (< 1 end) (<= end (vector-length (vector 3 1 2))))
+(vector-insert-sort < (vector 3 1 2) 0 1 2) => by its type this does not take 5 arguments
+in srfi/132/vhsort.scm
+- (>= k first-leaf)
++ (> k first-leaf)
+= I cannot see that (< (+ (* 2 k) 1) (+ (vector-length v) start))
+in srfi/132/vhsort.scm
+- (first-leaf (quotient (+ start end) 2)) ; Can
++ (first-leaf (+ 1 (quotient (+ start end) 2))) ; Can
+= I cannot see that (< (+ (* 2 k) 1) (+ (vector-length v) start))
+in srfi/132/vhsort.scm
+- (if (< child2 end)
++ (if (<= child2 end)
+= I cannot see that (< (+ (* 2 k) 2) (+ (vector-length v) start))
+in srfi/132/vhsort.scm
+- (child2 (+ 2 k*2-start))
++ (child2 (+ 3 k*2-start))
+= accepted: it does not sort any more, but no index leaves the vector, and that is all that its type says
+in srfi/132/vhsort.scm
+- (k*2-start (+ k (- k start)))
++ (k*2-start (+ k k))
+= I cannot see that (< (+ (* 2 k) 1) (vector-length v))
+in srfi/132/vhsort.scm
+- (do ((i (- first-leaf 1) (- i 1)))
++ (do ((i first-leaf (- i 1)))
+= I cannot see that (< i (vector-length v))
+in srfi/132/vhsort.scm
+- ((< i start))
++ ((<= i start))
+= accepted: the first element stays where it is, so this does not sort either
+in srfi/132/vhsort.scm
+- (do ((i (- end 1) (- i 1)))
++ (do ((i end (- i 1)))
+= I cannot see that (< i (vector-length v))
+in srfi/132/visort.scm
+- ((>= i end))
++ ((> i end))
+= I cannot see that (< i (vector-length v))
+in srfi/132/visort.scm
+- (if (<= j start)
++ (if (< j start)
+= I cannot see that (< 0 j)
+in srfi/132/visort.scm
+- (j-1 (- j 1))
++ (j-1 (- j 2))
+= I cannot see that (< 1 j)
+in srfi/132/visort.scm
+- (do ((i (+ 1 start) (+ i 1)))
++ (do ((i start (+ i 1)))
+= accepted: one round more than needed, and it still sorts
+in srfi/132/visort.scm
+- (vector-ref v j-1)
++ (vector-ref v (+ j 1))
+= I cannot see that (< (+ j 1) (vector-length v))
+in srfi/132/vector-util.scm
+- (i (- len 1) (- i 1))
++ (i len (- i 1))
+= I cannot see that (<= 0 j)
+in srfi/132/vhsort.scm
+- (really-vector-heap-sort! elt< ans 0 (- end start))
++ (really-vector-heap-sort! elt< ans start end)
+= I cannot see that (<= end (vector-length ans))
+in srfi/132/visort.scm
+- (vector-portion-copy v start end)
++ (vector-portion-copy v end start)
+= I cannot see that (<= end start)
+in srfi/132/visort.scm
+- (%vector-insert-sort! < v start end)
++ (%vector-insert-sort! < v end start)
+= I cannot see that
+
+# examples/sudoku.scm examples/typed/sudoku.types
+accepted; 4 procedures with type lines; 16 without.  2 believed.
+in examples/sudoku.scm
+- (* 3 (quotient row 3))
++ (* 3 row)
+= I cannot see that (< (+ (* 30 (quotient idx 9)) (* 10 (quotient col 3)) digit) (vector-length (sudoku-boxes s)))
+in examples/sudoku.scm
+- (vector-ref table (+ (* unit 10) digit))
++ (vector-ref table (+ (* digit 10) unit))
+= I cannot see that (< (+ (* 10 digit) unit) (vector-length (sudoku-rows s)))
+in examples/sudoku.scm
+- (let loop ((digit 9) (acc
++ (let loop ((digit 10) (acc
+= I cannot see that (< (+ (* 10 unit) digit) (vector-length (sudoku-rows s)))
+in examples/sudoku.scm
+- (cond ((= idx 81) best)
++ (cond ((> idx 81) best)
+= I cannot see that (< idx (vector-length (sudoku-board s)))
+in examples/sudoku.scm
+- (if (not cell)
++ (if (eq? cell 'none)
+= cell can be #f and has to be (Pairof Any Any)
+in examples/sudoku.scm
+- (place! s row col (car digits))
++ (place! s row (car digits) col)
+= I cannot see that (< (+ (* 10 (car digits)) (cdr cell)) (vector-length (sudoku-cols result)))
+in examples/sudoku.scm
+- (board-ref s 0 2)))
++ (board-ref 0 2)))
+= this takes 3 arguments and gets 2
+in examples/sudoku.scm
+- (+ (* row 9) col)
++ (+ (* row 10) col)
+= I cannot see that (< (+ (* 10 row) col) (vector-length (sudoku-board s)))
+in examples/sudoku.scm
+- (>= (string-length line) 9)
++ (>= (string-length line) 8)
+= I cannot see that (< i (string-length line))
+in examples/sudoku.scm
+- (mark! s (quotient idx 9) (remainder idx 9) digit
++ (mark! s (remainder idx 9) (quotient idx 9) digit
+= accepted: row and column are exchanged, and both are places
+
+# examples/sudoku.scm examples/typed/sudoku.types examples/typed/sudoku-all.types
+accepted; 20 procedures with type lines.  2 believed.

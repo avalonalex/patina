@@ -4,9 +4,7 @@
 ;;
 ;; This library asks the kernel whether the theorem proves what the type says.  Without it, no lemma is
 ;; accepted, and nobody pays for the proofs of others.  (statement-of '(-> (n : Natural) ...)) shows what
-;; a theorem has to prove.  See PRD/typed/TYPED_DESIGN.md, chapter 15, and lemmas.scm.
-;;
-;; An experiment: until #1315 is finished, names here may change without notice.
+;; a theorem has to prove.  See docs/TYPED_LIBRARY.md, chapter 15, and lemmas.scm.
 (define-library (patina typed proof)
   (import (scheme base) (only (patina typed check) statement-of set-prover! code)
           (only (patina proof) declare! proof-environment)

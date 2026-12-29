@@ -98,8 +98,8 @@
       ((and or) (cons (car p) (map next (cdr p))))
       ((ge) (list 'ge (sum (second p))))
       (else (list (car p) (object (second p)) (type (third p)))))))
-(define (with-objects s p)              ; s: ((number . object) ...)
-  (changed-fact (lambda (o) (cond ((assv o s) => cdr) (else #f)))
+(define (with-objects s p)              ; s: ((object . object) ...)
+  (changed-fact (lambda (o) (cond ((assoc o s) => cdr) (else #f)))
                 (lambda (t) (with-objects-in-type s t)) p))
 (define (with-objects-in-type s t)      ; its conditions can mention what stands around them
   (define (but ids) (filter (lambda (b) (not (memv (car b) ids))) s))
@@ -150,7 +150,7 @@
   (let* ((d (definition (second t)))
          (as (if (null? (cddr t)) (map (lambda (v) unknown) (first d)) (cddr t))))
     (map (lambda (f) (substitute (map cons (first d) as) f)) (second d))))
-(define (fields-as-written name) (second (definition name)))     ; with its variables
+(define (as-defined name) (second (definition name)))    ; the type, or those of the fields, with its variables
 (define (record-changes name) (third (definition name)))
 
 ;;; The parts of a type are what it is a union of.  Its members are the parts of its parts, when all

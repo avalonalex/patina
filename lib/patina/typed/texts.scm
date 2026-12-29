@@ -99,15 +99,14 @@
                               (value (fold pair-type 'null
                                            (reverse (map (lambda (r) (type-now r sc)) rs)))))))))))
 (define (read-once t c given sc want)
-  (let* ((xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
-         (vs (map (lambda (x) (new-variable x (cdr c) #f)) xs)))
+  (let* ((xs (names-of (car c))) (vs (map (lambda (x) (new-variable x #f)) xs)))
     (note-read! c)
     (parameterize ((whose (text-whose t)) (exactly? #f))
       (settled vs
         (lambda ()
           (let ((rs (map-in-order (lambda (l) (named-value (first l) (second l) (third l) sc))
                                   (map list vs xs (map cdr given)))))
-            (with-variables xs vs forms rs (map result-after rs)
+            (with-variables xs vs rs (map result-after rs)
               (with-names (scope-names (text-scope t)) sc)
               (lambda (sc) (body (cdr c) sc want)))))))))
 ;; The result for the variable v with the name x, that gets g, a result or a text.
@@ -175,7 +174,9 @@
                                                (cons (place) (readings)))))
                   (if (or (calls-itself? t c) (pair? (or (text-lines t) '()))) (rounds) (single)))))))
 (define (mentions? x e)                 ; each name means one thing in the whole program
-  (if (pair? e) (or (mentions? x (car e)) (mentions? x (cdr e))) (eq? x e)))
+  (cond ((pair? e) (or (mentions? x (car e)) (mentions? x (cdr e))))
+        ((vector? e) (mentions? x (vector->list e)))    ; in a template it can have code in it
+        (else (eq? x e))))
 ;; A loop often collects something and gives it back at the end.  If it is refused, it is read again as
 ;; if a variable that starts with () or #f had the type that is wanted of the loop.
 (define (in-rounds t c given sc want inside)

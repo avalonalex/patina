@@ -83,13 +83,23 @@
            never)
           ((null? (cdr ms)) (apply-one (car ms)))
           (else (value (join* (map-in-order (lambda (m) (result-type (apply-one m))) ms)))))))
-;; The first that takes these.  If there is none, the complaint is about the last one.
+;; The first that takes these.  If there is none, the complaint is about one where only a condition is
+;; not true, or about the one with the fewest complaints, and of those the last.
 (define (apply-first fs args sc want)
   (let* ((n (length args)) (fs (filter (lambda (f) (parameters-for f n)) fs)))
+    (define (try f) (apply-procedure f args sc want))
+    (define (nearly? f) (attempt (lambda () (try (without-any-condition f)))))
+    (define (least-wrong)
+      (let next ((best #f) (least 2000) (fs fs))
+        (let ((n (if (null? fs) 0 (faults-in (lambda () (try (car fs)))))))
+          (cond ((null? fs) best) ((<= n least) (next (car fs) n (cdr fs))) (else (next best least (cdr fs)))))))
     (if (null? fs) (wrong (list "by its type this does not take" (counted n "argument"))))
-    (let next ((fs fs))
-      (define (try) (apply-procedure (car fs) args sc want))
-      (if (null? (cdr fs)) (try) (or (attempt try) (next (cdr fs)))))))
+    (let next ((l fs))
+      (cond ((pair? (cdr l)) (or (attempt (lambda () (try (car l)))) (next (cdr l))))
+            ((or (null? (cdr fs)) (not (list? complaints))) (try (car l)))
+            (else (or (attempt (lambda () (try (car l))))
+                      (try (or (aside (lambda () (or (any? (lambda (f) (and (nearly? f) f)) (reverse fs)) (least-wrong))))
+                               (car l)))))))))
 (define (parameters-for f n)            ; the types of n arguments, or #f: it does not take so many
   (let* ((ps (fn-params f)) (more (- n (length ps))))
     (cond ((< more 0) #f)
@@ -123,11 +133,18 @@
             ;; after a complaint, what is not known is anything, so that the look can go on
             (guess (if (eq? before complaints) guess
                        (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
-            (r (value (here (substitute guess (fn-result f))))))
+            (r (result-of-call (here (substitute guess (fn-result f))))))
        (also (apply conj (map result-after rs))
          (if (fn-test f)
              (answer-about r (car rs) (map (lambda (t) (here (substitute guess t))) (fn-test f)))
              r))))))
+;; What a call gives.  A condition can say what a yes of it means, and what a no, and then it is about
+;; a value with a name.
+(define (result-of-call t)
+  (let ((r (value t)))
+    (if (or (not (tagged? t 'such)) (fits? t 'false) (none? (meet t 'false))) r
+        (let* ((r (with-object 'answer r)) (o (result-object r)))
+          (make-result t (list 'isnt o 'false) (list 'is o 'false) (result-after r) o)))))
 (define (with-a-name a)
   (let ((r (argument-result a)))
     (if (not r) a
@@ -167,11 +184,12 @@
   (and sc (not (symbol? e)) (has-inside? want '(vec param rec own such)) (attempt (lambda () (look e sc want)))))
 (define (holds-places? t) (has-inside? t '(vec param rec own)))        ; something that can be written to
 (define (has-inside? t tags)
-  (let next ((t t) (names '()))         ; names: of the types that we are inside of
+  (define seen '())                     ; each named type is opened once, or many of them take for ever
+  (define (new? name) (and (not (memv name seen)) (begin (set! seen (cons name seen)) #t)))
+  (let next ((t t))
     (and (pair? t) (not (eq? 'sym (car t)))     ; in (sym use) no type is called `use`
-         (or (memq (car t) tags) (next (car t) names) (next (cdr t) names)
-             (and (eq? (car t) 'use) (not (memv (second t) names))
-                  (any? (lambda (m) (next m (cons (second t) names))) (all-members t)))))))
+         (or (memq (car t) tags) (next (car t)) (next (cdr t))
+             (and (eq? (car t) 'use) (new? (second t)) (next (as-defined (second t))))))))
 
 ;;; What do the type variables ids of the procedure f stand for in this call?  The answer is a list
 ;;; of (id . type), and a guess: only then each argument is held against its parameter.
@@ -200,6 +218,30 @@
                   (fit (join* (map (lambda (t) (with-parameters-of p t)) (parts (result-type r))))
                        p s))))
           s)))
+  (define (fine? id t s)                ; are the arguments good for t in the place of id?
+    (define (changed ps)                ; those for whom this makes a difference
+      (append-map (lambda (p)
+                    (let ((new (substitute (list (cons id t)) (cdr p))))
+                      (if (equal? new (cdr p)) '() (list (cons (car p) new)))))
+                  ps))
+    (and (asked (changed known) s #f)
+         (every? (lambda (p)            ; those that make a procedure are read once more
+                   (let ((a (car p)))
+                     (define (again) (look (argument-expression a) (argument-scope a) (wanted-so-far (cdr p) s open?)))
+                     (let ((r (attempt again))) (if r (set-argument-guessed! a r)) r)))
+                 (changed lambdas))))
+  ;; What passes a test was a value before.  So number? finds the Integers in a (U Integer String).
+  ;; But something else may give the variable b too, and that has to fit as before.
+  (define (passed pair guess)
+    (let* ((p (cdr pair)) (test (and (tagged? p 'fn) (fn-test p))) (b (and test (first test))))
+      (if (not (and (tagged? b 'var) (open? b) (not (memq '- (signs (second b) (fn-result f)))))) guess
+          (let* ((new (meet (substitute guess (first (fn-params p))) (substitute guess b)))
+                 (better (cons (cons (second b) new) guess)))
+            (define (fits-still? pair)
+              (let ((r (or (argument-result (car pair)) (argument-guessed (car pair)))))
+                (or (not (memv (second b) (type-variables (cdr pair))))
+                    (and r (fits? (result-type r) (substitute better (cdr pair)))))))
+            (if (every? fits-still? pairs) better guess)))))
   (define-values (procedures others)
     (separated (lambda (p) (procedure? (car (types (car p))))) known))
   (define given                         ; the variables that say what a procedure gets
@@ -242,7 +284,9 @@
                                    (fit t (list 'var id) s) s)))
                            s more)))
         (cond ((equal? larger s)
-               (map (lambda (id) (cons id (best id (fn-result f) new))) ids))
+               (fold passed
+                     (map (lambda (id) (cons id (best id (fn-result f) new (lambda (t) (fine? id t new))))) ids)
+                     pairs))
               ((> rounds 6) (wrong it-grows))
               (else (next larger (+ rounds 1))))))))
 ;; Not the ones inside of it either.
@@ -273,23 +317,40 @@
 ;; The type that says most about the result.  That is the smallest one, if the result only gives
 ;; such values, and the largest one, if it only takes them.  If it does both, as a vector does, then
 ;; it may be given other values soon.  And if nothing is known, what is wanted may say more.
-(define (best id result s)
+;; fine? asks the arguments: they have been read with the smallest one only.
+(define (best id result s fine?)
   (let* ((least (solution-now (list 'var id) s)) (signs (signs id result)) (uppers (uppers-of id s))
          (most (fold (lambda (u t) (meet (solution-now u s) t)) 'any uppers)))
-    (cond ((and (none? least) (pair? uppers)) most)
+    (cond ((and (pair? uppers) (or (none? least) (and (null? signs) (fine? most)))) most)
           ((not (memq '- signs)) least)
-          ((not (memq '+ signs)) most)
+          ((not (memq '+ signs))
+           (or (any? (lambda (t) (and (or (none? least) (and (fits? t most) (not (equal? t least)) (fine? t))) t))
+                     (list most (general-type least)))
+               least))
           ((or (pair? uppers) (exactly?)) least)
           (else (general-type least)))))
 (define (signs id t)                    ; does t give the variable id (+), or take it (-)?
-  (define (all ts) (append-map (lambda (t) (signs id t)) ts))
-  (define (turned signs) (map (lambda (s) (if (eq? s '+) '- '+)) signs))
-  (case (tag t)
-    ((var) (if (eqv? id (second t)) '(+) '()))
-    ((or pair many both) (all (cdr t)))
-    ((such) (signs id (third t)))
-    ((fn) (append (turned (all (fn-params t))) (if (fn-rest t) (turned (signs id (fn-rest t))) '())
-                  (signs id (fn-result t)) (if (memv id (type-variables (fn-test t))) '(+ -) '())))
-    ((use own) (if (memq (second t) '(Listof Promiseof)) (all (cddr t))
-                   (if (memv id (type-variables t)) '(+ -) '())))
-    (else (if (memv id (type-variables t)) '(+ -) '()))))
+  (define seen '())                     ; (sign . type) for each type with a name, once
+  (define (other sign) (if (eq? sign '+) '- '+))
+  (let look ((t t) (sign '+) (inside '()))      ; inside: the names of the types that we look into
+    (define (all ts sign) (append-map (lambda (t) (look t sign inside)) ts))
+    (define (within signs)
+      (let ((key (cons sign t)))
+        (if (or (memv (second t) inside) (member key seen) (> (length seen) 100)) '()
+            (begin (set! seen (cons key seen)) (set! inside (cons (second t) inside)) (signs)))))
+    (define (field t changes?)          ; it gives, and if it can be written to, it takes too
+      (append (look t sign inside) (if changes? (look t (other sign) inside) '())))
+    (case (tag t)
+      ((var) (if (eqv? id (second t)) (list sign) '()))
+      ((or pair many both) (all (cdr t) sign))
+      ((such) (look (third t) sign inside))
+      ((fn) (append (all (fn-params t) (other sign)) (if (fn-rest t) (look (fn-rest t) (other sign) inside) '())
+                    (look (fn-result t) sign inside)
+                    (if (memv id (type-variables (fn-test t))) '(+ -) '())))
+      (else
+       (cond ((not (memv id (type-variables t))) '()) ; not asked above: a call can have 1,000 arguments
+             ((tagged? t 'use) (within (lambda () (all (parts (unfold t)) sign))))
+             ((tagged? t 'rec)
+              (within (lambda () (apply append (map field (field-types t) (record-changes (second t)))))))
+             ((and (tagged? t 'own) (eq? (second t) 'Promiseof)) (all (cddr t) sign))
+             (else '(+ -)))))))

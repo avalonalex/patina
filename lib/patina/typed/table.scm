@@ -39,7 +39,7 @@
     '((make-list)
       (case-> (-> (n : Natural) (l : (Listof Any) where (= (length l) n)))
               (All (A) (-> (n : Natural) A (l : (Listof A) where (= (length l) n))))))
-    (list '(length) '(-> (Listof Any) Natural) (size-rule 'length))
+    (list '(length) '(-> (l : (Listof Any)) (n : Natural where (= n (length l)))) (size-rule 'length))
     (list '(append) '(All (A) (-> (Listof A) * (Listof A))) append-rule)
     '((reverse list-copy)
       (All (A) (-> (l : (Listof A)) (r : (Listof A) where (= (length r) (length l))))))
@@ -185,7 +185,8 @@
       (-> String String String * Boolean))
     (list '(string) '(-> Char * String) (as-many-as-arguments 'string 'string-length))
     '((make-string) (-> (n : Natural) ? Char (s : String where (= (string-length s) n))))
-    (list '(string-length) '(-> String Natural) (size-rule 'string-length))
+    (list '(string-length) '(-> (s : String) (n : Natural where (= n (string-length s))))
+          (size-rule 'string-length))
     '((string-ref) (-> (s : String) (i : Natural where (< i (string-length s))) Char))
     '((string-set!) (-> (s : String) (i : Natural where (< i (string-length s))) Char Void))
     (list '(string-append) '(-> String * String)
@@ -205,7 +206,8 @@
     '((string->symbol) (-> String Symbol)) '((symbol->string) (-> Symbol String))
     ;; vectors.  Of a Vector nobody knows what is in it, and so it can only be read
     (list '(vector) '(All (A) (-> A * (Vectorof A))) (as-many-as-arguments 'vector 'vector-length))
-    (list '(vector-length) '(-> Vector Natural) (size-rule 'vector-length))
+    (list '(vector-length) '(-> (v : Vector) (n : Natural where (= n (vector-length v))))
+          (size-rule 'vector-length))
     '((make-vector)
       (case-> (-> (n : Natural) (v : (Vectorof Any) where (= (vector-length v) n)))
               (All (A) (-> (n : Natural) A (v : (Vectorof A) where (= (vector-length v) n))))))
@@ -220,8 +222,9 @@
       (case-> (All (A) (-> (v : (Vectorof A)) (part vector-length v vector-length) (Vectorof A)))
               (-> (v : Vector) (part vector-length v vector-length) (Vectorof Any))))
     '((vector-copy!)
-      (All (A) (-> (to : (Vectorof A)) (at : Natural) (from : (Vectorof A)) (place vector-length)
-                   Void)))
+      (case-> (-> (to : (Vectorof Any)) (at : Natural) (from : Vector) (place vector-length) Void)
+              (All (A) (-> (to : (Vectorof A)) (at : Natural) (from : (Vectorof A))
+                           (place vector-length) Void))))
     (list '(vector-append)
           '(case-> (All (A) (-> (Vectorof A) * (Vectorof A))) (-> Vector * (Vectorof Any)))
           (sized-rule 'vector-append 'vector-length all-together))
@@ -233,7 +236,8 @@
     ;; bytes
     (list '(bytevector) '(-> Byte * Bytevector) (as-many-as-arguments 'bytevector 'bytevector-length))
     '((make-bytevector) (-> (n : Natural) ? Byte (b : Bytevector where (= (bytevector-length b) n))))
-    (list '(bytevector-length) '(-> Bytevector Natural) (size-rule 'bytevector-length))
+    (list '(bytevector-length) '(-> (b : Bytevector) (n : Natural where (= n (bytevector-length b))))
+          (size-rule 'bytevector-length))
     '((bytevector-u8-ref) (-> (b : Bytevector) (i : Natural where (< i (bytevector-length b))) Byte))
     '((bytevector-u8-set!)
       (-> (b : Bytevector) (i : Natural where (< i (bytevector-length b))) Byte Void))
@@ -297,10 +301,6 @@
     '((features) (-> (Listof Symbol))) '((current-second) (-> Float))
     '((current-jiffy) (-> Integer)) '((jiffies-per-second) (-> Natural))
     '((eof-object) (-> Eof))))
-;; car, cadr and all the others: the letters between c and r say what to take, the last one first.
-(define (path-of name)
-  (define (step c) (if (char=? c #\a) 'car 'cdr))
-  (map step (cdr (reverse (cdr (string->list (symbol->string name)))))))
 (define (type-of-path steps)
   (let next ((steps steps) (ids '()) (wrap (lambda (t) t)))
     (let* ((id (fresh 'A)) (v (list 'var id)) (ids (cons id ids)))
@@ -340,10 +340,6 @@
              ((pair? (car after)) (with-part before (car after) (last after)))
              (else (map (lambda (n) (append before (first-ones (cdr after) n) (list (last after))))
                         (numbers-below (length (cdr after))))))))))
-(define names-of-paths
-  '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
-    caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
-    cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))
 (define standard-procedures             ; ((name standard type rule) ...)
   (append
    (append-map (lambda (l)
@@ -353,7 +349,7 @@
                    (map (lambda (name) (list name 'standard type (rule name))) (first l))))
                standard-types-of-procedures)
    (map (lambda (name)
-          (list name 'standard (type-of-path (path-of name)) (apply path (path-of name))))
+          (list name 'standard (type-of-path (steps-of name)) (apply path (steps-of name))))
         names-of-paths)))
 (define standard-procedures-for-later '(interaction-environment load))
 ;; (standard-type 'string-ref) is (-> String Integer Char).  It is #f for what is no procedure of

@@ -1,9 +1,9 @@
 ;;; Variables.  One that nobody assigns is a name for an object.  One that somebody assigns holds
 ;;; other values at other times, and then `holds` is a type for all of them.
 ;;;
-;;; Some things turn out only later: that a variable is assigned, or that it is given something of
-;;; another kind.  Then this is written down in the variable, and everything is looked at once more,
-;;; from the form on where the variable begins.  Everybody who knows it stands in there.
+;;; That it is given something of another kind turns out only later.  Then this is written down in the
+;;; variable, and everything is looked at once more, from the form on where the variable begins.
+;;; Everybody who knows it stands in there.
 (define-record-type variable
   (make-variable object holds untyped? definition made contents text rounds age in-types)
   variable?
@@ -18,12 +18,11 @@
   (rounds variable-rounds set-variable-rounds!)
   (age variable-age)                    ; type variables with a larger number are younger
   (in-types variable-in-types set-variable-in-types!))  ; its object in type lines before it, or #f
-(define assigned '())                   ; ((form . name) ...): these are known to be assigned
-(define (new-variable x form untyped?)  ; form: where it begins
-  (make-variable #f (if (member-pair? form x assigned) none #f) untyped? #f #f #f #f 0
-                 (fresh x) #f))
-(define (member-pair? a b l)
-  (any? (lambda (p) (and (eq? a (car p)) (eq? b (cdr p)))) l))
+(define assigned '())                   ; the names in the program for which there is a set! somewhere, see
+                                        ; expand.scm.  Nobody may ever look at it, and it can run all the
+                                        ; same, if somebody believes more of a procedure than its type line says
+(define (new-variable x untyped?)
+  (make-variable #f (if (memq x assigned) none #f) untyped? #f #f #f #f 0 (fresh x) #f))
 (define (give-value! v r)               ; r: the result that it begins with
   (set-variable-object! v (result-object r))
   (if (variable-holds v) (set-variable-holds! v (grown (variable-age v) (variable-holds v) (result-type r)))))
@@ -41,20 +40,15 @@
   '("the type of this grows and grows: give it a name with define-type, and say it with ann or a"
     "type line"))
 
+(define (not-from-here! x b)            ; b: what is known of it
+  (wrong (if b (list (code x) "is defined outside, and cannot be assigned here")
+             (list "I know no variable" (code x)))
+         (and (not b) (about-unknown x))))
 (define (look-at-set! e sc want)
   (let* ((x (second e)) (b (lookup x sc)) (v (and b (eq? 'variable (car b)) (second b)))
          (d (and v (variable-definition v))) (type (and d (definition-line d))))
-    (if (not v)
-        (wrong (if b (list (code x) "is defined outside, and cannot be assigned here")
-                   (list "I know no variable" (code x)))
-               (and (not b) (about-unknown x))))
+    (if (not v) (not-from-here! x b))
     (if d (use! x d))
-    (if (not (variable-holds v))
-        (begin
-          (if d (can-be-assigned! x d))
-          (set! assigned (cons (cons (third b) x) assigned))
-          (set-variable-holds! v (or type none))
-          (if type (set-block-again! (definition-block d) v) (once-more v))))
     (let* ((r (one-value-of (third e) (new-value v type (third e) sc))) (sc (learn r sc)))
       (if (not (good? r (variable-holds v) sc))
           (begin

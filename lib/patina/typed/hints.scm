@@ -74,7 +74,7 @@
   '("no value fits here.  If nobody has written Nothing, it was not found out what a procedure"
     "takes: say it where it is made, with (ann ... (-> ...))"))
 (define (good-for-reading? t want)      ; and not for writing, because its parts are not the same
-  (define (parts-of t) (if (tagged? t 'vec) (cdr t) (cddr t)))
+  (define (parts-of t) (if (tagged? t 'vec) (cdr t) (field-types t)))
   (and (tagged? t 'vec 'rec) (tagged? want (tag t))
        (or (tagged? t 'vec) (and (eqv? (second t) (second want)) (pair? (cddr t))))
        (every? (lambda (p) (fits? (car p) (cdr p))) (map cons (parts-of t) (parts-of want)))))

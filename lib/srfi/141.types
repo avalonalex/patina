@@ -1,0 +1,31 @@
+;; For lib/srfi/141/division.scm.  The numbers are integers, and the divisor is not 0: these are the
+;; types that floor/ and quotient have in standard Scheme, and here the program would stop with an error.
+;; What the document of SRFI 141 says about the remainders is said here for a divisor that is more than 0.
+;; Then those of the Euclidean division are good for an index.
+(define-type Divisor (d : Integer where (not (= d 0))))
+(define-type More (d : Integer where (< 0 d)))
+(define-type Less (d : Integer where (< d 0)))
+(: ceiling/
+   (case-> (-> Natural (d : More) (Values Natural (r : Integer where (< (- d) r) (<= r 0))))
+           (-> Integer (d : More) (Values Integer (r : Integer where (< (- d) r) (<= r 0))))
+           (-> Integer Divisor (Values Integer Integer))))
+(: ceiling-quotient (case-> (-> Natural More Natural) (-> Integer Divisor Integer)))
+(: ceiling-remainder
+   (case-> (-> Integer (d : More) (r : Integer where (< (- d) r) (<= r 0))) (-> Integer Divisor Integer)))
+(: ceiling-/- (-> Less (d : Less) (Values Natural (r : Natural where (< r (- d))))))
+(: ceiling+/+ (-> Natural (d : More) (Values Natural (r : Integer where (< (- d) r) (<= r 0)))))
+(: round/ (case-> (-> Natural More (Values Natural Integer)) (-> Integer Divisor (Values Integer Integer))))
+(: round-quotient (case-> (-> Natural More Natural) (-> Integer Divisor Integer)))
+(: round-remainder (-> Integer Divisor Integer))
+(: euclidean/
+   (case-> (-> Natural (d : More) (Values Natural (r : Natural where (< r d))))
+           (-> Integer (d : More) (Values Integer (r : Natural where (< r d))))
+           (-> Integer Divisor (Values Integer Natural))))
+(: euclidean-quotient (case-> (-> Natural More Natural) (-> Integer Divisor Integer)))
+(: euclidean-remainder
+   (case-> (-> Integer (d : More) (r : Natural where (< r d))) (-> Integer Divisor Natural)))
+(: floor-/+ (-> Less (d : More) (Values Integer (r : Natural where (< r d)))))
+(: floor+/- (-> Natural (d : Less) (Values Integer (r : Integer where (< d r) (<= r 0)))))
+(: balanced/ (-> Integer Divisor (Values Integer Integer)))
+(: balanced-quotient (-> Integer Divisor Integer))
+(: balanced-remainder (-> Integer Divisor Integer))

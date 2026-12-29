@@ -27,7 +27,7 @@
   (sources home-sources set-home-sources!)      ; ((name . source) ...), as far as somebody asked
   (names home-names set-home-names!)    ; what its names stand for, or #f while its types are read
   (scope home-scope set-home-scope!)    ; the same, when all has a definition
-  (assigned home-assigned set-home-assigned!))  ; the names that it assigns, or #f if nobody has looked
+  (assigned home-assigned))             ; the names that it assigns
 (define home-now #f)
 (define sources '())                    ; ((id . source) ...): those that a type has asked for
 (define rules-of-sources '())           ; ((rule . source) ...): how others know them
@@ -35,7 +35,7 @@
 (define (note-asked! x) (if (not (memq x asked-in-types)) (set! asked-in-types (cons x asked-in-types))))
 
 (define (begin-sources! items sc)       ; before the types of the program are read
-  (set! home-now (new-home items (scope-names sc) '() #f #f #f))
+  (set! home-now (new-home items (scope-names sc) '() #f #f assigned))
   (if guards-near? (set! guarded-homes (cons home-now guarded-homes)))
   (for-each (lambda (x) (let ((s (source-of x home-now))) (if s (ask-for! s)))) asked-in-types))
 (define (source-of x home)              ; of this name in that program, or #f
@@ -73,9 +73,16 @@
 (define (ask-for! s)
   (if (not (source-asked? s))
       (begin (set-source-asked?! s #t) (set-source-id! s (fresh (source-name s)))
-             (set! sources (cons (cons (source-id s) s) sources))
-             (set-meaning-of! answer-means))))
-;; A program that is refused has asked for nothing.
+             (asked! (cons (cons (source-id s) s) sources)))))
+(define (asked! l) (set! sources l) (set-meaning-of! (and (pair? l) answer-means)))
+;; What stands alone does not see what others have asked for.
+(define (with-nothing-asked thunk)
+  (let ((before sources) (rules rules-of-sources))
+    (dynamic-wind
+     (lambda () (asked! '()) (set! rules-of-sources '()))
+     thunk
+     (lambda () (asked! before) (set! rules-of-sources rules)))))
+;; A form that is refused has asked for nothing.
 (define (as-asked-before before thunk)  ; before: `sources` then.  thunk: was it accepted?
   (let ((fine? (thunk)))
     (if (not fine?)
@@ -84,7 +91,7 @@
               (let ((s (cdar sources)))
                 (set-source-asked?! s #f) (set-source-id! s #f) (set-source-verdict! s #f)
                 (set-source-meaning! s #f) (set-source-tries! s 0)
-                (set! sources (cdr sources)) (next)))))
+                (asked! (cdr sources)) (next)))))
     fine?))
 ;; Code that calls the procedure of this rule gets a new one from now on, and s is the old text.
 (define (note-replaced! rule)
@@ -99,12 +106,6 @@
                     sources)
           (set-source-calls! s #f) (set-source-verdict! s #f)))))
 (define (assigned-in-home? x home)
-  (define (assigned e)
-    (cond ((or (not (pair? e)) (eq? 'quote (car e))) '())
-          ((and (form-of? e 'set!) (pair? (cdr e))) (cons (second e) (assigned (cddr e))))
-          (else (append (assigned (car e)) (assigned (cdr e))))))
-  (if (not (home-assigned home))
-      (set-home-assigned! home (append-map (lambda (i) (assigned (item-expression i))) (home-items home))))
   (or (memq x (home-assigned home))
       (any? (lambda (i) (and (gets-another-value? i) (memq x (item-names i)))) (home-items home))))
 
@@ -401,21 +402,23 @@
 ;; smaller, and a test that goes down it never ends.  But a (Listof T) comes to an end, and so does
 ;; what a type describes down to its last part.  tails-only?: if one only takes the cdr.
 (define (no-circle? t tails-only?)
-  (let next ((t t) (inside '()))        ; inside: the types with a name that we are in
-    (define (all? ts inside) (every? (lambda (t) (next t inside)) ts))
+  (define seen '())                     ; the types with a name, each once.  One can grow, and then a hundred
+  (define (once t parts)                ; of them are enough to say no
+    (or (member t seen)
+        (and (< (length seen) 100) (begin (set! seen (cons t seen)) (every? next (parts))))))
+  (define (next t)
     (cond ((no-parts? t) (not (tagged? t 'any 'void 'record)))
-          ((list-type? t) (or tails-only? (next (third t) inside)))
-          ((member t inside) #t)
-          ((> (length inside) 40) #f)
+          ((list-type? t) (or tails-only? (next (third t))))
           (else
            (case (car t)
-             ((pair) (and (or tails-only? (next (second t) inside)) (next (third t) inside)))
-             ((or) (all? (cdr t) inside))
-             ((such) (next (third t) inside))
-             ((use) (next (unfold t) (cons t inside)))
-             ((rec) (or tails-only? (all? (field-types t) (cons t inside))))
+             ((pair) (and (or tails-only? (next (second t))) (next (third t))))
+             ((or) (every? next (cdr t)))
+             ((such) (next (third t)))
+             ((use) (once t (lambda () (list (unfold t)))))
+             ((rec) (or tails-only? (once t (lambda () (field-types t)))))
              ((vec fn both param) #t)   ; one cannot go down there
-             (else #f))))))
+             (else #f)))))
+  (next t))
 
 ;;; What an answer means: what is known if the test says yes, and what if it says no.  This is read
 ;;; once, for any arguments of the types in its type line.

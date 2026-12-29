@@ -1,4 +1,4 @@
-;; What tests tell, chapters 3 and 4 of PRD/typed/TYPED_DESIGN.md (#1306): `if` and its relatives,
+;; What tests tell, chapters 3 and 4 of docs/TYPED_LIBRARY.md (#1306): `if` and its relatives,
 ;; facts about variables and parts of pairs, and what `eq?` and the others say.
 ;;
 ;; (good form ... value)   is accepted and gives the value.  With (car 5) at its end it is refused:

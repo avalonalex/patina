@@ -13,7 +13,7 @@
 (define (conj . fs) (combined 'and no fs))
 (define (disj . fs)
   (let ((others (filter (lambda (f) (not (or (eq? f failed) (memq failed f)))) fs)))
-    (combined 'or yes (if (null? others) fs others))))
+    (if (and (null? others) (pair? fs)) failed (combined 'or yes others))))
 (define (combined tag decides fs)       ; each of them once
   (define (add f all)                   ; what is in one f is different already
     (fold (lambda (f new) (if (member f all) new (cons f new))) all
@@ -164,8 +164,17 @@
   (let ((sc (decide (list o) sc)))
     (cond ((and (or (tagged? o 'sum) (tagged? t 'such 'use)) (as-condition t))
            => (lambda (t) (assume (condition-of t o) sc)))
+          ((and sc (about-order? o))
+           (assume (disj (list 'isnt (third o) 'int) (list 'isnt (fourth o) 'int)
+                         (if-whole o (eq? 'true (type-of o sc))))
+                   sc))
           (meaning-of (what-it-means o t sc))
           (else sc))))
+;;; What the answer o, (ask < a b), says if a and b are whole numbers.
+(define (about-order? o) (and (tagged? o 'ask) (memq (second o) '(< <= =)) #t))
+(define (if-whole o yes?)
+  (let ((f (compare (second o) (->sum (third o)) (->sum (fourth o)))))
+    (conj (list 'is (third o) 'int) (list 'is (fourth o) 'int) (if yes? f (opposite f)))))
 ;;; A test that the program defines.  (meaning-of (ask test o ...) yes? sc) says what is so if the
 ;;; answer is yes, or if it is no; or it is #f.  That can mention other answers, of the same test for a
 ;;; part of the data, and `looks` says how many of those are looked up in turn.
@@ -291,8 +300,12 @@
                      (or (prove (car fs) sc)
                          (next (cdr fs) (supposed (lambda () (assume (opposite (car fs)) sc))))))))
         ((is) (or (has-type? (second f) (third f) sc)
+                  (and (about-order? (second f))
+                       (prove (if-whole (second f) (eq? 'true (third f))) sc))
                   (and meaning-of (tagged? (second f) 'ask) (eq? 'true (third f)) (said-by-its-text? f sc))))
         ((isnt) (or (none? (meet (type-of (second f) sc) (third f)))
+                    (and (about-order? (second f))
+                         (prove (if-whole (second f) (not (eq? 'true (third f)))) sc))
                     (and meaning-of (tagged? (second f) 'ask) (eq? 'true (third f)) (said-by-its-text? f sc))))
         ((ge) (or (not-negative? (second f) sc) (impossible? (list (second (opposite f))) sc 2)))
         (else #f))))
@@ -458,7 +471,18 @@
        (types-of o sc))))
 (define (sums-of-type t o)              ; what the conditions in t say of the value o
   (let ((c (and (tagged? t 'such 'use) (as-condition t)))) (if c (sums-in (condition-of c o)) '())))
-;; The size of () is 0, and that of a pair is one more than that of its cdr.
+;; The size of () is 0, and that of a pair is one more than that of its cdr.  But a type can say that each
+;; cdr is a pair again, as T = (Pairof Integer T) does.  Then to count would take for ever (#1512).
+(define (endless? t)                    ; does no list in t have an end?  A type can grow, so after
+  (define seen '())                     ; a hundred steps the answer is yes
+  (define (seen? t) (or (member t seen) (begin (set! seen (cons t seen)) (> (length seen) 100))))
+  (let next ((t t))
+    (let ((m (plain t)))
+      (case (tag m)
+        ((pair) (or (seen? m) (next (third m))))
+        ((use) (or (seen? m) (next (unfold m))))
+        ((or) (every? next (cdr m)))
+        (else #f)))))
 (define (length-by-type t)                    ; how long is a list of the type t, if all are equally long?
   (let next ((t t) (n 0))
     (let ((m (plain t)))
@@ -472,7 +496,7 @@
             (cond ((tagged? t 'text) (is o (fixed (string-length (second t)))))
                   ((not (tagged? o 'length)) '())
                   ((length-by-type t) => (lambda (n) (is o (fixed n))))
-                  ((fits? t '(pair any any)) (one-more l))
+                  ((and (fits? t '(pair any any)) (not (endless? t))) (one-more l))
                   (else '()))
             (if (and (tagged? o 'length) (tagged? l 'cdr)) (one-more (second l)) '()))))
 

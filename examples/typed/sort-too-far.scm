@@ -1,0 +1,5 @@
+(import (scheme base) (scheme write) (sorts))
+(define v (vector 3 1 2))
+(vector-heap-sort! < v)
+(vector-heap-sort! < v 0 10)
+(display v)

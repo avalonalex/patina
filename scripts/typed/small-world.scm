@@ -4,7 +4,7 @@
 ;;; something about x, or about x and y, or about what a procedure gives.  If the checker accepts
 ;;; it, then what it says has to be so for each value of a small world.  Nothing here knows how the
 ;;; checker finds its answers.  What a type means is written down once more below, from chapters 2, 8
-;;; and 19 of PRD/typed/TYPED_DESIGN.md.
+;;; and 19 of docs/TYPED_LIBRARY.md.
 ;;;
 ;;;     patina scripts/typed/small-world.scm 60
 ;;;

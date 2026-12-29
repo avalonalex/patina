@@ -53,7 +53,7 @@ definitions.scm: has a type line and no definition here
     form
 definitions.scm: belongs to a record type, and cannot be assigned
     twice
-definitions.scm: has a type that a rule computes, and what is assigned here i
+definitions.scm: has a type that a rule computes, and it is assigned somewher
     careful
 definitions.scm: is assigned somewhere, and so it needs a type line here:
     unknown
@@ -83,6 +83,10 @@ expand.scm: is a word of the language, and cannot be defined
     systems
 expand.scm: outside there is a macro
     test
+expand.scm: the template defines
+    systems
+expand.scm: the template has the name
+    gallery a-macro-that-nobody-has-named
 expand.scm: (wrong (cdr l))
     form
 expand.scm: is used before this, and there it is something else
@@ -92,7 +96,7 @@ expand.scm: a macro makes two variables here that have one name: Patina
 expand.scm: a variable of a procedure cannot begin with a colon, as
     systems
 expand.scm: the systems do not agree what #2
-    systems
+    test
 expand.scm: is a macro, and not a value
     test
 expand.scm: is a word of the language, and not a value
@@ -120,13 +124,13 @@ expand.scm: a call is a list, and this ends with a dot and something els
 expand.scm: a clause of case begins with a list of data
     test
 expand.scm: a parameterize without parameters is no body in Patina: writ
-    systems
+    test
 expand.scm: a macro makes a variable
     systems
 expand.scm: may have no value yet when
     systems
 expand.scm: the body defines a
-    systems
+    test
 expand.scm: else needs something to do, and it comes last
     test
 expand.scm: after => comes one procedure
@@ -267,6 +271,8 @@ files.scm: in #2
     unknown
 forms.scm: one of these has a type line already
     form
+forms.scm: is
+    test
 forms.scm: is the name of a loop, and cannot be assigned
     careful
 forms.scm: does not always give the same number of values
@@ -275,11 +281,11 @@ forms.scm: has to be a parameter object
     gallery a-parameter-that-is-none
 front.scm: a typed form exports this, so it needs its type line there
     unknown
-front.scm: this is defined here, and it is no procedure: give it a type
+front.scm: more than its type line says can be believed only of a proce
     careful
 front.scm: nobody looks at
     gallery believed-and-assigned
-front.scm: nobody looks at #2
+front.scm: nobody looks at all of
     gallery believed-and-too-early
 front.scm: this is a circle, or far too long
     limit
@@ -402,7 +408,7 @@ lemmas.scm: this type cannot be a lemma:
 look.scm: (mismatch e r sc want want)
     gallery vectors-can-be-shared
 look.scm: has to be one value
-    systems
+    test
 look.scm: has no value yet
     gallery nothing-is-one-thing
 look.scm: is a type, and not a value
@@ -504,6 +510,8 @@ notation.scm: here this is not the one of standard Scheme, and so a type c
 notation.scm: the number of arguments is not right:
     twice
 notation.scm: in a condition this has to be
+    twice
+notation.scm: this field can be changed, and so a type cannot read it:
     twice
 notation.scm: this is not a test:
     twice

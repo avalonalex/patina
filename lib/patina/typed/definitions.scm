@@ -11,12 +11,14 @@
 ;;; `value`, `procedure`, `values` (of define-values), `record`, `type`, `belief` and `line`, a type
 ;;; line.
 (define-record-type item
-  (new-item kind form names expression number again) item?
+  (new-item kind form names expression number again line) item?
   (kind item-kind) (form item-form) (names item-names)
   (expression item-expression set-item-expression!)     ; #f for a procedure that is only believed, or a lemma
   (number item-number set-item-number!)
-  (again item-again set-item-again!))   ; can it run again?  See kept.scm
-(define (make-item kind form names expression) (new-item kind form names expression 0 #f))
+  (again item-again set-item-again!)    ; can it run again?  See kept.scm
+  (line item-line set-item-line!))      ; of a procedure: the item of its type line, if that is only
+                                        ; what it is checked against, and all others believe more
+(define (make-item kind form names expression) (new-item kind form names expression 0 #f #f))
 (define (kind? . kinds) (lambda (i) (memq (item-kind i) kinds)))
 (define (items-of forms)
   (append-map
@@ -72,17 +74,14 @@
 ;;; for it.  v is a variable, see cells.scm, and knows its definition.  The definition knows its
 ;;; item, and the block where that stands.  And the item has the form.
 (define-record-type block
-  (make-block top? now keeps scope called said again) block?
+  (make-block top? now keeps scope called said) block?
   (top? block-top?)                     ; is it a program?
   (now block-now set-block-now!)        ; the item that runs now, or #f when all have run
   (keeps block-keeps set-block-keeps!)  ; the places in it that only put things into its value
   (scope block-scope set-block-scope!)  ; what is known when it begins
   (called block-called set-block-called!)       ; procedures with a type line that can be called by
                                         ; now: they are looked at when this item has run
-  (said block-said set-block-said!)     ; what is wrong in procedures without a type line
-  (again block-again set-block-again!)) ; a variable that turned out to be assigned, but has a type
-                                        ; line.  Then the look can go on to the end, and one more is
-                                        ; enough for all variables of this kind
+  (said block-said set-block-said!))    ; what is wrong in procedures without a type line
 (define-record-type definition
   (make-definition item block line type rule state inside mentioned?) definition?
   (item definition-item) (block definition-block)
@@ -100,16 +99,18 @@
          (entries                       ; for the scope
           (append-map (lambda (i)
                         (map (lambda (x)
-                               (list x 'variable (new-variable x (item-form i) #f) (item-form i)))
+                               (list x 'variable (new-variable x #f) (item-form i)))
                              (item-names i)))
                       forms))
          (vs (map third entries)) (sc (with-names (append entries (scope-names sc)) sc)))
     (define (new-block)                 ; for each round.  What the variables have learned stays, but
       (for-each (lambda (v) (set-variable-object! v #f)) vs)    ; not which value they had
-      (let ((b (make-block top? #f '() sc '() '() #f))
+      (let ((b (make-block top? #f '() sc '() '()))
             (types (types-of-lines (filter (kind? 'line) items) sc top?)))
-        (for-each (lambda (v d) (define-variable! v d sc))
-                  vs (append-map (lambda (i) (definitions-of i b types)) forms))
+        (for-each (lambda (e v d)
+                    (if (memq (car e) assigned) (can-be-assigned! (car e) d))
+                    (define-variable! v d sc))
+                  entries vs (append-map (lambda (i) (definitions-of i b types)) forms))
         (if top? (set-home-scope! home-now (scope-names sc)))
         b))
     (if (not top?) (mark-in-a-body! items sc))
@@ -123,15 +124,17 @@
       (if (pair? l) (begin (set-item-number! (car l) n) (number (cdr l) (+ n 1)))))
     (let ((r (settled vs (lambda () (run-items forms (new-block) want))))) (if top? sc r))))
 (define (can-be-assigned! x d)          ; if it cannot be, that is a complaint
-  (if ((kind? 'record) (definition-item d))
-      (wrong (list (code x) "belongs to a record type, and cannot be assigned")))
-  (if (assq (definition-rule d) computed-rules)
-      (wrong (list (code x) "has a type that a rule computes, and what is assigned here is another procedure")))
-  (if (and (block-top? (definition-block d)) (not (definition-line d)))
-      (parameterize ((whose (whose-item (definition-item d)))
-                     (place (item-form (definition-item d))))
+  (define i (definition-item d))
+  (define top? (block-top? (definition-block d)))
+  (define (check)
+    (if ((kind? 'record) i) (wrong (list (code x) "belongs to a record type, and cannot be assigned")))
+    (if (assq (definition-rule d) computed-rules)
+        (wrong (list (code x) "has a type that a rule computes, and it is assigned somewhere")))
+    (if (and top? (not (definition-line d)) (not (eq? 'broken (definition-state d))))     ; or its line is wrong
         (wrong (list (code x) "is assigned somewhere, and so it needs a type line here:"
-                     (code (list ': x '...)))))))
+                     (code (list ': x '...))))))
+  (parameterize ((place (item-form i)) (whose (if top? (whose-item i) (whose))))
+    (if top? (catch check (lambda (c) (report c) (set-definition-state! d 'broken))) (check))))
 (define (types-of-lines lines sc top?)  ; ((name . type) ...), and #f for a type that is wrong
   (map-in-order
    (lambda (i)
@@ -175,7 +178,6 @@
   (define (finish r)
     (set-block-now! b #f)
     (for-each report (reverse (block-said b)))
-    (if (block-again b) (once-more (block-again b)))
     r)
   (let next ((l items))
     (if (null? l) (finish (value 'void))
@@ -320,9 +322,12 @@
                 (alone b (definition-item d)
                        (lambda ()
                          (look-at-procedure (definition-item d) (block-scope b)
-                                            (definition-line d)))))
+                                            (line-to-check (definition-item d) (definition-line d) (block-scope b))))))
               ds)
     (if (pair? ds) (look-at-called! b))))
+(define (line-to-check i line sc)
+  (let ((i (item-line i)))
+    (if i (parameterize ((place (item-form i))) (type-written (item-expression i) sc)) line)))
 (define (look-at-the-rest! b items)     ; nobody has called these yet, but now everything is there
   (set-block-now! b #f)
   (for-each (lambda (i)
@@ -354,14 +359,12 @@
        (lambda ()
          (define watched watching?)
          (define said (block-said b))
-         (set! work (- work-limit 20000))
+         (define (look-at! d)
+           (let ((r (and (waits? d) (quietly (lambda () (look-for-anything d))
+                                             (lambda (r fine?) (and fine? r))))))
+             (if r (set-definition-type! d (result-type r)))))
          (set! watching? #f)
-         (for-each (lambda (d)
-                     (let ((r (and (waits? d)
-                                   (quietly (lambda () (look-for-anything d))
-                                            (lambda (r fine?) (and fine? r))))))
-                       (if r (set-definition-type! d (result-type r)))))
-                   ds)
+         (with-little-time (lambda () (for-each look-at! ds)))
          (set-block-said! b said)
          (set! watching? watched)))))
 

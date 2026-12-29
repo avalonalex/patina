@@ -13,7 +13,7 @@
           tag tagged? none none? pair-type list-of list-type? make-fn fn-vars fn-params fn-rest
           fn-result fn-test instance spelling parts kinds-in all-members join* one-value? general
           type-variables substitute seen unknown unfold field-types
-          record-changes fields-as-written apart? promise-type?
+          record-changes as-defined apart? promise-type?
           make-such no-parts? plain as-condition with-objects with-objects-in-type ->sum sum->object fn-names
           forgotten blurred objects-in objects-in-fact naming
           ;; what is known at a place
@@ -21,9 +21,9 @@
           nothing-known condition-of
           make-scope
           scope? scope-names scope-types nots-of scope-choices with-names with-name types-of
-          type-of has-type? length-by-type fits-here? part-type owner size? set-worker! set-object-of-variable!
+          type-of has-type? length-known? length-by-type fits-here? takes-enough? part-type owner size? set-worker! set-object-of-variable!
           set-field-read! type-named sizes reading-scope
-          term-in written-tests written-object gap nobody-gets-here? numbers-against
+          term-in names-of-paths steps-of written-tests written-object gap nobody-gets-here? numbers-against
           set-meaning-of! meaning-of looks in-a-question? set-own-test! yes-to compared-as
           tests-by-name facts-about
           ;; what the variables of a call have to stand for

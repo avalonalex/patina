@@ -246,6 +246,23 @@
         (let ((answer (parameterize ((known-here sc)) (sub-of-procedures (named a) b s))))
           (set! asked yeses) (set! refused noes)
           answer))))
+;; Does the procedure a take all that b lets in, whatever it gives?  What it calls its arguments with, that
+;; it gives as well.
+(define (takes-enough? a b sc)
+  (define (each new f) (if (tagged? f 'both) (cons 'both (map new (cdr f))) (new f)))
+  (define (gives-nothing f)
+    (make-fn (fn-vars f) (fn-params f) (fn-rest f) none (list none 'any) (fn-names f)))
+  (define (calls-with-anything f)
+    (define (argument t)
+      (cond ((tagged? t 'both) (cons 'both (map argument (cdr t))))
+            ((and (tagged? t 'fn) (null? (fn-vars t)))
+             (make-fn '() (map (lambda (p) 'any) (fn-params t)) (and (fn-rest t) 'any)
+                      (fn-result t) (fn-test t) (fn-names t)))
+            (else t)))
+    (define (new t) (question (lambda () (changed argument t))))
+    (make-fn (fn-vars f) (map new (fn-params f)) (and (fn-rest f) (new (fn-rest f)))
+             (fn-result f) (fn-test f) (fn-names f)))
+  (fits-here? (each gives-nothing a) (each calls-with-anything b) sc))
 (define (instance f ids)                ; without its All, and with the variables ids for its own
   (substitute (map (lambda (v id) (list v 'var id)) (fn-vars f) ids)
               (cons 'fn (cons '() (cddr f)))))

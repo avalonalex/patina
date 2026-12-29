@@ -94,6 +94,15 @@
     (if (and (or m (alias? x)) (pair? (cdr env)) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
+    ;; Patina does not see that the macro in the body hides the other one, if that is at the top (#1508).
+    (if (and m (alias? x) (pair? (cdr env)) (not runs-in-a-body?) (assq x (frame-names (last env))))
+        (wrong (list "the template defines" (code x) "at the top, too, and Patina takes that one here:"
+                     "give this one another name")))
+    ;; At the top of a program, Patina takes each name that is written so for this macro (#1448).
+    (if (and m (alias? x) (null? (cdr env)))
+        (wrong (list "the template has the name" (code x) "for this macro from nobody, and Patina takes every other"
+                     (code x) "in the program for it")
+               "give the name to the template, where that is used"))
     (if global? (cond ((assq x reserved) => (lambda (l) (set! called '()) (wrong (cdr l))))))
     (if (and (memq x (frame-asked f)) (or m (not global?)))
         (wrong (list (code x) "is used before this, and there it is something else")))
@@ -213,7 +222,10 @@
     (list 'unless (lambda (l env) (let ((test (expand (car l) env))) (cons test (in-a-row (cdr l) env)))))
     (list 'quote (lambda (l env) (quoted l env)))
     (list 'quasiquote (lambda (l env) (list (expand-template (first l) 1 env))))
-    (list 'set! (lambda (l env) (cons (as-variable (first l) env) (each (cdr l) env))))
+    (list 'set! (lambda (l env)
+                  (let ((x (as-variable (first l) env)))
+                    (set! assigned (cons x assigned))
+                    (cons x (each (cdr l) env)))))
     (list 'lambda (lambda (l env) (expand-clause l env)))
     (list 'case-lambda
           (lambda (l env) (map-in-order (lambda (c) (expand-clause c env)) l)))
@@ -304,13 +316,15 @@
 ;; In Patina and chibi the variables and what the body defines are in one body.  So if the body defines
 ;; n, then this is the n that the expressions before it see, and in Scheme it is not.
 (define (expand-letrec l env together?)
+  (define (procedure? e)                ; with a type around it or not
+    (memq (car (if (and (eq? 'ann (car e)) (pair? (second e))) (second e) e)) '(lambda case-lambda)))
   (not-called! '(set!) (map first (first l)))
   (let* ((bs (first l)) (inside (bind (map first bs) env)) (es (each (map second bs) inside))
          (xs (map (lambda (b) (as-variable (first b) inside)) bs)))
     (if together?
         (for-each (lambda (e)
                     (let ((x (any? (lambda (x) (and (mentions? x e) x)) xs)))
-                      (if (and x (not (memq (car e) '(lambda case-lambda))))
+                      (if (and x (not (procedure? e)))
                           (wrong (list (code x) "may have no value yet when" (code e)
                                        "is computed: write letrec* if they come in this order")))))
                   (map (lambda (e) (if (pair? e) e (list e))) es)))
@@ -724,7 +738,7 @@
   (set! reserved '()) (set! hidden '()) (set! only-believed '()) (set! guarded-in-files '())
   (set! types-behind '()) (set! believed-behind '()) (set! believed-here '()) (set! asked-in-types '()) (set! computed-here '())
   (set! proved '()) (set! names-behind '()) (set! guards-near? #f)
-  (set! called '()) (set! empty '()) (set! first-that-runs #f)
+  (set! called '()) (set! empty '()) (set! assigned '()) (set! first-that-runs #f)
   (set! program-frame (make-frame '() '() 0 #f)) (set-outside! (lambda (x) x))
   (see!)
   (let* ((f program-frame) (env (list f)) (before complaints)
