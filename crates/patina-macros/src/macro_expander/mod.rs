@@ -211,12 +211,12 @@ pub fn add_scope_to_scoped_identifiers<'gc>(
 /// Add `scope` to every identifier in `tv` that is one of `identifiers`: one
 /// of the same name with the *same* scopes.
 ///
-/// For the keywords a body defines (#1508). What a template wrote as one
-/// identifier has one scope set all over the body. Another identifier of the
-/// spelling, from another expansion or from the use of the macro, is another
-/// name, and with the scope added a definition of a name that has no scopes
-/// of its own would capture it, as [`add_scope_to_bound_names`] lets it
-/// (#1381).
+/// For the keywords a body defines (#1508), which get a scope of their own.
+/// What a template wrote as one identifier has one scope set all over the
+/// body. An identifier of that spelling with other scopes, from another
+/// expansion or from the use of the macro, is another name. It must not get
+/// the scope, unlike in [`add_scope_to_bound_names`], which goes by the
+/// spelling alone.
 pub fn add_scope_to_identifiers<'gc>(
     tv: Value<'gc>,
     identifiers: &SameIdentifiers,

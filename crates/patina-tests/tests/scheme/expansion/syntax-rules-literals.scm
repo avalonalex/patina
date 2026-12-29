@@ -251,13 +251,13 @@
 ;; of one keyword `k` that two expansions made: the expansions of two macros,
 ;; and then two expansions of one macro.
 ;;
-;; Patina takes the `let-syntax`'s `k` for both, and gives each expansion's
-;; mention a location of its own, so only the keyword itself can make them
-;; one. That it takes this `k` is a defect with the cause of #1296: chibi,
-;; Gauche, Chez, Racket and Guile take the body's. The answer is `yes` either
-;; way, but once that is repaired this row no longer needs the rule. The unit
-;; test `two_relinked_identifiers_match_by_location_or_one_keyword`, in
-;; `patina-macros`, holds it in any case.
+;; Both mean the `let-syntax`'s `k`, since the two macros stand outside of the
+;; body that defines a `k` of its own. There Patina gives each expansion's
+;; mention a location of its own, so only the keyword itself can make them one.
+;; Until #1508 the two macros stood in the same body as the second `k`, which
+;; Patina did not find for them (#1296). The unit test
+;; `two_relinked_identifiers_match_by_location_or_one_keyword`, in
+;; `patina-macros`, holds the rule too.
 (test-equal "two templates' mentions of one keyword are one binding" '(yes yes)
   (let-syntax ((k (syntax-rules () ((_) 'outer))))
     (let ()
@@ -267,9 +267,10 @@
            (define-syntax name (syntax-rules (k) ((_ k) 'yes) ((_ x) 'no))))
           ((_ use m) (m k))))
       (define-syntax feed-k (syntax-rules () ((_ m) (m k))))
-      (define-syntax k (syntax-rules () ((_) 'inner)))
-      (k-matcher make is-k)
-      (list (feed-k is-k) (k-matcher use is-k)))))
+      (let ()
+        (define-syntax k (syntax-rules () ((_) 'inner)))
+        (k-matcher make is-k)
+        (list (feed-k is-k) (k-matcher use is-k))))))
 
 ;; ── Literals that arrive through a macro ────────────────────────────────────
 ;;
@@ -647,5 +648,71 @@
           (cond-expand (r7rs (define body-lit 5)))
           (body-lit? body-lit))
         (let () (outer-definer body-lit) (body-lit? body-lit))))
+
+;; ── A literal that names a macro of its own body (#1296) ────────────────────
+;;
+;; The literal and the input are one binding, so they match: the macro's own
+;; name, and that of one further down. The literal was looked up outside of
+;; both, so until 2026-12-29 every `same` of the first two rows was `other`,
+;; except in a procedure's body. Measured then: chibi 0.12, Gauche 0.9.15 and
+;; Chez 10.4.1 answer all three rows as asserted.
+
+(define-syntax literals-of-a-body
+  (syntax-rules ()
+    ((_)
+     (let ()
+       (define-syntax itself (syntax-rules (itself) ((_ itself) 'same) ((_ x) 'other)))
+       (define-syntax later? (syntax-rules (later) ((_ later) 'same) ((_ x) 'other)))
+       (define-syntax later (syntax-rules () ((_) 0)))
+       (list (itself itself) (later? later) (later? itself))))))
+(define (literals-of-a-procedure)
+  (define-syntax itself (syntax-rules (itself) ((_ itself) 'same) ((_ x) 'other)))
+  (define-syntax later? (syntax-rules (later) ((_ later) 'same) ((_ x) 'other)))
+  (define-syntax later (syntax-rules () ((_) 0)))
+  (list (itself itself) (later? later) (later? itself)))
+(test-equal "a literal that names a macro of its body matches it"
+  '((same same other) (same same other) (same same other))
+  (list (let ()
+          (define-syntax itself (syntax-rules (itself) ((_ itself) 'same) ((_ x) 'other)))
+          (define-syntax later? (syntax-rules (later) ((_ later) 'same) ((_ x) 'other)))
+          (define-syntax later (syntax-rules () ((_) 0)))
+          (list (itself itself) (later? later) (later? itself)))
+        (literals-of-a-body)
+        (literals-of-a-procedure)))
+
+(test-equal "until something else has the name" '(same other other)
+  (let ()
+    (define-syntax later? (syntax-rules (later) ((_ later) 'same) ((_ x) 'other)))
+    (define-syntax later (syntax-rules () ((_) 0)))
+    (list (later? later)
+          (let ((later 1)) (later? later))
+          (let ()
+            (define-syntax later (syntax-rules () ((_) 1)))
+            (later? later)))))
+
+;; `letrec-syntax` still answers `(other other other)`. Its macros cannot see
+;; its keywords before #771 is repaired: a literal would be ambiguous where the
+;; use of a macro passes in a name that is spelled like it and is bound here.
+(cond-expand (patina (test-expect-fail 1)) (else))
+(test-equal "and one of the same letrec-syntax" '(same same other)
+  (letrec-syntax
+      ((itself (syntax-rules (itself) ((_ itself) 'same) ((_ x) 'other)))
+       (later? (syntax-rules (later) ((_ later) 'same) ((_ x) 'other)))
+       (later (syntax-rules () ((_) 0))))
+    (list (itself itself) (later? later) (later? itself))))
+
+;; That program. It was right before and is right now.
+(define-syntax define-beside-mark
+  (syntax-rules ()
+    ((_ name given)
+     (begin
+       (define (mark) 'outside)
+       (define (name)
+         (letrec-syntax ((mark? (syntax-rules (mark) ((_ mark) 'same) ((_ x) 'other)))
+                         (given (syntax-rules () ((_) 'theirs))))
+           (list (mark? mark) (given))))))))
+(define-beside-mark finds-mark mark)
+(test-equal "nor does a name that the use passes in there disturb a literal"
+  '(same theirs) (finds-mark))
 
 (test-end)

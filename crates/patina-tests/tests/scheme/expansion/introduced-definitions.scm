@@ -544,6 +544,45 @@
 (test-equal "nor does a keyword named by the use hide it" '((theirs outside) (theirs inside))
   (list (keeps-outside) (keeps-both)))
 
+;; So is one that the body binds as a variable. This was right before, too. It
+;; says that the keyword needs a scope of its own: with the scope that the body
+;; gives to its variables, the template's reference could mean either (#771).
+(define-syntax define-beside-bound
+  (syntax-rules ()
+    ((_ name given)
+     (define (name)
+       (define-syntax beside-bound (syntax-rules () ((_) 'inside)))
+       (let ((given (lambda () 'theirs)))
+         (list (given) (beside-bound)))))))
+(define-beside-bound keeps-bound beside-bound)
+
+(test-equal "nor does a variable named by the use, bound in the body, hide the keyword"
+  '(theirs inside) (keeps-bound))
+
+;; What the body's own macros mention is the body's, whichever comes first
+;; (#1296).
+(define-syntax define-beside-later
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (beside-later) 'outside)
+       (define (beside-itself) 'outside)
+       (define (name)
+         (list (let ()
+                 (define-syntax use-later (syntax-rules () ((_) (beside-later))))
+                 (define-syntax beside-later (syntax-rules () ((_) 'inside)))
+                 (use-later))
+               (let ()
+                 (define-syntax beside-itself
+                   (syntax-rules ()
+                     ((_) '())
+                     ((_ x . rest) (cons 'inside (beside-itself . rest)))))
+                 (beside-itself 1 2))))))))
+(define-beside-later hides-from-earlier)
+
+(test-equal "a macro of the body means the keyword, also where that comes later"
+  '(inside (inside inside)) (hides-from-earlier))
+
 ;; The keyword can come from a macro in the body, and what it defines there
 ;; counts for the whole body: `when` is a variable in it. In the last two the
 ;; body has to be read again for each keyword found.
