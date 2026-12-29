@@ -310,7 +310,7 @@ const REENTRY_TAGS: &[(&str, usize)] = &[
     ("may-collect", 41),
     ("wrapper", 10),
     ("holds-nothing", 30),
-    ("rooted", 22),
+    ("rooted", 21),
     ("machine", 8),
     ("guarded", 11),
     ("cx", 21),

@@ -365,12 +365,7 @@ jobs:
     # and not booked, a charged growth after one dropped and a frame charged
     # twice in an epoch (heap::gc::tests::frame_recount::, beside two tests
     # of agreement, a raw frame's specifier charged and its mutable
-    # specifier, #1003, which the filter runs too); and a holder under a
-    # collecting nested loop
-    # (#948): a load stub's copy of its primitive's state kept raw, under
-    # patina-vm's UnrootedLoadCopy, across the lent load's collection, read
-    # after a continuation displaced the stub frame (gc_vm's
-    # a_check_build_refuses_an_unrooted_load_copy_across_a_collecting_load);
+    # specifier, #1003, which the filter runs too);
     # and the block side's (5b.1, #1054), on patina-gc's TestModel: the
     # poisoning sweep, which fills every granule a
     # major leaves free with GC_POISON, a stale pair reference whose fields

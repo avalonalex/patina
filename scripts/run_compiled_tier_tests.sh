@@ -6,9 +6,9 @@
 #
 # Usage: scripts/run_compiled_tier_tests.sh debug|release
 #
-#   debug    the VM's own tests, the suite files and the control-flow matrix, in
-#            a build with every check, Cranelift's verifier and its checker of
-#            registers among them
+#   debug    the VM's own tests, the suite files, the control-flow matrix and
+#            the escapes and re-entries around primitives, in a build with every
+#            check, Cranelift's verifier and its checker of registers among them
 #   release  the tier's own tests, the chibi suite, the collector's lanes and
 #            the short steady-state rows, in the build that is shipped, whose
 #            `cons` is compiled; and the collector's again in a build with its
@@ -34,7 +34,7 @@ case "${1:-}" in
         export SKIP_CHIBI_TESTS=1
         lane cargo test -p patina-vm --features jit
         lane cargo test -p patina-tests --features patina-vm/jit \
-            --test scheme_suite --test control_flow_matrix
+            --test scheme_suite --test control_flow_matrix --test escape_from_primitive
         ;;
     release)
         bin=target/release/patina

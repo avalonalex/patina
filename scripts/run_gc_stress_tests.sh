@@ -102,7 +102,8 @@ fi
 # the entries they tested. #887 gave hygiene_matrix a test and
 # macro_definition_env six, and #1394 gave the second one more; both were
 # measured again (2026-12-26). #1410 gave ephemerons four, and #1422
-# vm_callprimitive two, measured 2026-12-27.
+# vm_callprimitive two, measured 2026-12-27. #981 gave escape_from_primitive
+# five and took one from gc_vm; both were measured again (2026-12-28).
 # scheme_suite was measured again that day, with the type checker's files as
 # #1311 left them and on the VM alone under stress.
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
@@ -112,10 +113,10 @@ TARGETS=(
     "control_flow_matrix 3 4792 3"            # 9584 (0)
     "cps_features 3 4266 3"                   # 8532 (2)
     "ephemerons 3 6932 38"                    # 13864 (286)
-    "escape_from_primitive 3 9327 26"         # 18655 (106)
+    "escape_from_primitive 3 13475 31"        # 26950 (106)
     "finished_forms_release_code 3 4211 12"   # 8423 (15)
     "gc_tree_walker 101 251861 49"            # 283986 (219736)
-    "gc_vm 13 77778 64"                       # 98141 (57416)
+    "gc_vm 13 102063 66"                      # 124319 (79808)
     "host_environments 101 59855 34"          # 119711 (762)
     "hygiene_matrix 3 16037 34"               # 32075 (2197)
     "interpreter_api 3 2298 28"               # 4596 (8)
