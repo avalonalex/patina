@@ -276,8 +276,8 @@ the part had in the prototype, without comments and tests, and then what it had 
 4,900 lines and had 5,201. After T6, with types that mention values, there were 6,649, after T7 7,268, after T8 8,208.
 The repairs of B1 made it 8,417, what comes back twice ([#1490](https://github.com/avalonalex/patina/issues/1490)) 8,703,
 and L1 8,920. Then Patina itself was repaired ([#1508](https://github.com/avalonalex/patina/issues/1508),
-[#1447](https://github.com/avalonalex/patina/issues/1447)), so that the checker needs some of its rules about macros no
-more: 8,894.
+[#1447](https://github.com/avalonalex/patina/issues/1447), [#1448](https://github.com/avalonalex/patina/issues/1448)),
+so that the checker needs some of its rules about macros no more: 8,890.
 
 <a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),

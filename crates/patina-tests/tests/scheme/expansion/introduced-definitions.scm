@@ -257,8 +257,8 @@
 ;; `ellipsis.scm`, where all four agree.
 ;;
 ;; #269: both kinds of body definition used to be visible by name on both
-;; backends. Top-level variable privacy is pinned in hygiene.scm (#427);
-;; top-level keywords retain their name visibility.
+;; backends. Top-level variable privacy is pinned in hygiene.scm (#427), and
+;; that of top-level keywords in introduced-keywords.scm (#1448).
 (test-error "a keyword a template introduces in a body is not the caller's" #t
   (let ()
     (define-syntax listify
