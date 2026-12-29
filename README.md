@@ -207,6 +207,10 @@ cargo build --release
 # Use the tree-walking backend instead
 ./target/release/patina --tree-walker script.scm
 
+# The VM turns what runs often into machine code, on arm64 and on x86-64
+# Linux (docs/VM_JIT.md). To interpret everything:
+PATINA_JIT=off ./target/release/patina script.scm
+
 # Disassemble bytecode / trace execution
 ./target/release/patina --dump script.scm
 ./target/release/patina --trace script.scm

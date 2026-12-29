@@ -1,13 +1,13 @@
 # Sourced by the lanes that can run on the VM's compiled tier (#1441;
 # docs/TEST_ORGANIZATION.md, "The compiled tier"). They do where PATINA_JIT is
-# set, in a build with the feature `jit`:
+# set to anything but `off`:
 #
 #   PATINA_JIT=eager ./scripts/run_gc_zeal.sh
 #
 # LANE_BACKENDS is the backends that a lane runs, as flags: then the VM alone,
 # since the tree-walker compiles nothing.
 LANE_BACKENDS=("" "--tree-walker")
-[ -z "${PATINA_JIT:-}" ] || LANE_BACKENDS=("")
+case "${PATINA_JIT:-}" in "" | off) ;; *) LANE_BACKENDS=("") ;; esac
 
 # Fail unless what $1 runs is compiled, where PATINA_JIT asks for it. A lane
 # that ran interpreted would pass, and so would one where only what a procedure

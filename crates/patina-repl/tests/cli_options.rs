@@ -562,3 +562,43 @@ fn isolated_environment_setting_takes_effect_before_bootstrap() {
         assert_eq!(stdout.trim(), "42");
     }
 }
+
+/// The VM compiles what runs often unless it is told not to (D8 of
+/// `PRD/JIT_PRD.md`), and a value of `PATINA_JIT` it does not know is an error
+/// of the command, not a panic.
+#[test]
+#[cfg(all(
+    feature = "jit",
+    any(
+        target_arch = "aarch64",
+        all(target_arch = "x86_64", target_os = "linux")
+    )
+))]
+fn the_vm_compiles_what_runs_often_unless_told_not_to() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("hot.scm"),
+        "(import (scheme base) (scheme write) (patina debug))
+         (define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+         (write (fib 20))
+         (let ((stats (jit-stats)))
+           (write (list (cdr (assq 'tier stats))
+                        (cond ((assq 'bodies-compiled stats) => (lambda (p) (> (cdr p) 0)))
+                              (else #f)))))",
+    )
+    .unwrap();
+    let run = |args: &[&str], value: &str| {
+        let args = [args, &["hot.scm"]].concat();
+        run_patina_env(dir.path(), &args, &[("PATINA_JIT", value)])
+    };
+    // An empty variable is no setting.
+    assert_eq!(run(&[], "").0, "6765(on #t)");
+    assert_eq!(run(&[], "off").0, "6765(off #f)");
+    assert_eq!(run(&["--tree-walker"], "").0, "6765(absent #f)");
+    let (stdout, stderr, ran) = run(&[], "yes");
+    assert_eq!((stdout.as_str(), ran), ("", false));
+    assert_eq!(
+        stderr,
+        "Error: PATINA_JIT=yes: the values are on, off and eager\n"
+    );
+}

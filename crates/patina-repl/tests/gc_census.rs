@@ -243,6 +243,26 @@ fn the_census_counts_allocations_by_kind_and_stores_by_site() {
     }
 }
 
+/// Compiled code enters nothing in the census, so a census build compiles
+/// nothing, whatever it is asked for.
+#[test]
+fn a_census_build_compiles_nothing() {
+    if !GC_CENSUS {
+        return;
+    }
+    let program = "(import (scheme base) (scheme write) (patina debug))
+(define (count n) (if (= n 0) 0 (count (- n 1))))
+(count 10000)
+(write (cdr (assq 'tier (jit-stats))))";
+    for value in ["on", "eager"] {
+        let (_dir, stdout) = run(&[], program, &[("PATINA_JIT", value)]);
+        assert!(
+            ["off", "absent"].contains(&stdout.trim()),
+            "{value}: {stdout}"
+        );
+    }
+}
+
 /// Type tests are counted by the kind asked for, with whether a header had to
 /// be read, which a tag of the kind's own would save (5f.1, #1058): what a
 /// loop's tests add to the same loop without them. The collector asks by its

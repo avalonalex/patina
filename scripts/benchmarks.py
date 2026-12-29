@@ -277,6 +277,9 @@ def main(argv=None):
         directory = Path(tempfile.mkdtemp(prefix=dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ-'), dir=base))
         print(f'Run artifacts: {directory}', flush=True)
         if args.kind in ('gc', 'targets', 'census'):
+            if args.kind == 'targets':
+                # Its figures are the interpreter's, and so is the basis they are held to.
+                os.environ['PATINA_JIT'] = 'off'
             mode = {'gc': gc_bench.gc_mode, 'targets': gc_targets.targets_mode,
                     'census': gc_census.census_mode}[args.kind]
             fields, failed = mode(args, directory, environment())

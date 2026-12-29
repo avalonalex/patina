@@ -72,7 +72,10 @@ unicode-properties = { version = "0.1.4", features = ["general-category"] }
 thiserror = "2"
 
 # Small vector optimization
-smallvec = "1"
+# `union` in every build: Cranelift (the VM's feature `jit`) turns it on for the
+# whole build, and without it here the sizes of frames and expressions, which
+# the heap's accounts pin, would depend on that feature.
+smallvec = { version = "1", features = ["union"] }
 
 # Fast non-cryptographic hashing for hot-path string-keyed maps
 rustc-hash = "2"
