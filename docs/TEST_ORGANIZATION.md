@@ -566,9 +566,9 @@ processors (`PATINA_RANDOM=<n>x<times>`).
 
 **The interpreter keeps its lanes** (`PATINA_JIT=off`): the GC differential lanes and zeal, Larceny's suites under stress by
 night, and one run of the chibi suite. So nothing it was tested on before the tier came on by default is lost, and those
-lanes' counts stay what they were. The benchmarks' capture targets and the census run interpreted too, since their figures
-are the interpreter's; the benchmark set runs as a user's build does, and `PATINA_JIT=off` before its script measures the
-interpreter.
+lanes' counts stay what they were. The benchmarks' capture targets run interpreted too, since their basis is the
+interpreter's, and a census build compiles nothing. The benchmark set runs as a user's build does; `PATINA_JIT=off` before
+its script measures the interpreter.
 
 **Any lane's script can run on the tier,** with `PATINA_JIT=eager`: `run_chibi_tests.sh`,
 `run_gc_differential.sh`, `run_gc_zeal.sh` and `run_larceny_gc_stress.sh`. The last three source

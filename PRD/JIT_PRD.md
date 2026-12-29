@@ -274,10 +274,9 @@ with the feature `jit` of `patina-vm`. [JK7](#jk7) watches it from this day, and
 Compared before the change, on arm64 [P]: 3,000 random programs of the inline instructions, 418,485 answers, interpreted,
 compiled at once, compiled with every seventh test failing, and compiled with a collection every eight polls; and 4,500
 random programs of handlers, prompts, winds and continuations in the first three of these ways. No answer differed. All
-Rust tests ran with the tier on, and none found a wrong answer. Two things outside the tier had to follow it into every
-build. Cranelift turns on a layout of `smallvec` that makes frames and expressions 8 bytes smaller, so every build has it
-now, and the sizes that the heap's accounts pin do not depend on the feature. And a census build counts the pairs that
-compiled code makes.
+Rust tests ran with the tier on, and none found a wrong answer. One thing outside the tier had to follow it into every
+build: Cranelift turns on a layout of `smallvec` that makes frames and expressions 8 bytes smaller. Every build has it now,
+so the sizes that the heap's accounts pin do not depend on the feature.
 
 <a id="d9"></a>**D9. Does the GC plan wait for [V2](#v2)?** [V2](#v2) changes how the bytecode compiler assigns
 registers, and with that how often programs collect. Tests pin those counts. They are set twice either way: [V2](#v2)'s
