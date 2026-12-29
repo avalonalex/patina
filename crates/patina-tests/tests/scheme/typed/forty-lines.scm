@@ -1,11 +1,11 @@
-;; The checker of forty lines in chapter 3 of PRD/typed/TYPED_DESIGN.md (#1306), beside an evaluator
+;; The checker of forty lines in chapter 3 of docs/TYPED_LIBRARY.md (#1306), beside an evaluator
 ;; for the same little language.  If the checker does not complain about a program, it cannot fail,
 ;; and its value is one that the checker has named.  Here that is tried with 1,152 programs, and
 ;; with a value of every kind for x.
 (import (scheme base) (scheme write) (scheme cxr) (srfi 64))
 
-;; The first definitions are those of the course.  It loads them from
-;; PRD/study/typed/tests/files/forty-lines.scm.
+;; The first definitions are those of examples/typed/forty-lines.scm, where the course has them from.
+;; scripts/typed/check-document.py compares the two.
 (define everything '(integer string symbol false true null pair))
 
 (define (both t u)
@@ -121,4 +121,58 @@
   (set! tests (cons '(short? string) tests))
   (test-equal "the checker says yes" '("" (integer)) (check e))
   (test-equal "and here it fails" 'an-error (cadr (outcomes e))))
+
+;;; The exercises of chapter 3, and the first one of chapter 17.  From here on the checker is another one.
+(test-group "exercises of chapter 3"
+  ;; 1. They need a pair, and what they give can be everything.  In the second program (car x) was
+  ;; tested, and still it can be everything: `learn` knows variables, and (car x) is none.  And the
+  ;; kind `pair` has no place to write down what is known of the car.
+  (set! procedures
+    (cons (list 'car '(pair) '-> everything) (cons (list 'cdr '(pair) '-> everything) procedures)))
+  (test-equal "1" '("(car x) can be (string symbol false true null pair)\n" (integer))
+    (check '(if (pair? x) (+ 1 (car x)) 0)))
+  (test-equal "1, tested" '("(car x) can be (string symbol false true null pair)\n" (integer))
+    (check '(if (pair? x) (if (integer? (car x)) (+ 1 (car x)) 0) 0)))
+  ;; 2. It would have to know that y and x are the same value.  Then a test of the one says something
+  ;; about the other.  In chapter 4 that is the last line of the table: a name for the value.
+  (let ((the-rest type-of))
+    (set! type-of
+      (lambda (e known)
+        (define (is? word) (and (pair? e) (eq? (car e) word)))
+        (cond ((is? 'let)
+               (let ((y (car (car (cadr e)))) (value (cadr (car (cadr e)))))
+                 (type-of (caddr e) (cons (cons y (type-of value known)) known))))
+              ((is? 'begin)             ; exercise 3
+               (let ((x (cadr (cadr e))) (value (caddr (cadr e))))
+                 (type-of (caddr e) (cons (cons x (type-of value known)) known))))
+              (else (the-rest e known))))))
+  (test-equal "2" '("x can be (integer symbol false true null pair)\n" (integer))
+    (check '(let ((y x)) (if (string? y) (string-length x) 0))))
+  ;; 3. The program with a procedure that assigns x is in exercises.scm.
+  (test-equal "3" '("" (integer)) (check '(begin (set! x 5) (+ x 1)))))
+
+;; 1. (if (or (string? x) (symbol? x)) (string-length x) 0): no value is a string and a symbol, so
+;; nothing is left of x, and then everything is accepted.  A yes means that one of the two was a
+;; yes, and nobody knows which: so x is what it can be after the one, or after the other.
+(test-group "exercise 1 of chapter 17"
+  (define program '(if (or (string? x) (symbol? x)) (string-length x) 0))
+  (define learn-the-rest learn)
+  (define (learn-from-or! how)
+    (set! learn
+      (lambda (test yes? known)
+        (if (and (pair? test) (eq? (car test) 'or)) (how (cadr test) (caddr test) yes? known)
+            (learn-the-rest test yes? known)))))
+  (let ((the-rest type-of))
+    (set! type-of
+      (lambda (e known) (if (and (pair? e) (eq? (car e) 'or)) '(true false) (the-rest e known)))))
+  (learn-from-or! (lambda (a b yes? known) (learn b yes? (learn a yes? known))))
+  (test-equal "the wrong way" '("" (integer)) (check program))
+  (learn-from-or!
+    (lambda (a b yes? known)
+      (if yes?
+          (let ((x (car (car known)))
+                (after-a (learn a #t known)) (after-b (learn b #t (learn a #f known))))
+            (cons (cons x (either (cdr (assq x after-a)) (cdr (assq x after-b)))) known))
+          (learn b #f (learn a #f known)))))    ; a no means that both were a no
+  (test-equal "what is right" '("x can be (symbol)\n" (integer)) (check program)))
 (test-end)

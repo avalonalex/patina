@@ -1,17 +1,51 @@
-;;; Answers to the exercises of the course, PRD/typed/TYPED_DESIGN.md.  Try them yourself first:
-;;; most have more than one right answer.  Every program here is checked and run:
-;;;   (good name form ... value)     is accepted, and the last expression gives the value
-;;;   (bad name form ...)            is refused, and goes wrong when it runs all the same
-;;;   (strict name form ...)         is refused, although it runs
-;;;   (says "words" form ...)        is refused, and the complaint has these words in it
-;;;   (is name expression value)     nothing is checked: the expression gives the value
-(import (scheme base) (scheme write) (scheme cxr) (scheme eval) (scheme process-context)
-        (patina typed) (patina proof) (patina typed proof))
-(include "harness.scm")
-(include "files/forty-lines.scm")
-(define (is name got expected)
-  (set! count (+ count 1))
-  (if (not (equal? got expected)) (begin (fails! name "gives ") (write got) (newline))))
+;; Answers to the exercises of docs/TYPED_LIBRARY.md (#1315).  Try them yourself first: most of them have
+;; more than one right answer.  Those of chapter 3, and the first of chapter 17, change the small checker,
+;; so they are in forty-lines.scm.
+;;
+;; (good "name" form ... value)       is accepted, and the last expression gives the value.  With (car 5)
+;;                                    at its end it is refused.
+;; (bad "name" form ...)              is refused, and goes wrong when it runs all the same.
+;; (strict "name" form ...)           is refused, although it runs.
+;; (refused "name" form ...)          is refused, and does not run here.
+;; (says "name" "words" form ...)     is refused, and the complaint has these words in it.
+(import (scheme base) (scheme write) (scheme cxr) (scheme eval) (srfi 64)
+        (patina typed) (patina typed check) (patina proof) (patina typed proof))
+
+(define env (environment '(scheme base) '(scheme char) '(scheme cxr) '(patina typed words)))
+(define (run forms) (guard (e (#t 'an-error)) (eval (cons 'let (cons '() forms)) env)))
+(define (printed forms)
+  (let ((out (open-output-string)))
+    (parameterize ((current-output-port out)) (check-forms forms))
+    (get-output-string out)))
+(define (accepted? forms)
+  (parameterize ((current-output-port (open-output-string))) (check-forms forms)))
+(define (outcome forms)
+  (list (cond ((not (accepted? forms)) 'refused) ((end-seen? forms) 'accepted) (else 'end-not-seen))
+        (run forms)))
+(define (end-seen? forms)               ; the checker is the same everywhere, and that one is slow
+  (cond-expand (patina-tree-walker #t) (else (not (accepted? (append forms '((car 5))))))))
+(define (the-words words text)          ; the words, if the text has them
+  (let ((n (string-length words)))
+    (let next ((i 0))
+      (cond ((< (string-length text) (+ i n)) text) ((string=? words (substring text i (+ i n))) words)
+            (else (next (+ i 1)))))))
+(define-syntax good
+  (syntax-rules ()
+    ((_ name form ... value) (test-equal name '(accepted value) (outcome '(form ...))))))
+(define-syntax bad
+  (syntax-rules () ((_ name form ...) (test-equal name '(refused an-error) (outcome '(form ...))))))
+(define-syntax strict
+  (syntax-rules ()
+    ((_ name form ...)
+     (test-equal name '(refused #t)
+       (let ((o (outcome '(form ...)))) (list (car o) (not (eq? 'an-error (cadr o)))))))))
+(define-syntax refused
+  (syntax-rules () ((_ name form ...) (test-equal name #f (accepted? '(form ...))))))
+(define-syntax says
+  (syntax-rules ()
+    ((_ name words form ...) (test-equal name words (the-words words (printed '(form ...)))))))
+
+(test-begin "typed-exercises")
 
 ;;;; 1. A mistake that waits
 ;; 1. The empty vector: its middle would be at 0, and it has no element there.
@@ -35,16 +69,15 @@
 (good "2.1"
   (: only-the-empty-list (-> (Listof Nothing) '()))
   (define (only-the-empty-list l) l)
+  (: no-value (-> (Pairof Integer Nothing) Nothing))
+  (define (no-value p) p)
   (: everything (-> Any (U Integer Any)))
   (define (everything x) x)
   (only-the-empty-list '())
   ())
-(says "nothing fits its type line"
-  (: no-value (-> (Pairof Integer Nothing) Nothing))
-  (define (no-value p) p))
 ;; 2. (car e) is an error for a symbol, and the checker finds that before anybody else does.  And
 ;; an evaluator with variables needs to know what they are.
-(says "e can be Symbol and has to be (Pairof Any Any)"
+(says "2.2 the complaint" "e can be Symbol and has to be (Pairof Any Any)"
   (define-type Exp (U Integer Symbol (List 'add Exp Exp) (List 'if0 Exp Exp Exp)))
   (: evaluate (-> Exp Integer))
   (define (evaluate e)
@@ -72,44 +105,15 @@
     (ann '#("cat" ((name . "Rex") (age . 9) (toys . #("ball" ((color . "red")))))) Json))
   (if (vector? pets) (vector-length pets) 0)
   2)
-(says "has to be Json"
+(says "2.3 a mistake deep inside" "has to be Json"
   (define-type Json (U 'null Boolean Real String (Vectorof Json) (Listof (Pairof Symbol Json))))
   (ann '#("cat" ((name . "Rex") (age . 9) (toys . #("ball" ((color . red)))))) Json))
 
 ;;;; 3. A checker in forty lines
-(define (small e)                       ; what the small checker says, and the type
-  (let ((out (open-output-string)))
-    (parameterize ((current-output-port out)) (write (type-of e (list (cons 'x everything)))))
-    (get-output-string out)))
-;; 1. They need a pair, and what they give can be everything.  In the second program (car x) was
-;; tested, and still it can be everything: `learn` knows variables, and (car x) is none.  And the
-;; kind `pair` has no place to write down what is known of the car.
-(set! procedures
-  (cons (list 'car '(pair) '-> everything) (cons (list 'cdr '(pair) '-> everything) procedures)))
-(is "3.1" (small '(if (pair? x) (+ 1 (car x)) 0))
-    "(car x) can be (string symbol false true null pair)\n(integer)")
-(is "3.1 tested" (small '(if (pair? x) (if (integer? (car x)) (+ 1 (car x)) 0) 0))
-    "(car x) can be (string symbol false true null pair)\n(integer)")
-;; 2. It would have to know that y and x are the same value.  Then a test of the one says something
-;; about the other.  In chapter 4 that is the last line of the table: a name for the value.
-(define type-of-the-rest type-of)
-(set! type-of
-  (lambda (e known)
-    (define (is? word) (and (pair? e) (eq? (car e) word)))
-    (cond ((is? 'let)
-           (let ((y (car (car (cadr e)))) (value (cadr (car (cadr e)))))
-             (type-of (caddr e) (cons (cons y (type-of value known)) known))))
-          ;; 3.
-          ((is? 'begin)
-           (let ((x (cadr (cadr e))) (value (caddr (cadr e))))
-             (type-of (caddr e) (cons (cons x (type-of value known)) known))))
-          (else (type-of-the-rest e known)))))
-(is "3.2" (small '(let ((y x)) (if (string? y) (string-length x) 0)))
-    "x can be (integer symbol false true null pair)\n(integer)")
+;; 1, 2.  See forty-lines.scm, beside this file.
 ;; 3. A procedure can assign the variable while nobody looks.  After (set! x 5) the small checker
 ;; would take x for an integer until it sees another set!, and in the last line there is none.
-(is "3.3" (small '(begin (set! x 5) (+ x 1))) "(integer)")
-(bad "3.3 with a procedure"
+(bad "3.3"
   (define (f x)
     (define (change!) (set! x "text"))
     (set! x 5)
@@ -133,10 +137,10 @@
   (define (whole? x) (integer? x))
   (list (whole? 3) (whole? 3.0) (whole? 3.5))
   (#t #t #f))
-(says "this can say yes, and I cannot see that then (exact-integer? x)"
+(says "4.3 a yes for 3.0" "this can say yes, and I cannot see that x is Integer then"
   (: whole? (-> Any Boolean : Integer))
   (define (whole? x) (integer? x)))
-(says "this can say no, and I cannot see that then (not (: x (U Integer Float)))"
+(says "4.3 a no for 3.5" "this can say no, and I cannot see that x is not (U Integer Float) then"
   (: whole? (-> Any Boolean : (U Integer Float)))
   (define (whole? x) (integer? x)))
 
@@ -171,7 +175,7 @@
   (+ 1 (cdr (swap (cons 5 "five"))))
   6)
 ;; 2. It has to give back a B, whatever that is, and nobody has given it one.  So it cannot return.
-(says "x is A and has to be B"
+(says "6.2 the complaint" "x is A and has to be B"
   (: magic (All (A B) (-> A B)))
   (define (magic x) x))
 (good "6.2"
@@ -187,17 +191,16 @@
   ((1) ("one")))
 ;; 4. A yes of `all?` says something about every element, and a no says nothing.
 (good "6.4"
-  (: all? (All (A B) (-> (-> A Any : B / Nothing) (l : (Listof A)) Boolean
-                         : (: l (Listof B)) / Nothing)))
-  (define (all? good? l) (or (null? l) (and (good? (car l)) (all? good? (cdr l)))))
+  (: all? (All (A B) (-> (Listof A) (-> A Any : B / Nothing) Boolean : (Listof B) / Nothing)))
+  (define (all? l good?) (or (null? l) (and (good? (car l)) (all? (cdr l) good?))))
   (: lengths (-> (Listof Any) (Listof Integer)))
-  (define (lengths l) (if (all? string? l) (map string-length l) '()))
+  (define (lengths l) (if (all? l string?) (map string-length l) '()))
   (list (lengths '("one" "three")) (lengths '("one" 2)))
   ((3 5) ()))
 
 ;;;; 7. Things that change
 ;; 1. The second and the third.
-(says "has to be (Listof (Vectorof Real))"
+(says "7.1 the first" "has to be (Listof (Vectorof Real))"
   (: f (-> (Listof (Vectorof Integer)) (Listof (Vectorof Real))))
   (define (f l) l))
 (good "7.1"
@@ -207,15 +210,15 @@
   ())
 ;; 2. No.  The arguments are compared the other way round, but there is no way round in which one
 ;; of these two vectors fits the other.
-(says "has to be (-> (Vectorof Real) Integer)"
+(says "7.2" "has to be (-> (Vectorof Real) Integer)"
   (: f (-> (-> (Vectorof Integer) Integer) (-> (Vectorof Real) Integer)))
   (define (f g) g))
-(says "has to be (-> (Vectorof Integer) Integer)"
+(says "7.2 the other way" "has to be (-> (Vectorof Integer) Integer)"
   (: f (-> (-> (Vectorof Real) Integer) (-> (Vectorof Integer) Integer)))
   (define (f g) g))
 ;; 3. It would promise to work for a vector of strings, and 0 is no string.  Without a type line it
 ;; works for each vector that may have a 0 in it.  Or the caller says what is to be written.
-(says "0 is Integer and has to be A"
+(says "7.3 for every A" "0 has to be A"
   (: clear! (All (A) (-> (Vectorof A) Void)))
   (define (clear! v) (vector-fill! v 0)))
 (good "7.3"
@@ -234,7 +237,7 @@
 ;;;; 8. Loops
 ;; 1. For even n.  Two statements were crossed out: i is not Natural any more, since 1 - 2 is less
 ;; than 0; and the sum of i and the length of `out` is not always n.
-(says "I cannot see that (= n (length out))"
+(says "8.1" "I cannot see that (<= n (length out))"
   (: squares (-> (n : Natural) (r : (Listof Natural) where (= (length r) n))))
   (define (squares n)
     (let loop ((i n) (out '()))
@@ -244,21 +247,19 @@
   (syntax-rules ()
     ((_ form ...)
      (let ((out (open-output-string)))
-       (forget-program!)
        (watch-loops! #t)
-       (parameterize ((current-error-port out)) (check-forms '(form ...)))
+       (parameterize ((current-output-port out)) (check-forms '(form ...)))
        (watch-loops! #f)
        (get-output-string out)))))
-(is "8.3"
+(test-equal "8.3"
+  (string-append "round 1: l is (Listof Any); last is #f; (= (length l) (length l))\n"
+                 "round 2: l is (Listof Any); last is (U #f String); (<= (length l) (length l))\n"
+                 "round 3: l is (Listof Any); last is (U #f String); (<= (length l) (length l))\n")
   (watched
     (: last-string (-> (Listof Any) (U String #f)))
     (define (last-string l)
       (let loop ((l l) (last #f))
-        (if (null? l) last (loop (cdr l) (if (string? (car l)) (car l) last))))))
-  "round 1: l is (Listof Any); last is #f
-round 2: l is (Listof Any); last is (U String #f)
-round 3: l is (Listof Any); last is (U String #f)
-")
+        (if (null? l) last (loop (cdr l) (if (string? (car l)) (car l) last)))))))
 
 ;;;; 9. Sizes
 (good "9.1"
@@ -267,9 +268,8 @@ round 3: l is (Listof Any); last is (U String #f)
   (first-char "abc")
   #\a)
 (good "9.2"
-  (define-type (Below (n : Integer)) (i : Integer where (<= 0 i) (< i n)))
-  (: swap! (All (A) (-> (v : (Vectorof A)) (Below (vector-length v)) (Below (vector-length v))
-                        Void)))
+  (: swap! (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v)))
+                        (j : Natural where (< j (vector-length v))) Void)))
   (define (swap! v i j)
     (let ((x (vector-ref v i)))
       (vector-set! v i (vector-ref v j))
@@ -284,19 +284,25 @@ round 3: l is (Listof Any); last is (U String #f)
   (define (take l n) (if (= n 0) '() (cons (car l) (take (cdr l) (- n 1)))))
   (take '(a b c) 2)
   (a b))
-;; 4. The first matrix has as many columns as the second has rows: n.
+;; 4. The first matrix has as many columns as the second has rows: n.  It has h rows, and the second
+;; one has w columns.
 (good "9.4"
-  (define-type (Vec A (n : Integer)) (l : (Listof A) where (= (length l) n)))
-  (define-type (Matrix (w : Natural) (h : Natural)) (Vec (Vec Integer w) h))
-  (: turned (-> (w : Natural) (h : Natural) (Matrix w h) (Matrix h w)))
+  (: turned (-> (w : Natural) (h : Natural)
+                (m : (Listof (row : (Listof Integer) where (= (length row) w))) where (= (length m) h))
+                (t : (Listof (row : (Listof Integer) where (= (length row) h))) where (= (length t) w))))
   (define (turned w h m)
-    (if (= w 0) '() (cons (map car m) (turned (- w 1) h (map cdr m)))))
-  (: dot (-> (n : Natural) (Vec Integer n) (Vec Integer n) Integer))
-  (define (dot n v w) (apply + (map * v w)))
-  (: product (-> (w : Natural) (n : Natural) (h : Natural) (Matrix n h) (Matrix w n) (Matrix w h)))
+    (define (first-one row) (car row))
+    (define (others row) (cdr row))
+    (if (= w 0) '() (cons (map first-one m) (turned (- w 1) h (map others m)))))
+  (: dot (-> (v : (Listof Integer)) (w : (Listof Integer) where (= (length w) (length v))) Integer))
+  (define (dot v w) (if (null? v) 0 (+ (* (car v) (car w)) (dot (cdr v) (cdr w)))))
+  (: product (-> (w : Natural) (n : Natural) (h : Natural)
+                 (a : (Listof (row : (Listof Integer) where (= (length row) n))) where (= (length a) h))
+                 (b : (Listof (row : (Listof Integer) where (= (length row) w))) where (= (length b) n))
+                 (c : (Listof (row : (Listof Integer) where (= (length row) w))) where (= (length c) h))))
   (define (product w n h a b)
-    (let ((columns (turned w n b)))
-      (map (lambda (row) (map (lambda (column) (dot n row column)) columns)) a)))
+    (define columns (turned w n b))
+    (map (lambda (row) (map (lambda (column) (dot row column)) columns)) a))
   (product 2 3 1 '((1 2 3)) '((1 0) (0 1) (1 1)))
   ((4 5)))
 
@@ -332,18 +338,17 @@ round 3: l is (Listof Any); last is (U String #f)
                                     (where <)))
                              (where >))))))))
 ;; 1. The opposite of i < 10 is i - 10 >= 0.  Add n - i - 1 >= 0 and 10 - n >= 0: -1 >= 0.  So yes.
-(is "10.1" (impossible? '((0 (i . 1)) (-1 (n . 1) (i . -1)) (10 (n . -1)) (-10 (i . 1)))) #t)
+(test-equal "10.1" #t (impossible? '((0 (i . 1)) (-1 (n . 1) (i . -1)) (10 (n . -1)) (-10 (i . 1)))))
 ;; 2. In s the factor of x is above 0, and s is taken as often as the factor of x in t says, without
 ;; its minus.  In t it is below 0, and t is taken as often as the factor of x in s says.  So both
 ;; are multiplied by something above 0, and nothing turns round.
 ;; 3. For 2x = 1 the lines that are given have to be rounded.  For x = 2y and x = 2z + 1 those that
 ;; are made on the way: without x, 2z - 2y + 1 >= 0 is left, and that is z - y >= 0.
-(is "10.3" (impossible? '((-1 (x . 2)) (1 (x . -2)))) #t)
-(is "10.3 two is possible" (impossible? '((-2 (x . 2)) (2 (x . -2)))) #f)
-(is "10.3 even and odd"
-    (impossible? '((0 (x . 1) (y . -2)) (0 (y . 2) (x . -1))
-                   (-1 (x . 1) (z . -2)) (1 (z . 2) (x . -1))))
-    #t)
+(test-equal "10.3" #t (impossible? '((-1 (x . 2)) (1 (x . -2)))))
+(test-equal "10.3 two is possible" #f (impossible? '((-2 (x . 2)) (2 (x . -2)))))
+(test-equal "10.3 even and odd" #t
+  (impossible? '((0 (x . 1) (y . -2)) (0 (y . 2) (x . -1))
+                 (-1 (x . 1) (z . -2)) (1 (z . 2) (x . -1)))))
 ;; 4. At h x + y.  Now one more column is room for h more elements: h >= 0, times w - x - 1 >= 0.
 (good "10.4"
   (: at (All (A) (-> (cells : (Vectorof A)) (w : Natural)
@@ -364,29 +369,23 @@ round 3: l is (Listof Any); last is (U String #f)
       (if (> lo hi) #f
           (let* ((mid (quotient (+ lo hi) 2)) (y (vector-ref v mid)))
             (cond ((= x y) mid) ((< x y) (loop lo mid)) (else (loop mid hi))))))))
-;; 2. It is true in every round, since k is i + j.  But if k could be less than that, i could be too
-;; large, so it is not enough.  The checker accepts it because it sees k and i + j in one
-;; comparison, and then it also tries the other direction.
-(is "11.2"
-  (has? (watched
-          (: merge (-> (a : (Vectorof Real)) (b : (Vectorof Real))
-                       (r : (Vectorof Real)
-                          where (= (vector-length r) (+ (vector-length a) (vector-length b))))))
-          (define (merge a b)
-            (let ((r (make-vector (+ (vector-length a) (vector-length b)) 0)))
-              (: r (Vectorof Real))
-              (let loop ((i 0) (j 0) (k 0))
-                (: k (k : Integer where (<= k (+ i j))))
-                (cond ((= k (vector-length r)) r)
-                      ((or (= j (vector-length b))
-                           (and (< i (vector-length a)) (< (vector-ref a i) (vector-ref b j))))
-                       (vector-set! r k (vector-ref a i))
-                       (loop (+ i 1) j (+ k 1)))
-                      (else
-                       (vector-set! r k (vector-ref b j))
-                       (loop i (+ j 1) (+ k 1))))))))
-        "(<= (+ i j) k)")
-  #t)
+;; 2. It is true in every round, since k is i + j.  But k could be less than that, and then i could be
+;; too large.  So it is not enough.
+(says "11.2" "it is not so if (= (vector-length a) 1) and (= i 1)"
+  (: merge (-> (a : (Vectorof Real)) (b : (Vectorof Real))
+               (r : (Vectorof Real) where (= (vector-length r) (+ (vector-length a) (vector-length b))))))
+  (define (merge a b)
+    (let ((r (ann (make-vector (+ (vector-length a) (vector-length b)) 0) (Vectorof Real))))
+      (let loop ((i 0) (j 0) (k 0))
+        (: k (k : Integer where (<= k (+ i j))))
+        (cond ((= k (vector-length r)) r)
+              ((or (= j (vector-length b))
+                   (and (< i (vector-length a)) (< (vector-ref a i) (vector-ref b j))))
+               (vector-set! r k (vector-ref a i))
+               (loop (+ i 1) j (+ k 1)))
+              (else
+               (vector-set! r k (vector-ref b j))
+               (loop i (+ j 1) (+ k 1))))))))
 ;; 3. No.
 (good "11.3"
   (: turn-round! (All (A) (-> (Vectorof A) Void)))
@@ -413,7 +412,7 @@ round 3: l is (Listof Any); last is (U String #f)
 ;;;; 12. Your own tests in types
 ;; 1. The type line says that an integer comes out, and not which one.  Since the list is sorted,
 ;; the least is the first.
-(says "I cannot see that (= (car l)"
+(says "12.1" "I cannot see that (<= (apply max l) (car l))"
   (: sorted? (-> (Listof Integer) Boolean))
   (define (sorted? l)
     (or (null? l) (null? (cdr l)) (and (<= (car l) (cadr l)) (sorted? (cdr l)))))
@@ -447,7 +446,7 @@ round 3: l is (Listof Any); last is (U String #f)
     (if (and (pair? arguments) (string? (car arguments)))
         `(-> String ,@(types-in (string->list (car arguments))) String)
         '(-> Nothing Any * String))))
-(says "\"tea\" has to be Symbol"
+(says "13.1" "\"tea\" has to be Symbol"
   (believe format (-> Nothing Any * String) by format-type)
   (format "~d cups of ~s" 3 "tea"))
 ;; 2. If n is not a constant, any of them can be the answer.  Where nobody asks the rule, as in
@@ -462,17 +461,17 @@ round 3: l is (Listof Any); last is (U String #f)
 (typed
   (believe pick (-> Nothing Any * Any) by pick-type)
   (define size-of-the-text (string-length (pick 1 'a "text" 3))))
-(is "13.2" size-of-the-text 4)
-(says "I cannot see that (<= 0 n)"
+(test-equal "13.2" 4 size-of-the-text)
+(says "13.2 which one?" "I cannot see that (<= 0 n)"
   (believe pick (-> Nothing Any * Any) by pick-type)
   (: one-of-them (-> Integer (U Symbol String)))
   (define (one-of-them n) (pick n 'a "text")))
 
-(says "pick is (-> Nothing Any * Any) and has to be (-> Natural 'a B)"
+(says "13.2 nobody asks the rule" "pick is (-> Nothing Any * Any) and has to be (-> 5 'a B)"
   (believe pick (-> Nothing Any * Any) by pick-type)
   (map pick '(5) '(a)))
 ;; 3. Yes: nothing says that there are as many arguments as the text needs.
-(says "and has to be (Pairof Any Any)"
+(says "13.3" "and has to be (Pairof Any Any)"
   (: format (-> String Any * String))
   (define (format text . arguments)
     (define out (open-output-string))
@@ -500,11 +499,12 @@ round 3: l is (Listof Any); last is (U String #f)
   (match n (zero (fun (sum) sum)) ((succ k) (fun (sum x) (add-up k (+ sum x))))))
 ;; 1. (Args 2), which is (-> Nat Nat Nat).  So it takes two more, and with one it is still a
 ;; procedure.
-(is "14.1" (said (check (add-up 2 0))) "(add-up 2 0) : (Args 2)\n")
-(is "14.1 two more" (said (reduce (add-up 2 0 5 6))) "11\n")
+(test-equal "14.1" "(add-up 2 0) : (Args 2)\n" (said (check (add-up 2 0))))
+(test-equal "14.1 two more" "11\n" (said (reduce (add-up 2 0 5 6))))
 (example (-> Nat Nat Nat) (add-up 2 0))
 (example (-> Nat Nat) (add-up 2 0 5))
-(is "14.1 three more" (has? (refusal (example Nat (add-up 2 0 5 6 7))) "example is refused") #t)
+(test-equal "14.1 three more" "example is refused"
+  (the-words "example is refused" (refusal (example Nat (add-up 2 0 5 6 7)))))
 ;; 2. In the first case m is 0, and `w` has the type (Vec A n).  (+ n 0) is n by computing, and
 ;; (+ 0 n) is not.  In the second m is (+ k 1), and it is the same there.
 (inductive (Vec (A : Type)) (-> Nat Type)
@@ -514,26 +514,24 @@ round 3: l is (Listof Any); last is (U String #f)
   (by (induction v
         (nil (exact w))
         ((cons k x rest ih) (exact (Vec.cons (+ n k) x ih))))))
-(is "14.2"
-  (said (reduce (Vec.append Nat 1 1 (Vec.cons 0 7 Vec.nil) (Vec.cons 0 8 Vec.nil))))
-  "(Vec.cons 1 7 (Vec.cons 0 8 Vec.nil))\n")
-(is "14.2 the other way"
-  (has? (refusal
-          (def (Vec.append2 (A : Type) (m n : Nat) (v : (Vec A m)) (w : (Vec A n))) (Vec A (+ m n))
-            (by (induction v
-                  (nil (exact w))
-                  ((cons k x rest ih) (exact (Vec.cons (+ k n) x ih)))))))
-        "refused")
-  #t)
-;; For the Vec of chapter 9 they are the same sum, and either will do.
-(good "14.2 with the Vec of chapter 9"
-  (define-type (Vec A (n : Integer)) (l : (Listof A) where (= (length l) n)))
-  (: joined (All (A) (-> (m : Natural) (n : Natural) (Vec A m) (Vec A n) (Vec A (+ n m)))))
-  (define (joined m n v w) (append v w))
-  (: joined-2 (All (A) (-> (m : Natural) (n : Natural) (Vec A m) (Vec A n) (Vec A (+ m n)))))
-  (define (joined-2 m n v w)
-    (if (null? v) w (cons (car v) (joined-2 (- m 1) n (cdr v) w))))
-  (list (joined 2 1 '(a b) '(c)) (joined-2 2 1 '(a b) '(c)))
+(test-equal "14.2" "(Vec.cons 1 7 (Vec.cons 0 8 Vec.nil))\n"
+  (said (reduce (Vec.append Nat 1 1 (Vec.cons 0 7 Vec.nil) (Vec.cons 0 8 Vec.nil)))))
+(test-equal "14.2 the other way" "refused"
+  (the-words "refused"
+    (refusal
+      (def (Vec.append2 (A : Type) (m n : Nat) (v : (Vec A m)) (w : (Vec A n))) (Vec A (+ m n))
+        (by (induction v
+              (nil (exact w))
+              ((cons k x rest ih) (exact (Vec.cons (+ k n) x ih)))))))))
+;; For the lists of chapter 9 these are the same sum, and either will do.
+(good "14.2 with the lists of chapter 9"
+  (: joined (All (A) (-> (v : (Listof A)) (w : (Listof A))
+                         (r : (Listof A) where (= (length r) (+ (length w) (length v)))))))
+  (define (joined v w) (append v w))
+  (: joined-2 (All (A) (-> (v : (Listof A)) (w : (Listof A))
+                           (r : (Listof A) where (= (length r) (+ (length v) (length w)))))))
+  (define (joined-2 v w) (if (null? v) w (cons (car v) (joined-2 (cdr v) w))))
+  (list (joined '(a b) '(c)) (joined-2 '(a b) '(c)))
   ((a b c) (a b c)))
 
 ;;;; 15. A proof where the machine gives up
@@ -546,7 +544,7 @@ round 3: l is (Listof Any); last is (U String #f)
   (define (squares a b) (if (< a b) 'the-second-is-larger 'the-first-is))
   (squares 3 5)
   the-second-is-larger)
-(says "I cannot see that (<= (* 2 (* a b)) (+ (* a a) (* b b)))"
+(says "15.2 without a test" "I cannot see that (<= (* 2 b a) (+ (* a a) (* b b)))"
   (: squares (-> (a : Integer) (b : Integer)
                  (x : Any where (<= (* 2 a b) (+ (* a a) (* b b))))))
   (define (squares a b) 'so-it-is))
@@ -568,44 +566,13 @@ round 3: l is (Listof Any); last is (U String #f)
   (define (same x) x)
   (: twice (-> (-> Integer Integer) (-> Integer Integer)))
   (define (twice f) (lambda (n) (f (f n)))))
-(is "16.1" (same 5) 5)
-(is "16.1 a wrong f" (refusal ((twice (lambda (n) (/ n 2))) 6))
-    "typed: the result of argument 1 of twice has to be Integer, and it is")
-(is "16.1 a wrong argument" (refusal ((twice (lambda (n) (* n 2))) "6"))
-    "typed: argument 1 of the result of twice has to be Integer, and it is")
+(test-equal "16.1" 5 (same 5))
+(test-equal "16.1 a wrong f" "typed: the result of argument 1 of twice has to be Integer, and it is"
+  (refusal ((twice (lambda (n) (/ n 2))) 6)))
+(test-equal "16.1 a wrong argument" "typed: argument 1 of the result of twice has to be Integer, and it is"
+  (refusal ((twice (lambda (n) (* n 2))) "6")))
 ;; 2. 1,000 + 999 + ... + 1 = 500,500, although `first` looks at one.  Export the procedure that has
 ;; the loop in it.  Then the list crosses the border once.
 ;; 3. The procedure may do something, such as writing a file, and nobody has asked for that.  And an
 ;; integer for 0 says nothing about the other numbers.  (It may also fail for 0, or never end.)
-
-;;;; 17. How a checker goes wrong
-;; 1. (if (or (string? x) (symbol? x)) (string-length x) 0): no value is a string and a symbol, so
-;; nothing is left of x, and then everything is accepted.  A yes means that one of the two was a
-;; yes, and nobody knows which: so x is what it can be after the one, or after the other.
-(define (learn-from-or how)
-  (let ((learn-the-rest learn))
-    (set! learn
-      (lambda (test yes? known)
-        (if (and (pair? test) (eq? (car test) 'or))
-            (how (cadr test) (caddr test) yes? known)
-            (learn-the-rest test yes? known)))))
-  (let ((type-of-the-rest type-of))
-    (set! type-of
-      (lambda (e known)
-        (if (and (pair? e) (eq? (car e) 'or)) '(true false) (type-of-the-rest e known))))))
-(define wrong-program '(if (or (string? x) (symbol? x)) (string-length x) 0))
-(let ((before learn))
-  (learn-from-or (lambda (a b yes? known) (learn b yes? (learn a yes? known))))
-  (is "17.1 the wrong way" (small wrong-program) "(integer)")
-  (set! learn before))
-(learn-from-or
-  (lambda (a b yes? known)
-    (if yes?
-        (let ((x (car (car known)))
-              (after-a (learn a #t known)) (after-b (learn b #t (learn a #f known))))
-          (cons (cons x (either (cdr (assq x after-a)) (cdr (assq x after-b)))) known))
-        (learn b #f (learn a #f known)))))    ; a no means that both were a no
-(is "17.1" (small wrong-program) "x can be (symbol)\n(integer)")
-;; 2. In gallery.txt.
-
-(finish)
+(test-end)
