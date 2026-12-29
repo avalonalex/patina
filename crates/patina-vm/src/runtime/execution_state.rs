@@ -17,7 +17,6 @@ use crate::types::{CallFrame, Depth, FrameStack};
 use patina_core::handler_chain::HandlerChain;
 use patina_core::heap::{Heap, VectorElements};
 use patina_core::{Carrier, CheckCell, GC_CHECK, SlotVisitor, TaggedValue, Trace, ValueSlot};
-use std::cell::Cell;
 use std::ops::Range;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -63,52 +62,6 @@ pub(super) struct ExecutionState {
     /// the register writes (#904).
     #[trace(skip, reason = "a stack depth, which only a check build writes")]
     awaiting: Awaiting,
-    /// The value [`ExecutionState::return_into`] was last handed for
-    /// [`CallFrame::NO_RETURN`], which writes no register (#714): a callee
-    /// that answered here and now a call that asked for no destination
-    /// (`run_apply_proc`'s), which `call_any` takes back at once
-    /// ([`ExecutionState::take_answer`]), with no safe point between, or
-    /// the loop the callback runs on at its exit. A value with nobody to
-    /// take it (a continuation re-entered a callback after its primitive
-    /// returned) is not put here: it is refused ([`DeadReturn`], #972).
-    /// Pinned, as `VmState::pending_escape` is.
-    answer: Cell<Option<TaggedValue>>,
-    /// The stack's bytes where the innermost live callback of a Rust
-    /// primitive delivers its value (`run_apply_proc`'s `depth_before`), or
-    /// [`NO_ANSWER_FLOOR`] where the innermost boundary is not a callback's,
-    /// or there is none. A delivery to [`CallFrame::NO_RETURN`] anywhere
-    /// else has nobody to take it ([`DeadReturn`]).
-    #[trace(skip, reason = "a stack depth")]
-    answer_floor: Cell<usize>,
-    /// Set where a delivery is refused ([`DeadReturn`]) and taken by the
-    /// loop that routes the error ([`ExecutionState::take_dead_return`]).
-    #[trace(skip, reason = "a flag")]
-    dead_return: Cell<bool>,
-}
-
-/// [`ExecutionState::set_answer_floor`]'s value for "no callback delivers
-/// here": no stack is this deep.
-pub(super) const NO_ANSWER_FLOOR: usize = usize::MAX;
-
-/// A value returned to a call with no destination ([`CallFrame::NO_RETURN`])
-/// that nobody takes (#972, #1048): the callback of a Rust primitive that has
-/// returned, brought back by a continuation, has run to its end. The
-/// primitive's Rust frame is gone and cannot be brought back, so the return
-/// is an error a program can catch, raised in the frame below.
-#[derive(Debug)]
-pub(super) struct DeadReturn;
-
-impl From<DeadReturn> for VmError {
-    #[cold]
-    #[inline(never)]
-    fn from(_: DeadReturn) -> VmError {
-        VmError::Runtime {
-            message: "a procedure called by a primitive returned after the primitive had: a \
-                      continuation captured inside the call was resumed once the call was \
-                      over, and its value has no primitive to return to"
-                .into(),
-        }
-    }
 }
 
 /// A check build's record of the top frame that awaits a value (#904): the
@@ -225,7 +178,7 @@ pub(crate) fn argument_slots(arity: Arity) -> usize {
 /// The descriptor of the code whose instruction goes on outside the innermost
 /// dispatch loop (#836, #942, #1422): written where the loop gives the
 /// machine back ([`ExecutionState::take_top`], from `Running::outside`), and
-/// put back by `run_loop_until_outcome` when a nested loop ends. A slot,
+/// put back by `run_loop_until` when a nested loop ends. A slot,
 /// traced as one, and what keeps that descriptor alive (decision D3 on #782).
 /// The rest of the instruction borrows its operands from the code, and may
 /// give the code's frame away before it polls: a tail call to its callee
@@ -268,9 +221,6 @@ impl ExecutionState {
             handlers: HandlerChain::EMPTY,
             running: RunningCode::default(),
             awaiting: Awaiting::default(),
-            answer: Cell::new(None),
-            answer_floor: Cell::new(NO_ANSWER_FLOOR),
-            dead_return: Cell::new(false),
         }
     }
 
@@ -337,9 +287,6 @@ impl ExecutionState {
             handlers,
             running: RunningCode::default(),
             awaiting: Awaiting::default(),
-            answer: Cell::new(None),
-            answer_floor: Cell::new(NO_ANSWER_FLOOR),
-            dead_return: Cell::new(false),
         }
     }
 
@@ -534,22 +481,8 @@ impl ExecutionState {
     ///
     /// A check build asserts that `frame` is below the top, or is a top frame
     /// that awaits a value ([`Awaiting`]).
-    ///
-    /// **The no-destination form** (#714): `reg` is [`CallFrame::NO_RETURN`]
-    /// for the value of a call that asked for none, a higher-order
-    /// primitive's callback (`run_apply_proc`). It writes no register: the
-    /// value goes to [`Self::take_answer`], for a callee that answered here
-    /// and now, and otherwise nowhere. It is the same choke point, asserted
-    /// alike, since the frame something returned into awaits its value even
-    /// when the value goes nowhere, and stage 7 lowers the watermark for the
-    /// activation as for a write.
     #[inline(always)]
-    pub(super) fn return_into(
-        &mut self,
-        frame: ReturnFrame,
-        reg: u16,
-        value: TaggedValue,
-    ) -> Result<(), DeadReturn> {
+    pub(super) fn return_into(&mut self, frame: ReturnFrame, reg: u16, value: TaggedValue) {
         let base = match frame {
             ReturnFrame::Top => self.top_base(),
             ReturnFrame::TopAt(base) => {
@@ -562,71 +495,7 @@ impl ExecutionState {
             returned_into_a_running_frame(reg);
         }
         self.debug_assert_file_ends_at_top();
-        // The top frame's window ends the register stack (`PRD/GC_PRD.md`
-        // §11.1, invariant 1, asserted at each push), and no window reaches
-        // `NO_RETURN`, so the bounds check every write makes is what tells
-        // the no-destination form apart, at no cost on a `Return`: its cold
-        // arm takes the place of the panic's. The frame below the top is
-        // tested by name, since its base plus `NO_RETURN` can fall in the
-        // top frame.
-        match self.stack.words().get(base + reg as usize) {
-            Some(slot) if frame != ReturnFrame::Caller || reg != CallFrame::NO_RETURN => {
-                slot.set(value);
-                Ok(())
-            }
-            _ => self.no_destination(frame, reg, value),
-        }
-    }
-
-    /// The no-destination form of [`Self::return_into`], a write past the
-    /// end of the register stack: hand `value` to [`Self::take_answer`], or
-    /// panic, as indexing would have, for any register but
-    /// [`CallFrame::NO_RETURN`].
-    ///
-    /// Or refuse it ([`DeadReturn`], #972, #1048), where nobody is there to
-    /// take it: the frame that receives it is not the one a live callback's
-    /// primitive runs above ([`Self::answer_floor`]). That is a callback's
-    /// frame, or one that inherited its destination, which a continuation
-    /// brought back after the primitive that called it had returned. Before
-    /// this the value went nowhere and the frame below went on to read a
-    /// register nothing had written.
-    #[cold]
-    #[inline(never)]
-    fn no_destination(
-        &self,
-        frame: ReturnFrame,
-        reg: u16,
-        value: TaggedValue,
-    ) -> Result<(), DeadReturn> {
-        assert_eq!(
-            reg,
-            CallFrame::NO_RETURN,
-            "return_into wrote r{reg}, past the end of the register stack"
-        );
-        let receiving = match frame {
-            ReturnFrame::Top | ReturnFrame::TopAt(_) => self.stack.bytes(),
-            ReturnFrame::Caller => self.stack.bytes_below_top(),
-        };
-        if receiving != self.answer_floor.get() {
-            self.dead_return.set(true);
-            return Err(DeadReturn);
-        }
-        self.answer.set(Some(value));
-        Ok(())
-    }
-
-    /// Whether a delivery has been refused ([`DeadReturn`]) and the error is
-    /// still to be routed ([`Self::take_dead_return`]).
-    pub(super) fn return_was_refused(&self) -> bool {
-        self.dead_return.get()
-    }
-
-    /// Whether a delivery has been refused ([`DeadReturn`]) since this was
-    /// last asked. For the dispatch loop that routes the error: the frame
-    /// whose value it was has returned, so the prompts of its extent close
-    /// before the error is raised, as they do after any return.
-    pub(super) fn take_dead_return(&self) -> bool {
-        self.dead_return.replace(false)
+        self.stack.words()[base + reg as usize].set(value);
     }
 
     /// The harmless value in the destination of a call that is about to run
@@ -645,50 +514,6 @@ impl ExecutionState {
     #[inline(always)]
     pub(super) fn await_destination(&self, base: usize, reg: u16) {
         self.stack.words()[base + reg as usize].set(TaggedValue::UNSPECIFIED);
-    }
-
-    /// A full continuation's delivery where it arrives: [`Self::return_into`]
-    /// of the top frame, except that a continuation whose own delivery is a
-    /// callback's return (`reg` is [`CallFrame::NO_RETURN`]: the callback
-    /// tail-called `call/cc`) is judged by `callback_live`, whether every
-    /// boundary it was captured inside is still on the Rust stack, and not by
-    /// the floor. The floor is the innermost boundary's, and a jump out of
-    /// a boundary nested in the callback arrives before that one has put the
-    /// callback's back.
-    pub(super) fn deliver_arrival(
-        &mut self,
-        reg: u16,
-        value: TaggedValue,
-        callback_live: bool,
-    ) -> Result<(), DeadReturn> {
-        match self.return_into(ReturnFrame::Top, reg, value) {
-            Err(DeadReturn) if callback_live => {
-                self.dead_return.set(false);
-                self.answer.set(Some(value));
-                Ok(())
-            }
-            delivered => delivered,
-        }
-    }
-
-    /// Say where a callback's value is taken, and answer what was there
-    /// before, for the caller to put back: the depth at which a Rust
-    /// primitive called a procedure with no destination (`run_apply_proc`),
-    /// or [`NO_ANSWER_FLOOR`] inside a boundary that takes none
-    /// (`across_reentry`).
-    pub(super) fn set_answer_floor(&self, floor: usize) -> usize {
-        self.answer_floor.replace(floor)
-    }
-
-    /// The value a callee answered here and now to a call whose destination
-    /// was [`CallFrame::NO_RETURN`] (#714): what [`Self::return_into`]'s
-    /// no-destination form was last handed, taken, so that nothing stays.
-    /// For `call_any` and the tail path of a control primitive, which read
-    /// a register here for any other destination.
-    pub(super) fn take_answer(&self) -> TaggedValue {
-        self.answer
-            .take()
-            .expect("a callee that answered here and now answers through return_into")
     }
 
     /// The top frame's own write, during its own instruction: `reg` of the
@@ -1047,7 +872,6 @@ impl ExecutionState {
             handlers: self.handlers,
             deliver_reg,
             exit_status: None,
-            abort_landing: false,
             stack_reserve_open,
         }
     }
@@ -1136,7 +960,6 @@ impl ExecutionState {
         self.dynamic_winds.clear();
         self.handlers = HandlerChain::EMPTY;
         self.clear_awaiting();
-        self.answer.set(None);
     }
 
     /// The register stack's trace (#906): a collection's walk of the
@@ -1232,7 +1055,7 @@ impl ExecutionState {
         // Into the innermost appended frame, which the append reinstated;
         // `deliver_reg` is Some only for a non-empty capture.
         self.mark_awaiting();
-        self.return_into(ReturnFrame::Top, deliver_reg, value)?;
+        self.return_into(ReturnFrame::Top, deliver_reg, value);
         Ok(Ok(()))
     }
 }

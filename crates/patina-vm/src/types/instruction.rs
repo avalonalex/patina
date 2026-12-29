@@ -555,6 +555,14 @@ pub enum Instruction {
     /// handler ends is a **pc**, which a continuation captured under it keeps.
     PopHandler,
 
+    /// Refuse the return of a procedure that a Rust primitive called, where the
+    /// primitive has returned already: pop the frame and raise an error a program
+    /// can catch. The second instruction of `callback_stub`'s frame, which stands
+    /// for the primitive while the procedure runs. The primitive takes the value
+    /// itself while it is there, so only a frame that a continuation brought back
+    /// once it was gone gets here. Never emitted by the compiler.
+    RefuseReturn,
+
     /// The bookkeeping a `raise` still owes once its handler has returned.
     ///
     /// The middle instruction of `raise_step_stub`'s three — `Call handler`,
@@ -569,7 +577,7 @@ pub enum Instruction {
     ///   says a handler that returns from `raise` must not simply return.
     ///
     /// Both used to live in `vm_raise_value`, after a nested
-    /// `run_loop_until_outcome`, and both were therefore invisible to a
+    /// `run_loop_until`, and both were therefore invisible to a
     /// continuation captured inside the handler: resuming one replayed the
     /// handler's frames and returned straight past the Rust that owed the
     /// work. That cost three divergences — a `guard` silently uninstalled
@@ -763,6 +771,7 @@ impl Instruction {
             | ResumeWindJump
             | ResumeComposableInvoke
             | PopHandler
+            | RefuseReturn
             | ResumeRaise
             | ResumeForce
             | ResumePrimitive

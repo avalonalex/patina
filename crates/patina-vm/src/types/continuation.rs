@@ -314,9 +314,8 @@ const EXIT: usize = 5;
 const FLAGS: usize = 6;
 const REENTRY: usize = 7;
 
-/// `FLAGS`' bits.
-const ABORT_LANDING: usize = 1;
-const STACK_RESERVE_OPEN: usize = 2;
+/// `FLAGS`' bit.
+const STACK_RESERVE_OPEN: usize = 1;
 
 /// An optional count as a word: a fixnum, or `#f` for none.
 #[inline(always)]
@@ -396,12 +395,6 @@ pub struct VmContinuation {
     /// none to restore — every frame, extent, prompt and handler is empty.
     pub exit_status: Option<i32>,
 
-    /// `true` for the landing an abort travels to when it has an extent to
-    /// leave (`abort_to_prompt`). Every step of that travel is a transfer,
-    /// not only the first, and `ResumeWindJump` reads this to park each one as
-    /// such (`VmState::pending_transfer`, #342).
-    pub abort_landing: bool,
-
     /// Whether the stack's reserve was open where this was captured (#907):
     /// `true` in the extent of a handler for `&stack-exhausted`, which has
     /// the last MiB under the cap, and `false` anywhere else. Arriving puts
@@ -429,15 +422,13 @@ impl VmContinuation {
             handlers,
             deliver_reg,
             exit_status,
-            abort_landing,
             stack_reserve_open,
         } = *self;
-        let flags = if abort_landing { ABORT_LANDING } else { 0 }
-            | if stack_reserve_open {
-                STACK_RESERVE_OPEN
-            } else {
-                0
-            };
+        let flags = if stack_reserve_open {
+            STACK_RESERVE_OPEN
+        } else {
+            0
+        };
         [
             dynamic_winds.word(),
             prompt_stack.word(),
@@ -462,7 +453,6 @@ impl VmContinuation {
             handlers,
             deliver_reg: word_count(payload.at(DELIVER)) as Reg,
             exit_status: payload.at(EXIT).as_fixnum().map(|status| status as i32),
-            abort_landing: flags & ABORT_LANDING != 0,
             stack_reserve_open: flags & STACK_RESERVE_OPEN != 0,
         }
     }

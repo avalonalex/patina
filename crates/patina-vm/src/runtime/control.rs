@@ -67,11 +67,9 @@
 //! 1. A full jump schedules its next wind thunk or restores its target. Its
 //!    caller uses [`park_escape`] to store the delivered value in
 //!    `state.pending_escape` and returns `VmError::ContinuationEscape`.
-//!    An abort additionally sets `pending_transfer` ([`park_transfer`]): its
-//!    landing stub can have exactly the depth of an ordinary callback return.
-//!    It does so at every step of its travel, not only in [`abort_to_prompt`]:
-//!    a driver that resumes into one of its after thunks clears the flag, and
-//!    the next step (`ResumeWindJump`) sets it again.
+//!    A transfer that leaves re-entry boundaries, an arrival or an abort's
+//!    landing, says how many it keeps (`state.reentry_kept`); the depth of the
+//!    stack cannot (`VmState::reentry`).
 //! 2. Propagate the error immediately. Do not store a callback result, run a
 //!    pending consumer, or truncate dynamic stacks belonging to the abandoned
 //!    call. Ordinary Rust resource cleanup is still required. All synchronous
@@ -80,12 +78,10 @@
 //!    from a local continuation invocation that really returns to the callback.
 //! 3. The driver checks `pending_escape` **before** classifying an error.
 //!    Primitive error conversion can wrap the sentinel in a `Runtime` error,
-//!    so matching only the error variant loses the transfer. If the frame depth
-//!    is at or below this driver's `exit_depth`, leave the value parked and
-//!    propagate `LoopExit::Escaped` to the enclosing driver, after closing
-//!    what the driver's callee opened where the callee itself returned so
-//!    (#1200). Otherwise consume
-//!    the parked value, clear `pending_transfer`, refresh code/frame state, and
+//!    so matching only the error variant loses the transfer. If the transfer
+//!    left the boundary this driver runs in, leave the value parked and return
+//!    the sentinel to the enclosing driver. Otherwise consume
+//!    the parked value, clear `reentry_kept`, refresh code/frame state, and
 //!    resume dispatch. Never route a parked escape to a Scheme error handler.
 //!
 //! Only the driver that owns the landing consumes it. Top-level `execute`
@@ -128,8 +124,9 @@
 use super::execution_state::{ReturnFrame, push_abort_stub};
 use super::vm_state::gc_roots::switches;
 use super::vm_state::{
-    CaptureFrames, EvalCallee, LoopDriver, VmState, eval_closure, lend_for_load, load_global_cold,
-    loaded_library, poll_in_window, run_loop_until, vm_eval_expr, vm_load_library,
+    Boundary, CaptureFrames, EvalCallee, LoopDriver, VmState, eval_closure, lend_for_load,
+    load_global_cold, loaded_library, poll_in_window, run_loop_until, vm_eval_expr,
+    vm_load_library,
 };
 use crate::compiler::liveness::destination;
 use crate::error::VmError;
@@ -325,12 +322,6 @@ fn spread_apply_tail(state: &VmState, last: TaggedValue) -> Result<Vec<TaggedVal
 /// `TailCallWithValues` goes through — always leaves a caller behind. Every
 /// other loop exits at a depth of 1 or more.
 ///
-/// `return_reg` may be [`CallFrame::NO_RETURN`], a call with no destination
-/// (a higher-order primitive's callback, [`run_apply_proc`], #714): a frame
-/// the call pushes writes no register when it returns, and the value of a callee that
-/// answers here and now comes back through `return_into`'s no-destination
-/// form rather than a register ([`answered`]).
-///
 /// It did hold its own until 2026-09-05, one probe short: primitive →
 /// parameter → continuation → closure, with **no control primitive**, which is
 /// claimed by name before any of those and so matched nothing and fell through
@@ -357,19 +348,7 @@ pub(super) fn call_any(
     if state.execution.depth() != depth_before {
         return Ok(None);
     }
-    Ok(Some(answered(state, return_reg)))
-}
-
-/// What a callee that answered here and now delivered to `return_reg` of the
-/// top frame: the register, or for [`CallFrame::NO_RETURN`], which writes
-/// none, the value `return_into` handed back (#714).
-#[inline(always)]
-fn answered(state: &VmState, return_reg: u16) -> TaggedValue {
-    if return_reg == CallFrame::NO_RETURN {
-        state.execution.take_answer()
-    } else {
-        state.reg(return_reg)
-    }
+    Ok(Some(state.reg(return_reg)))
 }
 
 /// Try to call a parameter object with no argument, which reads it. Returns
@@ -636,7 +615,7 @@ fn handle_control_primitive(
             // Call proc with the continuation object.
             // Proc could be a primitive or a VM closure.
             if let Some(result) = call_any(state, proc, &[cont_tv], dst)? {
-                state.execution.return_into(ReturnFrame::Top, dst, result)?;
+                state.execution.return_into(ReturnFrame::Top, dst, result);
             }
         }
 
@@ -685,7 +664,7 @@ fn handle_control_primitive(
                 capture_delimited(state, prompt_idx, dst)
             };
             if let Some(result) = call_any(state, proc, &[cont_tv], dst)? {
-                state.execution.return_into(ReturnFrame::Top, dst, result)?;
+                state.execution.return_into(ReturnFrame::Top, dst, result);
             }
         }
 
@@ -711,12 +690,12 @@ fn handle_control_primitive(
                     handlers: HandlerChain::EMPTY,
                     deliver_reg: 0,
                     exit_status: Some(status),
-                    abort_landing: false,
                     stack_reserve_open: false,
                 },
-                // No frame: arriving ends the process first. Its re-entry
-                // boundaries are copied with it, and never read either.
+                // No frame, and inside no re-entry boundary: arriving ends the
+                // process first.
                 CaptureFrames::Copy(&FrameStack::default()),
+                0,
             );
             step_wind_jump(
                 state,
@@ -736,7 +715,7 @@ fn handle_control_primitive(
             // channel: a register-only protocol cannot go stale when a
             // `values` call is discarded.
             let packed = state.heap().borrow().values_of(args);
-            state.execution.return_into(ReturnFrame::Top, dst, packed)?;
+            state.execution.return_into(ReturnFrame::Top, dst, packed);
         }
 
         VmControlPrimitive::Force => {
@@ -754,9 +733,9 @@ fn handle_control_primitive(
             let obj = args[0];
             let state_now = state.heap().borrow().promise_state(obj);
             match state_now {
-                None => state.execution.return_into(ReturnFrame::Top, dst, obj)?,
+                None => state.execution.return_into(ReturnFrame::Top, dst, obj),
                 Some(PromiseState::Forced(value)) => {
-                    state.execution.return_into(ReturnFrame::Top, dst, value)?
+                    state.execution.return_into(ReturnFrame::Top, dst, value)
                 }
                 Some(PromiseState::Delayed(thunk)) => {
                     let code = force_stub(state)?;
@@ -926,7 +905,7 @@ fn vm_raise(
 ///
 /// **The debt is a frame because it has to be captured.** Until issue #178 it
 /// was Rust: the continuable path ran the handler on a nested
-/// `run_loop_until_outcome` and did its bookkeeping after, and the
+/// `run_loop_until` and did its bookkeeping after, and the
 /// non-continuable path could only notice a handler that returned when it was
 /// a primitive that never pushed a frame at all. A continuation captured
 /// inside the handler — `guard`'s `handler-k`, or a composable continuation
@@ -1319,19 +1298,12 @@ pub(super) fn step_wind_jump_with(
     // by each arrival, since a jump made during another's travel replaces
     // it.
     //
-    // Only when *every* boundary the target was captured inside is still
-    // there. One captured inside a boundary that has since returned — an
-    // earlier form of a `load`, a callback whose primitive is done — is not
-    // coming from outside the boundaries now running; its frames are a
-    // machine the Rust stack no longer has, and the frame depths decide
-    // where it resumes, as they did before continuations carried these:
-    // a later form of the same `load` resumes the earlier one's remainder
-    // and carries on (`escape_from_primitive.rs`). Nothing can make
-    // returning into a primitive that is done right: such a return is
-    // refused where it happens (`DeadReturn`, #972), which is why the
-    // procedures that call back into the program are Scheme (#471) or run
-    // the callee as a frame (`force`, #476; a resumable primitive's call or
-    // `eval`'s code, #478 and #477).
+    // One it was captured inside that has returned since is not coming back,
+    // and changes nothing here: the frames above it run until the procedure
+    // its primitive called returns, into a frame that refuses the value
+    // (`callback_stub`, #972). Until #1066 such a target left nothing, and the
+    // depths decided where it resumed, so that a callback which was over could
+    // answer for the one it was invoked in.
     //
     // The continuation's stack goes into the reservation the live one has
     // (#908's 7c), read out of its words with its boundaries in one borrow
@@ -1339,16 +1311,11 @@ pub(super) fn step_wind_jump_with(
     // stack, or of the part of it under a prompt with the abort's stub on
     // top, which `abort_to_prompt` held to the cap. Were one not to, nothing
     // has been replaced.
-    let (kept, inside) = match state.arrive_full(target, &cc) {
-        Ok(counts) => counts,
+    let kept = match state.arrive_full(target, &cc) {
+        Ok(kept) => kept,
         Err(refused) => return Err(state.no_stack_room(refused)),
     };
-    let returned = kept < inside;
-    state.reentry_kept = if returned {
-        Some(VmState::RETURNED_BOUNDARY)
-    } else {
-        (kept < state.reentry.len()).then_some(kept)
-    };
+    state.leave_boundaries(kept);
     // A continuation's arrival has replaced the stack, and the stack's
     // limit goes with it (#907): the reserve is open again where the
     // continuation was captured in it, and the soft limit is armed anywhere
@@ -1374,26 +1341,15 @@ pub(super) fn step_wind_jump_with(
     // cross its depth again, and the next abort in the program lands on a
     // prompt whose body returned long before.
     //
-    // Not where the value is a callback's return to a Rust primitive
-    // ([`CallFrame::NO_RETURN`]). A primitive has no frame, so one that is a
-    // prompt's whole body runs at the depth of that prompt, which is live until
-    // the *primitive* returns. The callback's loop closes what the callback
-    // opened, by its count at entry (`dispatch_loop`).
-    //
-    // Where that primitive has itself returned, the loop the value reaches is
-    // not this callback's, and its count is not this stack's. The return is
-    // refused, and `route_error` closes the prompts before it raises; or, at the
-    // depth another callback's primitive waits at, it is taken for that one's
-    // answer (#1066), with the prompts closed here.
-    if cc.deliver_reg != CallFrame::NO_RETURN || returned {
-        state.execution.pop_resolved_prompts();
-    }
+    // Nor can it be a primitive's that a callback is returning to, which has no
+    // frame of its own: the callback's (`callback_stub`) is above the prompt.
+    state.execution.pop_resolved_prompts();
     // Deliver into `deliver_reg` of the top frame. Any `base` the caller
     // hoisted is stale here — the whole register stack was just replaced.
     if !state.execution.is_empty() {
         state
             .execution
-            .deliver_arrival(cc.deliver_reg, value, !returned)?;
+            .return_into(ReturnFrame::Top, cc.deliver_reg, value);
     }
     drop(window);
     Ok(())
@@ -2311,13 +2267,9 @@ fn vm_step(
                           deferred for good, and not the load step a stub frame's instruction \
                           makes, the one nested loop Q3 lets collect (#782, #948)"
             )]
-            let EvalCallee { callee, window } = across_reentry(
-                state,
-                depth_before,
-                |s| eval_closure(s, expr, &env),
-                |_| TaggedValue::UNSPECIFIED,
-            )
-            .map_err(Reentry::into_vm_error)?;
+            let EvalCallee { callee, window } =
+                across_reentry(state, depth_before, |s| eval_closure(s, expr, &env))
+                    .map_err(Reentry::into_vm_error)?;
             VmStep::Suspend(Suspension {
                 work: StubWork::Call {
                     callee,
@@ -2349,7 +2301,7 @@ fn start_resumable(
         state: state as *mut VmState,
     };
     match vm_step(state, registry.start(index, args, &ctx))? {
-        VmStep::Done(value) => state.execution.return_into(ReturnFrame::Top, dst, value)?,
+        VmStep::Done(value) => state.execution.return_into(ReturnFrame::Top, dst, value),
         VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, dst)?,
     }
     Ok(())
@@ -2389,7 +2341,7 @@ fn tail_start_resumable(
             }
             state
                 .execution
-                .return_into(ReturnFrame::Top, return_reg, value)?;
+                .return_into(ReturnFrame::Top, return_reg, value);
             // The popped frame's extents close now, as after `Return`.
             pop_resolved_prompts(state, exit_depth);
         }
@@ -2551,7 +2503,7 @@ fn take_step(
         VmStep::Done(value) => {
             state
                 .execution
-                .return_into(ReturnFrame::TopAt(base), resume_step::RESULT, value)?;
+                .return_into(ReturnFrame::TopAt(base), resume_step::RESULT, value);
             Ok(true)
         }
         VmStep::Suspend(suspension) => {
@@ -2629,19 +2581,14 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
                       collect; beneath a dispatching loop with no driver it is deferred by that \
                       loop's scope"
         )]
-        across_reentry(
-            state,
-            depth_before,
-            |s| {
-                vm_load_library(s, &name, lent).map_err(|e| {
-                    VmError::Runtime {
-                        message: e.to_string(),
-                    }
-                    .with_diagnostic(e.diagnostic())
-                })
-            },
-            |_| TaggedValue::UNSPECIFIED,
-        )
+        across_reentry(state, depth_before, |s| {
+            vm_load_library(s, &name, lent).map_err(|e| {
+                VmError::Runtime {
+                    message: e.to_string(),
+                }
+                .with_diagnostic(e.diagnostic())
+            })
+        })
     });
     // The outcome as the primitive took it when it loaded from Rust
     // (`VmApplyContext::load_scheme_library`): a failure as the internal
@@ -2651,10 +2598,10 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         Err(Reentry::Escaped) => return Err(VmError::ContinuationEscape),
         Err(failed) => Err(failed.into_eval_error()),
     };
-    if !is_this_load(state, base, in_flight) {
-        outcome.map_err(eval_to_vm_error)?;
-        return Err(park_escape(state, TaggedValue::UNSPECIFIED));
-    }
+    debug_assert!(
+        is_this_load(state, base, in_flight),
+        "a load that was not left finds its own stub frame under it"
+    );
     if state.execution.depth() != depth_before {
         // A body that failed on its own terms leaves its frames above this
         // one, as a failed nested loop does. The primitive is resumed with
@@ -2704,7 +2651,7 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         ReturnFrame::TopAt(base),
         resume_step::EVAL,
         TaggedValue::fixnum(resume_step::LOAD_RETURNED),
-    )?;
+    );
     Ok(())
 }
 
@@ -2746,30 +2693,42 @@ fn is_this_load(state: &VmState, base: usize, in_flight: TaggedValue) -> bool {
 /// call, the register the `Return` after it reads. It was register 0 whatever
 /// the call was: a variable of the caller's.
 ///
-/// Anywhere else the return is refused ([`CallFrame::NO_RETURN`]), an error a
-/// program can catch.
+/// A `dynamic-wind`'s thunk, which a stub calls before its first instruction,
+/// returns into the register the stub keeps for it. With no frame below, any
+/// register does: the form's return ends its loop there too.
+///
+/// `None` where the call's value goes to no register: a tail call that the
+/// compiler follows with something other than a `Return`, a rebound
+/// `call-with-values`'s. The form runs above a frame that refuses its return
+/// then ([`above_callback_frame`]), as a callback of a Rust primitive does.
 ///
 /// # State contract
 ///
 /// Reads the top frame and its code; changes nothing.
-pub(super) fn register_after_the_load(state: &VmState) -> Reg {
-    let register = || {
-        let frame = state.execution.top_frame()?;
-        let code = state.code_ref(frame.desc).ok()?;
-        match code.instructions.get(frame.pc.checked_sub(1)?)? {
-            Instruction::LoadLibraryAtCall | Instruction::ResumePrimitive => {
-                Some(resume_step::RESULT)
-            }
-            Instruction::TailCall { .. }
-            | Instruction::TailApply { .. }
-            | Instruction::TailCallWithValues { .. } => match code.instructions.get(frame.pc)? {
-                Instruction::Return { val } => Some(*val),
-                _ => None,
-            },
-            call => destination(call),
-        }
+pub(super) fn register_after_the_load(state: &VmState) -> Option<Reg> {
+    let Some(frame) = state.execution.top_frame() else {
+        return Some(0);
     };
-    register().unwrap_or(CallFrame::NO_RETURN)
+    let Some(call) = frame.pc.checked_sub(1) else {
+        return if Some(frame.desc) == state.wind_jump_code {
+            Some(wind_step::THUNK_RESULT)
+        } else if Some(frame.desc) == state.invoke_step_code {
+            Some(invoke_step::THUNK_RESULT)
+        } else {
+            None
+        };
+    };
+    let code = state.code_ref(frame.desc).ok()?;
+    match code.instructions.get(call)? {
+        Instruction::LoadLibraryAtCall | Instruction::ResumePrimitive => Some(resume_step::RESULT),
+        Instruction::TailCall { .. }
+        | Instruction::TailApply { .. }
+        | Instruction::TailCallWithValues { .. } => match code.instructions.get(frame.pc)? {
+            Instruction::Return { val } => Some(*val),
+            _ => None,
+        },
+        call => destination(call),
+    }
 }
 
 /// The registers of the stub frame `force` runs a delayed promise's thunk in.
@@ -2915,91 +2874,67 @@ pub(super) enum Reentry {
 ///
 /// Every `ApplyContext` method, and every synchronous nested run, is such a
 /// boundary: the Rust code below it holds a stack it loses if a continuation
-/// is invoked inside. When one arrives from outside the boundary — told by
-/// the boundaries it was captured inside ([`VmState::reentry`]), or by a
-/// stack cut below the boundary — the carried value is parked on
+/// is invoked inside. When one arrives from outside the boundary, or an abort
+/// lands outside it ([`VmState::reentry_kept`]), the carried value is parked on
 /// [`VmState::pending_escape`] and the caller is told to unwind rather than
 /// carry on with frames it no longer owns.
 ///
-/// `depth_before` is the caller's own frame depth *before* it pushed anything
-/// for this call — passed in rather than sampled here, because a caller that
-/// has already pushed a frame (as `call_any_sync` did) would otherwise compare
-/// against the pushed depth and read every normal return as an escape.
+/// `outside` is the caller's own frame depth *before* it pushed anything for
+/// this call: a prompt the body opens is above it, and one that was open
+/// before is not, which is how an abort tells whether it leaves
+/// ([`VmState::reentry`]).
 ///
 /// Route new boundaries through here. The first attempt at this fix covered
 /// one boundary of four, and `load` and `parameterize` stayed broken because
-/// nothing made the omission visible.
+/// nothing made the omission visible. A body runs its loops itself, one after
+/// another, and an arrival it is not left by lands in whichever is running, so
+/// one that can meet an arrival outside its loops takes it itself
+/// ([`run_callback`]).
 ///
 /// # State contract
 ///
-/// Requires depth_before sampled before the callback pushes anything, and
+/// Requires `outside` sampled before the callback pushes anything, and
 /// no live heap borrow. body may change all dynamic state. On transfer returns
 /// Escaped with the value parked, leaving the landing intact for its driver;
 /// it performs no dynamic-stack cleanup or transaction rollback.
 pub(super) fn across_reentry<T>(
     state: &mut VmState,
-    depth_before: Depth,
+    outside: Depth,
     body: impl FnOnce(&mut VmState) -> Result<T, VmError>,
-    value_of: impl FnOnce(&T) -> TaggedValue,
 ) -> Result<T, Reentry> {
     // This boundary's place on `VmState::reentry`: the number of boundaries
     // outside it. A continuation captured in here carries its id; one
     // captured before it was entered does not, and arriving leaves it.
     let level = state.reentry.len();
-    state.reentry.push(state.next_reentry);
+    let id = state.next_reentry;
     state.next_reentry += 1;
-    // No callback's value is taken inside this boundary until a callback of
-    // its own says where (`run_apply_proc`): a frame brought back in here
-    // that returns to a call with no destination has nobody to take it.
-    let floor = state
-        .execution
-        .set_answer_floor(super::execution_state::NO_ANSWER_FLOOR);
+    state.reentry.push(Boundary { id, outside });
     let result = body(state);
-    state.execution.set_answer_floor(floor);
     state.reentry.pop();
-    // A transfer has abandoned this call whatever the depths say, and the
-    // depths cannot say: an abort cuts every stack back to its prompt and
-    // pushes one stub frame, which lands at exactly `depth_before` when the
-    // prompt sits one frame below this boundary. See
-    // [`VmState::pending_transfer`] for why the frames cannot be asked.
+    // Asked of the transfer, not of the frames, which cannot say. An abort
+    // cuts every stack back to its prompt and pushes one stub frame, which can
+    // land at exactly `outside` (#177); a continuation captured before the
+    // primitive was called and one the callback captured after a tail call
+    // popped its own frame restored the very same machine (#469, #472); and one
+    // captured outside at a deeper stack restores more frames than this
+    // boundary started with, not fewer (#473).
     //
     // Here rather than at each boundary, because this function is the one
-    // place that decides it — its own doc has said so since the first attempt
-    // at the escape fix "covered one boundary of four". Issue #177's first fix
-    // covered one of four again: `force` (through `apply_proc`) worked while
-    // `eval` and a tail-position parameter *set* (then through `call_any_sync`,
-    // which stored the abort's value into the parameter) did not.
-    if state.pending_transfer {
-        return Err(Reentry::Escaped);
-    }
-    // A continuation captured outside this boundary arrived inside it. Asked
-    // of the continuation, not of the frames: one captured before the
-    // primitive was called and one the callback captured after a tail call
-    // popped its own frame restore the very same machine, and only the first
-    // leaves (#469, #472); one captured outside at a deeper stack restores
-    // more frames than this boundary started with, not fewer (#473). The
-    // depth test stays as the rule it always was, for a stack cut below the
-    // boundary by a route that is not an arrival.
-    let left = state.reentry_kept.is_some_and(|kept| kept <= level);
-    if left || state.execution.depth() < depth_before {
+    // place that decides it: twice a fix that asked at one boundary covered
+    // one of four (#177's first, and the escape's before it).
+    if state.reentry_kept.is_some_and(|kept| kept <= level) {
         // Any error here belongs to a call that is being abandoned; what
-        // resumes is the continuation's value, not this one's outcome. The
-        // loop that saw it arrive has usually parked it already.
-        if state.pending_escape.is_none() {
-            let carried = result.as_ref().ok().map(value_of);
-            state.pending_escape = Some(carried.unwrap_or(TaggedValue::UNSPECIFIED));
-        }
+        // resumes is the parked value's computation, not this one's outcome.
+        debug_assert!(
+            state.pending_escape.is_some(),
+            "a boundary is left with no value parked for where control went"
+        );
         return Err(Reentry::Escaped);
     }
-    // Not left. On a normal return a value still parked is one a
-    // continuation captured in here delivered at this boundary's own depth —
-    // the callback returning through it — which the loop parked because the
-    // depth alone read as an escape, and which `result` already carries. Left
-    // parked, the next error any loop saw was taken for that continuation
-    // arriving (#474).
-    if result.is_ok() {
-        state.pending_escape = None;
-    }
+    debug_assert!(
+        state.pending_escape.is_none() && state.execution.depth() >= outside,
+        "a transfer that landed inside a boundary was not taken there"
+    );
     result.map_err(Reentry::Failed)
 }
 
@@ -3040,7 +2975,7 @@ impl patina_primitives::ApplyContext for VmApplyContext {
                   copied into its frame, but a primitive callee reads them from this frame \
                   (`call_primitive_proc` on the borrowed slice), across any callback it makes in \
                   turn. Deferred by the entry: `run_apply_proc` runs the callee's loop with no \
-                  driver, so `run_loop_until_outcome` opens a `NoGcScope` over it and hides the \
+                  driver, so `run_loop_until` opens a `NoGcScope` over it and hides the \
                   dispatching loop's driver for its extent. Nothing beneath collects: a stub \
                   frame's load instruction there, the one site Q3 lets lend a driver to a nested \
                   loop (#782, #948), finds none to lend, and a collection needs depth 0 besides. A \
@@ -3054,14 +2989,9 @@ impl patina_primitives::ApplyContext for VmApplyContext {
     ) -> Result<TaggedValue, patina_primitives::EvalError> {
         // SAFETY: we have exclusive access (see struct doc comment).
         let state = unsafe { &mut *self.state };
-        let depth_before = state.execution.depth();
-        across_reentry(
-            state,
-            depth_before,
-            |s| run_apply_proc(s, proc, &args),
-            |v| *v,
-        )
-        .map_err(Reentry::into_eval_error)
+        let outside = state.execution.depth();
+        across_reentry(state, outside, |s| run_apply_proc(s, proc, &args))
+            .map_err(Reentry::into_eval_error)
     }
 
     #[expect(
@@ -3084,9 +3014,13 @@ impl patina_primitives::ApplyContext for VmApplyContext {
     ) -> Result<TaggedValue, patina_primitives::EvalError> {
         // SAFETY: we have exclusive access (see struct doc comment).
         let state = unsafe { &mut *self.state };
-        let depth_before = state.execution.depth();
-        across_reentry(state, depth_before, |s| vm_eval_expr(s, expr, env), |v| *v)
-            .map_err(Reentry::into_eval_error)
+        above_callback_frame(state, |s| vm_eval_expr(s, expr, env)).map_err(|e| {
+            match e {
+                VmError::ContinuationEscape => Reentry::Escaped,
+                e => Reentry::Failed(e),
+            }
+            .into_eval_error()
+        })
     }
 
     #[expect(
@@ -3108,19 +3042,14 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         // A library is not a `TaggedValue`; an escape out of a load resumes
         // with whatever the continuation carried, not with the library.
         let depth_before = state.execution.depth();
-        across_reentry(
-            state,
-            depth_before,
-            |s| {
-                vm_load_library(s, name, None).map_err(|e| {
-                    VmError::Runtime {
-                        message: e.to_string(),
-                    }
-                    .with_diagnostic(e.diagnostic())
-                })
-            },
-            |_| TaggedValue::UNSPECIFIED,
-        )
+        across_reentry(state, depth_before, |s| {
+            vm_load_library(s, name, None).map_err(|e| {
+                VmError::Runtime {
+                    message: e.to_string(),
+                }
+                .with_diagnostic(e.diagnostic())
+            })
+        })
         .map(Rc::new)
         .map_err(Reentry::into_eval_error)
     }
@@ -3181,80 +3110,159 @@ impl patina_primitives::ApplyContext for VmApplyContext {
     }
 }
 
+/// The register of the stub frame a procedure called from Rust returns into.
+/// See [`callback_stub`].
+pub(super) mod callback_step {
+    /// What the procedure returned.
+    pub(in crate::runtime) const VALUE: u16 = 0;
+    /// Window size of the stub frame.
+    pub(super) const NUM_REGS: u16 = 1;
+    /// Where the frame waits: past the call, at `RefuseReturn`.
+    pub(super) const RETURNED_PC: usize = 1;
+}
+
+/// The frame that stands for a Rust primitive while a procedure that it called
+/// runs ([`above_callback_frame`]).
+///
+/// It waits at its second instruction, as a frame does whose call is running;
+/// Rust makes the call, so the first never runs, and only says where the value
+/// goes. The dispatch loop that runs the procedure ends when the stack is back
+/// at this frame, and the primitive takes the value, so the second instruction
+/// does not run either while the primitive is there. A continuation captured in
+/// the procedure keeps the frame. Resumed once the primitive has returned, the
+/// procedure returns into it with no loop to end, and it runs
+/// [`Instruction::RefuseReturn`]: an error, since no continuation can bring a
+/// Rust frame back (#972).
+///
+/// Until #1066 there was no frame. The value had no destination, and which
+/// primitive it went to, if any, was told by the depth of the stack, which two
+/// calls can share.
+///
+/// # State contract
+///
+/// Returns loaded/cached stub code via runtime_stub. Changes only the code
+/// store/cache; no frame is pushed and no Scheme code runs.
+fn callback_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
+    let instructions = || {
+        vec![
+            Instruction::Call {
+                func: callback_step::VALUE,
+                args: vec![],
+                dst: callback_step::VALUE,
+            },
+            Instruction::RefuseReturn,
+        ]
+    };
+    runtime_stub(
+        state,
+        |s| s.callback_code,
+        |s, id| s.callback_code = Some(id),
+        "primitive-callback",
+        instructions,
+        callback_step::NUM_REGS,
+    )
+}
+
+/// [`Instruction::RefuseReturn`]: the error a procedure's return is, where the
+/// primitive that called it has returned already. The stub frame is popped
+/// first, so the error is raised where the primitive was called.
+///
+/// # State contract
+///
+/// Requires `callback_stub`'s frame on top, and a frame under it. Pops it.
+#[cold]
+#[inline(never)]
+pub(super) fn refuse_return(state: &mut VmState) -> VmError {
+    state.execution.pop_frame();
+    VmError::Runtime {
+        message: "a procedure called by a primitive returned after the primitive had: a \
+                  continuation captured inside the call was resumed once the call was \
+                  over, and its value has no primitive to return to"
+            .into(),
+    }
+}
+
+/// Run `body`, a call into the program that Rust makes, above the frame that
+/// stands for its caller ([`callback_stub`]), a primitive nearly always, and take
+/// the frame off again: `body`'s value is the caller's.
+///
+/// # State contract
+///
+/// Requires a live caller. Pushes one frame for `body`'s extent, and closes the
+/// prompts `body` leaves. Where a transfer leaves, the frames are the
+/// transfer's, and nothing is popped. A failure leaves the frames it was met in
+/// above the stub, as a failed nested loop does, where they say its location.
+pub(super) fn above_callback_frame(
+    state: &mut VmState,
+    body: impl FnOnce(&mut VmState) -> Result<TaggedValue, VmError>,
+) -> Result<TaggedValue, VmError> {
+    let stub = callback_stub(state)?;
+    let base = push_stub_frame(state, stub, callback_step::NUM_REGS)?;
+    (state.execution).init_arg(base, callback_step::VALUE.into(), TaggedValue::UNSPECIFIED);
+    state.execution.set_pc(callback_step::RETURNED_PC);
+    state.execution.mark_awaiting();
+    let waiting = state.execution.depth();
+    let prompts = state.execution.prompts().len();
+    #[cfg(debug_assertions)]
+    let handlers = state.execution.handlers().len(&state.heap().borrow());
+    let result = body(state);
+    if result.is_ok() {
+        // One that a control primitive called as the procedure opened, which
+        // has no frame whose return closes it (#1272).
+        state.execution.close_prompts(prompts);
+        debug_assert_eq!(state.execution.depth(), waiting);
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            state.execution.handlers().len(&state.heap().borrow()),
+            handlers,
+            "a callback left its handler in effect"
+        );
+        state.execution.pop_frame();
+        state.execution.debug_assert_windows_tile();
+    } else if state.pending_escape.is_none() && state.execution.depth() == waiting {
+        state.execution.pop_frame();
+    }
+    result
+}
+
 /// Apply a procedure (a VM closure or a primitive) to args within the VM,
 /// running the execution loop if needed. Used by `VmApplyContext::apply_proc`.
-///
-/// The call has no destination ([`CallFrame::NO_RETURN`], #714): a callee
-/// that answers here and now hands its value back through `call_any`, and a
-/// closure's frame, which this loop runs to its `Return` at `depth_before`,
-/// hands it back from there, writing no register. So no word is kept past
-/// the caller's window, where a scratch slot for the callee's value was
-/// until then. A continuation that re-enters the callback after the
-/// primitive has returned brings back a frame whose value nobody takes:
-/// this function says where a value is taken while it runs
-/// (`ExecutionState::set_answer_floor`), and a return to no destination
-/// anywhere else is an error a program can catch (`DeadReturn`, #972,
-/// #1048).
 ///
 /// # State contract
 ///
 /// Requires a live caller under across_reentry. Writes no register of the
 /// caller, and may run a nested loop, changing all dynamic state. Its caller
 /// must interpret transfer flags before accepting the returned value.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "[machine][no-driver] the state is in the machine: `call_any` put `proc`'s arguments \
+              in its frame, which the machine roots, and this frame holds nothing. The loop it \
+              runs is entered with no driver (`LoopDriver::Nested`), so it opens a \
+              `NoGcScope` and hides the dispatching loop's driver: nothing inside it collects, a \
+              stub frame's load instruction there included, which finds no driver to lend (Q3 on \
+              #782, #948)"
+)]
 fn run_apply_proc(
     state: &mut VmState,
     proc: TaggedValue,
     args: &[TaggedValue],
 ) -> Result<TaggedValue, VmError> {
-    let depth_before = state.execution.depth();
-    // Where this callback's value is taken: here, at this depth, and nowhere
-    // else while it runs (`DeadReturn`, #972). Put back on every way out.
-    let outer = state.execution.set_answer_floor(depth_before.bytes());
-    let result = run_callback(state, proc, args, depth_before);
-    state.execution.set_answer_floor(outer);
-    result
-}
-
-/// [`run_apply_proc`]'s call and loop, between its two writes of the answer
-/// floor.
-///
-/// # State contract
-///
-/// As `run_apply_proc`'s.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "[machine][no-driver] the state is in the machine: `call_any` put `proc`'s arguments \
-              in its frame, which the machine roots, and this frame holds nothing. The loop it \
-              runs is entered with no driver (`run_loop_until(…, None)`), so it opens a \
-              `NoGcScope` and hides the dispatching loop's driver: nothing inside it collects, a \
-              stub frame's load instruction there included, which finds no driver to lend (Q3 on \
-              #782, #948)"
-)]
-fn run_callback(
-    state: &mut VmState,
-    proc: TaggedValue,
-    args: &[TaggedValue],
-    depth_before: Depth,
-) -> Result<TaggedValue, VmError> {
-    if let Some(result) = call_any(state, proc, args, CallFrame::NO_RETURN)? {
-        // Primitive — returned immediately.
-        state.execution.debug_assert_windows_tile();
-        return Ok(result);
-    }
-    // VM closure was pushed; run until it returns.
-    //
-    // `Escaped` needs no special handling here: a loop exiting at its own
-    // floor means the callback delivered its value — a continuation captured
-    // and invoked *inside* it does exactly that — and the one case where it
-    // does not is a transfer, which `across_reentry` catches for every
-    // boundary at once. A nested entry: no driver, so it never collects
-    // (#702).
-    let result = run_loop_until(state, depth_before, LoopDriver::Nested);
-    // The callback kept no word past the caller's window (#714).
-    if result.is_ok() {
-        state.execution.debug_assert_windows_tile();
-    }
-    result
+    above_callback_frame(state, |state| {
+        let waiting = state.execution.depth();
+        match call_any(state, proc, args, callback_step::VALUE) {
+            // A primitive answered at once.
+            Ok(Some(value)) => return Ok(value),
+            // A frame was pushed.
+            Ok(None) => {}
+            // Or a primitive was called that calls back in its turn, and a
+            // transfer in *its* callback came out of there and no further: the
+            // loop below takes it.
+            Err(_) if state.escaped_to_here() => {}
+            Err(e) => return Err(e),
+        }
+        // A nested entry: no driver, so it never collects (#702).
+        run_loop_until(state, waiting, LoopDriver::Nested)
+    })
 }
 
 /// The qualified name of `values`.
@@ -3478,7 +3486,7 @@ fn call_with_prompt(
         // closing someone else's and leaving this one live for the
         // next abort to land on.
         state.execution.close_prompts(prompt_idx);
-        state.execution.return_into(ReturnFrame::Top, dst, result)?;
+        state.execution.return_into(ReturnFrame::Top, dst, result);
     }
     Ok(())
 }
@@ -3573,6 +3581,9 @@ pub(super) fn abort_to_prompt(
     };
     let landing_depth = prompt.stack_depth.min(state.execution.depth());
     let wind_depth = prompt.dynamic_wind_depth;
+    // The re-entry boundaries the prompt was opened inside are kept, and the
+    // rest are left, their primitives abandoned (#177, #1211).
+    let kept = state.boundaries_around(landing_depth);
     // Nothing to leave — no extent between the abort and its prompt, which is
     // the common case — means there is no travel to run, and the landing can
     // be cut out of the live machine in place. Building it as a snapshot and
@@ -3596,7 +3607,8 @@ pub(super) fn abort_to_prompt(
             return state.no_stack_room(refused);
         }
         drop(window);
-        return park_transfer(state, val);
+        state.leave_boundaries(kept);
+        return park_escape(state, val);
     }
 
     // Otherwise the same landing has to be described rather than applied: the
@@ -3628,18 +3640,15 @@ pub(super) fn abort_to_prompt(
         // arrival: the stub's `VAL`, which already holds that value, `val`.
         deliver_reg: abort_step::VAL,
         exit_status: None,
-        abort_landing: true,
         stack_reserve_open,
     };
-    // With the boundaries the abort is made inside, which the object
-    // copies: an abort's leaving them is `pending_transfer`'s to say, as it
-    // was before continuations carried these, so its landing keeps every
-    // one. The landing's stack is copied once more, into the object's
-    // words: a path that has an extent to leave, which the fast path above
-    // has not.
-    let target_tv = state.alloc_vm_continuation(target, CaptureFrames::Copy(&stack));
+    // As a continuation captured where the prompt was opened would, it carries
+    // the boundaries it keeps, so that its arrival leaves the others. The
+    // landing's stack is copied once more, into the object's words: a path that
+    // has an extent to leave, which the fast path above has not.
+    let target_tv = state.alloc_vm_continuation(target, CaptureFrames::Copy(&stack), kept);
     match step_wind_jump(state, target_tv, val, WindStub::Push, window) {
-        Ok(()) => park_transfer(state, val),
+        Ok(()) => park_escape(state, val),
         Err(e) => e,
     }
 }
@@ -4160,7 +4169,7 @@ pub(super) fn tail_invoke_delimited(
             }
             state
                 .execution
-                .return_into(ReturnFrame::Top, return_reg, value)?;
+                .return_into(ReturnFrame::Top, return_reg, value);
             drop(window);
             pop_resolved_prompts(state, exit_depth);
             Ok(None)
@@ -4229,23 +4238,6 @@ pub(super) fn park_escape(state: &mut VmState, value: TaggedValue) -> VmError {
     VmError::ContinuationEscape
 }
 
-/// [`park_escape`] for a transfer that installed a landing to run, rather than
-/// unwinding to one that was already there. See [`VmState::pending_transfer`].
-///
-/// An abort with an extent to leave parks this way at every step of its
-/// travel: here in [`abort_to_prompt`] for the first, and in `ResumeWindJump`
-/// for each after it, since the loop that ran the thunk in between cleared the
-/// flag on its way into the thunk (#342).
-///
-/// # State contract
-///
-/// Sets pending_transfer as well as pending_escape for an abort landing.
-/// Leaves all dynamic stacks as prepared by the caller and returns the sentinel.
-pub(super) fn park_transfer(state: &mut VmState, value: TaggedValue) -> VmError {
-    state.pending_transfer = true;
-    park_escape(state, value)
-}
-
 /// Dispatch a call to an arbitrary callee value — the body of the `Call`
 /// instruction, also used by `CallPrimitive`'s deopt path and, through
 /// [`call_any`], by every caller that dispatches a callee without an
@@ -4304,18 +4296,14 @@ pub(super) fn call_value_with_probe(
                 return start_resumable(state, index, arg_vals, dst);
             }
             let result = call_primitive_proc(state, &prim, arg_vals);
-            state
-                .execution
-                .return_into(ReturnFrame::Top, dst, result?)?;
+            state.execution.return_into(ReturnFrame::Top, dst, result?);
             return Ok(());
         }
         if let Some(index) = parameter_set_call(state, func_val, arg_vals) {
             return start_resumable(state, index, &[func_val, arg_vals[0]], dst);
         }
         if let Some(result) = try_call_parameter(state, func_val, arg_vals) {
-            state
-                .execution
-                .return_into(ReturnFrame::Top, dst, result?)?;
+            state.execution.return_into(ReturnFrame::Top, dst, result?);
             return Ok(());
         }
         if let Some(delivered) = try_invoke_full_continuation(state, func_val, arg_vals)? {
@@ -4329,7 +4317,7 @@ pub(super) fn call_value_with_probe(
             {
                 // The identity continuation resumes nothing, so nothing will
                 // deliver `value` but this.
-                state.execution.return_into(ReturnFrame::Top, dst, value)?;
+                state.execution.return_into(ReturnFrame::Top, dst, value);
             }
             return Ok(());
         }
@@ -4454,7 +4442,7 @@ pub(super) fn tail_call_value_with_probe(
                 pop_resolved_prompts(state, exit_depth);
             }
             if state.execution.depth() == exit_depth {
-                let result = answered(state, return_reg);
+                let result = state.reg(return_reg);
                 return Ok(Some(result));
             }
             return Ok(None);
@@ -4481,7 +4469,7 @@ pub(super) fn tail_call_value_with_probe(
             let return_reg = frame.return_reg;
             state
                 .execution
-                .return_into(ReturnFrame::Top, return_reg, result)?;
+                .return_into(ReturnFrame::Top, return_reg, result);
 
             // The popped frame's extents close now, as after `Return`.
             pop_resolved_prompts(state, exit_depth);
@@ -4515,7 +4503,7 @@ pub(super) fn tail_call_value_with_probe(
             let return_reg = frame.return_reg;
             state
                 .execution
-                .return_into(ReturnFrame::Top, return_reg, result)?;
+                .return_into(ReturnFrame::Top, return_reg, result);
 
             pop_resolved_prompts(state, exit_depth);
             return Ok(None);
@@ -4752,11 +4740,9 @@ pub(super) fn exec_call_primitive_direct(
     match step {
         // Into the frame the call started in: a callback's frames may have
         // run above it, and returned.
-        VmStep::Done(result) => {
-            state
-                .execution
-                .return_into(ReturnFrame::TopAt(base), dst, result)?
-        }
+        VmStep::Done(result) => state
+            .execution
+            .return_into(ReturnFrame::TopAt(base), dst, result),
         // A resumable primitive's call or collection runs in `resume_stub`'s
         // frame, which returns the primitive's value to `dst` (#477, #478,
         // #639).

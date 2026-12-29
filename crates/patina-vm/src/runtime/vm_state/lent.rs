@@ -32,7 +32,7 @@ pub(crate) struct LentDriver {
 }
 
 impl LentDriver {
-    /// The driver, for a lent loop to install (`run_loop_until_outcome`).
+    /// The driver, for a lent loop to install (`run_loop_until`).
     /// Panics if a loop already holds it: lent loops nest only through a
     /// fresh lend, which takes the driver from `VmState::driver`.
     pub(in crate::runtime) fn take(&mut self) -> GcDriver {
@@ -138,7 +138,9 @@ fn assert_lendable(state: &VmState, base: usize) {
         "the load stub's map at its load keeps every register (#948)"
     );
     assert!(
-        state.scratch_args.is_empty() && state.pending_escape.is_none() && !state.pending_transfer,
+        state.scratch_args.is_empty()
+            && state.pending_escape.is_none()
+            && state.reentry_kept.is_none(),
         "a driver is lent with nothing held in the machine's Rust buffers (#948)"
     );
     state.assert_no_gc.assert_none_open();

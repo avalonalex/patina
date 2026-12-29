@@ -618,7 +618,7 @@ impl<'s> Running<'s> {
 
     /// Return `value` to the frame below, which runs on. `false`, with
     /// nothing done, where that takes the machine: this loop ends there, or a
-    /// prompt does, or the call asked for no value.
+    /// prompt does.
     #[inline(always)]
     pub(super) fn return_value(&mut self, value: TaggedValue) -> bool {
         let header = self.top.header_address();
@@ -628,7 +628,7 @@ impl<'s> Running<'s> {
         // SAFETY: `top` is current, and there is a frame below it, since the
         // floor is at the stack's base or above it.
         let (caller, dst) = unsafe { self.top.caller() };
-        // `CallFrame::NO_RETURN` is past every window's end.
+        // Every destination is in its frame's window; asked for the write below.
         if usize::from(dst) >= caller.num_regs() {
             return false;
         }

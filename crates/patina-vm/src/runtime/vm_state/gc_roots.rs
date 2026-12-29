@@ -212,9 +212,7 @@ pub(in crate::runtime) fn trace_frames<B: Buffer>(
 /// thunk the previous `guard` delivered, which closes over its own
 /// continuation, whose snapshot holds the one before. A loop catching one
 /// raise an iteration retained nine heap objects an iteration for the life
-/// of its frame (296 MB at 160k). [`CallFrame::NO_RETURN`] is the hole of a
-/// capture made as a primitive's callback, which is in no window (#714),
-/// and there is nothing to clear.
+/// of its frame (296 MB at 160k).
 ///
 /// **The escaped bit** (#943, `PRD/GC_PRD.md` §9.7). The walk visits every
 /// frame of the copy, and so sets the escaped bit of each one's unit, where
@@ -268,7 +266,6 @@ pub(in crate::runtime) fn retire_snapshot(
 ) {
     if base != 0
         && let Some(hole) = hole
-        && hole != CallFrame::NO_RETURN
     {
         words[base + hole as usize].set(TaggedValue::UNSPECIFIED);
     }

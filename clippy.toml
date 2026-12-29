@@ -45,7 +45,6 @@ disallowed-methods = [
     { path = "patina_vm::runtime::vm_state::execute_nested", reason = "runs the VM's dispatch loop; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_vm::runtime::vm_state::execute_lent", reason = "runs the VM's dispatch loop with the driver a load stub's `LoadLibraryAtCall` lent, so it may collect (#948); give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_vm::runtime::vm_state::run_loop_until", reason = "runs the VM's dispatch loop; give what the caller holds across it in an `expect` (#622)" },
-    { path = "patina_vm::runtime::vm_state::run_loop_until_outcome", reason = "runs the VM's dispatch loop; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_vm::runtime::vm_state::vm_load_library", reason = "loads a library, which runs its body; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_vm::runtime::vm_state::vm_process_import_set", reason = "loads an import's library, which runs its body; give what the caller holds across it in an `expect` (#622)" },
     { path = "patina_vm::backend::VmBackend::load_library", reason = "loads a library, which runs its body; give what the caller holds across it in an `expect` (#622)" },
