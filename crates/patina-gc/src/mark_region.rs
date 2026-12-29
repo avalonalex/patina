@@ -295,6 +295,12 @@ impl<M: ObjectModel> MarkRegion<M> {
         })
     }
 
+    /// Have the heap be generational, or not ([`Spaces::set_generational`]):
+    /// before a carrier is bound to it.
+    pub fn set_generational(&mut self, on: bool) {
+        self.spaces.set_generational(on);
+    }
+
     /// The spaces it collects.
     pub fn spaces(&self) -> &Spaces {
         &self.spaces
@@ -696,8 +702,8 @@ impl<M: ObjectModel> MarkRegion<M> {
         #[cfg(any(test, debug_assertions, feature = "gc-check"))]
         self.steps_run.clear();
         let start = Instant::now();
-        // §9.1: retire, finish the last sweep, flip; no logs to drop before
-        // stage 7.
+        // §9.1: retire and drop the write barrier's logs, finish the last
+        // sweep, flip.
         let blocks_left = self.spaces.begin_major(buffers);
         let flipped = Instant::now();
         let spaces = &self.spaces;
@@ -1047,10 +1053,23 @@ mod tests {
             Self::over(Reservation::new_in(Box::new(VecBacked), size, size).unwrap())
         }
 
+        /// A heap whose majors arm what they mark for the write barrier (7a).
+        fn generational() -> Self {
+            let size = 2 << 20;
+            let reservation = Reservation::new_in(Box::new(VecBacked), size, size).unwrap();
+            let mut gc = MarkRegion::with_reservation(reservation).unwrap();
+            gc.set_generational(true);
+            Self::with(gc)
+        }
+
         /// A heap over `reservation`.
         fn over(reservation: Reservation) -> Self {
+            Self::with(MarkRegion::with_reservation(reservation).unwrap())
+        }
+
+        fn with(gc: MarkRegion<TestModel>) -> Self {
             Self {
-                gc: MarkRegion::with_reservation(reservation).unwrap(),
+                gc,
                 mutators: MutatorSet::new(),
                 mutator: TestCarrier::new(),
                 weak: WeakRegistry::default(),
@@ -2701,6 +2720,107 @@ mod tests {
         }
         assert!(heap.committed() <= committed + 768, "one from the cache");
         assert_eq!(heap.gc.spaces().large().objects, 2);
+    }
+
+    /// The armed granules of the `words` words of `object`, by number.
+    fn armed(heap: &Heap, object: Word, words: usize) -> Vec<usize> {
+        let meta = |g: usize| heap.gc.spaces().regions().meta(Heap::at(object, 2 * g));
+        let armed = |&g: &usize| meta(g).load() & crate::meta::LOG != 0;
+        (0..words.div_ceil(2)).filter(armed).collect()
+    }
+
+    fn logged(heap: &Heap) -> Option<Vec<Address>> {
+        heap.gc.spaces().logged_granules(heap.mutator.get())
+    }
+
+    /// A store of `value` as the word `k` of `object`, past the barrier.
+    fn store(heap: &Heap, object: Word, k: usize, value: Word) {
+        let slot = heap.gc.spaces().regions().slot(Heap::at(object, k));
+        heap.gc.spaces().log_store(heap.mutator.get(), slot);
+        slot.store(value);
+    }
+
+    /// On a generational heap a major arms every granule of what it marks,
+    /// and none of what is made after it; a store into an armed granule logs
+    /// it once, and the next major drops the log and arms it again (7a, #1492).
+    #[test]
+    fn a_major_arms_what_it_marks_and_a_store_logs_a_granule_once() {
+        let mut heap = Heap::generational();
+        let pair = heap.pair(fixnum(1), fixnum(2));
+        let old = heap.old_pair(fixnum(1), fixnum(2));
+        let three = heap.vector(&[fixnum(0); 3]);
+        let five = heap.vector(&[fixnum(0); 5]);
+        let nine = heap.vector(&[fixnum(0); 9]);
+        let big = large(&heap, 2047, fixnum(0));
+        let all = [
+            (pair, 2),
+            (old, 2),
+            (three, 4),
+            (five, 6),
+            (nine, 10),
+            (big, 2048),
+        ];
+        for (object, words) in all {
+            assert_eq!(armed(&heap, object, words), [0usize; 0], "{object:?}, new");
+        }
+        let roots = all.map(|(object, _)| object);
+        heap.major(&roots);
+        for (object, words) in all {
+            let every: Vec<usize> = (0..words / 2).collect();
+            assert_eq!(armed(&heap, object, words), every, "{object:?}, marked");
+        }
+        let young = heap.pair(fixnum(3), fixnum(4));
+        assert_eq!(armed(&heap, young, 2), [0usize; 0]);
+        store(&heap, young, 0, big);
+        assert_eq!(logged(&heap), Some(vec![]));
+        // Two words of one granule, and one of another.
+        store(&heap, nine, 2, young);
+        store(&heap, nine, 3, young);
+        store(&heap, big, 2047, young);
+        let granules = vec![Heap::at(nine, 2), Heap::at(big, 2046)];
+        assert_eq!(logged(&heap), Some(granules));
+        assert_eq!(armed(&heap, nine, 10), [0, 2, 3, 4]);
+        assert_eq!(armed(&heap, big, 2048).len(), 1023);
+        heap.major(&roots);
+        assert_eq!(logged(&heap), Some(vec![]));
+        assert_eq!(armed(&heap, nine, 10).len(), 5);
+        assert_eq!(armed(&heap, big, 2048).len(), 1024);
+    }
+
+    /// A log that filled up holds nothing until the next major, and says so.
+    #[test]
+    fn a_full_log_is_dropped_until_the_next_major() {
+        use crate::space::log::LOG_LIMIT;
+        let mut heap = Heap::generational();
+        let v = heap.vector(&[fixnum(0); 2 * LOG_LIMIT + 1]);
+        heap.major(&[v]);
+        for g in 0..LOG_LIMIT {
+            store(&heap, v, 2 * g + 1, v);
+        }
+        assert_eq!(
+            logged(&heap).map(|granules| granules.len()),
+            Some(LOG_LIMIT)
+        );
+        store(&heap, v, 2 * LOG_LIMIT + 1, v);
+        assert_eq!(logged(&heap), None);
+        heap.major(&[v]);
+        assert_eq!(logged(&heap), Some(vec![]));
+    }
+
+    /// A large object made where one died starts with no granule armed, and a
+    /// heap that is not generational arms nothing.
+    #[test]
+    fn a_dead_large_object_leaves_no_granule_armed() {
+        let mut heap = Heap::generational();
+        let dead = large(&heap, 2047, fixnum(0));
+        heap.major(&[dead]);
+        assert_eq!(armed(&heap, dead, 2048).len(), 1024);
+        heap.major(&[]);
+        assert_eq!(armed(&heap, dead, 2048), [0usize; 0]);
+        let mut heap = Heap::new();
+        let kept = large(&heap, 2047, fixnum(0));
+        heap.major(&[kept]);
+        assert_eq!(armed(&heap, kept, 2048), [0usize; 0]);
     }
 
     /// The take of a run's blocks lifts the protection of the runs of

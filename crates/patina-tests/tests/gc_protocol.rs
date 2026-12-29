@@ -26,7 +26,8 @@
 //!
 //! The last test here is no control but the collect capability's rule at a
 //! backend's entry (#702): a run beneath the carrier's driver, held further
-//! out, is nested and never collects.
+//! out, is nested and never collects. Beside it is the write barrier's switch,
+//! which the VM's heap takes and the tree-walker's never does (7a, #1492).
 
 #![expect(
     clippy::disallowed_macros,
@@ -38,7 +39,9 @@
 mod common;
 
 use common::{tree_walker_interpreter, vm_interpreter};
-use patina_core::{AssertNoGc, Cx, GcDriver, InterruptHandle, SharedHeap, Value, event};
+use patina_core::{
+    AssertNoGc, BarrierKind, Cx, GcDriver, HeapConfig, InterruptHandle, SharedHeap, Value, event,
+};
 use patina_interpreter::{Arity, EvalError, Interpreter, PrimClass, PrimSpec};
 use patina_runtime::Backend;
 use patina_vm::test_support::PollInWindow;
@@ -325,4 +328,31 @@ fn a_run_beneath_a_held_driver_never_collects() {
     }
     run(vm_interpreter());
     run(tree_walker_interpreter());
+}
+
+/// A heap is generational only where its configuration asks and its backend is
+/// the VM (`PRD/GC_PRD.md` §11.4), and a program answers the same on one.
+#[test]
+fn only_the_vm_s_heap_takes_the_write_barrier() {
+    fn barrier<B: Backend>(interp: Interpreter<B>) -> BarrierKind {
+        let program = "(import (scheme base) (patina debug))
+            (define v (make-vector 100 '()))
+            (gc)
+            (vector-set! v 7 (list 1 2 3))
+            (gc)
+            (apply + (vector-ref v 7))";
+        let sum = interp.eval_program(program).unwrap();
+        assert_eq!(interp.display_tagged(&sum), "6");
+        interp.backend().heap().borrow().gc_attrs().barrier
+    }
+    let mut config = HeapConfig::new();
+    assert_eq!(
+        barrier(Interpreter::new_vm_with_config(&config)),
+        BarrierKind::None
+    );
+    config.generational(true);
+    let logs = |kind| matches!(kind, BarrierKind::GranuleLog { .. });
+    assert!(logs(barrier(Interpreter::new_vm_with_config(&config))));
+    let walker = Interpreter::new_tree_walker_with_config(&config);
+    assert_eq!(barrier(walker), BarrierKind::None);
 }

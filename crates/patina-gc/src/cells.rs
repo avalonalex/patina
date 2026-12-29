@@ -112,6 +112,12 @@ pub(crate) struct Guarded<T> {
     inner: std::sync::Mutex<T>,
 }
 
+impl<T: Default> Default for Guarded<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
 impl<T> Guarded<T> {
     pub(crate) fn new(value: T) -> Self {
         Self {

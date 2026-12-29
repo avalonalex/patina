@@ -1795,6 +1795,59 @@ entries in the same `binding-records` and `cells` sums, a placeholder and its
 cell or a weak read-through record, and charges its own buffer and names,
 apart from `NamespaceCharge`, until each entry is dropped or adopted (#836).
 
+### 4.8 The write barrier, behind a switch (stage 7a, #1492)
+
+A collection of the young objects alone would have to know which old objects
+were given a reference to a young one. The write barrier keeps that list.
+**No heap collects young objects yet, and no shipped heap has the barrier.**
+It was built first to measure what it costs, since every store pays for it.
+
+- **The switch.** `HeapConfig::generational(true)`, or
+  `PATINA_GC_GENERATIONAL=1` for a testing lane; both hidden. A heap keeps its
+  choice for life. The tree-walker's heap never has it (`PRD/GC_PRD.md`
+  §11.4), and the compiled tier makes no code on a heap that does: `gc_attrs`
+  answers `BarrierKind::GranuleLog`, which `translate::suits` refuses.
+- **Old and armed.** An object that a major marked is old. Marking it sets
+  `LOG` in the metadata byte of each of its granules, in the same write as the
+  mark (`Spaces::mark_span`), or over the whole of a large object that holds
+  references (`Spaces::arm`). An object made since then has no `LOG` bit, so a
+  store into it falls through.
+- **The store.** Every write of a value into an object that is already made
+  goes through `Heap::store_word`, beneath the funnel's slots (§10 of the
+  PRD). Where the value is a reference and the heap is generational, it reads
+  the slot's metadata byte; where the granule is armed, it puts the granule in
+  the carrier's log and disarms it (`patina-gc/src/space/log.rs`). So a
+  granule is logged once between two majors. Not through it: the initializing
+  stores of an object being made, words that are always fixnums, and the
+  collector's own writes.
+- **The log** holds 128 K granules. Past that it is dropped until the next
+  major, which starts it again and arms what it marks.
+- **How a missed store is found.** On a generational heap the verifier
+  (§11 item 7) also checks, before each collection, that every young object an
+  old one holds is in a logged granule. The zeal lane runs the control suite
+  so on the VM, and `heap/verify.rs`'s
+  `every_store_into_an_old_object_is_logged` has a row for each kind of store:
+  a new one joins it.
+- **What it doesn't see**, for the collection of young objects to take as
+  roots: what a structure outside the objects holds (a code descriptor's link
+  table, a host payload, the scope-set and document tables), and an object
+  made in the non-moving space, which is not armed before its first major.
+
+**The cost** ([K2](../PRD/GC_PRD.md#k2), 2026-12-28, instructions against
+`main`, five interleaved rounds on an M4 Pro):
+
+| Programs | Barrier on | Built in, off |
+|---|---|---|
+| The 6 barrier programs | +0.86% | +0.24% |
+| The 20 GC programs | +0.49% | +0.20% |
+| The 36 R7RS programs | +0.44% | +0.15% |
+
+The most with it on: `fft` 3.7% and `paraffins` 3.5%, `gcold` 2.0%, and
+`barrier-queue` 1.8%. It is under K2's bet of 1%, so the barrier stays a log
+of granules and the card table is not needed. The first version cost `gcold`
+13% and `queue3` 6%, all in arming at each major; marking now writes both bits
+at once.
+
 ---
 
 ## 5. Root Inventory
@@ -2885,7 +2938,8 @@ times `MarkRegion`'s major for PRD §9.10's constants a, b and c (#1113).
   roots alone (§11 item 7). Each takes `1`, or `0`, empty or unset; any
   other value panics, and so does either one in a build without the checks.
   A backend reads them whatever mode it was made in, since they change no
-  output.
+  output. `PATINA_GC_GENERATIONAL=1` is a switch of the same kind: it gives the
+  VM's heap the write barrier (§4.8), in any build.
 
   Stress deliberately ignores the adaptive floor: 8 MiB is half a million
   pairs, which is the opposite of what a stress lane wants.
@@ -3250,8 +3304,8 @@ The module moved from core's `heap/budget.rs` to `patina-gc` with
 re-exports all three at their old paths (`patina_core::heap::budget`,
 `patina_core::HeapConfig`, `patina_core::GcStats`), and keeps the Linux
 test, since its child builds a heap. `HeapConfig` gained the collector's
-policy, `HeapPolicy { generational: false, evacuation: false }`, hidden and
-with no setter until stage 7 (`PRD/GC_PRD.md` §9), and `GcStats` gained
+policy, `HeapPolicy { generational: false, evacuation: false }`, hidden, whose
+`generational` stage 7a gave a setter (§4.8), and `GcStats` gained
 `complete`, which every collection sets.
 
 ### 6.4 A reservation of address space (#908)
@@ -6034,7 +6088,9 @@ scope. The stress lane is the real safety net.
    sweep freed while something reachable still names it, which the
    accessors would report only when the program read it. It traces as the
    marker does, so a field the trace omits it omits too; the sentinels
-   (item 8) guard that. Each verdict has a control in
+   (item 8) guard that. On a generational heap it also checks, before the
+   collection, that the write barrier logged every young object an old one
+   holds (§4.8). Each verdict has a control in
    `heap/verify.rs`'s tests, from a root, a field and a frame, and the
    driver's two placements each have one (a root the marking misses, and
    its twin with the verifier off, which runs clean). The same walk over

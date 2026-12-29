@@ -7,11 +7,13 @@
 //! allocate in before 5d.2.
 
 pub mod blocks;
+pub mod log;
 pub mod los;
 pub(crate) mod mark;
 pub(crate) mod marker;
 pub mod sos;
 
 pub use blocks::{BlockEntry, BlockIndex, BlockPool, Carve, Regions};
+pub use log::UnloggedStore;
 pub use los::{LargeCounts, LargeSwept};
 pub use sos::{BumpBuffer, LocalAllocator, Spaces};

@@ -502,6 +502,10 @@ impl Spaces {
                 // The two bytes a run's object uses. A page's others are
                 // zero: the space's blocks are taken with their metadata
                 // cleared, and nothing marks inside an object.
+                // On a generational heap the mark armed the others too.
+                if self.generational() {
+                    self.disarm_large(start, object.granules);
+                }
                 regions.meta(start).store(0);
                 let last = start.get() + (object.granules as usize - 1) * GRANULE;
                 regions.meta(Address::new(last)).store(0);

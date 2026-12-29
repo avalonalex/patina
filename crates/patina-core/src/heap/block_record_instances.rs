@@ -213,7 +213,7 @@ impl Heap {
         };
         check_storable(value, "record");
         crate::census::store(crate::census::Site::RecordSet, Some(record), value);
-        slot.store(value.to_word());
+        self.store_word(slot, value);
         Ok(())
     }
 }

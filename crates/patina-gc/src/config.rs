@@ -32,6 +32,12 @@ pub const STACK_MAX_VAR: &str = "PATINA_STACK_MAX";
 /// and wins over it.
 pub const HEAP_MAX_VAR: &str = "PATINA_HEAP_MAX";
 
+/// The variable [`HeapConfig::from_env`] reads whether a heap is generational
+/// from: `1`, or `0`, empty or unset for not. A switch for measuring GC stage
+/// 7 (#1492), not an interface.
+#[doc(hidden)]
+pub const GENERATIONAL_VAR: &str = "PATINA_GC_GENERATIONAL";
+
 /// An interpreter's memory settings (the module comment says how one is
 /// used). `HeapConfig::new()` is the default configuration: every setting
 /// left to its default, and nothing read from the environment.
@@ -51,8 +57,9 @@ pub struct HeapConfig {
 /// a heap built under the tree-walker stays `{false, false}` for good
 /// (§11.4).
 ///
-/// Hidden, with no setter: nothing reads it before stage 7, so its shape
-/// can still change without a host noticing (#1053, 5a.3).
+/// Hidden, so its shape can still change without a host noticing (#1053,
+/// 5a.3). Since stage 7a (#1492) `generational` has the heap run the write
+/// barrier, and nothing more yet: every collection is still a major.
 ///
 /// [K1]: https://github.com/avalonalex/patina/blob/main/PRD/GC_PRD.md#k1
 #[doc(hidden)]
@@ -105,7 +112,16 @@ impl HeapConfig {
             })
             .transpose()
         };
+        let generational = match std::env::var(GENERATIONAL_VAR).as_deref() {
+            Ok("1") => true,
+            Ok("" | "0") | Err(std::env::VarError::NotPresent) => false,
+            other => panic!("{GENERATIONAL_VAR}: {other:?}, where the values are `1` and `0`"),
+        };
         Ok(Self {
+            policy: HeapPolicy {
+                generational,
+                ..HeapPolicy::default()
+            },
             max_stack: read(STACK_MAX_VAR)?,
             max_heap: read(HEAP_MAX_VAR)?,
             ..Self::new()
@@ -212,11 +228,19 @@ impl HeapConfig {
     }
 
     /// The collection policy a heap built from this configuration runs
-    /// ([`HeapPolicy`]): `{false, false}` until stage 7, since nothing sets
-    /// it yet.
+    /// ([`HeapPolicy`]): `{false, false}` unless [`Self::generational`] was
+    /// asked.
     #[doc(hidden)]
     pub fn policy(&self) -> HeapPolicy {
         self.policy
+    }
+
+    /// Have the heap be generational, or not ([`HeapPolicy`]). The
+    /// tree-walker's heaps are not, whatever is asked (§11.4).
+    #[doc(hidden)]
+    pub fn generational(&mut self, on: bool) -> &mut Self {
+        self.policy.generational = on;
+        self
     }
 }
 
