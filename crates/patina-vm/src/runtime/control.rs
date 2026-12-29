@@ -2989,19 +2989,6 @@ impl patina_primitives::ApplyContext for VmApplyContext {
             .map_err(Reentry::into_eval_error)
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "[holds-nothing][no-driver] holds nothing: `expr` moves into the compile, and \
-                  `vm_eval_expr` runs it in its unit linked in `env`, which the caller holds, with \
-                  the machine's `globals` left as they are; the records the code uses are held by \
-                  its unit, which its frame, a marked closure or the running code reports. The run \
-                  is a nested entry (`execute_nested` passes no driver), under the `NoGcScope` its \
-                  loop opens, and the libraries its expansion imports load beneath the expansion's \
-                  `NoGcScope::cross`. Its one caller in the workspace, `run_synchronously`, is one \
-                  this machine never reaches; a host's higher-order primitive that calls it holds \
-                  values of its context, which the nested entry keeps live: it hides the \
-                  dispatching loop's driver, so no loop beneath it collects"
-    )]
     fn eval_expr(
         &self,
         expr: TaggedValue,

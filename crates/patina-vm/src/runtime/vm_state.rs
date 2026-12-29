@@ -2123,9 +2123,17 @@ pub(super) fn vm_eval_expr(
     // imports run their bodies in the first, and a form of theirs that is
     // brought back in the second is not `expr` returning.
     let outside = state.execution.depth();
-    let (top, nested, literals) =
-        across_reentry(state, outside, |s| compile_for_eval(s, expr, env))
-            .map_err(Reentry::into_vm_error)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "[holds-nothing][no-driver] holds nothing: `expr` moves into the compile, which \
+                  expands it, and loads the libraries it imports, beneath the expansion's \
+                  `NoGcScope::cross`; `env` is the caller's. The one caller of \
+                  `VmApplyContext::eval_expr` in the workspace, `run_synchronously`, is one this \
+                  machine never reaches; a host's higher-order primitive that calls it holds \
+                  values of its context, beneath which nothing collects"
+    )]
+    let compiled = across_reentry(state, outside, |s| compile_for_eval(s, expr, env));
+    let (top, nested, literals) = compiled.map_err(Reentry::into_vm_error)?;
 
     // Execute in the main state, which keeps continuations and code objects
     // valid. This holds nothing of its own across the run, wherever it is

@@ -308,7 +308,7 @@ pub struct After { objects: Vec<u8> }
 /// - `test`: a test's call, on state the test owns.
 const REENTRY_TAGS: &[(&str, usize)] = &[
     ("may-collect", 41),
-    ("wrapper", 10),
+    ("wrapper", 9),
     ("holds-nothing", 30),
     ("rooted", 21),
     ("machine", 8),
