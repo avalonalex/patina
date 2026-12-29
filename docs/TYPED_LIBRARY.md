@@ -5704,7 +5704,7 @@ Reading a procedure at each call has a danger. Here each procedure calls the one
 ```
 
 With each further procedure the text of `f0` is read twice as often: 64 times for six, a million times for twenty. For
-twelve the checker needs more than half a second. What does it do for twenty?
+twelve the checker needs about half a second. What does it do for twenty?
 
 ```scheme
 (check-forms (doubled 20))
@@ -5718,8 +5718,8 @@ f0: in (+ x 1)
 #f
 ```
 
-It stops after a second, and says what to do. **The checker always answers.** There is a limit for everything that
-could go on for ever:
+It stops in less than a second, and says what to do. **The checker always answers.** There is a limit for everything
+that could go on for ever:
 
 | what | how much of it | what the checker says then |
 |---|---|---|
@@ -5744,9 +5744,9 @@ how many there are. If the type of a value has more than 10,000 parts, it only k
 as a list, and not what is in it. And of a `cond` with very many clauses it forgets what each of them has shown.
 
 Loops in loops are the other case. A loop is read about three times, and in each of these rounds the loop inside of it
-is read three times again. Three loops in each other are nothing, nine take the checker a second, and with ten it
-stops. A `(: loop (-> ...))` saves the rounds of its own loop. And if the inner loops become a procedure with a
-type line, they are read once.
+is read three times again. Three loops in each other are nothing, nine take the checker more than half a second, and
+with ten it stops. A `(: loop (-> ...))` saves the rounds of its own loop. And if the inner loops become a procedure
+with a type line, they are read once.
 
 With a type line each procedure is read once, and the twenty take no time at all:
 
