@@ -419,6 +419,39 @@ scope of its own inside the one of the form's keywords, so it means what
 `(let () ...)` in its place means: a transformer of a `letrec-syntax` does not
 see what the body defines (#1421).
 
+**The keywords of a body (#1508, #1296).** All the macros that a body defines are
+compiled and bound in one environment, the body's (`desugar_body_tagged`), and
+those of a `letrec-syntax` in the one that binds its keywords
+(`prepare_local_syntax`). So the templates and the literals of such a macro find
+the macro itself, and the ones that come after it.
+
+A keyword that a template defines in a body also gets a new scope. The desugarer
+puts it on every identifier of the body that has this name and the very same
+scopes, in the definition and in the uses (`scope_keywords`). A template gives
+one scope set to all that it writes. Without the new scope, such a keyword and a
+definition that the template writes for the same name outside of the body have
+equal scopes, and no reference can say which of them it means:
+
+```scheme
+(define-syntax define-four
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (k) "s")
+       (define (name)
+         (define-syntax k (syntax-rules () ((_) 4)))
+         (k))))))
+(define-four a)
+(a)                                     ; 4
+```
+
+It is not the scope that the variables of the body get. What the use of the macro
+passed in stands in that one too, so where such a name is bound in the body, a
+reference of the template with the body's scope would be ambiguous (#771). A
+keyword that only the expansion of another macro defines gets its scope when the
+scan finds it. The scan may have taken a use of it for something else by then, so
+it reads the body again.
+
 **Splicing local syntax (#424).** `(srfi 188)` exports
 `splicing-let-syntax` and `splicing-letrec-syntax`. They share keyword binding
 and transformer compilation with the ordinary forms, but in a definition

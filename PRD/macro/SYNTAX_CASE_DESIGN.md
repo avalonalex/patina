@@ -1066,10 +1066,11 @@ it for the new expander, so the record has to come first.
 | [#826] | an import in the middle of a form is a stop, which collects on the VM. The tree-walker's window is written down as a limit, as the issue allows |
 | [#855] | the expander refuses the definition itself |
 
-**Fixed since, in today's expander:** [#1285], [#1295] and [#887], and with them
-[#1394], [#1406], [#1380], [#1421] and [#1426]. Their tests hold for the new
-expander too. The last four repaired how today's desugarer looks ahead in a body
-for its definitions, which the order in [A body](#a-body) replaces.
+**Fixed since, in today's expander:** [#1285], [#1295], [#887] and [#1296], and
+with them [#1394], [#1508], [#1406], [#1380], [#1421] and [#1426]. Their tests
+hold for the new expander too. The last four repaired how today's desugarer looks
+ahead in a body for its definitions, which the order in [A body](#a-body)
+replaces.
 
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
@@ -1098,7 +1099,6 @@ and so do the rules, though not the code.
 |---|---|---|
 | [#1286] | a few lines in the desugarer | nothing |
 | [#1447]: [#771] with [#888] and [#1381] | about 50 new lines in three files, tried in the copy, with 20 more in two files for `sum-from`. The "ambiguous reference" error goes, and eight Rust tests and Track H's specification are written anew | nothing |
-| [#1296] | two parts: keywords of a body, then `letrec-syntax` | #771. The second part hides variables of the form's own body from its macros, as the draft asks |
 | [#1448]: [#874] with [#890] | 120 to 180 lines in five files, the literal matcher among them | [#1447] |
 | The engine's repairs | not sized | their issues |
 

@@ -276,12 +276,13 @@ impl ScopeSet {
     /// pass-through identifier's set is unchanged by an expansion, and at
     /// namespace level no desugarer walk adds a scope after expansion:
     /// splicing `let-syntax`'s scope is stripped from define targets
-    /// (`spliced_definition_scopes`), and `scope_body` runs only in lambda
-    /// bodies.
+    /// (`spliced_definition_scopes`), and `scope_body` and `scope_keywords`
+    /// run only in bodies.
     ///
     /// **Namespace-level only.** A frame's introduced define carries its
-    /// body's binding scope, minted later, and a splicing keyword carries its
-    /// `let-syntax` scope: do not apply this to either. Stored nowhere
+    /// body's binding scope, minted later, a keyword that a template defines in
+    /// a body the scope of the body's keywords (#1508), and a splicing keyword
+    /// its `let-syntax` scope: do not apply this to any of them. Stored nowhere
     /// (#834, ruling D9); 5c's live-scope test (#789) asks it of an identity.
     pub fn introducing_scope(&self) -> Option<ScopeId> {
         self.largest().copied()

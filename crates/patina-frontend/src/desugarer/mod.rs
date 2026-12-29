@@ -137,10 +137,9 @@ struct BodyScan {
 #[derive(Default)]
 struct BodyNames {
     variables: Vec<(Rc<str>, ScopeSet)>,
-    /// Only the keywords that have scopes, those a template wrote, which need
-    /// the body's as well ([`Desugarer::scope_keywords`]). One that a program
-    /// wrote has none of its own, and stands in the body's as a reference to
-    /// it does.
+    /// Only the keywords that have scopes, those a template wrote, for
+    /// [`Desugarer::scope_keywords`]. One that a program wrote has none of its
+    /// own, and stands in the body's as a reference to it does.
     keywords: Vec<(Rc<str>, ScopeSet)>,
 }
 
@@ -827,32 +826,31 @@ impl<'a> Desugarer<'a> {
             .collect()
     }
 
-    /// Put `binding_scope`, the scope of the body `forms`, on the names of the
-    /// `keywords` it defines, where they are defined and where they are used
-    /// (#1508). It answers whether that changed a form.
+    /// Put `keyword_scope`, a new one, on the names of the `keywords` that a
+    /// body defines, wherever its `forms` have them: where they are defined and
+    /// where they are used (#1508). It answers whether that changed a form.
     ///
-    /// A template gives one scope set to all that it writes. A keyword it
-    /// defines in a body and a definition it writes outside of that body for
-    /// the same name therefore had the same scopes, and no reference could
-    /// say which one it means. With the body's scope, one that is written in
-    /// the body means the body's, and one that a macro from outside puts there
-    /// has not got the scope and means the one outside.
+    /// A template gives one scope set to all that it writes. A keyword that it
+    /// defines in a body, and a definition of the same name that it writes
+    /// outside of that body, therefore had the same scopes, and no reference
+    /// could say which of them it means. With the new scope, a reference that
+    /// is written in the body means the body's, and one that a macro from
+    /// outside puts there has not got the scope and means the one outside.
     ///
     /// Only an identifier with the very scopes of the definition is the same
-    /// name. By the spelling, as [`scope_body`] goes, a keyword that the use
-    /// of the macro names would capture what the template means by a name of
-    /// its own that is written alike.
-    ///
-    /// [`scope_body`]: Self::scope_body
+    /// name. One that the use of the macro passed in is another, however it is
+    /// spelled. That is also why the scope is not the body's, which the body's
+    /// variables get: what the use passed in stands in that one too, so where
+    /// it is bound, a reference with the body's scope is ambiguous (#771).
     fn scope_keywords<'gc>(
         keywords: &[(Rc<str>, ScopeSet)],
         forms: &mut [Value<'gc>],
-        binding_scope: ScopeId,
+        keyword_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> bool {
         let mut unscoped = patina_macros::SameIdentifiers::new();
         for (name, scopes) in keywords {
-            if !scopes.contains(&binding_scope) {
+            if !scopes.contains(&keyword_scope) {
                 let same_name = unscoped.entry(Rc::clone(name)).or_default();
                 same_name.push(scopes.clone());
             }
@@ -863,7 +861,7 @@ impl<'a> Desugarer<'a> {
         let mut changed = false;
         for form in forms {
             let scoped =
-                patina_macros::add_scope_to_identifiers(*form, &unscoped, binding_scope, cx);
+                patina_macros::add_scope_to_identifiers(*form, &unscoped, keyword_scope, cx);
             changed |= scoped != *form;
             *form = scoped;
         }
@@ -992,11 +990,15 @@ impl<'a> Desugarer<'a> {
         binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> (Self, Vec<Value<'gc>>) {
+        let keyword_scope = ScopeId::fresh();
         let mut scan = BodyScan::default();
-        let defined = self.body_definition_names(body_tvs, cx, &mut scan);
+        let mut forms = body_tvs.to_vec();
+        let defined = self.body_definition_names(&forms, cx, &mut scan);
         if !scan.rebound {
-            let (body, mut forms) = self.enter_found_names(defined, body_tvs, binding_scope, cx);
-            let produced = body.produced_definition_names(&mut forms, binding_scope, cx, &mut scan);
+            Self::scope_keywords(&defined.keywords, &mut forms, keyword_scope, cx);
+            let (body, mut forms) =
+                self.enter_found_names(defined.variables, &forms, binding_scope, cx);
+            let produced = body.produced_definition_names(&mut forms, keyword_scope, cx, &mut scan);
             if !scan.rebound {
                 return body.enter_found_names(produced, &forms, binding_scope, cx);
             }
@@ -1010,29 +1012,27 @@ impl<'a> Desugarer<'a> {
             ..BodyScan::default()
         };
         let mut forms = body_tvs.to_vec();
-        let names = self.produced_definition_names(&mut forms, binding_scope, cx, &mut scan);
+        let names = self.produced_definition_names(&mut forms, keyword_scope, cx, &mut scan);
         self.enter_found_names(names, &forms, binding_scope, cx)
     }
 
-    /// Enter `names`, which a scan of the body `body_tvs` found: its variables
-    /// as [`enter_binding_form`] enters any other names, and of its keywords
-    /// only the scope, since each is bound when its definition is reached. A
-    /// body in which it found no variables gets no extra environment.
+    /// Enter `names`, the variables that a scan of the body `body_tvs` found, as
+    /// [`enter_binding_form`] enters any other names. A body in which it found
+    /// none gets no extra environment.
     ///
     /// [`enter_binding_form`]: Self::enter_binding_form
     fn enter_found_names<'gc>(
         &self,
-        names: BodyNames,
+        names: Vec<(Rc<str>, ScopeSet)>,
         body_tvs: &[Value<'gc>],
         binding_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
     ) -> (Self, Vec<Value<'gc>>) {
-        let mut body_tvs = Self::scope_body(&names.variables, body_tvs, binding_scope, cx);
-        Self::scope_keywords(&names.keywords, &mut body_tvs, binding_scope, cx);
-        let body = if names.variables.is_empty() {
+        let body_tvs = Self::scope_body(&names, body_tvs, binding_scope, cx);
+        let body = if names.is_empty() {
             self.with_new_env(Rc::clone(&self.env), self.current_scopes.clone())
         } else {
-            self.enter_binding_form(names.variables, binding_scope, cx)
+            self.enter_binding_form(names, binding_scope, cx)
         };
         (body, body_tvs)
     }
@@ -1069,7 +1069,7 @@ impl<'a> Desugarer<'a> {
     /// In order (`BodyScan::in_order`), it is asked of the body alone, and
     /// takes the written definitions too.
     ///
-    /// It can find a keyword that has not got the body's scope yet
+    /// It can find a keyword that has not got `keyword_scope` yet
     /// ([`scope_keywords`]). A use of it may then have been taken for one of
     /// another definition, so `body_tvs` get the scope and are read again.
     /// That ends, since fewer names are without the scope each time.
@@ -1079,14 +1079,14 @@ impl<'a> Desugarer<'a> {
     fn produced_definition_names<'gc>(
         &self,
         body_tvs: &mut [Value<'gc>],
-        binding_scope: ScopeId,
+        keyword_scope: ScopeId,
         cx: &mut FormCx<'_, 'gc>,
         scan: &mut BodyScan,
-    ) -> BodyNames {
+    ) -> Vec<(Rc<str>, ScopeSet)> {
         loop {
             let names = self.scan_produced_names(body_tvs, cx, scan);
-            if !Self::scope_keywords(&names.keywords, body_tvs, binding_scope, cx) {
-                return names;
+            if !Self::scope_keywords(&names.keywords, body_tvs, keyword_scope, cx) {
+                return names.variables;
             }
         }
     }
@@ -3231,7 +3231,7 @@ impl<'a> Desugarer<'a> {
             body_desugarer.enter_body_definitions(&body_tvs, binding_scope, cx);
 
         // Desugar body expressions with internal define-syntax handling
-        let body = body_desugarer.desugar_body_tagged(&body_tvs, cx, &body_scopes)?;
+        let body = body_desugarer.desugar_body_tagged(&body_tvs, cx)?;
 
         Ok(CoreExpr::new(CoreExprKind::Lambda {
             params,
@@ -3247,79 +3247,39 @@ impl<'a> Desugarer<'a> {
         }))
     }
 
-    /// Desugar a body that may contain internal define-syntax forms
+    /// Desugar the forms of a body, `self` being the desugarer that has entered
+    /// it. A `define-syntax` binds its keyword in the body's environment, where
+    /// its transformer is compiled too, and leaves no expression.
     ///
-    /// Matches the behavior of `desugar_body_with_internal_defines`: when encountering
-    /// `define-syntax`, creates a child environment to scope the macro locally instead
-    /// of polluting the global environment. `self` is the desugarer that has
-    /// entered the body.
+    /// All the macros of a body are bound in that one environment, so each of
+    /// them reaches the others and itself: a reference in its template, or a
+    /// literal of its rules, is looked up there when the macro is used (#1296).
+    /// Until then each was bound in a child of its own, and an earlier macro
+    /// did not see the later ones.
     fn desugar_body_tagged<'gc>(
         &self,
         body_tvs: &[Value<'gc>],
         cx: &mut FormCx<'_, 'gc>,
-        body_scopes: &ScopeSet,
     ) -> Result<Vec<CoreExpr>> {
-        let env = self.env.clone();
-
         let mut body_exprs = Vec::new();
-        let mut current_env = env.clone();
-        let mut current_desugarer = self.with_new_env(env, body_scopes.clone());
-
-        for tv in body_tvs {
-            // Check if this is a define-syntax form BEFORE desugaring.
-            // Asked of `current_desugarer`, not `self`: the answer depends on
-            // what `define-syntax` is bound to *here*, which the body's own
-            // shadows and earlier internal macros can change. The transformer
-            // is compiled there too, for what `syntax-rules` is bound to.
-            let define_syntax_info = current_desugarer.try_parse_define_syntax_tagged(*tv, cx);
-
-            if let Some((macro_name, binder_scopes, transformer_tv)) = define_syntax_info {
-                // Compile the macro immediately
-                let compiled = current_desugarer.compile_syntax_rules_tagged(
-                    transformer_tv,
-                    cx,
-                    macro_name.clone(),
-                    &current_env,
-                    body_scopes,
-                )?;
-
-                // Create a new child environment with the macro binding
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "[cx] binds an internal `define-syntax`'s macro for the rest of the \
-                              body's expansion, held across no re-entry: a body is not an import \
-                              context (`top_level` is false, so `desugar_import_tagged` refuses \
-                              one), and expansion reaches no other safe point. Afterwards the \
-                              macro lives only through a live macro's definition environment, \
-                              which the collector traces"
-                )]
-                let new_env = Rc::new(Environment::child_frame(current_env.clone()));
-                let tv = Self::alloc_compiled_macro(compiled, cx);
-                current_desugarer.define_syntax_binding(
-                    &new_env,
-                    macro_name,
-                    binder_scopes,
-                    tv,
-                    cx,
-                );
-
-                current_env = new_env.clone();
-                current_desugarer = current_desugarer.with_new_env(new_env, body_scopes.clone());
-            } else {
-                let desugared = current_desugarer.desugar_form(*tv, cx)?;
-
-                // Every expression is kept, including one that desugars to
-                // `Literal(Unspecified)`.
-                //
-                // This used to drop those, to discard the placeholder a
-                // `define-syntax` leaves behind — but that arm is the `if let`
-                // above, which never reaches here, so the filter only ever hit
-                // *real* expressions that happen to evaluate to unspecified. A
-                // bare `(begin)` is one, and dropping it was wrong twice over:
-                // as a body's only form it produced "Body must contain at least
-                // one expression", and as a body's *last* form it silently
-                // handed the body the previous expression's value, where R7RS
-                // 4.1.4 says a body's value is its last expression's.
+        for &form in body_tvs {
+            // Asked before the form is desugared, which can change the answer:
+            // it depends on what `define-syntax` is bound to *here*, after the
+            // body's earlier macros.
+            let is_define_syntax = self.is_define_syntax_tagged(form, cx);
+            let desugared = self.desugar_form(form, cx)?;
+            // Every expression is kept, including one that desugars to
+            // `Literal(Unspecified)`.
+            //
+            // This used to drop those, to discard the placeholder a
+            // `define-syntax` leaves behind, and hit *real* expressions that
+            // happen to evaluate to unspecified. A bare `(begin)` is one, and
+            // dropping it was wrong twice over: as a body's only form it
+            // produced "Body must contain at least one expression", and as a
+            // body's *last* form it silently handed the body the previous
+            // expression's value, where R7RS 4.1.4 says a body's value is its
+            // last expression's.
+            if !is_define_syntax {
                 body_exprs.push(desugared);
             }
         }
@@ -3333,50 +3293,19 @@ impl<'a> Desugarer<'a> {
         Ok(body_exprs)
     }
 
-    /// Try to parse a form as a define-syntax form
+    /// Whether `form` is a `(define-syntax ...)` form.
     ///
-    /// Returns (macro_name, binder_scopes, transformer_tv) if the form is a
-    /// (define-syntax name transformer) form.
-    fn try_parse_define_syntax_tagged<'gc>(
-        &self,
-        tagged: Value<'gc>,
-        cx: &mut FormCx<'_, 'gc>,
-    ) -> Option<(Rc<str>, ScopeSet, Value<'gc>)> {
-        // Must be a pair
-        if !tagged.is_pair() {
-            return None;
+    /// Recognized through its binding, not its spelling, as the head of every
+    /// form is (#88, audit F4). A shadowed `define-syntax` is an ordinary call,
+    /// and one reached under an import rename still defines a macro.
+    fn is_define_syntax_tagged<'gc>(&self, form: Value<'gc>, cx: &mut FormCx<'_, 'gc>) -> bool {
+        if !form.is_pair() {
+            return false;
         }
-
-        // Recognized through its binding, not its spelling, as the head of
-        // every form is (#88, audit F4). A shadowed `define-syntax` is an
-        // ordinary call, and one reached under an import rename still defines
-        // a macro.
-        let head = { cx.get_pair(tagged).0 };
-        let is_define_syntax = self
-            .identifier_of(head, cx)
+        let head = { cx.get_pair(form).0 };
+        self.identifier_of(head, cx)
             .and_then(|(name, scopes)| self.resolve_syntax(&name, &scopes, cx).ok().flatten())
-            .is_some_and(|found| matches!(found, SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)));
-        if !is_define_syntax {
-            return None;
-        }
-        let (_, cdr) = cx.get_pair(tagged);
-
-        // Parse (name transformer) from cdr
-        if !cdr.is_pair() {
-            return None;
-        }
-        let (name_tv, rest) = cx.get_pair(cdr);
-        if !rest.is_pair() {
-            return None;
-        }
-        let (transformer_tv, tail) = cx.get_pair(rest);
-        if tail != Value::NULL {
-            return None;
-        }
-
-        let (macro_name, binder_scopes) = utils::symbol_or_identifier(name_tv, cx)?;
-
-        Some((macro_name, binder_scopes, transformer_tv))
+            .is_some_and(|found| matches!(found, SyntaxRef::CoreSyntax(CoreForm::DefineSyntax)))
     }
 
     /// Desugar if
@@ -4030,6 +3959,12 @@ impl<'a> Desugarer<'a> {
         // passes. Its one observable effect was that `definition_env` could
         // never equal the use-site environment, so `link_definition_env_refs`
         // ran its whole per-symbol loop for every `letrec-syntax` macro.
+        //
+        // The literals of a `letrec-syntax` macro do need `body_env`: they are
+        // looked up in this environment, and do not find the form's keywords
+        // (#1296). That waits for #771: with the keywords in reach, a literal
+        // is ambiguous if a name that the use of a macro passed in is bound
+        // here and is spelled like it.
         let compile_env = env.clone();
         let transformer_scopes = if is_letrec {
             definition_scopes.clone()
@@ -4227,8 +4162,7 @@ impl<'a> Desugarer<'a> {
                 body_desugarer.current_scopes.with_scope(body_scope),
             )
             .enter_body_definitions(&body_tvs, body_scope, cx);
-        let desugared_body =
-            body_desugarer.desugar_body_tagged(&body_tvs, cx, &body_desugarer.current_scopes)?;
+        let desugared_body = body_desugarer.desugar_body_tagged(&body_tvs, cx)?;
 
         // R7RS §4.3.1: the body of `let-syntax` is a ⟨body⟩, so a definition in
         // it is local to it and does not reach the enclosing body.
