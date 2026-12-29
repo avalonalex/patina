@@ -358,13 +358,14 @@ stays a gap that [chapter 17](../docs/TYPED_LIBRARY.md#the-promise-exactly) name
 nobody should say that there are no more.
 
 <a id="l1"></a>**L1. The library.** Ten of the libraries that Patina ships have a file of types beside them, and
-[`libraries.py`](../scripts/typed/libraries.py) asks in CI whether they still fit. 35 of their lines are only believed:
-18 for procedures that are written in Rust, 8 with a type line beside them that says less and is checked, and 9 for what
-these types cannot say. Random values ask each line whether it is true
-([`lines.scm`](../scripts/typed/lines.scm)). The course is in [`docs/`](../docs/TYPED_LIBRARY.md), its examples run in CI, and the names are settled. Writing the types brought faults
-in the libraries for bits to light ([#1495](https://github.com/avalonalex/patina/issues/1495),
-[#1498](https://github.com/avalonalex/patina/issues/1498), [#1504](https://github.com/avalonalex/patina/issues/1504)),
-and others in the checker ([#1499](https://github.com/avalonalex/patina/issues/1499) to
+[`libraries.py`](../scripts/typed/libraries.py) asks in CI whether they still fit. 35 of their lines are only
+believed: 18 for procedures that are written in Rust, 8 with a type line beside them that says less and is checked,
+and 9 for what these types cannot say. Random values ask each line whether it is true
+([`lines.scm`](../scripts/typed/lines.scm)). The course is in [`docs/`](../docs/TYPED_LIBRARY.md), its examples run in
+CI, and the names are settled. Writing the types brought faults in the libraries for bits to light
+([#1495](https://github.com/avalonalex/patina/issues/1495), [#1498](https://github.com/avalonalex/patina/issues/1498),
+[#1504](https://github.com/avalonalex/patina/issues/1504)), and others in the checker
+([#1499](https://github.com/avalonalex/patina/issues/1499) to
 [#1502](https://github.com/avalonalex/patina/issues/1502), [#1506](https://github.com/avalonalex/patina/issues/1506),
 [#1509](https://github.com/avalonalex/patina/issues/1509)). With three of these it accepted wrong programs. It also
 refused right ones that use these libraries ([#1507](https://github.com/avalonalex/patina/issues/1507)). All are
