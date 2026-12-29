@@ -1156,7 +1156,7 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
 `scheme_suite.rs` carries a floor per file and a test keeps it honest.
 
 - `hygiene_matrix.rs` — macro hygiene as a *scoreboard*: 28 use-site-binder
-  shapes against chibi and Racket, and 111 generated / library-imported macro
+  shapes against chibi and Racket, and 131 generated / library-imported macro
   shapes against chibi and Gauche, read as a table when a fix moves a row.
   `every_shape_answers_the_same_in_a_host_namespace` runs every row again in
   a host namespace, on both backends, and holds it to the answer the row
