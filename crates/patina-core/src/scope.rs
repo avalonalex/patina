@@ -333,10 +333,10 @@ impl ScopeSet {
     /// run only in bodies.
     ///
     /// **Namespace-level only.** A frame's introduced define carries its
-    /// body's binding scope, minted later, a keyword that a template defines in
-    /// a body the scope of the body's keywords (#1508), and a splicing keyword
-    /// its `let-syntax` scope: do not apply this to any of them. Stored nowhere
-    /// (#834, ruling D9); 5c's live-scope test (#789) asks it of an identity.
+    /// body's binding scope, minted later, as a keyword that a template defines
+    /// in a body does (#1508), and a splicing keyword its `let-syntax` scope: do
+    /// not apply this to any of them. Stored nowhere (#834, ruling D9); 5c's
+    /// live-scope test (#789) asks it of an identity.
     pub fn introducing_scope(&self) -> Option<ScopeId> {
         self.largest().copied()
     }

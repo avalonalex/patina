@@ -10,8 +10,7 @@
 ;;; one for each form that binds names, one for each body, and one for the program.  An env is a
 ;;; list of them, and the first counts.
 (define-record-type frame
-  (new-frame number names asked now last outside) frame?
-  (number frame-number)                 ; see `names-made`
+  (new-frame names asked now last outside) frame?
   (names frame-names set-frame-names!)  ; ((name meaning number made) ...); made: the uses of macros
                                         ; that have made this definition, or #f
   (asked frame-asked set-frame-asked!)  ; the names that somebody has asked for, and that were not
@@ -21,7 +20,7 @@
                                         ; `nothing` for a (begin) after it, and #f before both
   (outside frame-outside set-frame-outside!))   ; of a program: what a name means that it does not
                                         ; define.  Of other frames #f
-(define (make-frame names asked now last) (new-frame names-made names asked now last #f))
+(define (make-frame names asked now last) (new-frame names asked now last #f))
 (define forms-seen 0)
 (define (own-name x)
   (string->symbol (string-append (symbol->string (spelled x)) " " (number->string (next-number!)))))
@@ -38,37 +37,30 @@
 (define hidden '())                     ; the names that are standard elsewhere, and not here
 (define called '())                     ; ((standard name . its name here) ...), where they differ
 (define program-frame #f)
-(define (meaning x env) (meaning-in x env '()))
-(define (meaning-in x env nearer)       ; nearer: names that a frame before these has, see below
-  (cond ((assq x (frame-names (car env)))
-         => (lambda (b)
-              (if (and (> (third b) (frame-now (car env)))
-                       (or (macro? (second b)) (names-macro? x (cdr env))))
-                  (wrong (list "the systems do not agree what" (code x)
-                               "is before its definition")))
-              (second b)))
-        (else
-         (ask! x (car env))
-         (let* ((like-x (if (alias? x) (filter (lambda (b) (taken-for? (car b) x)) (frame-names (car env))) '()))
-                (m (cond ((pair? (cdr env)) (meaning-in x (cdr env) (append (map car like-x) nearer)))
-                        ((alias? x) (meaning (alias-name x) (alias-env x)))
-                        (else ((frame-outside (car env)) x)))))
-           (if (any? (lambda (b)
-                       (or (<= (alias-number x) (frame-number (car env)))
-                           (and (alias? (car b)) (not (memq (car b) nearer)) (not (eq? m (second b))))))
-                     like-x)
-               (not-in-patina! x))
-           m))))
-;; (define-syntax m (syntax-rules () ((_ w) (let ((w 2)) y)))) with (m y): the last y is not the one
-;; that is bound here, but Patina takes it.  And if a macro makes a macro, then what is bound here can
-;; be older than x, and x still is another one: then only the nearest binding of each name counts.
-(define (taken-for? y x)                ; it asks whether x went through the same uses, or more
-  (define (uses-of x) (if (alias? x) (cons (alias-number x) (uses-of (alias-name x))) '()))
-  (and (eq? (spelled y) (spelled x))
-       (let ((l (uses-of x))) (every? (lambda (n) (memv n l)) (uses-of y)))))
-(define (not-in-patina! x)
-  (wrong (list "a macro mentions" (code x) "in its template and also binds a" (code x)
-               "that it has got: Patina does not see that these are two")))
+;; A name from a template that nothing has bound since means what its old name means where the macro
+;; stands.  But if this old name comes from a template too, so if a macro has made the macro, then
+;; Gauche looks for it where the macro is used.
+(define (meaning x env)
+  (let ((m (look-up x env #f)))
+    (if (and (alias? x) (alias? (alias-name x)) (not (eq? m (look-up x env #t))))
+        (wrong (list "a macro that comes from a macro mentions" (code x) "and where it is used there is"
+                     "another" (code x) "that Gauche takes for it")))
+    m))
+(define (look-up x env as-gauche?)
+  (let next ((frames env))
+    (let ((f (car frames)))
+      (cond ((assq x (frame-names f))
+             => (lambda (b)
+                  (if (and (> (third b) (frame-now f))
+                           (or (macro? (second b)) (names-macro? x (cdr frames))))
+                      (wrong (list "the systems do not agree what" (code x) "is before its definition")))
+                  (second b)))
+            (else
+             (ask! x f)
+             (cond ((pair? (cdr frames)) (next (cdr frames)))
+                   ((not (alias? x)) ((frame-outside f) x))
+                   ((and as-gauche? (alias? (alias-name x))) (look-up (alias-name x) env #t))
+                   (else (look-up (alias-name x) (alias-env x) as-gauche?))))))))
 (define (names-macro? x env)            ; this does not count as asking
   (cond ((null? env) (and (alias? x) (names-macro? (alias-name x) (alias-env x))))
         ((assq x (frame-names (car env))) => (lambda (b) (macro? (second b))))
@@ -114,21 +106,12 @@
              xs)))
 (define (bind xs env)                   ; new variables, for what is inside of a form
   (different! xs)
-  (if (mixed-up? xs)                    ; #771
-      (wrong "a macro makes two variables here that have one name: Patina can mix them up"))
   (for-each (lambda (x)
               (if (char=? #\: (string-ref (string-append (symbol->string (spelled x)) " ") 0))
                   (wrong (list "a variable of a procedure cannot begin with a colon, as" (code x)
                                "does: Gauche has words that look like this"))))
             xs)
   (cons (make-frame (map-in-order (lambda (x) (list x (own-name x) 0 #f)) xs) #f 0 #f) env))
-;; In Patina these forms are macros, and at the top of a program such a macro can take a variable of the
-;; program for a name that its template has.  And there and in Gauche the else of a guard is the word.
-(define (not-called! names xs)
-  (for-each (lambda (x)
-              (if (memq (spelled x) names)
-                  (wrong (list "the systems do not agree what" (code x) "is in this form: give it another name"))))
-            xs))
 (define (as-variable x env)            ; how the variable x is called in the new program
   (let ((m (meaning x env)))
     (cond ((macro? m) (wrong (list (code x) "is a macro, and not a value")))
@@ -231,8 +214,8 @@
     (list 'letrec (lambda (l env) (expand-letrec l env #t)))
     (list 'letrec* (lambda (l env) (expand-letrec l env #f)))
     (list 'let-values (lambda (l env) (expand-together l env)))
-    (list 'let* (lambda (l env) (expand-one-by-one l env 'let*)))
-    (list 'let*-values (lambda (l env) (expand-one-by-one l env 'let*-values)))
+    (list 'let* (lambda (l env) (expand-one-by-one l env)))
+    (list 'let*-values (lambda (l env) (expand-one-by-one l env)))
     (list 'cond (lambda (l env) (expand-clauses l expand env)))
     (list 'case
           (lambda (l env)
@@ -241,7 +224,9 @@
             (cons (expand (first l) env) (expand-clauses (cdr l) data env))))
     (list 'guard                        ; (guard (x clause ...) form ...)
           (lambda (l env)
-            (not-called! '(else) (list (car (first l))))
+            (if (eq? 'else (spelled (car (first l))))   ; in Patina (#1465) and Gauche it is the word
+                (wrong (list "the systems do not agree what" (code 'else)
+                             "is in this form: give it another name")))
             (let ((inside (bind (list (car (first l))) env)))
               (cons (cons (as-variable (car (first l)) inside)
                           (expand-clauses (cdr (first l)) expand inside))
@@ -283,7 +268,6 @@
 ;; name ((x start) ...) form ...
 (define (expand-named-let l env)
   (different! (cons (first l) (map first (second l))))          ; chibi calls the loop then
-  (not-called! '(lambda set!) (list (first l)))
   (let* ((bs (second l)) (starts (each (map second bs) env)) (around (bind (list (first l)) env))
          (inside (bind (map first bs) around)))
     (cons (as-variable (first l) around)
@@ -294,7 +278,6 @@
 (define (instead form new) (set! origins (cons (cons new (cons form (uses))) origins)) new)
 ;; ((x start step) ...) (test value ...) form ...   That is a named let.
 (define (expand-do l env)
-  (not-called! '(loop) (map first (first l)))
   (let* ((bs (first l)) (end (second l)) (inside (bind (map first bs) env)) (loop (own-name 'do)))
     (define (new . form) (instead (place) form))
     (define (step b) (if (null? (cddr b)) (first b) (third b)))
@@ -314,7 +297,6 @@
 (define (expand-letrec l env together?)
   (define (procedure? e)                ; with a type around it or not
     (memq (car (if (and (eq? 'ann (car e)) (pair? (second e))) (second e) e)) '(lambda case-lambda)))
-  (not-called! '(set!) (map first (first l)))
   (let* ((bs (first l)) (inside (bind (map first bs) env)) (es (each (map second bs) inside))
          (xs (map (lambda (b) (as-variable (first b) inside)) bs)))
     (if together?
@@ -340,8 +322,7 @@
         ((identifier? e) (eq? x (without-number (spelled e))))
         ((vector? e) (written-in? x (vector->list e)))
         (else #f)))
-(define (expand-one-by-one l env word)  ; each e knows the names before it
-  (not-called! (list word) (append-map (lambda (b) (names-of (first b))) (first l)))
+(define (expand-one-by-one l env)       ; each e knows the names before it
   (let next ((bs (first l)) (env env) (done '()))
     (if (null? bs) (cons (reverse done) (expand-body (cdr l) env))
         (let* ((b (car bs)) (e (expand (second b) env)) (inside (bind (names-of (first b)) env)))
@@ -530,7 +511,7 @@
 (define (behind? env) (eq? 'behind (frame-outside (car env))))
 (define (prepare-behind exports forms form env later)
   (define f (car env))
-  (define inner (new-frame names-made '() '() (frame-now f) #f 'behind))
+  (define inner (new-frame '() '() (frame-now f) #f 'behind))
   (define (say-that-it-is-hidden! x)
     (if (not (assq x not-known))
         (set! not-known (cons (list x "the typed form that defines it does not export it") not-known))))

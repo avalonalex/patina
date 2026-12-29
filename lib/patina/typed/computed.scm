@@ -56,7 +56,7 @@
     (map (lambda (f)
            (define outside (frame-outside f))
            ;; the answer is no text of that program, so < is always that of standard Scheme
-           (new-frame names-made (filter (lambda (n) (not (standard-name? (first n)))) (frame-names f))
+           (new-frame (filter (lambda (n) (not (standard-name? (first n)))) (frame-names f))
                       #f forms-seen #f
                       (if (procedure? outside) (lambda (x) (if (standard-name? x) x (outside x))) outside)))
          env))

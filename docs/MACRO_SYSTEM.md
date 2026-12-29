@@ -24,7 +24,7 @@ This document provides a comprehensive overview of Patina's hygienic macro syste
 
 ## Overview
 
-Patina implements R7RS `syntax-rules` with full hygienic macro expansion using **Racket-style scope sets** (based on Matthew Flatt's "Binding as Sets of Scopes" paper, 2016).
+Patina implements R7RS `syntax-rules` with full hygienic macro expansion using **scope sets**, as Racket does (Matthew Flatt, "Binding as Sets of Scopes", 2016). The rule that says which binding a reference means is not Racket's: it is the one of psyntax, asked of scope sets ([Core Concept](#core-concept), #1447).
 
 ### Feature Status
 
@@ -299,13 +299,37 @@ top-level definitions an expansion of it may name (`docs/GC_DESIGN.md`
 
 ## Hygiene Mechanism
 
-Patina uses **Racket-style scope sets** for hygiene, avoiding the complexity of alpha-renaming.
+Patina uses **scope sets** for hygiene, avoiding the complexity of alpha-renaming.
 
 ### Core Concept
 
-Each identifier carries a set of scopes. Two identifiers refer to the same binding if:
-1. They have the same name, AND
-2. Their scope sets have a subset relationship
+Each identifier carries the scopes it has come through. There are two kinds:
+
+- a **binding form's** scope: a `lambda`, a body and a `let-syntax` make one as they are entered, and put it on the identifiers that stand in them;
+- an **expansion's** scope: each use of a macro makes one, and the identifiers that come from the template get it ([below](#flip-scope-algorithm)).
+
+They are numbered in the order they are made, and an expansion's number is odd. A scope is always put on syntax while it is the newest one of all (a debug build checks this), so the scopes of an identifier, from the smallest to the largest, say what happened to it and in which order.
+
+A binding of its name **captures** a reference (`ScopeSet::binds`) if
+
+1. the reference carries the binding's *newest* scope, AND
+2. both carry the same *expansions'* scopes up to that one.
+
+Of several bindings that capture a reference, the one whose newest scope is newest is what the reference means. A binding without scopes captures every reference and loses to any other one. No reference is ambiguous.
+
+The first condition says that the reference stands inside the form that made the binding. The second says that the two were one and the same identifier when that form was entered. They were not if an expansion had already put its scope on one of them and not on the other:
+
+```scheme
+(define y 1)
+(define-syntax m (syntax-rules () ((_ w) (let ((w 2)) y))))
+(m y)                                   ; 1
+```
+
+The use stands for `(let ((y 2)) y)`, where the first `y` comes from the use and the second from the template. If the expansion has the scope S329 and the `let` S332, then the variable is bound at `{S332}` and the reference stands at `{S329, S332}`. It carries S332. But below that it also has S329, an expansion's, and the variable does not. So these are two names, and the reference means the `y` of the program.
+
+This is how psyntax decides, the expander of Chez Scheme (Dybvig, Hieb and Bruggeman, 1993): an expansion's scope is its *mark*, and a binding form's its *rib*. `scope_resolve.rs` has the argument why it is right, and all lookups go through it: the desugarer's, those of the VM's renamer, and the tree-walker's at each read.
+
+**The rule until #1447** was Racket's: a binding captures a reference if *all* its scopes are among the reference's, and the largest such set wins. In the example `{S332}` is a subset of `{S329, S332}`, so the answer was 2 (#1381, #888). And where the use passes in a name that is bound beside one of the template's with the same spelling, neither set contained the other, which was an "ambiguous reference" error (#771). Against this, Racket puts one more scope on what a use passes in, a *use-site* scope, and takes it off definitions again. Patina never had it.
 
 ### Flip-Scope Algorithm
 
@@ -424,14 +448,15 @@ compiled and bound in one environment, the body's (`desugar_body_tagged`). So th
 templates and the literals of such a macro find the macro itself, and the ones
 that come after it. The transformers of a `letrec-syntax` are still compiled
 outside of the environment that binds its keywords (`prepare_local_syntax`), and
-do not always find them. That half of #1296 waits for the lookup rule of #1447.
+do do not always find them. That half of #1296 is open.
 
-A keyword that a template defines in a body also gets a new scope. The desugarer
-puts it on every identifier of the body that has this name and the very same
-scopes, in the definition and in the uses (`scope_keywords`). A template gives
-one scope set to all that it writes. Without the new scope, such a keyword and a
-definition that the template writes for the same name outside of the body have
-equal scopes, and no reference can say which of them it means:
+A keyword that a template defines in a body gets the body's scope, as the
+variables get it that the body defines. The desugarer puts it on every identifier
+of the body that has this name and the very same scopes, in the definition and in
+the uses (`scope_keywords`). A template gives one scope set to all that it writes.
+Without the body's scope, such a keyword and a definition that the template writes
+for the same name outside of the body have equal scopes, and no reference can say
+which of them it means:
 
 ```scheme
 (define-syntax define-four
@@ -446,10 +471,7 @@ equal scopes, and no reference can say which of them it means:
 (a)                                     ; 4
 ```
 
-It is not the scope that the variables of the body get. What the use of the macro
-passed in stands in that one too, so where such a name is bound in the body, a
-reference of the template with the body's scope would be ambiguous (#771). A
-keyword that only the expansion of another macro defines gets its scope when the
+A keyword that only the expansion of another macro defines gets the scope when the
 scan finds it. The scan may have taken a use of it for something else by then, so
 it reads the body again.
 
@@ -523,10 +545,10 @@ it, which no later form could name (`docs/GC_DESIGN.md` §9.10).
 A spelling a macro introduces at every expansion has one such binding per
 expansion, so each walk looks through the spelling's index rather than at
 every binding of it (#613, `scope_index.rs`). A binding is filed under the
-largest scope of its set, and a reference is shown the bindings filed under
-the scopes it carries: every candidate is among them, since a candidate's
-scopes are all the reference's, and the rule then sees the same candidates
-in the same order as a scan would give it. A namespace's list of a spelling,
+newest scope of its set, and a reference is shown the bindings filed under
+the scopes it carries. All that capture it are among them, since the rule asks
+for the binding's newest scope among the reference's, and the rule sees them in
+the same order as a scan would give them. A namespace's list of a spelling,
 a host namespace's included (#835), is indexed once it holds more than eight
 bindings, and a frame's once it holds more than 64: a frame the tree-walker
 builds per call holds what one form binds, which does not grow with the
@@ -691,14 +713,15 @@ such name.
 `expansion/relinked-names.scm` is the scoreboard of these shapes, scored by
 Gauche through the oracle lane and by chibi by hand.
 
-**Open, and unchanged by that PR**, each in an issue: at top level a
-binder a use passes in captures the template's own reference to that name
-(#888); the markers of a quasiquote are recognised by the name their template
+**Open, and unchanged by that PR**, each in an issue: the markers of a
+quasiquote are recognised by the name their template
 wrote and not by their binding (#778); a definition an expansion
 produces into a body does not shadow the library's private keyword of its
 name (#889); and a top-level `define-syntax` of a name that was *not*
 relinked is bound by name, so two uses of one definer share one keyword
-(#890, #269's remaining half).
+(#890, #269's remaining half). A fourth, that a binder a use passes in
+captured the template's own reference to that name at top level (#888), went
+with #1447.
 
 **A template's reference to a name the use site imported is bound when it is
 expanded** (#438). Where the use site and the definition site reach one
@@ -1168,8 +1191,8 @@ exists to catch.
 | `phase` | `desugar` / `compile` (the VM's renamer) / `run`. Without it the desugarer's lookups and the evaluator's interleave indistinguishably. |
 | `scopes` | what the binding is *filed under*. `{}` means the plain by-name table, where set-of-scopes resolution cannot see it. |
 | `byname` | `visible_by_name` — whether a name-only lookup may also reach it. Source-written parameters and definitions need this view; introduced definitions stay scope-only. |
-| `cands` | how many bindings **passed** `is_candidate` — the same meaning at every site, so the backends can be compared. |
-| `picked` / `via` | which binding won, and how it ended: `scoped`, `byname` (the rule declined and the by-name fallback answered), `unbound` (the rule declined and the fallback found nothing — on a name whose `BIND` shows a scoped binding, that is the fallback *refusing* a rejected binding, the family-36 rule at work), `ambiguous` (two candidates, neither more specific), `early-link` (`phase=desugar`, `cands=0`: the desugarer bound a library macro's reference to the binding its macro means, #438, and linked its record, #837, so no backend resolves it after, unless the same form's settling takes the link back, when a backend's record follows), `relink` (`phase=desugar`, `cands=0`: the desugarer emitted a reference relinking had linked to its macro's own binding, #837, under the spelling the template wrote; it follows the resolution's own record for the spelling relinking gave the identifier, and is settled and followed as `early-link` is). At `phase=compile` the VM defers its fallback to runtime, so `byname` there means only "left to a by-name lookup". |
+| `cands` | how many bindings captured the reference (`ScopeSet::binds`) — the same meaning at every site, so the backends can be compared. |
+| `picked` / `via` | which binding won, and how it ended: `scoped`, `byname` (the rule declined and the by-name fallback answered), `unbound` (the rule declined and the fallback found nothing — on a name whose `BIND` shows a scoped binding, that is the fallback *refusing* a rejected binding, the family-36 rule at work), `early-link` (`phase=desugar`, `cands=0`: the desugarer bound a library macro's reference to the binding its macro means, #438, and linked its record, #837, so no backend resolves it after, unless the same form's settling takes the link back, when a backend's record follows), `relink` (`phase=desugar`, `cands=0`: the desugarer emitted a reference relinking had linked to its macro's own binding, #837, under the spelling the template wrote; it follows the resolution's own record for the spelling relinking gave the identifier, and is settled and followed as `early-link` is). At `phase=compile` the VM defers its fallback to runtime, so `byname` there means only "left to a by-name lookup". |
 | `op` | `get`, `set`, or `bind` for a binding occurrence being renamed. The VM's renamer serves all three through one function. |
 | `landed` | on `WROTE`: where a scoped write finally went. A write walks environment by environment, so its trace is a sequence; this is its conclusion. |
 
@@ -1205,7 +1228,7 @@ resurrect it by spelling (triage family 36's rule). If such a read instead
 comes back `via=byname` with the rejected binding's own value, the rule has
 been broken.
 
-Records are **not** deduplicated (unlike `PATINA_AMBIGUITY_LOG`) because order
+Records are **not** deduplicated, because order
 and repetition are the signal. Off, the trace costs a `OnceLock` read and a
 branch — measured on the tree-walker's hot path, interleaved, at no detectable
 cost.
@@ -1264,7 +1287,7 @@ The current scope-set hygiene system is **fully compatible** with syntax-case:
    - Original hygiene algorithm (historical reference)
 
 3. **"Syntactic Abstraction in Scheme"** - Dybvig et al., 1993
-   - `syntax-case` design paper
+   - `syntax-case` design paper; its marks and ribs are how Patina decides what a reference means (#1447)
 
 ### Reference Implementations
 

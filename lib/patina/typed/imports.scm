@@ -33,7 +33,7 @@
 (define (quiet thunk) (attempt thunk))
 ;; A word of `(patina typed)` for a file of types.
 (define (typed-word x)
-  (let ((f (make-frame '() #f 0 #f))) (set-frame-outside! f (lambda (x) x)) (make-alias x (list f) 0)))
+  (let ((f (make-frame '() #f 0 #f))) (set-frame-outside! f (lambda (x) x)) (make-alias x (list f))))
 ;; Another part is looked at in the middle of something that only prepares a look.
 (define (separate-look thunk)
   (let ((before complaints)) (thunk) (set! complaints before)))

@@ -71,9 +71,9 @@ definitions.scm: has no value yet when
     gallery too-early
 definitions.scm: this is a procedure, and its type line says
     twice
+expand.scm: a macro that comes from a macro mentions
+    systems
 expand.scm: the systems do not agree what
-    test
-expand.scm: a macro mentions
     test
 expand.scm: a name that ends in a space and a number is for the checker
     test
@@ -89,12 +89,8 @@ expand.scm: (wrong (cdr l))
     form
 expand.scm: is used before this, and there it is something else
     systems
-expand.scm: a macro makes two variables here that have one name: Patina
-    test
 expand.scm: a variable of a procedure cannot begin with a colon, as
     systems
-expand.scm: the systems do not agree what #2
-    test
 expand.scm: is a macro, and not a value
     test
 expand.scm: is a word of the language, and not a value
@@ -120,6 +116,8 @@ expand.scm: belongs to the beginning of a file
 expand.scm: a call is a list, and this ends with a dot and something els
     test
 expand.scm: a clause of case begins with a list of data
+    test
+expand.scm: the systems do not agree what #2
     test
 expand.scm: a parameterize without parameters is no body in Patina: writ
     test

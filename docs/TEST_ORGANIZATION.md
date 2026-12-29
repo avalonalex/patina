@@ -3015,12 +3015,14 @@ library's binding as it was. The VM reads and writes the body's variable,
 error, as for a body nothing expanded, where before the switch the
 tree-walker reached the library's binding by the alias's name, and
 assigned it. And `an_ambiguous_relinked_reference_is_named_as_written`
-holds the rewrite of the ambiguous-reference error's name, which no test
+held the rewrite of the ambiguous-reference error's name, which no test
 had reached: a program hands a library's generator the spelling the test
 read for the library's private `x`, so the generated macro defines that
 spelling at its own scopes beside the generator's definition at its own,
-and the template's `x`, carrying both, is ambiguous; the error names `x`,
-where without the rewrite it named the spelling. The stress count of
+and the template's `x` carries both. Since #1447 no reference is ambiguous,
+and the test, now
+`a_definition_of_a_relinked_spelling_does_not_capture_the_templates_name`,
+holds that this `x` is the generator's. The stress count of
 `macro_definition_env` was re-pinned for each test; the new row left
 `scheme_suite`'s counts as they were.
 

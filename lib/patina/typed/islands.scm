@@ -21,7 +21,7 @@
        (define-values (typed:values)
          (let ()
            (with-behind used form) ...
-           (guarded typed:run (in-a-list name ...) (values-named value-named form ...))))
+           (guarded typed:run (list name ...) (values-named value-named form ...))))
        (define-in-turn typed:values name ...)
        (define-values () (known-now typed:run (list (value-named name name) ...)))))))
 ;; If something is defined, then the check is a definition too, because others may follow; in Gauche

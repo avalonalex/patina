@@ -13,7 +13,7 @@
         ((_ (use x ...) (export name ...) form ...) (typed (export name ...) form ...))
         ((_ (export name ...) (use x ...) form ...) (typed (export name ...) form ...))
         ((_ (export name ...) form ...)
-         (begin (define-values (typed:values) (let () form ... (in-a-list name ...)))
+         (begin (define-values (typed:values) (let () form ... (list name ...)))
                 (define-in-turn typed:values name ...)))
         ((_ (use name ...) form ...) (begin form ...))
         ((_ form ...) (begin form ...))))))

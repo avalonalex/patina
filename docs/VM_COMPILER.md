@@ -30,7 +30,7 @@ CoreExpr          (from patina-frontend)
     │
     ▼
  Pre-pass B: Alpha Rename (alpha_rename.rs)
-    │  Resolves variables using scope-set subset rules
+    │  Resolves variables by the scopes they carry (scope_resolve.rs)
     │  Renames all lambda params to unique names
     │  Detects internal defines, adds them to scope frames
     │
@@ -141,8 +141,9 @@ This pass bridges the gap between the tree-walker's runtime scope-set resolution
 and the VM's compile-time variable resolution:
 
 1. Walks the `CoreExpr` tree, building an environment of scoped bindings
-2. Resolves `Var` references using `binding.scopes ⊆ reference.scopes` rules
-   (matching tree-walker's `get_with_scopes` semantics)
+2. Resolves `Var` references by the one lookup rule (`ScopeSet::binds`, asked
+   through `scope_resolve::Choice`; `docs/MACRO_SYSTEM.md`, "Core Concept"),
+   which the tree-walker's `get_with_scopes` asks too
 3. Distinguishes "simple" bindings (non-macro params) from "scoped" bindings
    (macro-introduced params)
 4. Uses `binding_scope` from Lambda nodes to give non-macro params proper scopes

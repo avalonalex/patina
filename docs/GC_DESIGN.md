@@ -5778,9 +5778,10 @@ reach one:
   linked node of the tree-walker's code. The holder's trace marks the record
   as it marks any;
 - **by its scopes**: a reference not compiled yet, which reaches a binder
-  only if it carries every scope of the binder's, the introducing
-  expansion's (`ScopeSet::introducing_scope`) among them. So a definition is
-  named by a later form only while something live carries that scope.
+  only if it carries the binder's newest scope (`ScopeSet::binds`, #1447).
+  That of a definition a macro introduced is the scope of the expansion that
+  introduced it (`ScopeSet::introducing_scope`). So a definition is named by
+  a later form only while something live carries that scope.
 
 **The rule is an ephemeron's, with the scope as key.** A namespace's trace
 does not mark the record of a definition it holds weakly (`IntroducedGlobals`
@@ -5868,18 +5869,19 @@ a check build's assertion above reads the same table.
   are counted anyway (decision 19), so the report is conservative whatever
   they hold; and no program needs them for an expansion scope, by three
   steps, each checked against the code at #789:
-  1. A reference reaches a binder by its scopes only if it carries every
-     scope of the binder: the candidacy test of `scope_resolve::resolve_scoped`
-     is `binding.is_subset_of(reference)` (`is_candidate`), through which the
-     desugarer, the VM's `alpha_rename` and the tree-walker's lookups all
-     resolve. A binder at `{}` is reached by name, with nothing to carry; an
-     early-bound or relinked reference (#438, #837) and VM code reach the
-     record, which the link tables answer for.
-  2. An introduced top-level binder carries the scope of the expansion that
-     introduced it: the expander mints one `macro_scope` per expansion and
-     flips it onto every identifier the template introduced, and the binder
-     is filed at its own scopes, less only a splicing `let-syntax`'s
-     (`spliced_definition_scopes`), which the desugarer mints. A
+  1. A reference reaches a binder by its scopes only if it carries the
+     binder's newest one: `scope_resolve::Choice` asks `ScopeSet::binds` of
+     every binding, and the desugarer, the VM's `alpha_rename` and the
+     tree-walker's lookups all resolve through it. (Until #1447 a reference
+     had to carry all of the binder's scopes.) A binder at `{}` is reached
+     by name, with nothing to carry; an early-bound or relinked reference
+     (#438, #837) and VM code reach the record, which the link tables answer
+     for.
+  2. The newest scope of an introduced top-level binder is that of the
+     expansion that introduced it: the expander mints one `macro_scope` per
+     expansion and flips it onto every identifier the template introduced,
+     and the binder is filed at its own scopes, less only a splicing
+     `let-syntax`'s (`spliced_definition_scopes`), which the desugarer mints. A
      non-splicing `let-syntax` or `letrec-syntax` body defines into a frame
      of its own, not the namespace, so its definitions are no records here.
   3. A template's own sets are binding scopes, and the other two places copy
@@ -5889,7 +5891,8 @@ a check build's assertion above reads the same table.
      only by scopes the desugarer mints (a lambda's body, a `define`
      shorthand's body, a `let-syntax` or `letrec-syntax`, a `let-syntax`
      transformer), while expansion scopes are minted only by the expander
-     and `ScopeId::fresh` is one counter; a `Template::Symbol`'s identifier
+     (`ScopeId::fresh_expansion`, odd numbers since #1447, from the one
+     counter); a `Template::Symbol`'s identifier
      carries `definition_scopes` or nothing (`compile_template_node`);
      `inherited_identifiers` records the scopes of exactly the identifier
      the same branch puts in the literal vector (the substituted-identifier
