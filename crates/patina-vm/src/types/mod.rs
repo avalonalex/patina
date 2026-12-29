@@ -80,16 +80,6 @@ impl CallFrame<'_> {
     /// What a frame that runs no closure holds as its `closure`.
     pub const NO_CLOSURE: TaggedValue = TaggedValue::FALSE;
 
-    /// The `return_reg` of a frame whose value goes to no register of its
-    /// caller (#714): a higher-order primitive's callback, whose value the
-    /// dispatch loop hands the primitive (`run_apply_proc`). No window
-    /// reaches it, since a window's registers number at most `u16::MAX`,
-    /// so it is past the end of the register stack, and `return_into` writes
-    /// no register for it. A continuation that re-enters the callback after
-    /// the primitive has returned brings back a frame with nobody to take
-    /// its value: its return is refused (`DeadReturn`, #972).
-    pub(crate) const NO_RETURN: Reg = Reg::MAX;
-
     /// The closure this frame runs, if it runs one: a `0101` word since
     /// 5c.4 (#1055), where a frame that runs none holds an immediate.
     #[inline(always)]

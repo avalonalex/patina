@@ -482,7 +482,7 @@ fn test_every_re_entrant_primitive_can_be_left_by_escape_and_by_abort() {
 /// crosses a primitive's callback (`crosses_callback` in
 /// `patina-core/src/continuation.rs`). The VM, whose callbacks run on the
 /// same machine, resumes the region and refuses where the callback returns
-/// with no primitive to take its value (`DeadReturn`, #1048; the owner's
+/// with no primitive to take its value (`RefuseReturn`, #1048; the owner's
 /// second ruling of 2026-12-06 on #1053). Until then the frame below read a
 /// register nothing had written, which a check build panicked on.
 ///
@@ -628,7 +628,7 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
 /// primitive read a register nothing had written, a panic in a check build
 /// and `()` or a stale word in the plain release one. The VM now lets the
 /// callback's remainder run and raises an error a program can catch where it
-/// returns, in the frame that called the primitive (`DeadReturn`), so a
+/// returns, in the frame that called the primitive (`RefuseReturn`), so a
 /// `guard` around that call takes it, and one around the invoke does not:
 /// the invoke replaced its stack.
 ///
@@ -640,9 +640,9 @@ fn a_composable_continuation_captured_in_a_rust_callback_is_refused_by_both_back
 ///
 /// The tree-walker abandons the form (#972's table) and is not asked.
 ///
-/// At the depth another call of the primitive waits at, the return is not
-/// refused yet but taken for that call's answer (#1066). The last two programs
-/// hold what that must leave alone: the handlers and prompts of the first call.
+/// Another call of a callback that waits at the same depth of the stack makes
+/// no difference: see
+/// [`a_callback_that_is_over_does_not_answer_for_a_later_call`].
 #[test]
 fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
     const PRELUDE: &str = "(import (scheme base) \
@@ -752,76 +752,362 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
             "{call}"
         );
     }
+}
 
-    // The callback of a second call, at the depth of the first, invokes the
-    // continuation the first call's callback captured in its tail. Both lists
-    // have one element, so the answer the second call takes is the one the
-    // first would have, and the first call's caller goes on. The loop the
-    // value reaches had counted the second call's handlers and prompts, and
-    // must not close by them (#1200's sweep did, until it told the two apart):
-    // it took a handler still in force, and left a prompt that was over. Both
-    // calls are under a handler of their own, whose frame (#922) would put one
-    // alone at another depth, where its return is refused.
-    for (program, expected) in [
+/// Which call of a callback a return is for (#1066): the frame it returns into
+/// says, a frame that stands for the primitive while the callback runs. It was
+/// taken for that of whichever callback waited at the same depth of the stack,
+/// and so a call that was over answered for a later one. A return whose call is
+/// over is refused, whatever waits.
+///
+/// Each program is asked of the Scheme `member` too, which has no such limit:
+/// there the first call answers again, as in chibi 0.12 and Gauche 0.9.15
+/// (2026-12-29).
+#[test]
+fn a_callback_that_is_over_does_not_answer_for_a_later_call() {
+    const PRELUDE: &str = "(import (scheme base) \
+         (rename (only (patina internal lists) member) (member prim-member))) \
+         (define log '()) \
+         (define (note x) (set! log (cons x log))) \
+         (define t (make-continuation-prompt-tag 't)) \
+         (define (in-prompt thunk name) \
+           (call-with-continuation-prompt thunk t (lambda (v) (list name v)))) \
+         (define (refused thunk) \
+           (call/cc (lambda (out) \
+             (with-exception-handler \
+               (lambda (e) (out (if (error-object? e) 'refused (list 'raised e)))) \
+               thunk))))";
+    for (program, scheme, rust) in [
+        // #1066's: a later comparison of the same `member`.
+        (
+            "(let ((kin #f) (again #f)) \
+               (refused (lambda () \
+                 (prim-member 0 '(1 2 3) \
+                   (lambda (a b) \
+                     (if (= b 1) (call/cc (lambda (c) (set! kin c)))) \
+                     (if (and (= b 2) (not again)) (begin (set! again #t) (kin #f))) \
+                     (and again (= b 1)))))))",
+            "(1 2 3)",
+            "refused",
+        ),
+        // The same with the capture in tail position: its own delivery is the
+        // return.
+        (
+            "(let ((kin #f) (again #f)) \
+               (refused (lambda () \
+                 (prim-member 0 '(1 2 3) \
+                   (lambda (a b) \
+                     (cond ((= b 1) (call/cc (lambda (c) (set! kin c) #f))) \
+                           (again #f) \
+                           (else (set! again #t) (kin #t))))))))",
+            "(1 2 3)",
+            "refused",
+        ),
+        // A comparison of a second `member`, made where the first was. The first
+        // one's caller goes on, under the first one's handler.
         (
             "(let ((k #f) (used #f)) \
                (define (body) \
-                 (prim-member 0 '(1) \
-                   (lambda (a b) \
-                     (cond ((not k) (call/cc (lambda (c) (set! k c) #f))) \
-                           (used #f) \
-                           (else (set! used #t) (k #f))))) \
+                 (note (refused (lambda () \
+                   (prim-member 0 '(1) \
+                     (lambda (a b) \
+                       (cond ((not k) (call/cc (lambda (c) (set! k c) #f))) \
+                             (used #f) \
+                             (else (set! used #t) (k #f)))))))) \
                  (note (raise-continuable 'after))) \
                (with-exception-handler (lambda (e) 'first) body) \
                (with-exception-handler (lambda (e) 'second) body) \
                (reverse log))",
-            "(first first second)",
+            "(#f first #f first #f second)",
+            "(#f first refused first #f second)",
         ),
+        // The same in a prompt each: the abort after it finds the first one's.
         (
-            "(let ((k #f) (used #f) (t (make-continuation-prompt-tag 't))) \
-               (define (in-prompt thunk name) \
-                 (call-with-continuation-prompt thunk t (lambda (v) (list name v)))) \
+            "(let ((k #f) (used #f)) \
                (define (body) \
-                 (prim-member 0 '(1) \
-                   (lambda (a b) \
-                     (cond ((not k) \
-                            (in-prompt (lambda () (call/cc (lambda (c) (set! k c) #f))) \
-                                       'finished)) \
-                           (else (set! used #t) (k #f))))) \
+                 (note (refused (lambda () \
+                   (prim-member 0 '(1) \
+                     (lambda (a b) \
+                       (cond ((not k) \
+                              (in-prompt (lambda () (call/cc (lambda (c) (set! k c) #f))) \
+                                         'finished)) \
+                             (else (set! used #t) (k #f)))))))) \
                  (if used (abort-current-continuation t 'after))) \
-               (in-prompt (lambda () (body) (in-prompt body 'second) 'not-aborted) \
-                          'around))",
-            "(around after)",
+               (list (in-prompt (lambda () (body) (in-prompt body 'second) 'not-aborted) \
+                                'around) \
+                     (reverse log)))",
+            "((around after) (#f #f))",
+            "((around after) (#f refused))",
+        ),
+        // A callback inside a callback: the inner one's second comparison brings
+        // back the first, and the refusal is raised in the outer callback, which
+        // is still running.
+        (
+            "(let ((kin #f) (again #f)) \
+               (prim-member 'x '(1 2) \
+                 (lambda (x y) \
+                   (note (list y \
+                     (refused (lambda () \
+                       (prim-member 0 '(1 2) \
+                         (lambda (a b) \
+                           (cond ((= b 1) (call/cc (lambda (c) (set! kin c) #f))) \
+                                 (again #f) \
+                                 (else (set! again #t) (kin #f))))))))) \
+                   #f)) \
+               (reverse log))",
+            "((1 #f) (2 #f))",
+            "((1 refused) (2 #f))",
         ),
     ] {
-        let rust = format!("{PRELUDE} {program}");
-        assert_eq!(common::eval_program_vm(&rust), expected, "{program}");
-        // The right answer: over the Scheme `member`, the first call goes on.
-        let scheme = rust.replace("(patina internal lists)", "(scheme base)");
-        assert_eq!(common::eval_program_vm(&scheme), expected, "{program}");
+        let of_primitive = format!("{PRELUDE} {program}");
         assert_eq!(
-            common::eval_program_tree_walker(&scheme),
-            expected,
-            "{program}"
+            common::eval_program_vm(&of_primitive),
+            rust,
+            "the primitive: {program}"
         );
+        let of_scheme = of_primitive.replace("(patina internal lists)", "(scheme base)");
+        for (backend, answer) in [
+            ("VM", common::eval_program_vm(&of_scheme)),
+            ("tree-walker", common::eval_program_tree_walker(&of_scheme)),
+        ] {
+            assert_eq!(answer, scheme, "{backend}, the Scheme `member`: {program}");
+        }
+    }
+}
+
+/// An abort out of a callback to a prompt whose whole body is the primitive that
+/// called it (#1211). The primitive has no frame, so its callback runs at the
+/// prompt's own depth, where the abort lands, and the landing was taken for the
+/// callback's return: the primitive went on with what the prompt's handler
+/// answered.
+///
+/// The prompt is outside the primitive's call, and an abort to one opened inside
+/// it stays there, both programs' last rows. All of them answer as they do over
+/// the Scheme `member`.
+#[test]
+fn an_abort_to_the_prompt_around_a_primitive_leaves_the_primitive() {
+    const PRELUDE: &str = "(import (scheme base) \
+         (rename (only (patina internal lists) member) (member prim-member))) \
+         (define t (make-continuation-prompt-tag 't)) \
+         (define (abort x) (abort-current-continuation t x))";
+    for (program, expected) in [
+        (
+            "(list (call-with-continuation-prompt \
+                     prim-member t (lambda (x) (list 'aborted x)) \
+                     0 '(1 2) (lambda (a b) (abort b))))",
+            "((aborted 1))",
+        ),
+        // The handler's `#f` is not the comparator's.
+        (
+            "(list (call-with-continuation-prompt \
+                     prim-member t (lambda (x) #f) 0 '(1 2) (lambda (a b) (abort b))))",
+            "(#f)",
+        ),
+        // An extent to leave on the way, whose `after` thunk travels.
+        (
+            "(let ((log '())) \
+               (list (call-with-continuation-prompt \
+                       prim-member t (lambda (x) (list 'aborted x)) 0 '(1 2) \
+                       (lambda (a b) \
+                         (dynamic-wind (lambda () #f) (lambda () (abort b)) \
+                                       (lambda () (set! log (cons 'left log)))))) \
+                     log))",
+            "((aborted 1) (left))",
+        ),
+        // The default handler, which calls the thunk the abort carries.
+        (
+            "(list (call-with-continuation-prompt \
+                     prim-member (default-continuation-prompt-tag) #f 0 '(1 2) \
+                     (lambda (a b) \
+                       (abort-current-continuation (default-continuation-prompt-tag) \
+                                                   (lambda () (list 'thunk b))))))",
+            "((thunk 1))",
+        ),
+        // The primitive in tail position of the prompt's body.
+        (
+            "(list (call-with-continuation-prompt \
+                     (lambda () (prim-member 0 '(1 2) (lambda (a b) (abort b)))) \
+                     t (lambda (x) (list 'aborted x))))",
+            "((aborted 1))",
+        ),
+        // Inside a callback of another, which goes on: the prompt is opened by
+        // `call-with-continuation-prompt` as the callback itself, so that no loop
+        // runs yet where the abort lands.
+        (
+            "(list (prim-member call-with-continuation-prompt \
+                     (list (list prim-member t (lambda (x) (eqv? x 9)) \
+                                 0 '(1 2) (lambda (a b) (abort b))) \
+                           (list prim-member t (lambda (x) (eqv? x 1)) \
+                                 0 '(1 2) (lambda (a b) (abort b))) \
+                           'end) \
+                     (lambda (f arguments) \
+                       (if (pair? arguments) (apply f arguments) 'other))))",
+            "found",
+        ),
+        (
+            "(list (prim-member call-with-continuation-prompt \
+                     (list (list prim-member t (lambda (x) (eqv? x 9)) \
+                                 0 '(1 2) (lambda (a b) (abort b))) \
+                           (list prim-member t (lambda (x) (eqv? x 1)) \
+                                 0 '(1 2) (lambda (a b) (abort b)))) \
+                     apply))",
+            "found",
+        ),
+        // A prompt of the callback's own: the primitive goes on.
+        (
+            "(list (call-with-continuation-prompt \
+                     prim-member t (lambda (x) (list 'aborted x)) 2 '(1 2 3) \
+                     (lambda (a b) \
+                       (call-with-continuation-prompt (lambda () (abort (= a b))) \
+                                                      t (lambda (x) x)))))",
+            "((2 3))",
+        ),
+    ] {
+        // Where a comparison answers at its second element, the rest of the list
+        // is long: how many are left says which.
+        let program = if expected == "found" {
+            format!("(map (lambda (r) (and r (length r))) {program})")
+        } else {
+            program.to_string()
+        };
+        let of_primitive = format!("{PRELUDE} {program}");
+        let of_scheme = of_primitive.replace("(patina internal lists)", "(scheme base)");
+        let expected = match expected {
+            "found" => common::eval_program_tree_walker(&of_scheme),
+            answer => answer.to_string(),
+        };
+        for (what, answer) in [
+            ("the primitive", common::eval_program_vm(&of_primitive)),
+            ("the Scheme `member`", common::eval_program_vm(&of_scheme)),
+            (
+                "the Scheme `member`, tree-walker",
+                common::eval_program_tree_walker(&of_scheme),
+            ),
+        ] {
+            assert_eq!(answer, expected, "{what}: {program}");
+        }
+    }
+}
+
+/// A callback that is `call-with-continuation-prompt` or
+/// `with-exception-handler` itself (#1272): what it installs is over with the
+/// callback. It stayed, since the loop that closes a callback's prompts had
+/// counted them after the callback was called, and the next abort landed in it.
+/// So did one brought along by a composable continuation that is the callback.
+#[test]
+fn what_a_callback_installs_by_being_a_control_primitive_ends_with_it() {
+    const PRELUDE: &str = "(import (scheme base) \
+         (rename (only (patina internal lists) member) (member prim-member))) \
+         (define t (make-continuation-prompt-tag 't)) \
+         (define u (make-continuation-prompt-tag 'u)) \
+         (define (in-prompt thunk) \
+           (call-with-continuation-prompt thunk t (lambda (v) (list 'outer v))))";
+    for (program, expected) in [
+        (
+            "(in-prompt (lambda () \
+               (prim-member (lambda () #t) (list t) call-with-continuation-prompt) \
+               (list 'inner (abort-current-continuation t 'late))))",
+            "(outer late)",
+        ),
+        // The body leaves through its own continuation.
+        (
+            "(in-prompt (lambda () \
+               (prim-member (lambda () (call/cc (lambda (k) (k #t)))) (list t) \
+                            call-with-continuation-prompt) \
+               (list 'inner (abort-current-continuation t 'late))))",
+            "(outer late)",
+        ),
+        // The body is a primitive, which answers with no loop run.
+        (
+            "(in-prompt (lambda () \
+               (prim-member list (list t) call-with-continuation-prompt) \
+               (list 'inner (abort-current-continuation t 'late))))",
+            "(outer late)",
+        ),
+        (
+            "(with-exception-handler (lambda (e) (list 'outer e)) \
+               (lambda () \
+                 (prim-member (lambda (e) (list 'inner e)) (list (lambda () #t)) \
+                              with-exception-handler) \
+                 (list (raise-continuable 'late))))",
+            "((outer late))",
+        ),
+        (
+            "(let ((k (call-with-continuation-prompt \
+                        (lambda () \
+                          (call-with-continuation-prompt \
+                            (lambda () (call/comp (lambda (k) k) u)) \
+                            t (lambda (v) (list 'brought v)))) \
+                        u))) \
+               (in-prompt (lambda () \
+                 (prim-member 'x (list 'y) (lambda (a b) (k #t))) \
+                 (prim-member k (list #t) (lambda (k v) (k v))) \
+                 (prim-member #t (list k) (lambda (v k) (k v))) \
+                 (list 'inner (abort-current-continuation t 'late)))))",
+            "(outer late)",
+        ),
+        // The body fails, a primitive called with no argument. The error is
+        // raised inside the prompt, as in a body that is a closure, and an abort
+        // there from its handler answers the comparison, which goes on. The VM
+        // raised it where `member` was called, with the prompt still open: this
+        // fix, at first, panicked there.
+        (
+            "(in-prompt (lambda () \
+               (with-exception-handler \
+                 (lambda (e) (abort-current-continuation t (lambda () #f))) \
+                 (lambda () \
+                   (list (prim-member car (list t t) call-with-continuation-prompt) \
+                         (abort-current-continuation t 'late))))))",
+            "(outer late)",
+        ),
+        (
+            "(in-prompt (lambda () \
+               (with-exception-handler \
+                 (lambda (e) (abort-current-continuation t (lambda () 'found))) \
+                 (lambda () \
+                   (list 'inner (pair? (prim-member car (list t) \
+                                                    call-with-continuation-prompt)))))))",
+            "(inner #t)",
+        ),
+        // The handler leaves the callback, and its prompt.
+        (
+            "(in-prompt (lambda () \
+               (guard (e (#t (list 'inner (abort-current-continuation t 'failed)))) \
+                 (list (prim-member car (list t) call-with-continuation-prompt)))))",
+            "(outer failed)",
+        ),
+        // Through `apply`, and a primitive that calls back between the two.
+        (
+            "(in-prompt (lambda () \
+               (with-exception-handler \
+                 (lambda (e) (abort-current-continuation t (lambda () 'found))) \
+                 (lambda () \
+                   (list 'inner (pair? (prim-member call-with-continuation-prompt \
+                                         (list (list prim-member t #f 1 '(1 2) car)) \
+                                         apply)))))))",
+            "(inner #t)",
+        ),
+    ] {
+        let program = format!("{PRELUDE} {program}")
+            .replace("call/comp", "call-with-composable-continuation");
+        for (backend, answer) in [
+            ("VM", common::eval_program_vm(&program)),
+            ("tree-walker", common::eval_program_tree_walker(&program)),
+        ] {
+            assert_eq!(answer, expected, "{backend}: {program}");
+        }
     }
 }
 
 /// The refusal where the finished call is resumed from *inside another callback*
-/// (#922's review). The resumed stack can be smaller than that callback's, and
-/// then the return is not into a frame of the loop that meets it: raised there,
-/// the handler ran in a loop the escape was abandoning, and the primitive's
-/// caller went on with a value nobody had delivered. The raise's own frame was
-/// left as well, so that with the handlers a chain, one whose thunk was over
-/// answered the rest of the program's raises.
-///
-/// Which stack is smaller is a matter of registers, so the second call is made
+/// (#922's review). The resumed stack can be smaller than that callback's, of its
+/// size or larger, which is a matter of registers, so the second call is made
 /// from procedures of many numbers of parameters, and the first one under 0 to 4
-/// handlers. From 24 parameters the first stack is the smaller. Below that the
-/// two can be of one size, and the return is taken for the second call's answer
-/// (#1066); a debug build's assertion that a loop ends with the handlers it
-/// began with took that for a fault. So there are two right answers there, and
-/// after either a raise finds the outermost handler.
+/// handlers. None of it is to matter. Where the resumed stack was the smaller,
+/// from 24 parameters, the refusal was raised in the loop of the callback that
+/// was being left, and its own frame stayed; where the two were of one size, the
+/// return was taken for the second call's answer (#1066). After the refusal a
+/// raise finds the outermost handler.
 #[test]
 fn a_refusal_met_inside_another_callback_leaves_no_handler() {
     // `member` of `body`, whose caller catches a refusal, or a caller further
@@ -864,40 +1150,23 @@ fn a_refusal_met_inside_another_callback_leaves_no_handler() {
         // so that the refusal passes the loop of one callback more.
         "(if k (pair? (prim-member 1 '(1) (lambda (c d) (capture)))) (capture))",
     ];
-    let mut taken_for_the_seconds = 0;
     for comparator in comparators {
-        // Refused near by, the second call is made again; and so it is where the
-        // resumed one's `#f` is taken for the second's.
+        // Refused near by, the second call is made again.
         for (near, parameters, refused) in [
             (true, 0..24, "(both ((1) refused (1)) (outermost x))"),
             (false, 24..32, "(refused ((1)) (outermost x))"),
         ] {
-            let taken = near.then_some("(both ((1) #f (1)) (outermost x))");
-            let (mut refusals, mut answers) = (0, 0);
             for (handlers, parameters) in
                 (0..5).flat_map(|h| parameters.clone().map(move |p| (h, p)))
             {
-                let answer =
-                    common::eval_program_vm(&program(handlers, parameters, comparator, near));
-                if answer == refused {
-                    refusals += 1;
-                } else {
-                    assert_eq!(
-                        Some(answer.as_str()),
-                        taken,
-                        "{comparator}, {handlers} handlers, {parameters} parameters"
-                    );
-                    answers += 1;
-                }
+                assert_eq!(
+                    common::eval_program_vm(&program(handlers, parameters, comparator, near)),
+                    refused,
+                    "{comparator}, {handlers} handlers, {parameters} parameters"
+                );
             }
-            assert!(
-                refusals > answers,
-                "{comparator}: {refusals} refused, {answers} taken"
-            );
-            taken_for_the_seconds += answers;
         }
     }
-    assert!(taken_for_the_seconds > 0, "no two stacks were of one size");
 }
 
 /// What the refusal must not take: a continuation used inside the callback
@@ -1816,6 +2085,26 @@ fn code_a_host_primitive_evaluates_does_not_return_to_a_primitive_that_has_retur
     );
     let value = vm.eval_program(&program).expect("the program");
     assert_eq!(vm.display_tagged(value), "((mine 0) #t)");
+
+    // The bodies of the libraries that the code imports run while the
+    // primitive waits too. One that is left to a continuation from outside
+    // leaves the primitive; and one brought back while the code runs, or
+    // later, has nobody to return to either.
+    for (form, answer) in [
+        ("(import (re981 left))", "((first left) #t end)"),
+        ("(begin (import (re981 b)) (again 5))", "(#t end)"),
+    ] {
+        let program = format!(
+            "(set! notes '())
+             (guard (c (#t (note (error-object? c))))
+               (note (list 'first (call/cc (lambda (c) (out! c) (host-eval '{form} here)))))
+               (again 5))
+             (note 'end)
+             (reverse notes)"
+        );
+        let value = vm.eval_program(&program).expect("the program");
+        assert_eq!(vm.display_tagged(value), answer, "{form}");
+    }
 }
 
 /// Runs `program` on both backends with `root` searched for libraries first,
@@ -1981,6 +2270,65 @@ fn a_load_whose_frame_a_continuation_displaces_delivers_nothing() {
     );
     assert_eq!(
         tw, "((first mine 1 none) (second an-environment 5 none))",
+        "tree-walker"
+    );
+}
+
+/// The same within one call of `environment`, which loads two libraries: the
+/// second one's body re-enters the first one's. The first load is over, so the
+/// second is left, and the call goes on from where the first library was loaded: it
+/// loads the second again (#1066). The VM took the first body's return for the
+/// second's, whose body it met at the same depth of the stack, and went on with
+/// what was left of that one, as the tree-walker does.
+#[test]
+fn a_load_left_for_an_earlier_one_of_its_call_is_made_again() {
+    let root = TempDir::new().expect("temp dir");
+    let dir = root.path().join("twice1066");
+    std::fs::create_dir_all(&dir).expect("library dir");
+    for (name, exports, body) in [
+        (
+            "box",
+            "kbox note! notes",
+            "(define kbox (vector #f)) (define all '())
+             (define (note! x) (set! all (cons x all))) (define (notes) (reverse all))",
+        ),
+        (
+            "a",
+            "av",
+            "(define av (call/cc (lambda (c) (vector-set! kbox 0 c) 'a0))) (note! av)",
+        ),
+        (
+            "b",
+            "bv",
+            "(note! 'b-starts)
+             (let ((k (vector-ref kbox 0))) (vector-set! kbox 0 #f) (if k (k 'from-b)))
+             (note! (list 'b-goes-on av)) (define bv 'b0)",
+        ),
+    ] {
+        let imports = match name {
+            "box" => "",
+            "a" => "(twice1066 box)",
+            _ => "(twice1066 box) (twice1066 a)",
+        };
+        std::fs::write(
+            dir.join(format!("{name}.sld")),
+            format!(
+                "(define-library (twice1066 {name}) (import (scheme base) {imports})
+                   (export {exports}) (begin {body}))"
+            ),
+        )
+        .expect("library file");
+    }
+    let program = "(import (scheme base) (scheme eval) (twice1066 box))
+        (let ((e (environment '(twice1066 a) '(twice1066 b))))
+          (list (eval 'av e) (eval 'bv e) (notes)))";
+    let (vm, tw) = on_both_with_libraries(root.path(), program);
+    assert_eq!(
+        vm, "(from-b b0 (a0 b-starts b-starts (b-goes-on from-b)))",
+        "VM"
+    );
+    assert_eq!(
+        tw, "(from-b b0 (a0 b-starts (b-goes-on from-b)))",
         "tree-walker"
     );
 }

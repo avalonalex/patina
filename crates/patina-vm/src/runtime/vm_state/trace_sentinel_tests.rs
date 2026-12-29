@@ -34,8 +34,8 @@ use patina_primitives::PrimitiveRegistry;
 use rustc_hash::FxHashMap;
 
 use super::super::control::{abort_step, resume_step};
-use super::super::execution_state::{ExecutionState, ReturnFrame};
-use super::{CaptureFrames, LoopDriver, LoopExit, VmState, execute, run_loop_until_outcome};
+use super::super::execution_state::ExecutionState;
+use super::{Boundary, CaptureFrames, LoopDriver, VmState, execute, run_loop_until};
 use crate::tracer::StepTracer;
 use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMaps};
 use crate::types::continuation::{
@@ -255,7 +255,6 @@ fn every_vm_state_root_is_traced() {
     let wind_handler = s.string(h, "ExecutionState.dynamic_winds: WindRecord.handlers");
     let prompt_exceptions = s.pair(h, "ExecutionState.prompt_stack: PromptFrame.handlers");
     let current = s.object(h, "ExecutionState.handlers");
-    let answered = s.pair(h, "ExecutionState.answer");
     let escaping = s.pair(h, "VmState.pending_escape");
     let constant = s.vector(h, "a frame's code word: its descriptor's constants");
     let running = s.object(h, "ExecutionState.running");
@@ -267,6 +266,7 @@ fn every_vm_state_root_is_traced() {
         "VmState.raise_step_code",
         "VmState.force_code",
         "VmState.handler_code",
+        "VmState.callback_code",
     ]
     .into_iter()
     .map(|name| s.object(h, name))
@@ -292,7 +292,7 @@ fn every_vm_state_root_is_traced() {
     let assert_no_gc = patina_core::AssertNoGcCount::of(&shared);
     globals.define(&shared, "global", global);
 
-    let mut state = VmState {
+    let state = VmState {
         execution: ExecutionState::from_parts(
             stack_of(
                 vec![register],
@@ -308,7 +308,6 @@ fn every_vm_state_root_is_traced() {
         pending_escape: Some(escaping),
         // Skipped: a library the registry keeps, or an error.
         pending_load: None,
-        pending_transfer: false,
         reentry: Vec::new(),
         next_reentry: 1,
         reentry_kept: None,
@@ -322,6 +321,7 @@ fn every_vm_state_root_is_traced() {
         invoke_step_code: Some(stubs[3]),
         raise_step_code: Some(stubs[4]),
         handler_code: Some(stubs[6]),
+        callback_code: Some(stubs[7]),
         force_code: Some(stubs[5]),
         resume_codes: std::array::from_fn(|i| Some(resume[i])),
         parameter_set: None,
@@ -351,17 +351,6 @@ fn every_vm_state_root_is_traced() {
         stack_reserve_open: false,
     };
     state.execution.set_running(running);
-    // A value a callback answered to a call with no destination, taken
-    // where the stack is this deep, which only the cell holds until it is
-    // taken (`CallFrame::NO_RETURN`, #714).
-    state.execution.mark_awaiting();
-    state
-        .execution
-        .set_answer_floor(state.execution.depth().bytes());
-    (state.execution)
-        .return_into(ReturnFrame::Top, CallFrame::NO_RETURN, answered)
-        .expect("a value delivered at the answer floor is taken");
-
     collect(&state);
     s.assert_survived(&state.heap.borrow());
 }
@@ -442,26 +431,36 @@ fn every_continuation_word_is_traced() {
     drop(heap);
 
     let code = code_holding(Vec::new());
-    state.reentry = vec![3, 5];
-    let stack = stack_of(vec![register], vec![frame(&code, closure)]);
+    state.reentry = [3, 5]
+        .map(|id| Boundary {
+            id,
+            outside: Depth::BASE,
+        })
+        .to_vec();
+    // A second register in each window is the capture's hole, which it clears
+    // (#906): the first holds the sentinel.
+    let window = |closure| Frame {
+        num_regs: 2,
+        ..frame(&code, closure)
+    };
+    let stack = stack_of(vec![register, TaggedValue::NULL], vec![window(closure)]);
     let full_ref = state.alloc_vm_continuation(
         VmContinuation {
             dynamic_winds: winds,
             prompt_stack: prompts,
             handlers,
-            // No hole in the window: the capture clears the register its
-            // `deliver_reg` names (#906), and this one holds the sentinel.
-            ..full_head(CallFrame::NO_RETURN)
+            ..full_head(1)
         },
         CaptureFrames::Copy(&stack),
+        2,
     );
-    let stack = stack_of(vec![d_register], vec![frame(&code, d_closure)]);
+    let stack = stack_of(vec![d_register, TaggedValue::NULL], vec![window(d_closure)]);
     let delimited_ref = state.alloc_vm_delimited_continuation(
         VmDelimitedContinuation {
             dynamic_winds: d_winds,
             prompt_stack: d_prompts,
             handlers: d_handlers,
-            ..delimited_head(Some(CallFrame::NO_RETURN))
+            ..delimited_head(Some(1))
         },
         CaptureFrames::Copy(&stack),
     );
@@ -856,7 +855,7 @@ fn a_full_capture_clears_its_copy_s_dead_registers_and_its_hole() {
         vec![suspended(&code, desc, 1, 3), suspended(&code, desc, 2, 3)],
     );
     // The hole: the top frame's r1, which its map keeps.
-    let continuation = state.alloc_vm_continuation(full_head(1), CaptureFrames::Copy(&stack));
+    let continuation = state.alloc_vm_continuation(full_head(1), CaptureFrames::Copy(&stack), 0);
     let copy = {
         let heap = state.heap.borrow();
         copy_registers(VmContinuation::stack(
@@ -989,7 +988,6 @@ fn full_head(deliver_reg: u16) -> VmContinuation {
         handlers: HandlerChain::EMPTY,
         deliver_reg,
         exit_status: None,
-        abort_landing: false,
         stack_reserve_open: false,
     }
 }
@@ -1008,7 +1006,7 @@ fn delimited_head(deliver_reg: Option<u16>) -> VmDelimitedContinuation {
 /// A full continuation whose one frame is `frame`, delivering into its r0.
 fn full_capture_of(state: &mut VmState, frame: Frame) -> TaggedValue {
     let stack = stack_of(vec![TaggedValue::NULL], vec![frame]);
-    state.alloc_vm_continuation(full_head(0), CaptureFrames::Copy(&stack))
+    state.alloc_vm_continuation(full_head(0), CaptureFrames::Copy(&stack), 0)
 }
 
 /// A delimited continuation whose one frame is `frame`, the identity.
@@ -1480,8 +1478,8 @@ fn a_nested_loop_puts_back_the_running_code_when_it_returns() {
         reason = "[test] a nested loop, under its `NoGcScope`, which collects nothing: the \
                   sentinels the test holds across it and reads back after stay where they are"
     )]
-    let exit = run_loop_until_outcome(&mut state, Depth::BASE, LoopDriver::Nested);
-    assert!(matches!(exit, Ok(LoopExit::Returned(_))));
+    let exit = run_loop_until(&mut state, Depth::BASE, LoopDriver::Nested);
+    assert!(exit.is_ok(), "{exit:?}");
     assert_eq!(state.execution.running(), b, "B's descriptor, put back");
 
     collect(&state);
@@ -1516,7 +1514,7 @@ fn a_nested_loop_puts_back_the_running_code_when_it_fails() {
         reason = "[test] a nested loop, under its `NoGcScope`, which collects nothing: the \
                   sentinels the test holds across it and reads back after stay where they are"
     )]
-    let exit = run_loop_until_outcome(&mut state, Depth::BASE, LoopDriver::Nested);
+    let exit = run_loop_until(&mut state, Depth::BASE, LoopDriver::Nested);
     assert!(exit.is_err(), "a call of the empty list, with no handler");
     assert_eq!(state.execution.running(), b, "B's descriptor, put back");
 

@@ -194,9 +194,10 @@ fn for_each_successor(instruction: &Instruction, pc: usize, mut f: impl FnMut(us
         | Instruction::TailCall { .. }
         | Instruction::TailApply { .. }
         | Instruction::TailCallWithValues { .. }
-        // A stub's one instruction, which gives its frame up or runs again.
+        // A stub's last instruction, which gives its frame up or runs again.
         | Instruction::ResumeWindJump
-        | Instruction::ResumeComposableInvoke => {}
+        | Instruction::ResumeComposableInvoke
+        | Instruction::RefuseReturn => {}
         _ => f(pc + 1),
     }
 }
@@ -295,6 +296,7 @@ fn for_each_read(instruction: &Instruction, mut f: impl FnMut(Reg)) {
         ResumeWindJump
         | ResumeComposableInvoke
         | PopHandler
+        | RefuseReturn
         | ResumeRaise
         | ResumeForce
         | ResumePrimitive
@@ -354,6 +356,7 @@ pub(crate) fn check_operands(code: &CodeBody, constants: usize, names: usize) {
             ResumeWindJump
             | ResumeComposableInvoke
             | PopHandler
+            | RefuseReturn
             | ResumeRaise
             | ResumeForce
             | ResumePrimitive
@@ -454,6 +457,7 @@ pub(crate) fn destination(instruction: &Instruction) -> Option<Reg> {
         ResumeWindJump
         | ResumeComposableInvoke
         | PopHandler
+        | RefuseReturn
         | ResumeRaise
         | ResumeForce
         | ResumePrimitive
@@ -547,6 +551,7 @@ pub(super) fn suspends_after(instruction: &Instruction) -> bool {
         ResumeWindJump
         | ResumeComposableInvoke
         | PopHandler
+        | RefuseReturn
         | ResumeRaise
         | ResumeForce
         | ResumePrimitive
@@ -562,7 +567,6 @@ fn never_compiled() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::CallFrame;
     use crate::types::instruction::{ClosureCode, PrimitiveEntry, PrimitiveFnId, TestOp};
     use patina_core::TaggedValue;
 
@@ -818,7 +822,7 @@ mod tests {
         accepts(call(3, &[0, 3], 3));
         refuses(call(4, &[], 0), register);
         refuses(call(0, &[1, 4], 0), register);
-        refuses(call(0, &[], CallFrame::NO_RETURN), register);
+        refuses(call(0, &[], Reg::MAX), register);
         refuses(Instruction::Move { dst: 4, src: 0 }, register);
         refuses(Instruction::Move { dst: 0, src: 4 }, register);
         refuses(Instruction::Return { val: 4 }, register);

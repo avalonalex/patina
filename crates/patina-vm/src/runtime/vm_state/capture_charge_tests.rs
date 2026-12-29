@@ -28,10 +28,10 @@
 //! bytes replace the counts and the struct: 56 bytes less a capture of
 //! either kind, at the same words.
 
-use super::VmState;
+use super::{Boundary, VmState};
 use crate::runtime::control::capture_delimited;
 use crate::types::continuation::{DELIMITED_HEAD_WORDS, FULL_HEAD_WORDS};
-use crate::types::{CallFrame, CodeRef, DynamicWindRecord, ExtentEntry, PromptFrame};
+use crate::types::{CallFrame, CodeRef, Depth, DynamicWindRecord, ExtentEntry, PromptFrame};
 use patina_core::heap::{vector_bytes, vm_continuation_bytes};
 use patina_core::tagged_value::TaggedValue;
 
@@ -98,7 +98,12 @@ fn continuation_bytes(head: usize, words: usize) -> usize {
 /// A full capture of the live state, as `call/cc` makes one, inside the
 /// re-entry boundaries `reentry`.
 fn capture_full(state: &mut VmState, reentry: &[u64]) -> TaggedValue {
-    state.reentry = reentry.to_vec();
+    state.reentry = (reentry.iter())
+        .map(|&id| Boundary {
+            id,
+            outside: Depth::BASE,
+        })
+        .collect();
     state.capture_full(2)
 }
 
