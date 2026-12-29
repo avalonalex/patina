@@ -148,8 +148,11 @@
               (else (the-rest e known))))))
   (test-equal "2" '("x can be (integer symbol false true null pair)\n" (integer))
     (check '(let ((y x)) (if (string? y) (string-length x) 0))))
-  ;; 3. The program with a procedure that assigns x is in exercises.scm.
-  (test-equal "3" '("" (integer)) (check '(begin (set! x 5) (+ x 1)))))
+  ;; 3. The set! stands in a test, and after it x is still what the test before it has said.  That this
+  ;; one fails is in exercises.scm, and so is the program with a procedure that assigns x.
+  (test-equal "3" '("" (integer)) (check '(begin (set! x 5) (+ x 1))))
+  (test-equal "3, accepted" '("" (integer))
+    (check '(if (integer? x) (if (begin (set! x "text") #t) (+ x 1) 0) 0))))
 
 ;; 1. (if (or (string? x) (symbol? x)) (string-length x) 0): no value is a string and a symbol, so
 ;; nothing is left of x, and then everything is accepted.  A yes means that one of the two was a

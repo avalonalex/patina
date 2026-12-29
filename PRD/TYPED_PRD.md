@@ -26,7 +26,7 @@ manual.
 | What is it for? | To find mistakes in Scheme programs before they run. And to understand types, by having a checker that can be read. The manual is the course, and the library its second half | chapters 1–15 |
 | Has it dependent types? | Yes, in two steps. A type can mention values: "an index below the length of `v`", "a matrix of `w` by `h`", "a list for which my own `sorted?` says yes". The checker settles such conditions by calculating with inequalities. Where that is not enough, somebody gives a reason: a lemma, which is an ordinary procedure, or a theorem of `(patina proof)`, and there the types are those of Lean | chapters 9, 12, 15 |
 | Does Scheme have to change? | No. `typed` is a macro that uses its text twice, once as data for the checker and once as code. `syntax-rules` is enough. The roadmap used to say that types have to wait for `syntax-case`, and they do not | chapters 16, 18 |
-| Does it work? | Yes. It runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) with a file of eleven lines beside it, and of ten mistakes put into that program it finds nine. Ten libraries that Patina ships, 1,520 lines of code, are accepted with 182 type lines and 32 lines that are only believed. 57 of 68 mistakes that were put into them are refused, and five of nine real ones that these libraries once had. In others that Patina ships, the first version found five mistakes that no test had noticed: three in SRFI 128 ([#1290](https://github.com/avalonalex/patina/issues/1290)), one behind SRFI 146 ([#1291](https://github.com/avalonalex/patina/issues/1291)) and one in SRFI 101, which does no harm on Patina. On seven harder pieces of code it refused between 4 and 38 percent of the definitions. Most of these are right, and to find out why they were refused was most of the work | chapters 17, 19, 20, [README](study/typed/README.md#on-code-that-exists) |
+| Does it work? | Yes. It runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) with a file of eleven lines beside it, and of ten mistakes put into that program it finds nine. Ten libraries that Patina ships, 1,520 lines of code, are accepted with 182 type lines and 32 lines that are only believed. 59 of 69 mistakes that were put into them are refused, and five of nine real ones that these libraries once had. In others that Patina ships, the first version found five mistakes that no test had noticed: three in SRFI 128 ([#1290](https://github.com/avalonalex/patina/issues/1290)), one behind SRFI 146 ([#1291](https://github.com/avalonalex/patina/issues/1291)) and one in SRFI 101, which does no harm on Patina. On seven harder pieces of code it refused between 4 and 38 percent of the definitions. Most of these are right, and to find out why they were refused was most of the work | chapters 17, 19, 20, [README](study/typed/README.md#on-code-that-exists) |
 | What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](../docs/TYPED_LIBRARY.md#c-what-is-left-out) |
 | What does it cost? | Nothing once the program runs. But a program with `(typed ...)` in it is checked at each start: half a second to load the checker, and one or two for 100 to 250 lines of code, on the virtual machine. The tree-walker takes three to twenty times as long. If the file checker looks at a program instead, the program itself pays nothing. And there are 8,800 lines of Scheme that somebody has to look after. That was the first decision | chapter 21, [D0](#d0) |
 | What is there to decide? | Nothing at the moment. Decided are how much of it is built, which programs get types, how far the types go, what happens in doubt, what is promised at the border with other code, where the library lives, and how one writes a type | [§3](#decisions) |
@@ -359,13 +359,16 @@ nobody should say that there are no more.
 
 <a id="l1"></a>**L1. The library.** Ten of the libraries that Patina ships have a file of types beside them, and
 [`libraries.py`](../scripts/typed/libraries.py) asks in CI whether they still fit. 32 of their lines are only believed:
-17 for procedures that are written in Rust, 7 with a type line beside them that says less and is checked, and 8 for what
-these types cannot say. The course is in [`docs/`](../docs/TYPED_LIBRARY.md), its examples run in CI, and the names are
-settled. Writing the types brought faults in two libraries for bits to light
-([#1495](https://github.com/avalonalex/patina/issues/1495), [#1498](https://github.com/avalonalex/patina/issues/1498)),
-and four in the checker ([#1499](https://github.com/avalonalex/patina/issues/1499) to
-[#1502](https://github.com/avalonalex/patina/issues/1502)). With two of these it accepted wrong programs. All are
-repaired. What is left is that somebody who has not seen the course reads it and does the exercises.
+18 for procedures that are written in Rust, 7 with a type line beside them that says less and is checked, and 7 for what
+these types cannot say. [`lines.scm`](../scripts/typed/lines.scm) asks each line about random values. The course is in
+[`docs/`](../docs/TYPED_LIBRARY.md), its examples run in CI, and the names are settled. Writing the types brought faults
+in the libraries for bits to light ([#1495](https://github.com/avalonalex/patina/issues/1495),
+[#1498](https://github.com/avalonalex/patina/issues/1498), [#1504](https://github.com/avalonalex/patina/issues/1504)),
+and others in the checker ([#1499](https://github.com/avalonalex/patina/issues/1499) to
+[#1502](https://github.com/avalonalex/patina/issues/1502), [#1506](https://github.com/avalonalex/patina/issues/1506)).
+With two of these it accepted wrong programs. It also refused right ones that use these libraries
+([#1507](https://github.com/avalonalex/patina/issues/1507)). All are repaired. What is left is that somebody who has not
+seen the course reads it and does the exercises.
 
 <a id="c1"></a>**C1. A type that looks.** A guard is a test made from a type. `(cast e T)` would use one inside a
 program, for example on what `read` returns. The same for imports: a library without types, with a guard around each

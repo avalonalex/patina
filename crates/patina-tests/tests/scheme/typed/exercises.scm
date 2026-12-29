@@ -61,6 +61,7 @@
 ;; 2. For instance: one can see that tea is in the list.  The checker knows only that assq gives
 ;; #f if it finds nothing.
 (strict "1.2"
+  (: price-of-tea (-> Integer))
   (define (price-of-tea) (cdr (assq 'tea '((cake . 5) (tea . 3)))))
   (price-of-tea))
 
@@ -111,9 +112,14 @@
 
 ;;;; 3. A checker in forty lines
 ;; 1, 2.  See forty-lines.scm, beside this file.
-;; 3. A procedure can assign the variable while nobody looks.  After (set! x 5) the small checker
-;; would take x for an integer until it sees another set!, and in the last line there is none.
+;; 3. The test (integer? x) stays true for the small checker, whatever the next test does.
 (bad "3.3"
+  (define (f x) (if (integer? x) (if (begin (set! x "text") #t) (+ x 1) 0) 0))
+  (f 5))
+;; With procedures there are more of them: one can assign the variable while nobody looks.  After
+;; (set! x 5) the small checker would take x for an integer until it sees another set!, and in the last
+;; line there is none.
+(bad "3.3 with a procedure"
   (define (f x)
     (define (change!) (set! x "text"))
     (set! x 5)
@@ -236,14 +242,8 @@
   (#(0 0) #(0 0) #("")))
 
 ;;;; 8. Loops
-;; 1. For even n.  Two statements were crossed out: i is not Natural any more, since 1 - 2 is less
-;; than 0; and the sum of i and the length of `out` is not always n.
-(says "8.1" "I cannot see that (<= n (length out))"
-  (: squares (-> (n : Natural) (r : (Listof Natural) where (= (length r) n))))
-  (define (squares n)
-    (let loop ((i n) (out '()))
-      (if (= i 0) out (loop (- i 2) (cons (* i i) out))))))
-;; 3. Three: #f; then a string or #f; and then nothing is new.
+;; 2. Three: #f; then a string or #f; and then nothing is new.  (There are two l here, the list and the
+;; variable of the loop, and what is printed does not tell them apart.)
 (define-syntax watched
   (syntax-rules ()
     ((_ form ...)
@@ -252,7 +252,7 @@
        (parameterize ((current-output-port out)) (check-forms '(form ...)))
        (watch-loops! #f)
        (get-output-string out)))))
-(test-equal "8.3"
+(test-equal "8.2"
   (string-append "round 1: l is (Listof Any); last is #f; (= (length l) (length l))\n"
                  "round 2: l is (Listof Any); last is (U #f String); (<= (length l) (length l))\n"
                  "round 3: l is (Listof Any); last is (U #f String); (<= (length l) (length l))\n")
@@ -285,9 +285,28 @@
   (define (take l n) (if (= n 0) '() (cons (car l) (take (cdr l) (- n 1)))))
   (take '(a b c) 2)
   (a b))
-;; 4. The first matrix has as many columns as the second has rows: n.  It has h rows, and the second
+;; 4. If a matrix without rows is turned, there have to be w rows with nothing in them, and it gives none.
+;; And the rows of m do not get fewer, they get shorter.  After w rounds there is no first element left.
+(says "9.4 how many rows" "it is not so if (= (length '()) 0) and (= w 1)"
+  (: turned (-> (w : Natural) (h : Natural)
+                (m : (Listof (row : (Listof Integer) where (= (length row) w))) where (= (length m) h))
+                (t : (Listof (row : (Listof Integer) where (= (length row) h))) where (= (length t) w))))
+  (define (turned w h m)
+    (define (first-one row) (car row))
+    (define (others row) (cdr row))
+    (if (null? m) '() (cons (map first-one m) (turned (- w 1) h (map others m))))))
+(bad "9.4 no first element"
+  (: turned (-> (w : Natural) (h : Natural)
+                (m : (Listof (row : (Listof Integer) where (= (length row) w))) where (= (length m) h))
+                (t : (Listof (row : (Listof Integer) where (= (length row) h))) where (= (length t) w))))
+  (define (turned w h m)
+    (define (first-one row) (car row))
+    (define (others row) (cdr row))
+    (if (null? m) '() (cons (map first-one m) (turned (- w 1) h (map others m)))))
+  (turned 2 3 '((1 2) (3 4) (5 6))))
+;; 5. The first matrix has as many columns as the second has rows: n.  It has h rows, and the second
 ;; one has w columns.
-(good "9.4"
+(good "9.5"
   (: turned (-> (w : Natural) (h : Natural)
                 (m : (Listof (row : (Listof Integer) where (= (length row) w))) where (= (length m) h))
                 (t : (Listof (row : (Listof Integer) where (= (length row) h))) where (= (length t) w))))
@@ -376,7 +395,7 @@
   (: merge (-> (a : (Vectorof Real)) (b : (Vectorof Real))
                (r : (Vectorof Real) where (= (vector-length r) (+ (vector-length a) (vector-length b))))))
   (define (merge a b)
-    (let ((r (ann (make-vector (+ (vector-length a) (vector-length b)) 0) (Vectorof Real))))
+    (let ((r (make-vector (+ (vector-length a) (vector-length b)) 0)))
       (let loop ((i 0) (j 0) (k 0))
         (: k (k : Integer where (<= k (+ i j))))
         (cond ((= k (vector-length r)) r)
@@ -401,7 +420,8 @@
   (turn-round! v)
   v
   #(5 4 3 2 1))
-;; 4. Twice the root may be one too low, so try the higher one first.
+;; 4. Whether the higher one is too large already.  Or whether the lower one is too small still: that is
+;; the same test, written with the lower one.
 (good "11.4"
   (: root (-> (n : Natural) (r : Natural where (<= (* r r) n) (< n (* (+ r 1) (+ r 1))))))
   (define (root n)
@@ -409,6 +429,20 @@
         (let ((r (+ 1 (* 2 (root (quotient n 4)))))) (if (<= (* r r) n) r (- r 1)))))
   (root 2026)
   45)
+(good "11.4 with the lower one"
+  (: root (-> (n : Natural) (r : Natural where (<= (* r r) n) (< n (* (+ r 1) (+ r 1))))))
+  (define (root n)
+    (if (= n 0) 0
+        (let ((r (* 2 (root (quotient n 4))))) (if (< n (* (+ r 1) (+ r 1))) r (+ r 1)))))
+  (root 2026)
+  45)
+;; 5. For even n.  Two statements were crossed out: i is not Natural any more, since 1 - 2 is less
+;; than 0; and the sum of i and the length of `out` is not always n.
+(says "11.5" "I cannot see that (<= n (length out))"
+  (: squares (-> (n : Natural) (r : (Listof Natural) where (= (length r) n))))
+  (define (squares n)
+    (let loop ((i n) (out '()))
+      (if (= i 0) out (loop (- i 2) (cons (* i i) out))))))
 
 ;;;; 12. Your own tests in types
 ;; 1. The type line says that an integer comes out, and not which one.  Since the list is sorted,
