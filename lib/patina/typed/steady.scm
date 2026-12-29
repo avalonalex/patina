@@ -402,21 +402,23 @@
 ;; smaller, and a test that goes down it never ends.  But a (Listof T) comes to an end, and so does
 ;; what a type describes down to its last part.  tails-only?: if one only takes the cdr.
 (define (no-circle? t tails-only?)
-  (let next ((t t) (inside '()))        ; inside: the types with a name that we are in
-    (define (all? ts inside) (every? (lambda (t) (next t inside)) ts))
+  (define seen '())                     ; the types with a name, each once.  One can grow, and then a hundred
+  (define (once t parts)                ; of them are enough to say no
+    (or (member t seen)
+        (and (< (length seen) 100) (begin (set! seen (cons t seen)) (every? next (parts))))))
+  (define (next t)
     (cond ((no-parts? t) (not (tagged? t 'any 'void 'record)))
-          ((list-type? t) (or tails-only? (next (third t) inside)))
-          ((member t inside) #t)
-          ((> (length inside) 40) #f)
+          ((list-type? t) (or tails-only? (next (third t))))
           (else
            (case (car t)
-             ((pair) (and (or tails-only? (next (second t) inside)) (next (third t) inside)))
-             ((or) (all? (cdr t) inside))
-             ((such) (next (third t) inside))
-             ((use) (next (unfold t) (cons t inside)))
-             ((rec) (or tails-only? (all? (field-types t) (cons t inside))))
+             ((pair) (and (or tails-only? (next (second t))) (next (third t))))
+             ((or) (every? next (cdr t)))
+             ((such) (next (third t)))
+             ((use) (once t (lambda () (list (unfold t)))))
+             ((rec) (or tails-only? (once t (lambda () (field-types t)))))
              ((vec fn both param) #t)   ; one cannot go down there
-             (else #f))))))
+             (else #f)))))
+  (next t))
 
 ;;; What an answer means: what is known if the test says yes, and what if it says no.  This is read
 ;;; once, for any arguments of the types in its type line.

@@ -189,7 +189,7 @@
   (let next ((t t))
     (and (pair? t) (not (eq? 'sym (car t)))     ; in (sym use) no type is called `use`
          (or (memq (car t) tags) (next (car t)) (next (cdr t))
-             (and (eq? (car t) 'use) (new? (second t)) (any? next (all-members t)))))))
+             (and (eq? (car t) 'use) (new? (second t)) (next (as-defined (second t))))))))
 
 ;;; What do the type variables ids of the procedure f stand for in this call?  The answer is a list
 ;;; of (id . type), and a guess: only then each argument is held against its parameter.
@@ -330,24 +330,27 @@
           ((or (pair? uppers) (exactly?)) least)
           (else (general-type least)))))
 (define (signs id t)                    ; does t give the variable id (+), or take it (-)?
-  (define (turned signs) (map (lambda (s) (if (eq? s '+) '- '+)) signs))
-  (let look ((t t) (inside '()))        ; inside: the names of the types that we look into
-    (define (all ts) (append-map (lambda (t) (look t inside)) ts))
+  (define seen '())                     ; (sign . type) for each type with a name, once
+  (define (other sign) (if (eq? sign '+) '- '+))
+  (let look ((t t) (sign '+) (inside '()))      ; inside: the names of the types that we look into
+    (define (all ts sign) (append-map (lambda (t) (look t sign inside)) ts))
     (define (within signs)
-      (if (memv (second t) inside) '() (begin (set! inside (cons (second t) inside)) (signs))))
+      (let ((key (cons sign t)))
+        (if (or (memv (second t) inside) (member key seen) (> (length seen) 100)) '()
+            (begin (set! seen (cons key seen)) (set! inside (cons (second t) inside)) (signs)))))
     (define (field t changes?)          ; it gives, and if it can be written to, it takes too
-      (let ((found (look t inside))) (if changes? (append found (turned found)) found)))
+      (append (look t sign inside) (if changes? (look t (other sign) inside) '())))
     (case (tag t)
-      ((var) (if (eqv? id (second t)) '(+) '()))
-      ((or pair many both) (all (cdr t)))
-      ((such) (look (third t) inside))
-      ((fn) (append (turned (all (fn-params t))) (turned (all (if (fn-rest t) (list (fn-rest t)) '())))
-                    (look (fn-result t) inside)
+      ((var) (if (eqv? id (second t)) (list sign) '()))
+      ((or pair many both) (all (cdr t) sign))
+      ((such) (look (third t) sign inside))
+      ((fn) (append (all (fn-params t) (other sign)) (if (fn-rest t) (look (fn-rest t) (other sign) inside) '())
+                    (look (fn-result t) sign inside)
                     (if (memv id (type-variables (fn-test t))) '(+ -) '())))
       (else
        (cond ((not (memv id (type-variables t))) '()) ; not asked above: a call can have 1,000 arguments
-             ((tagged? t 'use) (within (lambda () (all (parts (unfold t))))))
+             ((tagged? t 'use) (within (lambda () (all (parts (unfold t)) sign))))
              ((tagged? t 'rec)
               (within (lambda () (apply append (map field (field-types t) (record-changes (second t)))))))
-             ((and (tagged? t 'own) (eq? (second t) 'Promiseof)) (all (cddr t)))
+             ((and (tagged? t 'own) (eq? (second t) 'Promiseof)) (all (cddr t) sign))
              (else '(+ -)))))))

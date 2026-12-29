@@ -259,7 +259,12 @@
   (let ((x (second e)) (t (type-written (third e) sc)))
     (if (and (symbol? x) (not (lookup x sc))) (value t)         ; of what is not in the table
         (let* ((r (look x sc #f)) (here (learn r sc)) (now (type-now r here)))
-          (define (procedures t) (filter (lambda (m) (tagged? m 'fn 'both)) (kinds-in t)))
+          (define (procedures t)        ; a parameter is one that takes nothing
+            (append-map (lambda (m)
+                          (cond ((tagged? m 'fn 'both) (list m))
+                                ((tagged? m 'param) (list (make-fn '() '() #f (second m) #f)))
+                                (else '())))
+                        (kinds-in t)))
           (define (enough? a) (any? (lambda (b) (takes-enough? a b here)) (procedures t)))
           (if (and here (pair? (procedures t)) (pair? (procedures now))
                    (not (fits-here? now t here)) (not (any? enough? (procedures now))))

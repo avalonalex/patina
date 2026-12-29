@@ -275,7 +275,7 @@ the part had in the prototype, without comments and tests, and then what it had 
 **How long it has become.** The stages up to T5, types for everyday Scheme in programs and in files, were planned with
 4,900 lines and had 5,201. After T6, with types that mention values, there were 6,649, after T7 7,268, after T8 8,208.
 The repairs of B1 made it 8,417, what comes back twice ([#1490](https://github.com/avalonalex/patina/issues/1490)) 8,703,
-and L1 8,909.
+and L1 8,920.
 
 <a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),

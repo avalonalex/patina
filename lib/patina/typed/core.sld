@@ -13,7 +13,7 @@
           tag tagged? none none? pair-type list-of list-type? make-fn fn-vars fn-params fn-rest
           fn-result fn-test instance spelling parts kinds-in all-members join* one-value? general
           type-variables substitute seen unknown unfold field-types
-          record-changes fields-as-written apart? promise-type?
+          record-changes as-defined apart? promise-type?
           make-such no-parts? plain as-condition with-objects with-objects-in-type ->sum sum->object fn-names
           forgotten blurred objects-in objects-in-fact naming
           ;; what is known at a place

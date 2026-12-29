@@ -200,7 +200,7 @@
              (once #f
                (lambda ()
                  (let ((fields (map-in-order (lambda (l) (apply field l))
-                                 (map list types (fields-as-written id) (numbers-below (length types))))))
+                                 (map list types (as-defined id) (numbers-below (length types))))))
                    (cons (lambda (v env) (and (is? v) (every? (lambda (f) ((car f) v env)) fields)))
                          #f))))))))
   ;; A clause is what has to be done for one type of a procedure: (type guards rest results together

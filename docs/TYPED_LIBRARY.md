@@ -4400,7 +4400,7 @@ program for most of them, which is accepted and fails:
 | Untyped code calls what no guard protects | what a plain `(typed ...)` defines can be called from outside with anything. So can the maker of its records: `(make-span 10 3)` gives a span that typed code could not make ([chapter 9](#two-fields-that-belong-together)), and then the guard of an exported `width` only asks `span?`. If the maker is exported too, its arguments are looked at |
 | Untyped code gives one vector to typed code twice, as two things, or a record that can be changed | one exported procedure keeps a vector of integers for later, and another one, with the type `(-> (Vectorof Any) Void)`, fills any vector with `'()`. Typed code cannot give the same vector to both ([chapter 7](#7-things-that-change)). The outside can, and no guard finds anything wrong |
 | A procedure gets out where no guard looks | it is thrown with `raise`, lies in a list that goes out as `Any`, or is given to a procedure from outside that `believe` names, or to `eval`. Then the outside can call it with anything. And with how many arguments a procedure from outside may be called, no guard can see |
-| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. A `believe` in a file of types, or in another form, can let a procedure take more than its type line says, and nobody has looked at what it does with that. A `trust` around the procedure itself cannot do that. But it can if the procedure is in a list or a record, say, or if nothing is known of the value because it is an `Any`. In the same way it can call a vector of integers a `(Vectorof Any)`, and then somebody puts a text into it. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
+| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. A `believe` in a file of types, or in another form, can let a procedure take more than its type line says, and nobody has looked at what it does with that. A `trust` around the procedure itself cannot do that. But it can if the procedure is in a list or a record, say, or if nothing is known of the value because it is an `Any`. In the same way it can call a vector of integers a `(Vectorof Any)`, or a parameter, and then somebody puts a text into it. And it can say that `f` calls the procedure that it gets only with integers. Then `f` may get one that takes nothing else, and if `f` keeps it in a variable, somebody can call it later with a text. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
 | A program changes a constant, such as a string that stands in it, or one that `symbol->string` has returned | standard Scheme does not allow it, and not every system notices |
 | Untyped code gives a name another value | with `set!`, or by defining it again. What came through `use` keeps its type, and what was checked in a plain `(typed ...)` calls the new one. (A typed form that does this is refused, and what stands in a `(typed (export ...) ...)` cannot be reached from outside) |
 | An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant |
@@ -4677,7 +4677,7 @@ And this is good to know before one begins:
 | `(: name type)` | the type of `name`. It stands before or after the definition. At the start of the body of a loop, or of a `letrec`, it can also be about one of its variables |
 | `(define-type name type)` | a name for a type. With `(define-type (name A B) type)` it takes types. Without a `type`, nothing but the name is known of it, as for [the values of a library that has no types](#the-other-way-round) |
 | `(ann e type)` | the value of `e`. *The checker* has to see that it is in this type. What it knows of the value already it does not forget. If a new vector is to hold more later, the type goes around the whole: `(ann (make-vector 2 #f) (Vectorof (U #f Integer)))` |
-| `(trust e type)` | the value of `e`. *You* say that it can be used as this type says, and nobody looks. Only one thing is refused: if `e` is a procedure, then you can say more about what it gives, but not that it takes more than its own type says. The file checker counts it in its summary |
+| `(trust e type)` | the value of `e`. *You* say that it can be used as this type says, and nobody looks. Only one thing is refused: if `e` is a procedure, then you can say more about what it gives, and about what it calls its arguments with, but not that it takes more than its own type says. The file checker counts it in its summary |
 | `(assert test)` | *the program* looks, when it runs, and stops with an error if it is not so. After it the checker knows the test. It costs what the test costs, each time |
 | `(believe name type)` | the type of something that is defined elsewhere, in code that nobody has checked. The file checker counts it too. With `by rule` at its end, the type is computed for each call ([chapter 13](#13-types-that-are-computed)) |
 | `(define-lemma name type by theorem)` | [chapter 15](#15-a-proof-where-the-machine-gives-up). It needs `(patina typed proof)` as well |
@@ -5419,24 +5419,24 @@ order the files are easiest to read:
 |---|---|---|---|
 | `lists.scm` | 17 | small things that all the others need | |
 | `types.scm` | 310 | types as sets: what is in both, in one or the other, in the first and not in the second | 2, 3 |
-| `inside.scm` | 257 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
+| `inside.scm` | 258 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
 | `notation.scm` | 525 | types as people write them, and back | 19 |
 | `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
 | `complain.scm` | 104 | complaints; and it counts the work, so that there always is an answer | 19 |
 | `facts.scm` | 455 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
 | `look.scm` | 243 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 115 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 279 | `if`, `cond`, `let` and the other forms | 4 |
+| `forms.scm` | 284 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 367 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 100 | procedures, held against their type lines | 5 |
-| `calls.scm` | 311 | calls, and what `A` is at each of them | 5, 6 |
+| `calls.scm` | 314 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 343 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 82 | what could stay true in every round of a loop | 11 |
 | `cells.scm` | 132 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 385 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `kept.scm` | 262 | does the program keep a continuation, and what can happen twice then | 7 |
 | `records.scm` | 132 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 482 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `steady.scm` | 484 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 878 | what a macro stands for | [here](#what-a-macro-stands-for) |
@@ -5628,7 +5628,7 @@ all the others that Patina has. (The larger numbers are rounded.)
 | a few small files, and all that the checker says about them | 220 | [chapter 19](#a-checker-for-files). The files are in the test, not on the disk |
 | whole programs, each of them also with several mistakes, one at a time | 30 | `(program "name" (form ...) value change ...)` |
 | the examples of the report on Scheme | 295 | 22 are refused, and there it says why |
-| known holes | 18 | [chapter 17](#the-promise-exactly). If one is closed, its test fails |
+| known holes | 20 | [chapter 17](#the-promise-exactly). If one is closed, its test fails |
 | the exercises | all | with their answers: [`exercises.scm`](../crates/patina-tests/tests/scheme/typed/exercises.scm), and for chapter 3 [`forty-lines.scm`](../crates/patina-tests/tests/scheme/typed/forty-lines.scm) |
 | pairs of types, held against a world of 60 values | 3,600 | [chapter 17](#every-rule-asked-about-everything) |
 | calls of the standard procedures | 42,600 | the same |
@@ -5780,7 +5780,9 @@ type lines at the borders of files, a change in one file has effects in this fil
 list? It is one longer than its `cdr`, and that is one longer than its own `cdr`, and so on. The other kind were ten
 types that all name each other. The checker looked for something inside of them, on every way from one to the next,
 and there are millions of ways. Now it asks first whether a list of this type can end at all, and it looks into each
-type once. And since then a program makes up such types and asks only one thing: does an answer come?
+type once. And since then a program makes up such types and asks only one thing: does an answer come? At first it
+made up no types with an `A`, and no tests that go down such a type. The same fault was in both, and somebody else
+found it: a program tries only what it has been told to try.
 
 ### Measure first
 
