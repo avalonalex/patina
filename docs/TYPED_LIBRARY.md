@@ -4966,8 +4966,8 @@ the new vector is, has been seen. That its elements come from the old one is bel
 The second line can also let in more than the first one. Say the first is for an `Integer` and the second for `Any`,
 and the procedure begins with `(if (string? x) ...)`. By the first line nothing gets into that branch, so nobody looks
 at it. By the second line something does. So the second line says that this branch is right, too, and the same goes
-for a `trust` that lets a procedure take more than its type line says. Only one thing the checker knows of such a
-branch: the variables that it assigns. They need a type line like all others that are assigned.
+for a `trust` that lets a procedure take more than its type line says. Of such a branch the checker knows only one
+thing: which variables it assigns. They need a type line, like all others that are assigned.
 
 **What it refuses.** It has the same rule as everywhere: if the systems do not agree, the answer is no. For files that
 is above all:
@@ -5398,24 +5398,24 @@ order the files are easiest to read:
 | `inside.scm` | 243 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
 | `notation.scm` | 525 | types as people write them, and back | 19 |
 | `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
-| `complain.scm` | 99 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `complain.scm` | 102 | complaints; and it counts the work, so that there always is an answer | 19 |
 | `facts.scm` | 445 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
 | `look.scm` | 243 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 115 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 273 | `if`, `cond`, `let` and the other forms | 4 |
+| `forms.scm` | 272 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 367 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 100 | procedures, held against their type lines | 5 |
-| `calls.scm` | 298 | calls, and what `A` is at each of them | 5, 6 |
-| `texts.scm` | 344 | procedures without a type line, and loops | 5, 8 |
+| `calls.scm` | 305 | calls, and what `A` is at each of them | 5, 6 |
+| `texts.scm` | 343 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 82 | what could stay true in every round of a loop | 11 |
-| `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 383 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
-| `kept.scm` | 261 | does the program keep a continuation, and what can happen twice then | 7 |
+| `cells.scm` | 131 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `definitions.scm` | 385 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `kept.scm` | 262 | does the program keep a continuation, and what can happen twice then | 7 |
 | `records.scm` | 132 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 489 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `steady.scm` | 482 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 872 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `macros.scm`, `expand.scm` | 878 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 552 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 455 | what is remembered of the forms before, `use`, and what is defined again | 16 |

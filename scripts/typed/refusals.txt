@@ -84,7 +84,7 @@ expand.scm: is a word of the language, and cannot be defined
 expand.scm: outside there is a macro
     test
 expand.scm: the template defines
-    test
+    systems
 expand.scm: the template has the name
     gallery a-macro-that-nobody-has-named
 expand.scm: (wrong (cdr l))
@@ -96,7 +96,7 @@ expand.scm: a macro makes two variables here that have one name: Patina
 expand.scm: a variable of a procedure cannot begin with a colon, as
     systems
 expand.scm: the systems do not agree what #2
-    systems
+    test
 expand.scm: is a macro, and not a value
     test
 expand.scm: is a word of the language, and not a value
@@ -124,13 +124,13 @@ expand.scm: a call is a list, and this ends with a dot and something els
 expand.scm: a clause of case begins with a list of data
     test
 expand.scm: a parameterize without parameters is no body in Patina: writ
-    systems
+    test
 expand.scm: a macro makes a variable
     systems
 expand.scm: may have no value yet when
     systems
 expand.scm: the body defines a
-    systems
+    test
 expand.scm: else needs something to do, and it comes last
     test
 expand.scm: after => comes one procedure
@@ -406,7 +406,7 @@ lemmas.scm: this type cannot be a lemma:
 look.scm: (mismatch e r sc want want)
     gallery vectors-can-be-shared
 look.scm: has to be one value
-    systems
+    test
 look.scm: has no value yet
     gallery nothing-is-one-thing
 look.scm: is a type, and not a value
