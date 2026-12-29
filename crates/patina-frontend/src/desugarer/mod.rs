@@ -3904,11 +3904,11 @@ impl<'a> Desugarer<'a> {
         #[expect(
             clippy::disallowed_methods,
             reason = "[cx] binds a non-splicing `let-syntax` body's keywords to their macros for \
-                      the body's expansion, held across no re-entry: that body is not an import \
-                      context (its `top_level` is set false below), and expansion reaches no other \
-                      safe point. A splicing body reuses `env` and builds nothing here. Afterwards \
-                      a macro lives only through a live macro's definition environment, which the \
-                      collector traces"
+                      the body's expansion, held across no re-entry: compiling a transformer \
+                      runs nothing, that body is not an import context (its `top_level` is set \
+                      false below), and expansion reaches no other safe point. A splicing body \
+                      reuses `env` and builds nothing here. Afterwards a macro lives only \
+                      through a live macro's definition environment, which the collector traces"
         )]
         let body_env = if splicing {
             env.clone()
@@ -3932,9 +3932,9 @@ impl<'a> Desugarer<'a> {
         // environment that it was compiled in, and the form's keywords are
         // bound only in `body_env`. Compiled outside of it, as they were until
         // #1296, a literal did not match a keyword of the form, and a reference
-        // took a macro of that name from around the form. A `let-syntax`
-        // transformer does not have the form's scope, so it would find no
-        // keyword of the form there either.
+        // took a macro of that name from a body or a form around, if there was
+        // one. A `let-syntax` transformer does not have the form's scope, so it
+        // would find no keyword of the form there either.
         //
         // No keyword is bound yet while the transformers are compiled. Only one
         // named `...` could tell: it does not take the ellipsis away from the

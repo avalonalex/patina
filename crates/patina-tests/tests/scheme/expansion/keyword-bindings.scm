@@ -444,9 +444,9 @@
 
 ;; The keywords of a `letrec-syntax` are such a group too (R7RS §4.3.1). Its
 ;; macros were compiled outside of the environment that has them, and there the
-;; reference found a macro around the form, if that had the name. That was
-;; repaired later on 2026-12-29. Before, `inner` was `outer` throughout, and the
-;; last row was refused. chibi, Gauche and Chez answer the three as asserted.
+;; reference found a macro of that name, if a body or a form around has one. That
+;; was repaired later on 2026-12-29. Before, `inner` was `outer` throughout, and
+;; the last row was refused. chibi, Gauche and Chez answer the three as asserted.
 
 (test-equal "a letrec-syntax macro means one of its form, not an outer one"
   '(inner inner inner (inner outer))
