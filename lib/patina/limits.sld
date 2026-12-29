@@ -6,7 +6,11 @@
 ;; message is "stack exhausted" and its one irritant is the cap in bytes.
 ;; `stack-exhausted?` tells it from other errors. The last MiB under the cap
 ;; is the room its handler runs in; a handler that runs through that too
-;; loses the form. The tree-walker keeps no cap and never raises it.
+;; loses the form. The tree-walker keeps no cap.
+;;
+;; Both backends also raise it for calls that a host's primitive makes back
+;; into the program, where 2,000 are running, each inside the one before
+;; (#1520). Its irritant is then that number.
 ;;
 ;; `&heap-exhausted` (5e.9, #1057) is the same kind of condition for the
 ;; heap, on both backends: "heap exhausted", with three irritants (5g.3,

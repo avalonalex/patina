@@ -416,7 +416,7 @@ impl<'a> CpsEvaluator<'a> {
         dynamic_winds: Vec<patina_core::DynamicWindRecord>,
         exception_handlers: types::HandlerChain,
     ) -> Result<TaggedValue, EvalError> {
-        let trampoline = types::TrampolineGuard::enter(types::TrampolineKind::Form);
+        let trampoline = types::TrampolineGuard::enter(types::TrampolineKind::Form)?;
         // Debug: show the CPS expression (enabled via RUST_LOG=patina_tree_walker::eval::cps_eval=debug)
         debug!(target: "patina_tree_walker::eval::cps_eval", input_expr = %expr, "CPS evaluation starting");
         let initial = StepResult::Continue {
@@ -471,7 +471,11 @@ impl<'a> CpsEvaluator<'a> {
         expr: Option<&CpsExpr>,
         trampoline: types::TrampolineGuard,
     ) -> Result<TaggedValue, EvalError> {
-        let result = self.run_steps(initial, expr, trampoline);
+        // A run is a Rust call inside the step that asked for it, so runs nest
+        // on the native stack (#1520).
+        let result = patina_core::walk::ensure_sufficient_stack(|| {
+            self.run_steps(initial, expr, trampoline)
+        });
         self.evaluator.release_retired_pool();
         result
     }
@@ -1257,7 +1261,7 @@ mod tests {
             .run_trampoline(
                 step,
                 None,
-                types::TrampolineGuard::enter(types::TrampolineKind::Form),
+                types::TrampolineGuard::enter(types::TrampolineKind::Form).expect("outermost"),
             )
             .expect("runs");
         assert_eq!(answer, pair, "the step answers the pair it quoted");
@@ -1305,7 +1309,8 @@ mod tests {
             assert_eq!(registered(), before + 1, "one pool retired");
             last = Some(step);
         }
-        let trampoline = types::TrampolineGuard::enter(types::TrampolineKind::Form);
+        let trampoline =
+            types::TrampolineGuard::enter(types::TrampolineKind::Form).expect("outermost");
         cps.run_trampoline(last.expect("made"), None, trampoline)
             .expect("runs");
         assert_eq!(registered(), before, "released as the run returns");

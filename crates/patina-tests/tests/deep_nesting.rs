@@ -19,9 +19,15 @@
 //! 400 deep, past the 243 that aborted: expanding a macro copies what it
 //! substitutes, so their cost grows with the square of their depth, and 1,000
 //! nested `let`s take seconds even in a release build.
+//!
+//! The last tests nest what runs, not what is written: a host's primitive that
+//! calls back into the program, and libraries that import one another (#1520).
 
 mod common;
-use common::{try_eval_program_tree_walker, try_eval_program_vm};
+use common::{
+    tree_walker_interpreter, try_eval_program_tree_walker, try_eval_program_vm, vm_interpreter,
+};
+use patina_core::walk::MAX_REENTRY_DEPTH;
 
 /// The stack each test runs on.
 const STACK: usize = 2 * 1024 * 1024;
@@ -366,5 +372,198 @@ fn a_collection_that_frees_a_deep_continuation_drops_its_chain() {
         let program = deep_recursion("(car '())")
             + "(define answer (guard (e (#t 'caught)) (deep 0 #f)))\n(gc)\nanswer";
         assert_runs(&program, "caught", "a guard, then a collection");
+    });
+}
+
+/// `(f n)`, which is `n` by way of `n` calls that a host's `call-with-port` makes
+/// back into the program, each inside the one before; `(f/end n end)` calls
+/// `end` in the innermost. `(tell thunk)` is what a program sees of a condition.
+const CALLING_BACK: &str = "
+    (import (scheme base) (scheme write) (patina limits)
+            (prefix (only (test from-rust) call-with-port) host:))
+    (define (f/end n end)
+      (if (= n 0)
+          (end)
+          (+ 1 (host:call-with-port (current-input-port)
+                 (lambda (port) (f/end (- n 1) end))))))
+    (define (f n) (f/end n (lambda () 0)))
+    (define (tell thunk)
+      (guard (e ((stack-exhausted? e)
+                 (list (error-object? e) (error-object-message e) (error-object-irritants e))))
+        (thunk)))";
+
+/// Calls from Rust nest to the limit, on a stack a fifth of the size they need,
+/// and one more is an error the program catches. The process aborted, some 600
+/// deep on this stack (#1520). The limit is on what runs at once: the machine
+/// is as it was after a refusal, and after a jump out of the innermost call.
+#[test]
+fn calls_from_rust_nest_to_the_limit_and_no_further() {
+    let limit = MAX_REENTRY_DEPTH;
+    let over = limit + 1;
+    let refused = format!("(#t \"stack exhausted\" ({limit}))");
+    let program = format!(
+        "{CALLING_BACK}
+         (list (tell (lambda () (f {limit})))
+               (tell (lambda () (f {over})))
+               (tell (lambda () (f 1000000)))
+               (call/cc (lambda (k) (f/end {limit} (lambda () (k 'out)))))
+               (tell (lambda () (f {limit}))))"
+    );
+    let expected = format!("({limit} {refused} {refused} out {limit})");
+    on_small_stack(move || assert_runs(&program, &expected, "calls from Rust"));
+}
+
+/// The condition is raised in the innermost call that ran, where its handler
+/// runs. One that calls back from there is refused in its turn, by a condition
+/// for the next handler out.
+#[test]
+fn a_handler_at_the_limit_that_calls_back_is_refused_too() {
+    let program = format!(
+        "{CALLING_BACK}
+         (define seen '())
+         (define (note e)
+           (set! seen (cons (stack-exhausted? e) seen)))
+         (list
+           (guard (e (#t (note e) 'the-outer))
+             (with-exception-handler
+               (lambda (e) (note e) (f 1))
+               (lambda () (f 1000000))))
+           seen)"
+    );
+    on_small_stack(move || assert_runs(&program, "(the-outer (#t #t))", "a handler"));
+}
+
+/// Uncaught, the condition ends the program as any error does, and says what it
+/// ran into. So does another error met that deep: on the VM each call it passed
+/// out of put \"Internal error: runtime error:\" before its message.
+#[test]
+fn an_error_met_in_nested_calls_from_rust_is_reported_once() {
+    let programs = [
+        (
+            format!("{CALLING_BACK} (f 1000000)"),
+            "stack exhausted: 2000 calls",
+        ),
+        (
+            format!("{CALLING_BACK} (f/end 500 (lambda () (car 5)))"),
+            "car expects a pair",
+        ),
+    ];
+    on_small_stack(move || {
+        for (program, says) in programs {
+            for (backend, outcome) in on_both_backends(&program) {
+                let error = outcome.expect_err("uncaught");
+                assert!(error.contains(says), "{backend}: {error}");
+                assert!(!error.contains("Internal error"), "{backend}: {error}");
+            }
+        }
+    });
+}
+
+/// Code that a host's primitive evaluates from Rust (`ApplyContext::eval_expr`)
+/// is held to the same limit.
+#[test]
+fn code_evaluated_from_rust_nests_to_the_limit_and_no_further() {
+    use patina_core::{Cx, Value};
+    use patina_interpreter::{ApplyContext, Arity, EvalError, HostPrimitives, Interpreter, Step};
+    use patina_runtime::Backend;
+
+    fn start<'gc>(
+        cx: &mut Cx<'gc>,
+        ctx: &dyn ApplyContext,
+        args: &[Value<'gc>],
+    ) -> Result<Step<'gc>, EvalError> {
+        let (env, _) = cx
+            .get_environment_specifier(args[1])
+            .ok_or_else(|| EvalError::TypeError("host-eval: no environment".to_string()))?;
+        ctx.eval_expr(args[0].tagged(), &env)?;
+        Ok(Step::Done(Value::fixnum(0)))
+    }
+    fn resume<'gc>(
+        _: &mut Cx<'gc>,
+        _: &dyn ApplyContext,
+        _: Value<'gc>,
+        value: Value<'gc>,
+    ) -> Result<Step<'gc>, EvalError> {
+        Ok(Step::Done(value))
+    }
+    fn deepest<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) -> String {
+        interp
+            .register_resumable(
+                &["host", "re1520"],
+                "host-eval",
+                Arity::Exact(2),
+                start,
+                resume,
+            )
+            .expect("registers");
+        let value = interp
+            .eval_program(
+                "(import (scheme base) (scheme repl) (patina limits) (host re1520))
+                 (define here (interaction-environment))
+                 (define deepest 0)
+                 (define (down)
+                   (set! deepest (+ deepest 1))
+                   (host-eval '(down) here))
+                 (list (guard (e ((stack-exhausted? e) 'refused)) (host-eval '(down) here))
+                       deepest)",
+            )
+            .expect("runs");
+        interp.display_tagged(&value)
+    }
+    on_small_stack(|| {
+        let expected = format!("(refused {MAX_REENTRY_DEPTH})");
+        assert_eq!(deepest(vm_interpreter()), expected, "vm");
+        assert_eq!(deepest(tree_walker_interpreter()), expected, "tree-walker");
+    });
+}
+
+/// Each library's import loads the next inside its own load. Nothing limits
+/// them but how many there are; the main thread's 8 MiB overflowed before 4,000.
+/// A program's `import` and `environment` load by different ways on the VM.
+#[test]
+fn libraries_that_import_one_another_load_however_long_the_chain() {
+    const CHAIN: usize = 1_000;
+    let dir = tempfile::tempdir().expect("a directory");
+    let libraries = dir.path().join("chain");
+    std::fs::create_dir(&libraries).expect("a directory");
+    for i in 0..=CHAIN {
+        let (import, value) = match i {
+            0 => (String::new(), "0".to_string()),
+            _ => (format!("(chain l{})", i - 1), format!("(+ 1 v{})", i - 1)),
+        };
+        std::fs::write(
+            libraries.join(format!("l{i}.sld")),
+            format!(
+                "(define-library (chain l{i}) (export v{i})
+                   (import (scheme base) {import})
+                   (begin (define v{i} {value})))"
+            ),
+        )
+        .expect("a library");
+    }
+    let programs = [
+        format!("(import (scheme base) (chain l{CHAIN})) v{CHAIN}"),
+        format!(
+            "(import (scheme base) (scheme eval))
+             (eval 'v{CHAIN} (environment '(chain l{CHAIN})))"
+        ),
+    ];
+    let root = dir.path().to_path_buf();
+    on_small_stack(move || {
+        for program in &programs {
+            let vm = vm_interpreter();
+            vm.backend().add_library_search_path(root.clone());
+            let value = vm.eval_program(program).expect("loads");
+            assert_eq!(vm.display_tagged(&value), "1000", "vm: {program}");
+
+            let tree_walker = tree_walker_interpreter();
+            (tree_walker.backend()).add_library_search_path(root.clone());
+            let value = tree_walker.eval_program(program).expect("loads");
+            assert_eq!(
+                tree_walker.display_tagged(&value),
+                "1000",
+                "tree-walker: {program}"
+            );
+        }
     });
 }

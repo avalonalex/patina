@@ -618,6 +618,18 @@ buffer, so the depth at which the cap is met has not moved.
   frame ends past the cap only inside that last page, and its poll raises
   the hard cap there.
 - **The tree-walker** keeps no cap (decision A9 on #782).
+- **Calls from Rust** are limited apart, on both backends (#1520). A primitive's
+  callback, a library's load and code a host evaluates each run on a loop inside
+  a Rust call, so a recursion through them uses the native stack, which the cap
+  does not count: at about 2,400 levels it overflowed the main thread's 8 MiB and
+  aborted the process. Each now asks `patina_core::walk::ensure_sufficient_stack`,
+  which goes on in a new segment where the thread's is nearly used up. Past
+  `walk::MAX_REENTRY_DEPTH` of them running at once, 2,000, the next is not made:
+  the primitive is answered `EvalError::reentry_too_deep`, which raises
+  `&stack-exhausted` at its call, with the limit as its irritant. The VM counts
+  its re-entry boundaries (`across_reentry`), and the tree-walker its runs
+  (`TrampolineGuard::enter`). Imports have no limit of their own, since a chain of
+  libraries is as long as there are libraries: their loads only grow the stack.
 
 `crates/patina-tests/tests/stack_cap_matrix.rs` holds each of these to a
 row.

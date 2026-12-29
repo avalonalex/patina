@@ -19,7 +19,7 @@
 //!   - `DesugarError`: The program was rejected before it ran
 
 use patina_core::error::SourceLocation;
-use patina_core::{ErrorDetail, ErrorKind, ExceptionKind, HeapFull};
+use patina_core::{ErrorDetail, ErrorKind, ExceptionKind, Heap, HeapFull, TaggedValue};
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone)]
@@ -113,6 +113,9 @@ pub enum EvalError {
 /// The message of the condition that a full heap raises.
 const HEAP_EXHAUSTED: &str = "heap exhausted";
 
+/// The message of the condition that a stack at its limit raises.
+const STACK_EXHAUSTED: &str = "stack exhausted";
+
 impl EvalError {
     /// The heap has no room under its limit (5e.9, #1057), and is as `full`
     /// says: raised as a non-continuable `&heap-exhausted`, an error object. A
@@ -134,6 +137,24 @@ impl EvalError {
                  It holds {held} bytes{grew}"
             ),
             irritants_display: full.to_string(),
+        }
+    }
+
+    /// Rust would call into the machine inside [`MAX_REENTRY_DEPTH`] calls of its
+    /// own (#1520): a non-continuable `&stack-exhausted`, an error object, whose
+    /// irritant is that limit. Both backends raise it, before the call.
+    ///
+    /// [`MAX_REENTRY_DEPTH`]: patina_core::walk::MAX_REENTRY_DEPTH
+    #[cold]
+    pub fn reentry_too_deep() -> Self {
+        let limit = patina_core::walk::MAX_REENTRY_DEPTH;
+        Self::SchemeException {
+            kind: ExceptionKind::StackExhausted,
+            message: format!(
+                "{STACK_EXHAUSTED}: {limit} calls that primitives made back into the program are \
+                 running, each inside the one before, and there may be no more"
+            ),
+            irritants_display: limit.to_string(),
         }
     }
 
@@ -316,11 +337,13 @@ impl EvalError {
             // A posted interrupt, raised at a poll (#701)
             EvalError::Interrupt => (ExceptionKind::Interrupt, "interrupted".to_string()),
 
-            // A full heap (5e.9): the message is the condition's name, and
-            // what it has to say its irritants, as the VM's stack's cap is
-            // (#907)
+            // A limit's: the message is the condition's name, and what it has
+            // to say its irritants ([`Self::limit_irritants`]).
             error if error.to_error_kind() == ErrorKind::HeapExhausted => {
                 (ExceptionKind::HeapExhausted, HEAP_EXHAUSTED.to_string())
+            }
+            error if error.to_error_kind() == ErrorKind::StackExhausted => {
+                (ExceptionKind::StackExhausted, STACK_EXHAUSTED.to_string())
             }
 
             // Already a Scheme exception - use its kind
@@ -347,8 +370,7 @@ impl EvalError {
     }
 
     /// What a `&heap-exhausted` says of its heap, the irritants of the
-    /// condition it raises ([`HeapFull::irritants`]); none for another error,
-    /// whose message says everything it has.
+    /// condition it raises ([`HeapFull::irritants`]); none for another error.
     pub fn heap_full(&self) -> Option<HeapFull> {
         match self {
             EvalError::SchemeException {
@@ -360,6 +382,25 @@ impl EvalError {
                 error.heap_full()
             }
             _ => None,
+        }
+    }
+
+    /// The irritants of the condition that a limit's error raises: what
+    /// [`Self::heap_full`] answers, or for [`Self::reentry_too_deep`] how many
+    /// re-entries there may be. None for another error, whose message says
+    /// everything it has.
+    pub fn limit_irritants(&self, heap: &Heap) -> Vec<TaggedValue> {
+        match self {
+            EvalError::SchemeException {
+                kind: ExceptionKind::StackExhausted,
+                irritants_display,
+                ..
+            } => (irritants_display.parse().ok())
+                .map_or_else(Vec::new, |limit| vec![TaggedValue::fixnum(limit)]),
+            EvalError::WithLocation { error, .. } | EvalError::WithDiagnostic { error, .. } => {
+                error.limit_irritants(heap)
+            }
+            _ => (self.heap_full()).map_or_else(Vec::new, |full| full.irritants(heap)),
         }
     }
 
@@ -437,9 +478,6 @@ impl From<ErrorDetail> for EvalError {
             ErrorKind::Internal => EvalError::InternalError(detail.message),
             ErrorKind::ControlFlow => EvalError::ContinuationEscape,
             ErrorKind::Interrupt => EvalError::Interrupt,
-            // The stack's is the VM's alone (#907): the tree-walker keeps no
-            // stack cap, and carries the condition only as a host or a test
-            // hands it one.
             ErrorKind::StackExhausted | ErrorKind::HeapExhausted => {
                 let irritants_display = detail.format_irritants();
                 EvalError::SchemeException {

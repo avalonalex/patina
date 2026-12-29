@@ -49,8 +49,7 @@ impl<'a> CpsEvaluator<'a> {
         let raised = exception_handlers.raise(&self.evaluator.heap.borrow());
         if let Some((handler, running)) = raised {
             let heap = self.evaluator.heap.borrow();
-            let full = err.heap_full();
-            let irritants = full.map_or_else(Vec::new, |full| full.irritants(&heap));
+            let irritants = err.limit_irritants(&heap);
             let exception_tagged = heap.alloc_exception(exception_kind, message, irritants);
             drop(heap);
 

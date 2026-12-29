@@ -247,10 +247,17 @@ impl<'a> CpsEvaluator<'a> {
         proc: TaggedValue,
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, EvalError> {
-        self.apply_from_direct_with(proc, args, Vec::new(), Vec::new(), HandlerChain::EMPTY)
+        self.apply_from_direct_with(
+            TrampolineGuard::enter(TrampolineKind::Callback)?,
+            proc,
+            args,
+            Vec::new(),
+            Vec::new(),
+            HandlerChain::EMPTY,
+        )
     }
 
-    /// Run `proc` on a nested trampoline under the given dynamic environment
+    /// Run `proc` on `trampoline`, a nested one, under the given dynamic environment
     /// — the three stacks of the step that is calling the primitive whose
     /// callback this is — and return what it returns.
     ///
@@ -273,6 +280,7 @@ impl<'a> CpsEvaluator<'a> {
     )]
     pub(super) fn apply_from_direct_with(
         &self,
+        trampoline: TrampolineGuard,
         proc: TaggedValue,
         args: Vec<TaggedValue>,
         prompt_stack: Vec<PromptFrame>,
@@ -280,7 +288,6 @@ impl<'a> CpsEvaluator<'a> {
         exception_handlers: HandlerChain,
     ) -> Result<TaggedValue, EvalError> {
         let env = self.evaluator.global_env.clone();
-        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback);
         let initial = StepResult::ApplyProc {
             proc,
             args,

@@ -102,9 +102,10 @@ pub(super) fn interrupt_p<'gc>(
 }
 
 /// (stack-exhausted? obj) - Returns #t if obj is the condition the VM raises
-/// when its stack reaches the soft limit under its cap (#907): an error
-/// object, so `error-object?` answers #t for it too. `(patina limits)`
-/// exports it. The tree-walker keeps no cap and never raises the condition.
+/// when its stack reaches the soft limit under its cap (#907), and both
+/// backends when calls that primitives make back into the program nest too deep
+/// (#1520): an error object, so `error-object?` answers #t for it too. `(patina
+/// limits)` exports it. The tree-walker keeps no cap.
 pub(super) fn stack_exhausted_p<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],

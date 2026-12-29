@@ -1,4 +1,5 @@
-//! Guards for the recursive walks of code, against what a program can write.
+//! Guards for the recursive walks of code, and for the machines' re-entries,
+//! against what a program can write.
 //!
 //! - **A cycle.** The reader accepts datum labels anywhere, so a program can
 //!   contain a form that contains itself: `#0=(list 1 #0#)`. A walk that
@@ -17,6 +18,13 @@
 //!   [`MAX_FORM_DEPTH`] with a syntax error a program can catch, as chibi
 //!   refuses past its `SEXP_MAX_ANALYZE_DEPTH`. Depth is bounded by that, not
 //!   by the stack a thread was given.
+//! - **Re-entry.** A machine runs a program's calls on a stack of its own, but
+//!   not one that Rust makes: a host's primitive that calls back runs the
+//!   procedure on a loop inside its own Rust call. A program that recursed
+//!   through one aborted the process about 2,400 calls deep on the main thread
+//!   (#1520), as did a chain of libraries each importing the next. So a re-entry
+//!   and an import ask [`ensure_sufficient_stack`] too, and re-entries nested
+//!   past [`MAX_REENTRY_DEPTH`] raise `&stack-exhausted`.
 //!
 //! [`Heap::spine`]: crate::heap::Heap::spine
 
@@ -40,9 +48,22 @@ use std::cell::Cell;
 /// macro's expansion `((lambda (a) …) 1)` adds an application and a `lambda`.
 pub const MAX_FORM_DEPTH: usize = 10_000;
 
+/// The most re-entries that may be running at once, each inside the one before:
+/// calls into a machine that Rust makes and waits for, a primitive's callback
+/// or a library's load among them (#1520). One more raises `&stack-exhausted`.
+///
+/// A backstop, as [`MAX_FORM_DEPTH`] is, for a recursion that does not end. It is
+/// what the levels hold that sets it, not the native stack, of which one takes
+/// about 3.5 KiB in a release build. Nothing collects beneath a callback, and a
+/// `guard` in each level has the VM copy its whole stack there: 0.8 GB by this
+/// depth, and 2.4 GB where the condition passes through them all. By 5,000 the
+/// copies fill the default heap, and that stops the process.
+pub const MAX_REENTRY_DEPTH: usize = 2_000;
+
 /// Room a walk must have left on the current stack segment to go on without
 /// moving: more than any stage uses between two calls of
-/// [`ensure_sufficient_stack`], in an unoptimized build too.
+/// [`ensure_sufficient_stack`], in an unoptimized build too. Between a re-entry and
+/// the next, the host's primitive that makes it is in there as well.
 const RED_ZONE: usize = 256 * 1024;
 
 /// The size of each segment [`ensure_sufficient_stack`] moves to. The pages

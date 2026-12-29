@@ -185,7 +185,9 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         proc: TaggedValue,
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, EvalError> {
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback)?;
         unhandled_is_final(self.cps.apply_from_direct_with(
+            trampoline,
             proc,
             args,
             self.prompt_stack.to_vec(),
@@ -220,7 +222,7 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         // On a run of its own that ends as `apply_proc`'s does: the primitive
         // waits for the value in Rust.
         let tree = patina_ir::CpsTransformer::new(&literals).transform(&core_expr, &EVAL_K.into());
-        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback);
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback)?;
         let initial = StepResult::Continue {
             expr: Rc::new(tree),
             env: Rc::clone(env),

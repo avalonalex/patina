@@ -581,7 +581,7 @@ fn the_hard_cap_inside_a_nested_loop_is_not_caught() {
 /// `stack-exhausted?` recognises that condition and nothing else: an
 /// ordinary error object, a raised datum, a primitive's error and values
 /// that are no condition answer `#f`, on both backends. The tree-walker
-/// keeps no cap and never raises the condition, and imports the library
+/// keeps no cap, so never raises the condition here, and imports the library
 /// all the same.
 #[test]
 fn the_predicate_answers_false_for_anything_else() {
