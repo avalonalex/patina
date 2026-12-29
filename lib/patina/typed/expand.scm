@@ -94,10 +94,6 @@
     (if (and (or m (alias? x)) (pair? (cdr env)) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
-    ;; Patina does not see that the macro in the body hides the other one, if that is at the top (#1508).
-    (if (and m (alias? x) (pair? (cdr env)) (not runs-in-a-body?) (assq x (frame-names (last env))))
-        (wrong (list "the template defines" (code x) "at the top, too, and Patina takes that one here:"
-                     "give this one another name")))
     ;; At the top of a program, Patina takes each name that is written so for this macro (#1448).
     (if (and m (alias? x) (null? (cdr env)))
         (wrong (list "the template has the name" (code x) "for this macro from nobody, and Patina takes every other"
@@ -718,9 +714,6 @@
            (reserve! b (list "a macro has looked for" (code b) "before, as a name that means nothing:"
                              "give this one another name"))
            #t)
-          ((and (macro? a) (pair? (cdr (macro-env a))))
-           (wrong (list "a macro looks for" (code p) "here, and that is a macro of a body: the"
-                        "systems do not agree whether it finds it")))
           ((and (not (eq? a b)) (eq? (spelled p) (spelled x))
                 (or (alias? p) (macro-defines-it? env)))
            (wrong (list "a macro looks for" (code p) "here, and finds another" (code x)

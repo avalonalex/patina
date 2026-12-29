@@ -95,7 +95,7 @@
   (gives 10 (up-to 10))
   (blames "typed: argument 1 of up-to has to be (n : Integer where (: limit Integer) (<= n limit)), and it is" 11 (up-to 11)))
 
-(test-group "in a form that exports something, nothing is at the top"        ; see #1508
+(test-group "in a form that exports something, nothing is at the top"
   (typed (export four)
     (define-syntax defm
       (syntax-rules ()
