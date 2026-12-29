@@ -1,0 +1,31 @@
+The libraries that have a file of types, for libraries.py, which says how this file is read.
+
+# srfi/141
+accepted; 16 procedures with type lines; 2 without.  0 believed.  Passed on by scheme/division
+right
+(define-syntax both (syntax-rules () ((_ e) (call-with-values (lambda () e) list))))
+(both (floor/ -5 2)) => (-3 1)
+(both (floor/ 5 -2)) => (-3 -1)
+(both (ceiling/ -5 2)) => (-2 -1)
+(both (ceiling/ 5 2)) => (3 -1)
+(both (truncate/ -5 2)) => (-2 -1)
+(both (round/ 7 2)) => (4 -1)
+(both (round/ 5 2)) => (2 1)
+(both (euclidean/ -5 2)) => (-3 1)
+(both (euclidean/ 5 -2)) => (-2 1)
+(both (balanced/ 5 2)) => (3 -1)
+(both (balanced/ -5 3)) => (-2 1)
+(list (floor-quotient -5 2) (ceiling-quotient -5 2) (truncate-quotient -5 2)) => (-3 -2 -2)
+(list (round-quotient -5 2) (euclidean-quotient -5 2) (balanced-quotient -5 2)) => (-2 -3 -2)
+(list (floor-remainder -5 2) (ceiling-remainder -5 2) (truncate-remainder -5 2)) => (1 -1 -1)
+(list (round-remainder -5 2) (euclidean-remainder -5 2) (balanced-remainder -5 2)) => (-1 1 -1)
+(: share (-> Integer (people : Integer where (< 0 people)) Integer))
+(define (share sweets people) (euclidean-quotient sweets people))
+(share 10 3) => 3
+wrong
+(ceiling/ 5 0) => 0 has to be
+(round-quotient 5 0) => I cannot see that (not (= 0 0))
+(euclidean-remainder "5" 2) => "5" has to be Integer
+(balanced/ 5) => 1 argument
+(ceiling-quotient 5 1.5) => 1.5 has to be
+(lambda (sweets people) (balanced-quotient 10 (length people))) => people

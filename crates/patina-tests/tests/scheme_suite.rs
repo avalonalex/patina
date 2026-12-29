@@ -206,7 +206,7 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/check-definitions.scm", 270),
     ("typed/check-earlier.scm", 141),
     ("typed/check-forms.scm", 267),
-    ("typed/check-indexes.scm", 63),
+    ("typed/check-indexes.scm", 72),
     ("typed/check-lemmas.scm", 38),
     ("typed/check-loops.scm", 279),
     ("typed/check-macros.scm", 225),

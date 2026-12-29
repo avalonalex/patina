@@ -1,11 +1,18 @@
-;; For lib/patina/bitvector.scm.  In every bit vector there are enough bytes for all bits, but a type
-;; cannot compare two fields of a record.  So what goes to the bytes is believed.
+;; For lib/patina/bitvector.scm.
+(define-type Bit (U 0 1))
 (: %make-u1vector (-> (length : Natural) Bytevector <u1vector>))
+(: %byte-count (-> Natural Natural))
 (: %check-index (-> <u1vector> Any Any Any))
-(: make-u1vector (-> Any Any * <u1vector>))
-(believe u1vector-ref (-> <u1vector> Any (U 0 1)))
-(believe u1vector-set! (-> <u1vector> Any Any Void))
-(: u1vector->list (-> <u1vector> (Listof (U 0 1))))
-(: list->u1vector (-> (Listof Any) <u1vector>))
-(: u1vector (-> Any * <u1vector>))
-(: u1? (-> Any Boolean : (U 0 1)))
+(: %bit-list-length (-> (l : (Listof Any)) (n : Natural where (= n (length l)))))
+(: u1? (-> Any Boolean : Bit))
+(: u1vector (-> Bit * <u1vector>))
+(: u1vector->list (-> (v : <u1vector>) (l : (Listof Bit) where (= (length l) (u1vector-length v)))))
+(: list->u1vector (-> (l : (Listof Bit)) (v : <u1vector> where (= (u1vector-length v) (length l)))))
+;; That the field of a new record holds what the constructor was given, the checker does not see.
+(believe make-u1vector
+  (case-> (-> (n : Natural) (v : <u1vector> where (= (u1vector-length v) n)))
+          (-> (n : Natural) Bit (v : <u1vector> where (= (u1vector-length v) n)))))
+;; In every bit vector there are enough bytes for all bits, but a type cannot compare two fields of a
+;; record.
+(believe u1vector-ref (-> (v : <u1vector>) (i : Natural where (< i (u1vector-length v))) Bit))
+(believe u1vector-set! (-> (v : <u1vector>) (i : Natural where (< i (u1vector-length v))) Bit Void))

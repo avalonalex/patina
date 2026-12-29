@@ -323,20 +323,24 @@
          (l (held-against any-list (last args) '() sc)) (after (learn l sc)))
     (cond ((not (eq? before complaints)) (value (or want 'any)))
           ((not after) (for-each look-at-it-too args) never)
-          (else (also (result-after l) (apply-to-list e args (result-type l) after want))))))
-(define (apply-to-list e args t sc want)        ; t: the type of the list, the last of the args
-  (let* ((b (beginning t)) (more (second b)) (n (length (first b)))
-         (element (lambda (i t)
+          (else (also (result-after l) (apply-to-list e args l after want))))))
+(define (apply-to-list e args l sc want)        ; l: the result for the list, the last of the args
+  (let* ((b (beginning (result-type l))) (more (second b)) (n (length (first b)))
+         (element (lambda (i t o)
                     (make-argument (let ((x (last e)))
                                      (cond ((= i 0) (list 'car x)) ((= i 1) (list 'cadr x))
                                            (else (list 'list-ref x i))))
-                                   #f (value t))))
+                                   #f (if o (named o t) (value t)))))
          (known (append (first-ones (cdr args) (- (length args) 2))
-                        (map element (numbers-below n) (first b))))
+                        (map element (numbers-below n) (first b)
+                             (places-in (result-object l) (numbers-below n)))))
          (f (made-for-arguments (car args) known (if (none? more) #f more) want)))
     (if (none? more) (apply-to f known sc want)
         (apply-to (as-a (open-ended (result-type f) (length known) (last e) more) f)
-                  (append known (list (element n more))) sc want))))
+                  (append known (list (element n more #f))) sc want))))
+(define (places-in l is)                ; what is there in the list l, or #f if that has no name
+  (define (place l i) (if (= i 0) (list 'car l) (place (list 'cdr l) (- i 1))))
+  (map (lambda (i) (and l (place l i))) is))
 (define (numbers-below n) (if (= n 0) '() (append (numbers-below (- n 1)) (list (- n 1)))))
 ;; The result for a procedure that gets these arguments, and maybe more of a type.  If a lambda
 ;; makes it, that learns from them what its parameters are.

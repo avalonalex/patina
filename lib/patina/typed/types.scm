@@ -98,8 +98,8 @@
       ((and or) (cons (car p) (map next (cdr p))))
       ((ge) (list 'ge (sum (second p))))
       (else (list (car p) (object (second p)) (type (third p)))))))
-(define (with-objects s p)              ; s: ((number . object) ...)
-  (changed-fact (lambda (o) (cond ((assv o s) => cdr) (else #f)))
+(define (with-objects s p)              ; s: ((object . object) ...)
+  (changed-fact (lambda (o) (cond ((assoc o s) => cdr) (else #f)))
                 (lambda (t) (with-objects-in-type s t)) p))
 (define (with-objects-in-type s t)      ; its conditions can mention what stands around them
   (define (but ids) (filter (lambda (b) (not (memv (car b) ids))) s))

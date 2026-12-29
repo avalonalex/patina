@@ -435,6 +435,62 @@
   (with-both length string-length bytevector-length 'done)
   done)
 
+;;; Optional arguments.  The type gives them names, and they are in the list of the rest.
+(good "where to end, if somebody says it"
+  (: total (case-> (-> (Vectorof Integer) Integer)
+                   (-> (v : (Vectorof Integer)) (end : Natural where (<= end (vector-length v))) Integer)))
+  (define (total v . rest)
+    (let ((end (if (pair? rest) (car rest) (vector-length v))))
+      (let loop ((i 0) (sum 0)) (if (< i end) (loop (+ i 1) (+ sum (vector-ref v i))) sum))))
+  (list (total (vector 1 2 3)) (total (vector 1 2 3) 2))
+  (6 3))
+(bad "nobody has said that it is a place"
+  (: total (case-> (-> (Vectorof Integer) Integer) (-> (Vectorof Integer) Natural Integer)))
+  (define (total v . rest)
+    (let ((end (if (pair? rest) (car rest) (vector-length v))))
+      (let loop ((i 0) (sum 0)) (if (< i end) (loop (+ i 1) (+ sum (vector-ref v i))) sum))))
+  (total (vector 1 2 3) 4))
+(good "a condition between two of them"
+  (: part (All (A) (-> (v : (Vectorof A)) (start : Natural)
+                       (end : Natural where (<= start end) (<= end (vector-length v)))
+                       (r : (Vectorof A) where (= (vector-length r) (- end start))))))
+  (define (part v . where) (vector-copy v (car where) (cadr where)))
+  (vector-ref (part (vector 'a 'b 'c 'd) 1 3) 1)
+  c)
+(bad "the two of them the wrong way round"
+  (: part (All (A) (-> (v : (Vectorof A)) (start : Natural)
+                       (end : Natural where (<= start end) (<= end (vector-length v))) (Vectorof A))))
+  (define (part v . where) (vector-copy v (cadr where) (car where)))
+  (part (vector 'a 'b 'c 'd) 1 3))
+(bad "a result that is as long as another argument says"
+  (: two (-> (m : Natural) (n : Natural) (r : (Vectorof Any) where (= (vector-length r) n))))
+  (define (two . sizes) (make-vector (car sizes) 0))
+  (vector-ref (two 1 5) 4))
+(good "handed on with apply"
+  (: tail (All (A) (-> (l : (Listof A)) (n : Natural where (<= n (length l)))
+                       (r : (Listof A) where (= (length r) (- (length l) n))))))
+  (define (tail l n) (list-tail l n))
+  (: tail-too (All (A) (-> (l : (Listof A)) (n : Natural where (<= n (length l)))
+                           (r : (Listof A) where (= (length r) (- (length l) n))))))
+  (define (tail-too . all) (apply tail all))
+  (length (tail-too '(a b c) 1))
+  2)
+(bad "handed on with one more in front"
+  (: place (-> (v : (Vectorof Any)) (i : Natural where (< i (vector-length v))) Any))
+  (define (place v i) (vector-ref v i))
+  (: later (-> (v : (Vectorof Any)) (i : Natural) (k : Natural where (< k (vector-length v))) Any))
+  (define (later v . is) (apply place v (list (+ (cadr is) (car is)))))
+  (later (vector 1 2) 1 1))
+(bad "the list is another one by then"
+  (: sized (-> (n : Natural) (r : (Vectorof Any) where (= (vector-length r) n))))
+  (define (sized . rest) (set! rest (list 1)) (make-vector (car rest) 0))
+  (vector-ref (sized 5) 4))
+(good "names for some, and any number after them"
+  (: pick (-> (v : (Vectorof Any)) (i : Natural where (< i (vector-length v))) Any * Any))
+  (define (pick v . rest) (if (null? (cdr rest)) (vector-ref v (car rest)) (cdr rest)))
+  (list (pick (vector 1 2) 1) (pick (vector 1 2) 1 'a 'b))
+  (2 (a b)))
+
 ;;; Constants below 0 are below 0.
 (refused "a constant that is no index"
   (: f (-> (x : -3) Any))
