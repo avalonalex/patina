@@ -5248,24 +5248,24 @@ they are easiest to read, with their lines of code, without comments:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `types.scm` | 388 | types as sets: what is in both, in one or the other, in the first and not in the second | 2, 3 |
-| `arithmetic.scm` | 247 | sums, and whether some of them can all be true | 10 |
-| `facts.scm` | 479 | what is known at a place, and whether something follows from it | 4, 10 |
-| `inside.scm` | 297 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
+| `types.scm` | 422 | types as sets: what is in both, in one or the other, in the first and not in the second | 2, 3 |
+| `arithmetic.scm` | 245 | sums, and whether some of them can all be true | 10 |
+| `facts.scm` | 429 | what is known at a place, and whether something follows from it | 4, 10 |
+| `inside.scm` | 290 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
 | `check.scm` | 763 | an expression, and what comes out of it; calls; complaints | 3, 5 |
-| `forms.scm` | 289 | `if`, `cond`, `let`, `lambda` and the other forms | 4 |
+| `forms.scm` | 386 | `if`, `cond`, `let`, `lambda` and the other forms | 4 |
 | `bodies.scm` | 728 | definitions, type lines, records | 5 |
-| `texts.scm` | 392 | procedures without a type line, and loops | 5, 8, 11 |
-| `rules.scm` | 392 | procedures for which a type says too little: `list`, `append`, `+`, `apply`, `map` | 9 |
-| `steady.scm` | 533 | which procedures of a program may stand in types | 12 |
-| `macros.scm` | 218 | `syntax-rules` | |
-| `notation.scm` | 557 | types as people write them, and back | 19 |
+| `texts.scm` | 421 | procedures without a type line, and loops | 5, 8, 11 |
+| `rules.scm` | 343 | procedures for which a type says too little: `list`, `append`, `+`, `apply`, `map` | 9 |
+| `steady.scm` | 160 | which procedures of a program may stand in types | 12 |
+| `macros.scm` | 175 | `syntax-rules` | |
+| `notation.scm` | 417 | types as people write them, and back | 19 |
 | `basics.scm` | 434 | the types of the standard procedures | 9 |
 | `shapes.scm`, `lists.scm` | 181 | how each form is written; small things | |
-| `front.scm` | 188 | `check-forms`, and how complaints are printed | 19 |
+| `front.scm` | 236 | `check-forms`, and how complaints are printed | 19 |
 | `words.scm`, `standard.scm`, `islands.scm` | 337 | `:` and the other words, what the names of standard Scheme mean at a place, `typed` and `use` | 16 |
 | `reader.scm`, `file.scm` | 395 | files, places in files, imports | 19 |
-| `guards.scm` | 431 | the border | 16 |
+| `guards.scm` | 286 | the border | 16 |
 | `proof.sld` | 72 | lemmas | 15 |
 
 Most of this is not deep, and it adds up: Scheme has some forty forms and 294 standard procedures, and each needs its
@@ -5286,30 +5286,30 @@ of files 600. In this order the files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
-| `arithmetic.scm` | 247 | sums, and whether some of them can all be true | 10 |
-| `complain.scm` | 116 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 479 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
-| `look.scm` | 265 | an expression, and what comes out of it | 3 |
-| `hints.scm` | 118 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 289 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 392 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
-| `lambdas.scm` | 110 | procedures, held against their type lines | 5 |
-| `calls.scm` | 295 | calls, and what `A` is at each of them | 5, 6 |
-| `texts.scm` | 392 | procedures without a type line, and loops | 5, 8 |
-| `guesses.scm` | 93 | what could stay true in every round of a loop | 8, 11 |
-| `cells.scm` | 167 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 431 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
-| `kept.scm` | 286 | does the program keep a continuation, and what can happen twice then | 7 |
-| `records.scm` | 136 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 533 | which tests of a program may stand in types, and what their answers mean | 12 |
-| `computed.scm` | 158 | types that a rule computes for each call | 13 |
-| `lemmas.scm` | 85 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
+| `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
+| `complain.scm` | 88 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `facts.scm` | 433 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
+| `look.scm` | 230 | an expression, and what comes out of it | 3 |
+| `hints.scm` | 115 | what helps, for a complaint that does not say it itself | 19 |
+| `forms.scm` | 273 | `if`, `cond`, `let` and the other forms | 4 |
+| `rules.scm` | 354 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
+| `lambdas.scm` | 99 | procedures, held against their type lines | 5 |
+| `calls.scm` | 259 | calls, and what `A` is at each of them | 5, 6 |
+| `texts.scm` | 342 | procedures without a type line, and loops | 5, 8 |
+| `guesses.scm` | 82 | what could stay true in every round of a loop | 8, 11 |
+| `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `definitions.scm` | 381 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `kept.scm` | 244 | does the program keep a continuation, and what can happen twice then | 7 |
+| `records.scm` | 122 | what a `define-record-type` defines | 7 |
+| `steady.scm` | 482 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `computed.scm` | 138 | types that a rule computes for each call | 13 |
+| `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 866 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 552 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 534 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `guards.scm` | 431 | what stands at the door of a form with `(export ...)` | 16 |
-| `imports.scm` | 290 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `known.scm` | 455 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
+| `imports.scm` | 255 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 612 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
