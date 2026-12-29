@@ -125,7 +125,7 @@ use super::execution_state::{ReturnFrame, push_abort_stub};
 use super::vm_state::gc_roots::switches;
 use super::vm_state::{
     Boundary, CaptureFrames, EvalCallee, LoopDriver, VmState, eval_closure, lend_for_load,
-    load_global_cold, loaded_library, poll_in_window, run_loop_until, vm_eval_expr,
+    load_global_cold, loaded_library, poll_in_window, route_error, run_loop_until, vm_eval_expr,
     vm_load_library,
 };
 use crate::compiler::liveness::destination;
@@ -3173,7 +3173,8 @@ pub(super) fn refuse_return(state: &mut VmState) -> VmError {
 /// Requires a live caller. Pushes one frame for `body`'s extent, and closes the
 /// prompts `body` leaves. Where a transfer leaves, the frames are the
 /// transfer's, and nothing is popped. A failure leaves the frames it was met in
-/// above the stub, as a failed nested loop does, where they say its location.
+/// above the stub, as a failed nested loop does, where they say its location; with
+/// none there, the stub's goes too, with the prompts.
 pub(super) fn above_callback_frame(
     state: &mut VmState,
     body: impl FnOnce(&mut VmState) -> Result<TaggedValue, VmError>,
@@ -3202,6 +3203,9 @@ pub(super) fn above_callback_frame(
         state.execution.pop_frame();
         state.execution.debug_assert_windows_tile();
     } else if state.pending_escape.is_none() && state.execution.depth() == waiting {
+        // No handler took the error, and the procedure had no frame. A prompt it
+        // opened goes with the stub's frame, which its depth is above.
+        state.execution.close_prompts(prompts);
         state.execution.pop_frame();
     }
     result
@@ -3240,6 +3244,10 @@ fn run_apply_proc(
             // transfer in *its* callback came out of there and no further: the
             // loop below takes it.
             Err(_) if state.escaped_to_here() => {}
+            // A primitive failed. The error is raised in here, as one that a
+            // closure meets is, so that a handler finds what the procedure
+            // opened, and one that aborts to it answers the primitive.
+            Err(e) if state.pending_escape.is_none() => route_error(state, e)?,
             Err(e) => return Err(e),
         }
         // A nested entry: no driver, so it never collects (#702).

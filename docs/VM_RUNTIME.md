@@ -885,6 +885,11 @@ raises an error a program can catch, in the frame that had called the primitive
 leaves again before its return, as a `guard` does to raise a condition no clause
 takes, is never refused.
 
+An error of the call itself, where the procedure is a primitive too and fails, is
+raised in the procedure's own loop, above that frame, as one that a closure meets
+is: a handler finds the prompt the procedure opened, if it is
+`call-with-continuation-prompt`, and an abort to it answers the primitive.
+
 Until #1066 there was no such frame. A callback's `return_reg` was a register no
 window has, and which call a return was for went by the depth of the stack. Two
 calls can have one depth: the first and the second comparison of one `member`, a

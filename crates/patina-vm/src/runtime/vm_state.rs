@@ -2803,7 +2803,7 @@ fn take_transfer(
 /// raised non-continuably in the innermost, after which the loop goes on
 /// with the handler's call, or answered when it is not catchable or no
 /// handler is installed, for the loop to return.
-fn route_error(state: &mut VmState, e: VmError) -> Result<(), VmError> {
+pub(super) fn route_error(state: &mut VmState, e: VmError) -> Result<(), VmError> {
     clear_failed_destination(state);
     // Attach source location from the current frame's code object if available.
     let e = attach_source_location(state, e);

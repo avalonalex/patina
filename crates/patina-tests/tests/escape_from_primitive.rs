@@ -1046,6 +1046,47 @@ fn what_a_callback_installs_by_being_a_control_primitive_ends_with_it() {
                  (list 'inner (abort-current-continuation t 'late)))))",
             "(outer late)",
         ),
+        // The body fails, a primitive called with no argument. The error is
+        // raised inside the prompt, as in a body that is a closure, and an abort
+        // there from its handler answers the comparison, which goes on. The VM
+        // raised it where `member` was called, with the prompt still open: this
+        // fix, at first, panicked there.
+        (
+            "(in-prompt (lambda () \
+               (with-exception-handler \
+                 (lambda (e) (abort-current-continuation t (lambda () #f))) \
+                 (lambda () \
+                   (list (prim-member car (list t t) call-with-continuation-prompt) \
+                         (abort-current-continuation t 'late))))))",
+            "(outer late)",
+        ),
+        (
+            "(in-prompt (lambda () \
+               (with-exception-handler \
+                 (lambda (e) (abort-current-continuation t (lambda () 'found))) \
+                 (lambda () \
+                   (list 'inner (pair? (prim-member car (list t) \
+                                                    call-with-continuation-prompt)))))))",
+            "(inner #t)",
+        ),
+        // The handler leaves the callback, and its prompt.
+        (
+            "(in-prompt (lambda () \
+               (guard (e (#t (list 'inner (abort-current-continuation t 'failed)))) \
+                 (list (prim-member car (list t) call-with-continuation-prompt)))))",
+            "(outer failed)",
+        ),
+        // Through `apply`, and a primitive that calls back between the two.
+        (
+            "(in-prompt (lambda () \
+               (with-exception-handler \
+                 (lambda (e) (abort-current-continuation t (lambda () 'found))) \
+                 (lambda () \
+                   (list 'inner (pair? (prim-member call-with-continuation-prompt \
+                                         (list (list prim-member t #f 1 '(1 2) car)) \
+                                         apply)))))))",
+            "(inner #t)",
+        ),
     ] {
         let program = format!("{PRELUDE} {program}")
             .replace("call/comp", "call-with-composable-continuation");
