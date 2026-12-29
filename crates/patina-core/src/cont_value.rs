@@ -172,6 +172,55 @@ impl<'a> Iterator for ContEnvIter<'a> {
     }
 }
 
+// ==================== SharedCont ====================
+
+/// The continuation a [`ContValue`] goes on to when it has done what it is
+/// for: the one of the `dynamic-wind`, `call-with-values` or
+/// `with-exception-handler` call it is a step of.
+///
+/// Shared, so that a clone copies one pointer. The evaluator clones a
+/// continuation each time it is looked up by name, once a call, and it was a
+/// `Box` until #769, whose clone copied every wrapper beneath it: a recursion
+/// through one of those calls took time quadratic in its depth.
+#[derive(Debug, Clone)]
+pub struct SharedCont(Rc<ContValue>);
+
+impl SharedCont {
+    pub fn new(cont: ContValue) -> Self {
+        SharedCont(Rc::new(cont))
+    }
+
+    /// The continuation itself, to go on with.
+    pub fn take(mut self) -> ContValue {
+        match Rc::get_mut(&mut self.0) {
+            Some(cont) => std::mem::replace(cont, ContValue::Halt),
+            None => ContValue::clone(&self.0),
+        }
+    }
+}
+
+impl std::ops::Deref for SharedCont {
+    type Target = ContValue;
+
+    fn deref(&self) -> &ContValue {
+        &self.0
+    }
+}
+
+impl Drop for SharedCont {
+    /// [`ContEnvNode`]'s rule, for a chain of these: a recursion whose calls
+    /// are each in tail position in a `dynamic-wind`'s body leaves one as deep
+    /// as itself, with no environment between (#769).
+    fn drop(&mut self) {
+        if crate::walk::has_stack_room() {
+            return;
+        }
+        if let Some(cont) = Rc::get_mut(&mut self.0) {
+            crate::walk::drop_deep(std::mem::replace(cont, ContValue::Halt));
+        }
+    }
+}
+
 // ==================== The levels a capture holds (#656) ====================
 
 /// What one continuation level holds beside its frames (#991, ruling 6
@@ -403,10 +452,9 @@ impl CpsContinuation {
     /// own pending continuations, and every wrapper above the first frame it
     /// meets, since a wrapper has no stamp. A recursion through
     /// `call-with-values` in tail position is a chain of wrappers with no
-    /// frame between them, so there a capture costs the chain's length. That
-    /// shape already costs the tree-walker its length at every call (#769):
-    /// 20,000 captures under 10,000 such wrappers ran 53.78 G instructions
-    /// before #656's walk and 53.73 G with it.
+    /// frame between them, so there a capture costs the chain's length: 20,000
+    /// captures under 10,000 such wrappers run 3.0 G instructions. (They ran
+    /// 53.7 G until #769, when every call copied the chain.)
     pub(crate) fn charge_levels(&self, epoch: u32) -> LevelCharge {
         let mut walk = LevelWalk::new(epoch);
         // The capture is a local continuation taken apart: its frame, a
@@ -556,7 +604,7 @@ pub enum ContValue {
     CallWithValuesConsumer {
         consumer: TaggedValue,
         #[trace(tail)]
-        original_cont: Box<ContValue>,
+        original_cont: SharedCont,
     },
     /// Special continuation for force
     /// When the thunk returns, cache the value and continue. Holds the
@@ -566,7 +614,7 @@ pub enum ContValue {
     ForceCache {
         promise: TaggedValue,
         #[trace(tail)]
-        original_cont: Box<ContValue>,
+        original_cont: SharedCont,
     },
     /// A resumable primitive's call has returned: resume the primitive at
     /// registry `index` with the `state` it kept and the value, then carry on
@@ -579,7 +627,7 @@ pub enum ContValue {
         index: usize,
         state: TaggedValue,
         #[trace(tail)]
-        original_cont: Box<ContValue>,
+        original_cont: SharedCont,
     },
     // Note: ParameterizeCleanup has been removed.
     // Parameterize is now a macro using dynamic-wind (lib/scheme/base/parameters.scm)
@@ -592,7 +640,7 @@ pub enum ContValue {
         #[trace(skip, reason = "a number minted per `dynamic-wind` call")]
         wind_id: u64,
         #[trace(tail)]
-        original_cont: Box<ContValue>,
+        original_cont: SharedCont,
     },
     /// The `before` thunk of a `dynamic-wind` call is running. When it returns,
     /// the extent is entered: its record is made and pushed, and `body` called.
@@ -609,7 +657,7 @@ pub enum ContValue {
         body: TaggedValue,
         /// The `dynamic-wind` call's continuation.
         #[trace(tail)]
-        original_cont: Box<ContValue>,
+        original_cont: SharedCont,
     },
     /// Special continuation for dynamic-wind after thunk completion
     /// After the "after" thunk returns, continue with the saved body result
@@ -617,7 +665,7 @@ pub enum ContValue {
         /// The result from the body (to pass through, as TaggedValue for efficiency)
         result_value: TaggedValue,
         #[trace(tail)]
-        original_cont: Box<ContValue>,
+        original_cont: SharedCont,
     },
     /// A continuation jump in progress: `value` is on its way to `target`,
     /// and a wind thunk between here and there is running. When the thunk
@@ -648,7 +696,7 @@ pub enum ContValue {
     /// When the thunk completes normally, take its handler off and continue
     ExceptionHandlerCleanup {
         #[trace(tail)]
-        original_cont: Box<ContValue>,
+        original_cont: SharedCont,
     },
     /// Special continuation for raise when handler returns
     /// For non-continuable raise: if handler returns, raise secondary exception
@@ -661,7 +709,7 @@ pub enum ContValue {
         original_exception: Option<TaggedValue>,
         /// For continuable: the continuation to continue with
         #[trace(tail)]
-        original_cont: Box<ContValue>,
+        original_cont: SharedCont,
     },
     /// The continuation of a prompt body: the boundary a delimited
     /// continuation is delimited by.
@@ -701,7 +749,7 @@ pub enum ContValue {
         one: bool,
         /// The prompt's continuation, which the handler's value goes to.
         #[trace(tail)]
-        cont: Box<ContValue>,
+        cont: SharedCont,
     },
     /// Where an `exit` lands: every extent has been left, so the process ends
     /// with `status`.
@@ -744,7 +792,7 @@ pub enum ContValue {
         /// The invoke site's continuation: where the resumed chain returns
         /// when it reaches its boundary.
         #[trace(tail)]
-        cont: Box<ContValue>,
+        cont: SharedCont,
     },
 }
 
@@ -825,6 +873,18 @@ mod level_tests {
             exception_handlers: HandlerChain::EMPTY,
             captured_cont_env: cont_env.clone(),
             resume: None,
+        }
+    }
+
+    /// A clone of a wrapped continuation is a pointer to the same one (#769),
+    /// and taking it out of one leaves the other whole.
+    #[test]
+    fn a_wrapped_continuation_is_shared_by_its_clones() {
+        let kept = SharedCont::new(ContValue::PromptBoundary { id: 7 });
+        let clone = kept.clone();
+        assert!(Rc::ptr_eq(&kept.0, &clone.0));
+        for taken in [clone.take(), kept.take()] {
+            assert!(matches!(taken, ContValue::PromptBoundary { id: 7 }));
         }
     }
 
@@ -945,7 +1005,7 @@ mod level_tests {
     #[test]
     fn a_wrapped_continuation_is_counted_through_its_wrappers() {
         let global = namespace();
-        let wrappers: [fn(Box<ContValue>) -> ContValue; 9] = [
+        let wrappers: [fn(SharedCont) -> ContValue; 9] = [
             |original_cont| ContValue::CallWithValuesConsumer {
                 consumer: TaggedValue::NULL,
                 original_cont,
@@ -991,7 +1051,7 @@ mod level_tests {
             let below = recursion(&global, &ContEnv::new(), 2);
             let pending = local(&frame(&global), &below);
             // Twice wrapped, as a `dynamic-wind` inside a `call-with-values`.
-            let wrapped = wrap(Box::new(wrap(Box::new(pending))));
+            let wrapped = wrap(SharedCont::new(wrap(SharedCont::new(pending))));
             let chain = returning_to(wrapped);
             assert_eq!(capture(&frame(&global), &chain).charge_levels(1).levels, 4);
         }
@@ -1027,7 +1087,7 @@ mod level_tests {
         k.resume = Some(ContValue::DynamicWindCleanup {
             after: TaggedValue::NULL,
             wind_id: 0,
-            original_cont: Box::new(local(
+            original_cont: SharedCont::new(local(
                 &frame(&global),
                 &recursion(&global, &ContEnv::new(), 2),
             )),
@@ -1068,7 +1128,7 @@ mod level_tests {
             target: Rc::clone(&target),
             value: TaggedValue::NULL,
             index: 0,
-            cont: Box::new(local(&frame(&global), &ContEnv::new())),
+            cont: SharedCont::new(local(&frame(&global), &ContEnv::new())),
         };
         assert_eq!(
             capture(&global, &returning_to(invoke))

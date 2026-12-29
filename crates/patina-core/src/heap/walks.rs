@@ -575,7 +575,7 @@ fn visit_env_chain<V: SlotVisitor + ?Sized>(visitor: &mut V, head: Rc<Environmen
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cont_value::ContValue;
+    use crate::cont_value::{ContValue, SharedCont};
     use crate::cps_expr::CpsExprKind;
     use crate::environment::{STAMP_CHARGED, STAMP_SHIFT};
     use crate::heap::HostId;
@@ -653,7 +653,7 @@ mod tests {
                 Rc::from("k"),
                 ContValue::CallWithValuesConsumer {
                     consumer: TaggedValue::fixnum(i as i64),
-                    original_cont: Box::new(ContValue::Local {
+                    original_cont: SharedCont::new(ContValue::Local {
                         param: Rc::from("v"),
                         body: Rc::clone(&body),
                         env: Rc::clone(&frame),
@@ -691,7 +691,7 @@ mod tests {
             Rc::from("k"),
             ContValue::CallWithValuesConsumer {
                 consumer: TaggedValue::fixnum(1),
-                original_cont: Box::new(ContValue::Local {
+                original_cont: SharedCont::new(ContValue::Local {
                     param: Rc::from("v"),
                     body,
                     env: frame,

@@ -10,10 +10,11 @@
 //!
 //! - `#[trace(skip, reason = "…")]` leaves the field out. The reason says what
 //!   the field holds instead of a value, and is required.
-//! - `#[trace(tail)]`, on an enum variant's `Box<Self>` field, continues the
-//!   trace with the value it points to, in a loop rather than a recursive
-//!   call, so a chain as deep as the program's recursion does not grow the
-//!   native stack (#617). A variant has one at most.
+//! - `#[trace(tail)]`, on an enum variant's field that points to another value
+//!   of the type (a `Box<Self>`, or anything else that dereferences to
+//!   `Self`), continues the trace with that value, in a loop rather than a
+//!   recursive call, so a chain as deep as the program's recursion does not
+//!   grow the native stack (#617). A variant has one at most.
 //!
 //! And one on the type: `#[trace(grows_stack_if = method)]` runs the trace
 //! under `walk::ensure_sufficient_stack_if(Self::method(self), ...)`, as every
@@ -27,8 +28,7 @@ use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Data, DeriveInput, Field, Fields, GenericArgument, Ident, LitStr, PathArguments,
-    Type, parse_macro_input, parse_quote,
+    Attribute, Data, DeriveInput, Field, Fields, Ident, LitStr, parse_macro_input, parse_quote,
 };
 
 #[proc_macro_derive(Trace, attributes(trace))]
@@ -46,7 +46,7 @@ enum Kind {
     Traced,
     /// Left out, with a reason.
     Skipped,
-    /// The `Box<Self>` the trace continues with.
+    /// The pointer to `Self` the trace continues with.
     Tail,
 }
 
@@ -65,7 +65,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let name = &input.ident;
     let body = match &input.data {
         Data::Struct(data) => {
-            let shape = shape(&data.fields, name, false)?;
+            let shape = shape(&data.fields, false)?;
             let Shape {
                 pattern, traces, ..
             } = shape;
@@ -82,7 +82,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             let mut arms = Vec::new();
             let mut any_tail = false;
             for variant in &data.variants {
-                let shape = shape(&variant.fields, name, true)?;
+                let shape = shape(&variant.fields, true)?;
                 any_tail |= shape.tail.is_some();
                 arms.push((&variant.ident, shape));
             }
@@ -90,7 +90,8 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 quote! { match *self {} }
             } else if any_tail {
                 // Each arm traces its fields, then gives the value its tail
-                // points to, or returns: the chain is walked in a loop.
+                // points to, or returns: the chain is walked in a loop. A
+                // tail that points to anything else does not compile.
                 let arms = arms.into_iter().map(|(variant, shape)| {
                     let Shape {
                         pattern,
@@ -175,7 +176,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
 /// Take `fields` apart: a binding for each traced field, `_` for each
 /// skipped one.
-fn shape(fields: &Fields, name: &Ident, in_enum: bool) -> syn::Result<Shape> {
+fn shape(fields: &Fields, in_enum: bool) -> syn::Result<Shape> {
     let mut traces = Vec::new();
     let mut tail = None;
     let mut parts = Vec::new();
@@ -192,12 +193,6 @@ fn shape(fields: &Fields, name: &Ident, in_enum: bool) -> syn::Result<Shape> {
                     return Err(syn::Error::new_spanned(
                         field,
                         "`tail` is for an enum's variants, whose chain ends at a variant without one",
-                    ));
-                }
-                if !is_box_of_self(&field.ty, name) {
-                    return Err(syn::Error::new_spanned(
-                        &field.ty,
-                        "a `tail` field is the `Box<Self>` the trace continues with",
                     ));
                 }
                 if tail.is_some() {
@@ -303,32 +298,6 @@ fn kind(field: &Field) -> syn::Result<Kind> {
     }
 }
 
-/// Whether `ty` is `Box<Self>` or `Box<Name<…>>`.
-fn is_box_of_self(ty: &Type, name: &Ident) -> bool {
-    let Type::Path(outer) = ty else {
-        return false;
-    };
-    let Some(last) = outer.path.segments.last() else {
-        return false;
-    };
-    if outer.qself.is_some() || last.ident != "Box" {
-        return false;
-    }
-    let PathArguments::AngleBracketed(args) = &last.arguments else {
-        return false;
-    };
-    let mut args = args.args.iter();
-    let (Some(GenericArgument::Type(Type::Path(inner))), None) = (args.next(), args.next()) else {
-        return false;
-    };
-    inner.qself.is_none()
-        && inner
-            .path
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident == "Self" || segment.ident == *name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::expand;
@@ -431,20 +400,10 @@ mod tests {
     }
 
     #[test]
-    fn a_tail_is_an_enum_variants_box_of_itself() {
+    fn a_variant_has_one_tail() {
         let error = expanded("struct S { #[trace(tail)] next: Box<S> }").unwrap_err();
         assert!(
             error.contains("`tail` is for an enum's variants"),
-            "{error}"
-        );
-        let error = expanded("enum E { A { #[trace(tail)] next: Box<Other> } }").unwrap_err();
-        assert!(
-            error.contains("the `Box<Self>` the trace continues with"),
-            "{error}"
-        );
-        let error = expanded("enum E { A { #[trace(tail)] next: Vec<E> } }").unwrap_err();
-        assert!(
-            error.contains("the `Box<Self>` the trace continues with"),
             "{error}"
         );
         let error = expanded(

@@ -6,7 +6,8 @@
 
 use super::CpsEvaluator;
 use super::types::{
-    ContEnv, ContValue, HandlerChain, PromptFrame, StepResult, TrampolineGuard, TrampolineKind,
+    ContEnv, ContValue, HandlerChain, PromptFrame, SharedCont, StepResult, TrampolineGuard,
+    TrampolineKind,
 };
 use crate::eval::error::EvalError;
 use patina_core::continuation::{WindStep, next_wind_step};
@@ -201,7 +202,7 @@ impl<'a> CpsEvaluator<'a> {
                     // Create a continuation that will cache the result
                     let force_cont = ContValue::ForceCache {
                         promise: value_tagged,
-                        original_cont: Box::new(cont),
+                        original_cont: SharedCont::new(cont),
                     };
 
                     // Thunk is already TaggedValue - use directly

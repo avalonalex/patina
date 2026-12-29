@@ -1688,7 +1688,7 @@ reachable another way. A third edge, `CompiledMacro.foreign_expansions`, stayed 
 (`trace_compiled_macro`, pinned by the sentinel test `compiled_macro_fields`). A proc-macro derive needs `syn` and
 `quote` as direct dependencies, which decision 14 held to the owner's approval, given on 2026-10-11: the derive is a
 proc-macro crate, `patina-trace-derive` ([#686]), with `proc-macro2` beside them, rather than the fallback, a
-`macro_rules!` declaration in `declare_layouts!`' style. An enum variant's `Box<Self>` chain is walked in a loop
+`macro_rules!` declaration in `declare_layouts!`' style. An enum variant's chain of pointers to `Self` is walked in a loop
 (`#[trace(tail)]`), since a continuation's chain is as deep as the program's recursion. It lands at stage 2 with the
 slot visitor, so 4b–4e reshape these structures under it, and 4f does not start without it: the tree-walker never moves
 (§11.4), so `move-all` never checks its payloads' traces. Until then, and for heap kinds until `declare_layouts!` (5a),
