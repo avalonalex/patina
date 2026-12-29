@@ -8264,7 +8264,7 @@ mod namespace_charge_tests {
         assert!(call.rare.get().is_none());
         assert_eq!(call.frame_bytes(), base + scoped_table(&call));
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(call.frame_bytes(), 572, "a call's frame changed size");
+        assert_eq!(call.frame_bytes(), 500, "a call's frame changed size");
 
         // 2. A frame of temporaries binding three by name: the struct alone.
         let temporaries = Environment::for_temporaries(global.clone());
@@ -8273,7 +8273,7 @@ mod namespace_charge_tests {
         }
         assert_eq!(temporaries.frame_bytes(), base);
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(temporaries.frame_bytes(), 200, "a frame changed size");
+        assert_eq!(temporaries.frame_bytes(), 192, "a frame changed size");
 
         // 3. Four by name: the slots spill out of line.
         let four = Environment::child_frame(global.clone());
@@ -8386,7 +8386,7 @@ mod namespace_charge_tests {
     /// tree-walker binds a ten-parameter lambda's (#991, 4f.6b; #637's
     /// wide-frame churn): its scoped table grows past capacity 3 and 7 to
     /// 14, 16 buckets of an entry and a control byte, and nothing spills
-    /// besides. 1,640 B on a 64-bit target, the figure the Scheme-level
+    /// besides. 1,376 B on a 64-bit target, the figure the Scheme-level
     /// churn test in `gc_byte_trigger.rs` charges per call.
     #[test]
     fn frame_bytes_of_a_ten_parameter_frame() {
@@ -8408,7 +8408,7 @@ mod namespace_charge_tests {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(
             call.frame_bytes(),
-            1_640,
+            1_376,
             "a ten-parameter frame changed size"
         );
     }

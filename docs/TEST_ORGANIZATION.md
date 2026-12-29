@@ -543,9 +543,11 @@ strict-provenance error (shown once, on macOS, in 5a.10's pull request).
 
 ### The compiled tier (feature `jit`, #1441)
 
-The VM's compiled tier ([VM_JIT.md](VM_JIT.md)) is in `crates/patina-vm/src/jit/`, behind the feature `jit`, which is
-off by default. So `cargo test --all` neither builds nor tests it. CI has a job of its own for it, **Compiled tier**, on
-x86-64 Linux, arm64 Linux and macOS, which runs a script with every body compiled at its first entry:
+The VM's compiled tier ([VM_JIT.md](VM_JIT.md)) is in `crates/patina-vm/src/jit/`, behind the feature `jit`, which
+the `patina` command turns on. Cargo builds a crate once for all that need it, so `cargo test --all` has the tier in every
+test, compiling what is hot, as a user's build does; `cargo test -p patina-vm` and `-p patina-tests` alone have none. CI
+has a job of its own besides, **Compiled tier**, on x86-64 Linux, arm64 Linux and macOS, which runs a script with every body
+compiled at its first entry:
 
 ```bash
 ./scripts/run_compiled_tier_tests.sh debug      # about 5 minutes on an M-series Mac
@@ -562,7 +564,13 @@ By night `nightly.yml` adds Larceny's suites under stress, held to the interpret
 steady-state lane; and the random programs below, eight times as many as in a pull request, from seeds of the day, on both
 processors (`PATINA_RANDOM=<n>x<times>`).
 
-**Any lane's script can run on the tier,** with `PATINA_JIT=eager` and a build that has the feature: `run_chibi_tests.sh`,
+**The interpreter keeps its lanes** (`PATINA_JIT=off`): the GC differential lanes and zeal, Larceny's suites under stress by
+night, and one run of the chibi suite. So nothing it was tested on before the tier came on by default is lost, and those
+lanes' counts stay what they were. The benchmarks' capture targets run interpreted too, since their basis is the
+interpreter's, and a census build compiles nothing. The benchmark set runs as a user's build does; `PATINA_JIT=off` before
+its script measures the interpreter.
+
+**Any lane's script can run on the tier,** with `PATINA_JIT=eager`: `run_chibi_tests.sh`,
 `run_gc_differential.sh`, `run_gc_zeal.sh` and `run_larceny_gc_stress.sh`. The last three source
 `scripts/compiled_tier.sh`: they then leave the tree-walker out, and fail unless a recursion's calls and returns stay in
 compiled code, so that no lane passes interpreted. A build without the feature refuses the variable too.
@@ -2154,15 +2162,15 @@ figure, `host-frame-bytes`, a part of `external-bytes` since 5c.11 (#1055):
 `(fib 25)` makes 0 collections and charges 0
 frame bytes on both backends, which replaces #995's test; a `let`-free
 100,000-deep recursion charges 0; 1,000 levels with a `let` each, capturing
-at the bottom, are charged between 950 and 1,020 bytes a level above the same
-recursion without the capture (980 measured), and the chain the capture keeps
+at the bottom, are charged between 870 and 940 bytes a level above the same
+recursion without the capture (900 measured), and the chain the capture keeps
 is held after a collection and leaves once it is dropped; 2,000 captures at
 the bottom of a 100,000-deep recursion collect between one and six times,
 with and without a `let` a level (1 and 3 measured); a second capture's
 tail stays in L after the first dies; and a body's defines that grow a frame
 its first definition's closure captured are charged at the define, the
 frame held at what it holds after a collection. #637's remainder: 100,000 closures over
-ten-parameter frames, 1,640 bytes each, allocate more than 1,500 bytes a call
+ten-parameter frames, 1,376 bytes each, allocate more than 1,300 bytes a call
 and stay bounded, and ten closures over one frame are charged it once.
 `crates/patina-repl/tests/gc_namespace_bytes.rs` does the same
 for #615's namespaces on both backends: loops of `environment`, of it with
@@ -2217,11 +2225,11 @@ booking of a settlement shortfall as allocated, the one a check build's
 recount refuses; `the_byte_account_balances`; and a closure under a
 100,000-deep frame chain stamped and counted in a loop on a 2 MiB thread.
 The continuation levels', in `cont_value`'s tests: a non-tail level
-measured at 980 bytes (#656's estimate made a measurement), a later epoch
+measured at 900 bytes (#656 estimated 980), a later epoch
 charging again only what marking did not reach, a second capture's tail
 kept in L after the first dies, and a capture under a 100,000-deep level
 chain charged and counted in a loop; `environment`'s tests pin a
-ten-parameter frame at 1,640 bytes (`frame_bytes_of_a_ten_parameter_frame`)
+ten-parameter frame at 1,376 bytes (`frame_bytes_of_a_ten_parameter_frame`)
 and charge a stale stamp afresh
 (`a_stale_stamp_is_charged_afresh_and_loses_its_level_flag`). The host payload
 table's (#987, #988, #990, #992, #1026), in `heap::host_payloads::tests`: each

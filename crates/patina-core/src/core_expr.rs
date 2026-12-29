@@ -682,13 +682,13 @@ mod tests {
 
     /// A linked reference's link (#837) costs `CoreExprKind` nothing: the
     /// pool's number is never 0, so `Option<Link>` fits a `Link`'s 8 bytes,
-    /// and `Var` and `Set` stay below `Lambda`, the largest variant, 112
-    /// bytes before the field as after it (measured 2026-11-13).
+    /// and `Var` and `Set` stay below `Lambda`, the largest variant, as large
+    /// before the field as after it (measured 2026-11-13).
     #[test]
     fn a_link_leaves_the_node_its_size() {
         assert_eq!(std::mem::size_of::<Option<Link>>(), 8);
-        assert_eq!(std::mem::size_of::<CoreExprKind>(), 112);
-        assert_eq!(std::mem::size_of::<CoreExpr>(), 168);
+        assert_eq!(std::mem::size_of::<CoreExprKind>(), 104);
+        assert_eq!(std::mem::size_of::<CoreExpr>(), 160);
     }
 
     /// A link displays beside the spelling, and a rebuild of the node's

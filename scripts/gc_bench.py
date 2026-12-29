@@ -425,8 +425,11 @@ ALLOCATOR_SETTINGS = 'Malloc'
 def run_environment():
     """The caller's environment as a measured run inherits it: without the
     interpreter's own settings (`PATINA_*`), which the runner then sets, and
-    without the allocator's (`ALLOCATOR_SETTINGS`)."""
-    return {k: v for k, v in os.environ.items() if not k.startswith(('PATINA_', ALLOCATOR_SETTINGS))}
+    without the allocator's (`ALLOCATOR_SETTINGS`). `PATINA_JIT` stays, so that
+    `PATINA_JIT=off` measures the interpreter; without it a run is compiled as
+    a user's is."""
+    return {k: v for k, v in os.environ.items()
+            if k == 'PATINA_JIT' or not k.startswith(('PATINA_', ALLOCATOR_SETTINGS))}
 
 
 FEATURE_TIMEOUT = 60

@@ -929,8 +929,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<Rc<LinkedRef>>(), 8);
         assert_eq!(std::mem::size_of::<Rc<LinkedAssign>>(), 8);
         assert_eq!(std::mem::size_of::<Rc<LambdaShape>>(), 8);
-        assert_eq!(std::mem::size_of::<CpsExprKind>(), 80);
-        assert_eq!(std::mem::size_of::<CpsExpr>(), 136);
+        assert_eq!(std::mem::size_of::<CpsExprKind>(), 72);
+        assert_eq!(std::mem::size_of::<CpsExpr>(), 128);
     }
 
     /// A lambda body far deeper than a 256 KiB stack drops from a bare

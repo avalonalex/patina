@@ -653,7 +653,7 @@ nested loop, an error's location. An arm that needs any of them ends with
 instruction, out of line. A panic that unwinds out of the loop writes them
 back too (`Drop`).
 
-**Compiled code** (#1441, the feature `jit`, off by default). With `TIER` the
+**Compiled code** (#1441, the feature `jit`, which the `patina` command has by default). With `TIER` the
 loop is a copy of its own, which counts the entries of each body where a frame
 is at its code's start, after the poll, and has the body compiled when it is
 due (`Running::enter_compiled`, `outside_compiled`). Compiled code runs on the
