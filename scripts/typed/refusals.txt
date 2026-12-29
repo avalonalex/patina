@@ -507,6 +507,8 @@ notation.scm: the number of arguments is not right:
     twice
 notation.scm: in a condition this has to be
     twice
+notation.scm: this field can be changed, and so a type cannot read it:
+    twice
 notation.scm: this is not a test:
     twice
 notation.scm: this is not a test that a type can use:

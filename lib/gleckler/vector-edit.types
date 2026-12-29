@@ -1,5 +1,5 @@
 ;; For lib/gleckler/vector-edit.scm.  There is a macro too, vector-edit: that is checked where a program
-;; uses it.
+;; uses it.  It fills a new vector piece by piece, so nobody knows what the elements are in the end.
 (: vector-replace-one
    (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) A
                 (r : (Vectorof A) where (= (vector-length r) (vector-length v))))))
@@ -9,6 +9,10 @@
    (-> (v : Vector) (start : Natural) (end : Natural where (<= start end) (<= end (vector-length v)))
        (r : Vector where (= (vector-length r) (- (vector-length v) (- end start))))))
 (believe vector-without
-   (All (A) (-> (v : (Vectorof A)) (start : Natural)
-                (end : Natural where (<= start end) (<= end (vector-length v)))
-                (r : (Vectorof A) where (= (vector-length r) (- (vector-length v) (- end start)))))))
+   (All (A)
+     (case-> (-> (v : (Vectorof A)) (start : Natural)
+                 (end : Natural where (<= start end) (<= end (vector-length v)))
+                 (r : (Vectorof A) where (= (vector-length r) (- (vector-length v) (- end start)))))
+             (-> (v : Vector) (start : Natural)
+                 (end : Natural where (<= start end) (<= end (vector-length v)))
+                 (r : Vector where (= (vector-length r) (- (vector-length v) (- end start))))))))

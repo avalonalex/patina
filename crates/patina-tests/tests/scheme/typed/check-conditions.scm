@@ -544,11 +544,17 @@
   2)
 (says "a field that can change"
   ("less: in (: less (-> (b : Box where (< 0 (box-size b))) Natural))"
-   "   here this is not the one of standard Scheme, and so a type cannot use it: box-size")
+   "   this field can be changed, and so a type cannot read it: (box-size b)")
   (: make-box (-> Natural Box))
   (define-record-type Box (make-box size) box? (size box-size set-size!))
   (: less (-> (b : Box where (< 0 (box-size b))) Natural))
   (define (less b) (- (box-size b) 1)))
+(says "a length of the program's own"
+  ("at: in (: at (-> (v : Vector) (i : Natural where (< i (vector-length ...))) ...))"
+   "   here this is not the one of standard Scheme, and so a type cannot use it: vector-length")
+  (define (vector-length v) 5)
+  (: at (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any))
+  (define (at v i) i))
 (says "a type in a test of its own"
   ("in (define-type T (x : (U Integer (Listof T)) where (if x 1 2)))"
    "   this type stands in a test of its own")
@@ -1135,5 +1141,149 @@
         (define (get i) (vector-ref (vector 7 8 9) i)) 1 1)
   (bad "before its definition" (define-type Small (i : Index where (< i 3))) (define-type Index (n : Nothing where (<= 0 n)))
        (: get (-> Small Integer)) (define (get i) (vector-ref (vector 7 8 9) i)) (get 2) (car '())))
+
+;;; What a reader of the course expected to be accepted (#1315).
+(test-group "a comparison of numbers that need not be whole"
+  (good "not 0, for a real number"
+    (: inverse (-> Real Real))
+    (define (inverse x) (if (= x 0) 0 (/ 1 x)))
+    (list (inverse 4) (inverse 0) (inverse 0.5) (inverse 1/2))
+    (1/4 0 2.0 2))
+  (bad "not 1" (: inverse (-> Real Real)) (define (inverse x) (if (= x 1) 0 (/ 1 x))) (inverse 0))
+  (bad "the wrong side" (: inverse (-> Real Real)) (define (inverse x) (if (= x 0) (/ 1 x) 0)) (inverse 0))
+  (good "zero?" (: inverse (-> Rational Rational)) (define (inverse x) (if (zero? x) 0 (/ 1 x))) (inverse 2/3) 3/2)
+  (good "positive?" (: inverse (-> Real Real)) (define (inverse x) (if (positive? x) (/ 1 x) 0)) (inverse 2) 1/2)
+  (bad "not negative" (: inverse (-> Real Real)) (define (inverse x) (if (negative? x) 0 (/ 1 x))) (inverse 0))
+  (good "between two" (: inverse (-> Real Real)) (define (inverse x) (if (< 0 x 10) (/ 1 x) 0)) (inverse 5) 1/5)
+  (bad "0 is between them" (: inverse (-> Real Real)) (define (inverse x) (if (< -1 x 10) (/ 1 x) 0)) (inverse 0))
+  (good "for anything" (: inverse (-> Any Any))
+        (define (inverse x) (if (and (number? x) (not (= x 0))) (/ 1 x) 0)) (list (inverse 2) (inverse 0) (inverse "0"))
+        (1/2 0 0))
+  (good "what is needed" (: inverse (-> (x : Real where (not (= x 0))) Real))
+        (define (inverse x) (/ 1 x))
+        (: f (-> Real Real)) (define (f x) (if (= x 0) 0 (inverse x))) (+ (inverse 2) (f 4)) 3/4)
+  (bad "0 is not what is needed" (: inverse (-> (x : Real where (not (= x 0))) Real))
+       (define (inverse x) (/ 1 x)) (inverse 0))
+  (good "tested as a real number, and whole then"
+    (: get (-> Real (Vectorof Integer) Integer))
+    (define (get x v) (if (and (<= 0 x) (< x (vector-length v)) (exact-integer? x)) (vector-ref v x) -1))
+    (list (get 1 (vector 5 6)) (get 2 (vector 5 6)) (get 0.5 (vector 5 6)))
+    (6 -1 -1))
+  (bad "one too far"
+    (: get (-> Real (Vectorof Integer) Integer))
+    (define (get x v) (if (and (<= 0 x) (<= x (vector-length v)) (exact-integer? x)) (vector-ref v x) -1))
+    (get 2 (vector 5 6)))
+  (bad "not whole"
+    (: get (-> Real (Vectorof Integer) Integer))
+    (define (get x v) (if (and (<= 0 x) (< x (vector-length v))) (vector-ref v x) -1))
+    (get 0.5 (vector 5 6)))
+  ;; 0.0 is as large as 0, and of 0.0 it does not know more than that it is no whole number.
+  (bad "as large as 0, and not 0"
+    (: get (-> Real (Vectorof Integer) Integer))
+    (define (get x v) (if (and (= x 0) (< 0 (vector-length v))) (vector-ref v x) -1))
+    (get 0.0 (vector 5 6))))
+(test-group "the value of a sum"
+  (good "where it is wanted" (: f (-> Integer (n : Integer where (= n 3)))) (define (f x) (+ 1 2)) (list (f 0) (ann (* 2 3) 6)) (3 6))
+  (says "another one" ("in (ann (- 3 1) 1)" "   (- 3 1) is 2 and has to be 1") (ann (- 3 1) 1))
+  (says "one of two" ("f: in (if (= x 0) (+ 1 2) (* 4 1))" "   (* 4 1) is 4 and has to be (U 3 5)")
+        (: f (-> Integer (U 3 5))) (define (f x) (if (= x 0) (+ 1 2) (* 4 1)))))
+(test-group "apply, after a test of the length"
+  (good "three" (: f (-> (Listof Integer) Integer))
+        (define (add a b c) (+ a b c))
+        (define (f l) (if (= (length l) 3) (apply add l) 0)) (list (f '(1 2 3)) (f '(1 2))) (6 0))
+  (bad "two" (: add (-> Integer Integer Integer Integer)) (define (add a b c) (+ a b c))
+       (: f (-> (Listof Integer) Integer)) (define (f l) (if (= (length l) 2) (apply add l) 0)) (f '(1 2)))
+  (good "one before them" (: add (-> Integer Integer Integer Integer)) (define (add a b c) (+ a b c))
+        (: f (-> (Listof Integer) Integer)) (define (f l) (if (= (length l) 2) (apply add 1 l) 0)) (f '(1 2)) 4)
+  (good "a lambda" (: f (-> (Listof Integer) Integer))
+        (define (f l) (if (= (length l) 2) (apply (lambda (a b) (- a b)) l) 0)) (f '(5 1)) 4)
+  (bad "a string is wanted" (: f (-> (Listof Integer) Integer))
+       (define (f l) (if (= (length l) 2) (apply (lambda (a b) (string-length b)) l) 0)) (f '(5 1)))
+  (good "a condition" (: f (-> (l : (Listof Integer) where (= (length l) 2)) Integer)) (define (f l) (apply - l)) (f '(5 1)) 4)
+  (says "the second must not be 0" ("f: in (apply quotient l)" "   I cannot see that (not (= (car (cdr l)) 0))"
+                                    "   it is not so if (= (car (cdr l)) 0)")
+        (: f (-> (Listof Integer) Integer)) (define (f l) (if (= (length l) 2) (apply quotient l) 0)))
+  (good "and is not" (: f (-> (Listof Integer) Integer))
+        (define (f l) (if (and (= (length l) 2) (not (= 0 (cadr l)))) (apply quotient l) 0)) (f '(7 2)) 3)
+  (refused "one or two" (: add (-> Integer Integer Integer)) (define (add a b) (+ a b))
+           (: f (-> (Listof Integer) Integer)) (define (f l) (if (<= 1 (length l) 2) (apply add l) 0))))
+
+;;; What the types of the libraries need (#1315): a loop over the fixnums of SRFI 143, for one.
+(test-group "what a yes of a procedure says"
+  (good "of two numbers"
+    (: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a)))))
+    (define (less? a b) (< a b))
+    (: get (-> Vector Natural Any)) (define (get v i) (if (less? i (vector-length v)) (vector-ref v i) 'none))
+    (list (get (vector 1 2) 1) (get (vector 1 2) 2)) (2 none))
+  (bad "the next one"
+    (: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a)))))
+    (define (less? a b) (< a b))
+    (: get (-> Vector Natural Any))
+    (define (get v i) (if (less? i (vector-length v)) (vector-ref v (+ i 1)) 'none)) (get (vector 1 2) 1))
+  (good "a no"
+    (: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a)))))
+    (define (less? a b) (< a b))
+    (: get (-> Vector Natural Any)) (define (get v i) (if (less? i (vector-length v)) 'some (- i (vector-length v))))
+    (: from (-> Vector Natural Vector)) (define (from v i) (if (less? (vector-length v) i) v (vector-copy v i)))
+    (list (get (vector 1 2) 5) (from (vector 1 2) 1)) (3 #(2)))
+  (bad "a no, one too far"
+    (: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a)))))
+    (define (less? a b) (< a b))
+    (: from (-> Vector Natural Any)) (define (from v i) (if (less? (vector-length v) i) v (vector-ref v i)))
+    (from (vector 1 2) 2))
+  (refused "a no that says too much"
+    (: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (< b a)))))
+    (define (less? a b) (< a b)))
+  (good "or a value that is no yes"
+    (: place (-> (l : (Listof Symbol)) Symbol (r : (U Natural #f) where (if r (< r (length l)) (= 0 0)))))
+    (define (place l x)
+      (let loop ((n (length l)) (i 0))
+        (cond ((<= (length l) i) #f) ((eq? x (list-ref l i)) i) (else (loop n (+ i 1))))))
+    (: name (-> (Listof Symbol) Symbol)) (define (name l) (let ((i (place l 'b))) (if i (list-ref l i) 'none)))
+    (list (name '(a b)) (name '(a))) (b none))
+  (good "a loop"
+    (: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a)))))
+    (define (less? a b) (< a b))
+    (: total (-> (Vectorof Integer) Integer))
+    (define (total v) (let loop ((i 0) (n 0)) (if (less? i (vector-length v)) (loop (+ i 1) (+ n (vector-ref v i))) n)))
+    (total (vector 1 2 3)) 6))
+(test-group "another name for a standard procedure"
+  (good "less?"
+    (: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a)))))
+    (define less? <)
+    (: get (-> Vector Natural Any)) (define (get v i) (if (less? i (vector-length v)) (vector-ref v i) 'none))
+    (list (get (vector 1 2) 1) (get (vector 1 2) 2)) (2 none))
+  (refused "of another one"
+    (: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a))))) (define less? <=))
+  (good "with any number too"
+    (: less? (case-> (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a))))
+                     (-> Integer Integer Integer * Boolean)))
+    (define less? <) (list (less? 1 2) (less? 1 2 2)) (#t #f))
+  (good "plus"
+    (: plus (-> (a : Integer) (b : Integer) (c : Integer where (= c (+ a b))))) (define plus +)
+    (: get (-> (v : Vector where (= (vector-length v) 3)) Any)) (define (get v) (vector-ref v (plus 1 1)))
+    (get (vector 1 2 3)) 3)
+  (refused "minus is not plus"
+    (: plus (-> (a : Integer) (b : Integer) (c : Integer where (= c (+ a b))))) (define plus -))
+  (refused "a string"
+    (: less? (-> (a : Integer) (b : String) (r : Boolean where (if r (= a a) (= a a))))) (define less? <)))
+(test-group "a field in a type"
+  (good "a record of the program"
+    (: make-room (-> (size : Natural) room)) (define-record-type room (make-room size) room? (size room-size))
+    (: place (-> (r : room) (i : Natural where (< i (room-size r))) Natural)) (define (place r i) (- (room-size r) i 1))
+    (let ((r (make-room 3))) (if (< 2 (room-size r)) (place r 2) 9)) 0)
+  (refused "one too far"
+    (: make-room (-> (size : Natural) room)) (define-record-type room (make-room size) room? (size room-size))
+    (: place (-> (r : room) (i : Natural where (<= i (room-size r))) Natural)) (define (place r i) (- (room-size r) i 1)))
+  (good "a value with the name of its type"
+    (: make-point (-> Integer point)) (define-record-type point (make-point x) point? (x point-x))
+    (: get (-> (point : point where (< 0 (point-x point) 3)) Vector Any))
+    (define (get point v) (if (= (vector-length v) 3) (vector-ref v (point-x point)) 0))
+    (let ((p (make-point 2))) (if (< 0 (point-x p) 3) (get p (vector 7 8 9)) 'none)) 9)
+  (bad "a value with the name of its type, and nobody has asked"
+    (: make-point (-> Integer point)) (define-record-type point (make-point x) point? (x point-x))
+    (: get (-> (point : point where (< 0 (point-x point) 3)) Vector Any))
+    (define (get point v) (if (= (vector-length v) 3) (vector-ref v (point-x point)) 0))
+    (get (make-point -1) (vector 7 8 9))))
 
 (test-end)

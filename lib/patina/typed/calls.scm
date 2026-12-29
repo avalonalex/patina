@@ -132,11 +132,18 @@
             ;; after a complaint, what is not known is anything, so that the look can go on
             (guess (if (eq? before complaints) guess
                        (map (lambda (b) (if (none? (cdr b)) (cons (car b) 'any) b)) guess)))
-            (r (value (here (substitute guess (fn-result f))))))
+            (r (result-of-call (here (substitute guess (fn-result f))))))
        (also (apply conj (map result-after rs))
          (if (fn-test f)
              (answer-about r (car rs) (map (lambda (t) (here (substitute guess t))) (fn-test f)))
              r))))))
+;; What a call gives.  A condition can say what a yes of it means, and what a no, and then it is about
+;; a value with a name.
+(define (result-of-call t)
+  (let ((r (value t)))
+    (if (or (not (tagged? t 'such)) (fits? t 'false) (none? (meet t 'false))) r
+        (let* ((r (with-object 'answer r)) (o (result-object r)))
+          (make-result t (list 'isnt o 'false) (list 'is o 'false) (result-after r) o)))))
 (define (with-a-name a)
   (let ((r (argument-result a)))
     (if (not r) a
@@ -209,6 +216,21 @@
                   (fit (join* (map (lambda (t) (with-parameters-of p t)) (parts (result-type r))))
                        p s))))
           s)))
+  (define (fine? id t s)                ; are those that make a procedure good for t in the place of id?
+    (every? (lambda (p)
+              (let ((a (car p)) (new (substitute (list (cons id t)) (cdr p))))
+                (or (equal? new (cdr p))
+                    (attempt (lambda ()
+                               (look (argument-expression a) (argument-scope a) (wanted-so-far new s open?)))))))
+            lambdas))
+  ;; What passes a test was a value before.  So number? finds the Integers in a (U Integer String).
+  (define (passed pair guess)
+    (let* ((p (cdr pair)) (test (and (tagged? p 'fn) (fn-test p))) (b (and test (first test)))
+           (r (or (argument-result (car pair)) (argument-guessed (car pair)))))
+      (if (not (and r (tagged? b 'var) (open? b) (not (memq '- (signs (second b) (fn-result f)))))) guess
+          (let* ((old (substitute guess b)) (new (meet (substitute guess (first (fn-params p))) old))
+                 (better (cons (cons (second b) new) guess)))
+            (if (and (not (equal? new old)) (fits? (result-type r) (substitute better p))) better guess)))))
   (define-values (procedures others)
     (separated (lambda (p) (procedure? (car (types (car p))))) known))
   (define given                         ; the variables that say what a procedure gets
@@ -251,7 +273,9 @@
                                    (fit t (list 'var id) s) s)))
                            s more)))
         (cond ((equal? larger s)
-               (map (lambda (id) (cons id (best id (fn-result f) new))) ids))
+               (fold passed
+                     (map (lambda (id) (cons id (best id (fn-result f) new (lambda (t) (fine? id t new))))) ids)
+                     pairs))
               ((> rounds 6) (wrong it-grows))
               (else (next larger (+ rounds 1))))))))
 ;; Not the ones inside of it either.
@@ -282,23 +306,34 @@
 ;; The type that says most about the result.  That is the smallest one, if the result only gives
 ;; such values, and the largest one, if it only takes them.  If it does both, as a vector does, then
 ;; it may be given other values soon.  And if nothing is known, what is wanted may say more.
-(define (best id result s)
+;; fine? asks the arguments that make a procedure: they have been read with the smallest one only.
+(define (best id result s fine?)
   (let* ((least (solution-now (list 'var id) s)) (signs (signs id result)) (uppers (uppers-of id s))
          (most (fold (lambda (u t) (meet (solution-now u s) t)) 'any uppers)))
     (cond ((and (pair? uppers) (or (none? least) (null? signs))) most)
           ((not (memq '- signs)) least)
-          ((not (memq '+ signs)) most)
+          ((not (memq '+ signs))
+           (or (any? (lambda (t) (and (or (none? least) (and (fits? t most) (fine? t))) t))
+                     (list most (general-type least)))
+               least))
           ((or (pair? uppers) (exactly?)) least)
           (else (general-type least)))))
 (define (signs id t)                    ; does t give the variable id (+), or take it (-)?
-  (define (all ts) (append-map (lambda (t) (signs id t)) ts))
   (define (turned signs) (map (lambda (s) (if (eq? s '+) '- '+)) signs))
-  (case (tag t)
-    ((var) (if (eqv? id (second t)) '(+) '()))
-    ((or pair many both) (all (cdr t)))
-    ((such) (signs id (third t)))
-    ((fn) (append (turned (all (fn-params t))) (if (fn-rest t) (turned (signs id (fn-rest t))) '())
-                  (signs id (fn-result t)) (if (memv id (type-variables (fn-test t))) '(+ -) '())))
-    ((use own) (if (memq (second t) '(Listof Promiseof)) (all (cddr t))
-                   (if (memv id (type-variables t)) '(+ -) '())))
-    (else (if (memv id (type-variables t)) '(+ -) '()))))
+  (let look ((t t) (inside '()))        ; inside: the names of the types that we look into
+    (define (all ts) (append-map (lambda (t) (look t inside)) ts))
+    (define (within signs)
+      (if (memv (second t) inside) '() (begin (set! inside (cons (second t) inside)) (signs))))
+    (define (field t changes?)          ; it gives, and if it can be written to, it takes too
+      (let ((found (look t inside))) (if changes? (append found (turned found)) found)))
+    (case (and (memv id (type-variables t)) (tag t))
+      ((#f) '())
+      ((var) '(+))
+      ((or pair many both) (all (cdr t)))
+      ((such) (look (third t) inside))
+      ((fn) (append (turned (all (fn-params t))) (turned (all (if (fn-rest t) (list (fn-rest t)) '())))
+                    (look (fn-result t) inside)
+                    (if (memv id (type-variables (fn-test t))) '(+ -) '())))
+      ((use) (within (lambda () (all (parts (unfold t))))))
+      ((rec) (within (lambda () (apply append (map field (field-types t) (record-changes (second t)))))))
+      (else (if (and (tagged? t 'own) (eq? (second t) 'Promiseof)) (all (cddr t)) '(+ -))))))

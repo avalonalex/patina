@@ -18,7 +18,7 @@
 //! Each takes the context (#706).
 
 use crate::registry::PrimitiveRegistry;
-use num_bigint::BigInt;
+use num_bigint::{BigInt, Sign};
 use patina_core::{Cx, TaggedValue, Value};
 use patina_runtime::{Arity, EvalError};
 
@@ -140,31 +140,33 @@ fn arithmetic_shift<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> PrimResult<'g
             }
         }
     }
-    let (n, count) = {
-        let n = int_arg("arithmetic-shift", args[0], cx)?;
-        let count = args[1].as_fixnum().ok_or_else(|| {
-            EvalError::TypeError("arithmetic-shift: shift count must be a fixnum".to_string())
-        })?;
-        (n, count)
-    };
+    let n = int_arg("arithmetic-shift", args[0], cx)?;
+    let count = int_arg("arithmetic-shift", args[1], cx)?;
+    // However large the count is, zero stays zero, and a right shift past the
+    // width leaves the sign (#1504).
+    if n.sign() == Sign::NoSign {
+        return Ok(Value::fixnum(0));
+    }
+    if count.sign() == Sign::Minus {
+        let shifted = match usize::try_from(count.magnitude()) {
+            Ok(shift) => n >> shift,
+            Err(_) if n.sign() == Sign::Minus => BigInt::from(-1),
+            Err(_) => BigInt::ZERO,
+        };
+        return Ok(int_result(shifted, cx));
+    }
     // num-bigint allocates the whole result up front, so an unguarded absurd
     // left-shift count ((expt 2 40) bits is ~137 GB) aborts the process in the
     // allocator instead of raising. Cap it at 2^30 bits — a 128 MiB integer,
     // far beyond any legitimate program — so the failure stays a catchable
-    // Scheme error, consistent with the bignum-count rejection above. Right
-    // shifts only ever shrink the operand and need no cap.
-    const MAX_LEFT_SHIFT: i64 = 1 << 30;
-    if count > MAX_LEFT_SHIFT {
-        return Err(EvalError::TypeError(format!(
+    // Scheme error.
+    const MAX_LEFT_SHIFT: usize = 1 << 30;
+    match usize::try_from(&count) {
+        Ok(shift) if shift <= MAX_LEFT_SHIFT => Ok(int_result(n << shift, cx)),
+        _ => Err(EvalError::TypeError(format!(
             "arithmetic-shift: shift count {count} exceeds the supported maximum of {MAX_LEFT_SHIFT}"
-        )));
+        ))),
     }
-    let shifted = if count >= 0 {
-        n << (count as usize)
-    } else {
-        n >> ((-count) as usize)
-    };
-    Ok(int_result(shifted, cx))
 }
 
 /// Population count. For a negative argument SRFI 151 counts *zero* bits,
@@ -177,7 +179,7 @@ fn bit_count<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> PrimResult<'gc> {
     let n = int_arg("bit-count", args[0], cx)?;
     // SRFI 151 counts zero bits for a negative argument, which is the same as
     // counting one bits of its complement -- finite despite the sign extension.
-    let counted = if n.sign() == num_bigint::Sign::Minus {
+    let counted = if n.sign() == Sign::Minus {
         !n
     } else {
         n
@@ -194,7 +196,7 @@ fn integer_length<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> PrimResult<'gc>
         return Ok(Value::fixnum(i64::from(64 - n.leading_zeros())));
     }
     let n = int_arg("integer-length", args[0], cx)?;
-    let n = if n.sign() == num_bigint::Sign::Minus {
+    let n = if n.sign() == Sign::Minus {
         !n
     } else {
         n
@@ -212,18 +214,18 @@ fn bit_set_p<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> PrimResult<'gc> {
     {
         return Ok(Value::boolean((n >> index.min(63)) & 1 == 1));
     }
-    let (index, n) = {
-        let index = args[0]
-            .as_fixnum()
-            .ok_or_else(|| EvalError::TypeError("bit-set?: index must be a fixnum".to_string()))?;
-        (index, int_arg("bit-set?", args[1], cx)?)
-    };
-    if index < 0 {
+    let index = int_arg("bit-set?", args[0], cx)?;
+    let n = int_arg("bit-set?", args[1], cx)?;
+    if index.sign() == Sign::Minus {
         return Err(EvalError::TypeError(
             "bit-set?: index must be non-negative".to_string(),
         ));
     }
-    Ok(Value::boolean(n.bit(index as u64)))
+    // Beyond every bit that a number can have, there is its sign (#1504).
+    Ok(Value::boolean(match u64::try_from(&index) {
+        Ok(index) => n.bit(index),
+        Err(_) => n.sign() == Sign::Minus,
+    }))
 }
 
 /// Whether a value is a fixnum — an exact integer small enough to be immediate

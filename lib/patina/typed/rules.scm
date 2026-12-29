@@ -327,7 +327,8 @@
           ((not after) (for-each look-at-it-too args) never)
           (else (also (result-after l) (apply-to-list e args l after want))))))
 (define (apply-to-list e args l sc want)        ; l: the result for the list, the last of the args
-  (let* ((b (beginning (result-type l))) (more (second b)) (n (length (first b)))
+  (let* ((b (beginning (counted-list (result-type l) (result-object l) sc)))
+         (more (second b)) (n (length (first b)))
          (element (lambda (i t o)
                     (make-argument (let ((x (last e)))
                                      (cond ((= i 0) (list 'car x)) ((= i 1) (list 'cadr x))
@@ -340,6 +341,14 @@
     (if (none? more) (apply-to f known sc want)
         (apply-to (as-a (open-ended (result-type f) (length known) (last e) more) f)
                   (append known (list (element n more #f))) sc want))))
+;; The type t of the list o, or a better one if a test has said how many elements there are.
+(define (counted-list t o sc)
+  (let* ((b (beginning t)) (more (second b)))
+    (define (with k)                    ; so many of the others
+      (fold pair-type 'null (append (map (lambda (i) more) (numbers-below k)) (reverse (first b)))))
+    (or (and o (not (none? more)) (length-known? o sc)
+             (any? (lambda (k) (and (has-type? o (with k) sc) (with k))) (numbers-below 6)))
+        t)))
 (define (places-in l is)                ; what is there in the list l, or #f if that has no name
   (define (place l i) (if (= i 0) (list 'car l) (place (list 'cdr l) (- i 1))))
   (map (lambda (i) (and l (place l i))) is))

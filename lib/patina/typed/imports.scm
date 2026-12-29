@@ -287,4 +287,12 @@
           (cond ((not (and (eq? m x) (not (assq x found)))) m)
                 ((any? (lambda (n) (and (eq? x (without-number n)) n)) nothing-there))
                 (else (let ((n (new-meaning x))) (set! nothing-there (cons n nothing-there)) n))))))
-    (make-library name exported #t (append things (all-things imported)) (filter fourth things) #f)))
+    (make-library name exported #t (append things (all-things imported))
+                  ;; who gets a name of another library from this one, needs the types of that one too
+                  (append (filter fourth things)
+                          (append-map library-types
+                                      (filter (lambda (l)
+                                                (any? (lambda (b) (memq (cdr b) (map cdr exported)))
+                                                      (library-exports l)))
+                                              imported)))
+                  #f)))

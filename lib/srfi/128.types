@@ -13,9 +13,10 @@
 (: make-raw-comparator
    (All (A) (-> (-> Any Any) (Test2 A) (Test2 A) (-> A Hash) Boolean Boolean (comparator A))))
 (: make-comparator
-   (All (A) (case-> (-> (-> Any Any : A / Nothing) (Test2 A) (U #f (Test2 A)) (U #f (-> A Hash)) (comparator A))
-                    (-> (U #t (-> Any Any)) (Test2 A) (U #f (Test2 A)) (U #f (-> A Hash)) (comparator A))
-                    (-> (U #t (-> Any Any)) #t (Test2 A) (U #f (-> A Hash)) (comparator A)))))
+   (All (A)
+     (case-> (-> (-> Any Any : A / Nothing) (Test2 A) (U #f (Test2 A)) (U #f (-> A Hash)) (comparator A))
+             (-> (U #t (-> Any Any)) (Test2 A) (U #f (Test2 A)) (U #f (-> A Hash)) (comparator A))
+             (-> (U #t (-> Any Any)) #t (Test2 A) (U #f (-> A Hash)) (comparator A)))))
 (: comparator-test-type (-> comparator Any Any))
 (: comparator-check-type (-> comparator Any #t))
 (: comparator-hash (All (A) (-> (comparator A) A Hash)))
@@ -55,17 +56,17 @@
 ;; second is for all else that is empty, E, or has a head and a tail, P.
 (: make-list-comparator
    (All (A E P)
-     (case-> (-> (comparator A) (-> Any Any : (Listof Any)) (-> Any Any : '())
+     (case-> (-> (comparator A) (-> Any Any : (Listof Any) / Nothing) (-> Any Any : '())
                  (All (X) (-> (Pairof X (Listof X)) X)) (All (X) (-> (Pairof X (Listof X)) (Listof X)))
                  (comparator (Listof A)))
-             (-> (comparator A) (-> Any Any : (U E P)) (-> (U E P) Any : E) (-> P A) (-> P (U E P))
+             (-> (comparator A) (-> Any Any : (U E P) / Nothing) (-> (U E P) Any : E) (-> P A) (-> P (U E P))
                  (comparator (U E P))))))
 ;; The same for vectors, and for all else that has a length and numbers its elements.  The checker knows
 ;; no way to say that ref takes what is below the length that another argument gives.  So the type line,
 ;; which is checked, is for a ref that takes any number.  For those of standard Scheme that these procedures
 ;; stay below the length is believed.
 (: make-vector-comparator
-   (All (A V) (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (comparator V))))
+   (All (A V) (-> (comparator A) (-> Any Any : V / Nothing) (-> V Natural) (-> V Natural A) (comparator V))))
 (define-type VectorLength (-> (v : Vector) (n : Natural where (= n (vector-length v)))))
 (define-type VectorRef
   (case-> (All (X) (-> (v : (Vectorof X)) (i : Natural where (< i (vector-length v))) X))
@@ -76,19 +77,20 @@
 (define-type BytesRef (-> (b : Bytevector) (i : Natural where (< i (bytevector-length b))) Byte))
 (believe make-vector-comparator
    (All (A V)
-     (case-> (-> (comparator Any) (-> Any Any : Vector) VectorLength VectorRef (comparator Vector))
-             (-> (comparator A) (-> Any Any : Vector) VectorLength VectorRef (comparator (Vectorof A)))
-             (-> (comparator Char) (-> Any Any : String) StringLength StringRef (comparator String))
-             (-> (comparator Byte) (-> Any Any : Bytevector) BytesLength BytesRef (comparator Bytevector))
-             (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (comparator V)))))
+     (case->
+       (-> (comparator Any) (-> Any Any : Vector / Nothing) VectorLength VectorRef (comparator Vector))
+       (-> (comparator A) (-> Any Any : Vector / Nothing) VectorLength VectorRef (comparator (Vectorof A)))
+       (-> (comparator Char) (-> Any Any : String / Nothing) StringLength StringRef (comparator String))
+       (-> (comparator Byte) (-> Any Any : Bytevector / Nothing) BytesLength BytesRef (comparator Bytevector))
+       (-> (comparator A) (-> Any Any : V / Nothing) (-> V Natural) (-> V Natural A) (comparator V)))))
 (: make-vector-type-test
-   (All (A V) (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (-> Any Any))))
+   (All (A V) (-> (comparator A) (-> Any Any : V / Nothing) (-> V Natural) (-> V Natural A) (-> Any Any))))
 (: make-vector=?
-   (All (A V) (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (Test2 V))))
+   (All (A V) (-> (comparator A) (-> Any Any : V / Nothing) (-> V Natural) (-> V Natural A) (Test2 V))))
 (: make-vector<?
-   (All (A V) (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (Test2 V))))
+   (All (A V) (-> (comparator A) (-> Any Any : V / Nothing) (-> V Natural) (-> V Natural A) (Test2 V))))
 (: make-vector-hash
-   (All (A V) (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (-> V Hash))))
+   (All (A V) (-> (comparator A) (-> Any Any : V / Nothing) (-> V Natural) (-> V Natural A) (-> V Hash))))
 ;; What is no number, list, string and so on has a number for its kind, or a record type.  Only such kinds
 ;; are compared here, but there is no type for a record type: so nobody may call %record-type-name.
 (: unknown-object-comparator (comparator Any))

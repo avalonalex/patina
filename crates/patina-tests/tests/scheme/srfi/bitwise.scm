@@ -173,6 +173,22 @@
 (test-equal "a huge right shift drains to zero" 0
   (arithmetic-shift 123 (- (expt 2 40))))
 
+;; Above its highest bit a number has only copies of its sign, however far
+;; above, and zero stays zero (#1504). chibi 0.12 and Gauche 0.9.15 take only
+;; some of these counts, which are beyond a fixnum, so the rows are Patina's.
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "a bit far above the number is its sign" '(#t #f #t #f)
+  (list (bit-set? (expt 2 60) -1) (bit-set? (expt 2 60) 5)
+        (bit-set? (expt 2 70) (- (expt 2 80))) (bit-set? (expt 2 70) (expt 2 80))))
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "a right shift by more than a fixnum leaves the sign" '(-1 0 -1 0)
+  (map (lambda (n) (arithmetic-shift n (- (expt 2 80))))
+       (list -5 5 (- (expt 2 100)) (expt 2 100))))
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "zero stays zero, however far it is shifted" '(0 0 0)
+  (map (lambda (count) (arithmetic-shift 0 count))
+       (list (expt 2 31) (expt 2 80) (- (expt 2 80)))))
+
 ;; ─── The fixnum/bignum seam ──────────────────────────────────────────────────
 
 ;; Pin the seam between the fixnum fast path and the bignum path, which on

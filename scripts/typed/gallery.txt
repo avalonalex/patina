@@ -1590,3 +1590,64 @@ in front.scm
 (define (f) `#(,(set! x "a")))
 (f)
 (display (+ x 1))
+
+# a-comparison-says-that-both-are-whole
+A yes of (= x 0) says something about whole numbers, and x need not be one.
+in facts.scm
+- (assume (disj (list 'isnt (third o) 'int) (list 'isnt (fourth o) 'int)
+-               (if-whole o (eq? 'true (type-of o sc))))
+-         sc)
++ (assume (if-whole o (eq? 'true (type-of o sc))) sc)
+(: get (-> Real (Vectorof Integer) Integer))
+(define (get x v) (if (and (= x 0) (< 0 (vector-length v))) (vector-ref v x) -1))
+(get 0.0 (vector 5 6))
+
+# what-a-no-says-of-whole-numbers
+And a no says the opposite.
+in facts.scm
+- (conj (list 'is (third o) 'int) (list 'is (fourth o) 'int) (if yes? f (opposite f)))
++ (conj (list 'is (third o) 'int) (list 'is (fourth o) 'int) f)
+(: inverse (-> Real Real))
+(define (inverse x) (if (< 0 x) 0 (/ 1 x)))
+(inverse 0)
+
+# a-comparison-that-holds-for-whole-numbers
+What is so for whole numbers is not so for all: +nan.0 is not even as large as itself.
+in facts.scm
+- (conj (list 'is (third o) 'int) (list 'is (fourth o) 'int) (if yes? f (opposite f)))
++ (if yes? f (opposite f))
+(: f (-> (x : Real where (<= x x)) Integer))
+(define (f x) (if (<= x x) 1 (car '())))
+(: g (-> Real Integer))
+(define (g x) (f x))
+(g (- +inf.0 +inf.0))
+
+# a-length-that-is-not-this-one
+The number of elements has been tested, and it is another one.
+in rules.scm
+- (and (has-type? o (with k) sc) (with k))
++ (with k)
+(: f (-> (Listof Integer) Integer))
+(define (f l) (if (< 0 (length l)) (apply (lambda () 5) l) 0))
+(f '(1))
+
+# what-a-no-of-a-call-says
+A type can say what a yes of a procedure means, and what a no.  Here a no says the same as a yes.
+in calls.scm
+- (make-result t (list 'isnt o 'false) (list 'is o 'false) (result-after r) o)
++ (make-result t (list 'isnt o 'false) (list 'isnt o 'false) (result-after r) o)
+(: less? (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a)))))
+(define (less? a b) (< a b))
+(: get (-> Vector Natural Any))
+(define (get v i) (if (less? i (vector-length v)) 0 (vector-ref v i)))
+(get (vector 1 2) 2)
+
+# another-name-for-a-standard-procedure
+It is good for the first clause of its type, and nobody asks about the second one.
+in look.scm
+- (every? good-for? fs)
++ (any? good-for? fs)
+(: less? (case-> (-> (a : Integer) (b : Integer) (r : Boolean where (if r (< a b) (<= b a))))
+                 (-> String String Boolean)))
+(define less? <)
+(less? "a" "b")

@@ -164,8 +164,17 @@
   (let ((sc (decide (list o) sc)))
     (cond ((and (or (tagged? o 'sum) (tagged? t 'such 'use)) (as-condition t))
            => (lambda (t) (assume (condition-of t o) sc)))
+          ((and sc (about-order? o))
+           (assume (disj (list 'isnt (third o) 'int) (list 'isnt (fourth o) 'int)
+                         (if-whole o (eq? 'true (type-of o sc))))
+                   sc))
           (meaning-of (what-it-means o t sc))
           (else sc))))
+;;; What the answer o, (ask < a b), says if a and b are whole numbers.
+(define (about-order? o) (and (tagged? o 'ask) (memq (second o) '(< <= =)) #t))
+(define (if-whole o yes?)
+  (let ((f (compare (second o) (->sum (third o)) (->sum (fourth o)))))
+    (conj (list 'is (third o) 'int) (list 'is (fourth o) 'int) (if yes? f (opposite f)))))
 ;;; A test that the program defines.  (meaning-of (ask test o ...) yes? sc) says what is so if the
 ;;; answer is yes, or if it is no; or it is #f.  That can mention other answers, of the same test for a
 ;;; part of the data, and `looks` says how many of those are looked up in turn.
@@ -291,8 +300,12 @@
                      (or (prove (car fs) sc)
                          (next (cdr fs) (supposed (lambda () (assume (opposite (car fs)) sc))))))))
         ((is) (or (has-type? (second f) (third f) sc)
+                  (and (about-order? (second f))
+                       (prove (if-whole (second f) (eq? 'true (third f))) sc))
                   (and meaning-of (tagged? (second f) 'ask) (eq? 'true (third f)) (said-by-its-text? f sc))))
         ((isnt) (or (none? (meet (type-of (second f) sc) (third f)))
+                    (and (about-order? (second f))
+                         (prove (if-whole (second f) (not (eq? 'true (third f)))) sc))
                     (and meaning-of (tagged? (second f) 'ask) (eq? 'true (third f)) (said-by-its-text? f sc))))
         ((ge) (or (not-negative? (second f) sc) (impossible? (list (second (opposite f))) sc 2)))
         (else #f))))

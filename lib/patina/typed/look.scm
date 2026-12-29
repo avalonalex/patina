@@ -69,14 +69,25 @@
                 ((pair? e) (parameterize ((place e)) (look-inside e sc want)))
                 (else (constant e want)))))))
 (define (look-for want e sc thunk)      ; the thunk looks at e, and what e gives has to be in want
-  (let* ((before complaints) (r (no-more-than (thunk) want)))
-    (cond ((or (not want) (fits? (result-type r) want)) r)
-          ((good? r want (learn r sc)) (as-a want r))
+  (let* ((before complaints) (r (thunk)) (less (no-more-than r want)))
+    (cond ((or (not want) (fits? (result-type r) want)) less)
+          ((good? r want (learn r sc)) (as-a want less))
           ((and (conditional? want) (one-value? (result-type r)) (not (result-object r))
                 (let ((r (with-object e r))) (good? r want (learn r sc))))
            (as-a want r))               ; what a yes or a no says is about a value with a name
+          ((and (symbol? e) (as-a-lambda? e r want sc)) (as-a want r))
           ((eq? before complaints) (mismatch e r sc want want))
           (else (value want)))))        ; something is wrong in e, and has been said
+;; For a call of `<` more is known than its type says.  So `<` is also what (lambda (a b) (< a b)) is.
+(define (as-a-lambda? e r want sc)
+  (define fs (append-map (lambda (m) (if (tagged? m 'both) (cdr m) (list m))) (kinds-in want)))
+  (define (good-for? f)
+    (or (good? r f sc)
+        (and (tagged? f 'fn) (not (fn-rest f))
+             (let ((xs (map (lambda (i) (string->symbol (string-append "argument " (number->string i))))
+                            (numbers-below (length (fn-params f))))))
+               (attempt (lambda () (look-at-lambda (list 'lambda xs (cons e xs)) sc f)))))))
+  (and (tagged? (or (lookup e sc) 'none) 'standard) (pair? fs) (every? good-for? fs)))
 ;; Who says that 5 is a Real, says that nobody has to know more.
 (define (no-more-than r want)
   (if (and want (tagged? (result-object r) 'sum) (null? (terms-of (cdr (result-object r)))))

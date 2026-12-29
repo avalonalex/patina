@@ -166,7 +166,8 @@
 (define reading-scope (make-parameter #f))
 (define object-of-variable #f)          ; from its entry in the names, or #f; see look.scm
 (define (set-object-of-variable! f) (set! object-of-variable f))
-(define field-read #f)                  ; from the entry of a reader: (step type), or #f; see records.scm
+(define field-read #f)                  ; from the entry of a reader: (step type), or #t if somebody can
+                                        ; write into the field, or #f; see records.scm
 (define (set-field-read! f) (set! field-read f))
 (define own-test #f)                    ; (own-test name names): a test that the program defines, as
 (define (set-own-test! f) (set! own-test f))    ; (number type), or #f; see steady.scm
@@ -295,7 +296,10 @@
                                                  " neither:"))))))
           ((not (and (pair? e) (list? e) (symbol? (car e)))) (wrong e "this cannot stand in a type:"))
           ((field-read (assq (car e) names) names)
-           => (lambda (l) (takes 1 1) (list (first l) (part 1 (second l)))))
+           => (lambda (l)
+                (if (not (pair? l)) (wrong e "this field can be changed, and so a type cannot read it:"))
+                (takes 1 1)
+                (list (first l) (part 1 (second l)))))
           (else
            (case (standard-word (car e) names)
              ((+) (sum->object (fold (plus 1) (fixed 0) (cdr e))))

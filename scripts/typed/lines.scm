@@ -37,9 +37,10 @@
 (define (bound? name) (guard (e (#t #f)) (of name) #t))
 
 ;;; An error with one of these texts is allowed.  Here no machine has room for the result.
-(define allowed '("shift count"))
+(define allowed '("exceeds the supported maximum"))
 
-;;; Values.  A number can be a size, or the number of places to shift.  So few of them are large.
+;;; Values.  A number can be a size, or the number of places to shift.  So few integers are large, and
+;;; no Natural is.
 (define (a-size) (random (pick '(3 10 70))))
 (define (a-number)
   (let ((n (case (random 12)

@@ -16,11 +16,13 @@ right
 (list (fold-right cons '() '(1 2 3)) (fold-right (lambda (x y rest) (cons (+ x y) rest)) '() '(1 2) '(10 20))) => ((1 2 3) (11 22))
 (list (remp even? '(3 1 4 1 5)) (remove "b" '("a" "b")) (remv 1 '(3 1 4 1 5)) (remq 'b '(a b c))) => ((3 1 1 5) ("a") (3 4 5) (a c))
 (list (member "b" '("a" "b")) (memv 3 '(1 3)) (memq 'c '(a b)) (assoc "x" '(("x" 1))) (assv 2 '((1 a) (2 b))) (assq 'b '((a 1) (b 2)))) => (("b") (3) #f ("x" 1) (2 b) (b 2))
-(list (cons* 1) (cons* 1 '(2)) (cons* 1 2 '(3 4)) (cons* 1 2 3 '(4))) => (1 (1 2) (1 2 3 4) (1 2 3 4))
+(list (cons* 1) (cons* 1 '(2)) (cons* 1 2 '(3 4)) (cons* 1 2 3 '(4)) (cons* 1 "a" 'b)) => (1 (1 2) (1 2 3 4) (1 2 3 4) (1 "a" . b))
+(+ (car (cons* 1 "a" 'b '())) (string-length (cadr (cons* 1 "a" 'b '())))) => 2
+(map even? (filter number? words)) => (#f #t)
 wrong
-(string-append "a" (find string? '(1 2))) => (find string? '(1 2)) can be #f and has to be String
-(+ 1 (car (filter number? '("a" "b")))) => (filter number? '("a" "b")) can be '() and has to be (Pairof Any Any)
-(map string-length (filter number? words)) => string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> Number B)
+(string-append "a" (find string? '(1 2))) => (find string? '(1 2)) is #f and has to be String
+(+ 1 (car (filter number? '("a" "b")))) => (filter number? '("a" "b")) is '() and has to be (Pairof Any Any)
+(map string-length (filter number? words)) => it takes String and may be given (U 1 2)
 (memp even? '("a")) => even? is (-> Integer Boolean) and has to be (-> "a" Any : B / Nothing)
 (assp even? '(1 2)) => '(1 2) is (List 1 2) and has to be (Listof (Pairof A B))
 (fold-left (lambda (sum s) (+ sum (string-length s))) 0 '(1 2)) => s is (U 1 2) and has to be String
@@ -31,8 +33,7 @@ wrong
 (for-all < '(1 2) '(3)) => I cannot see that (<= (length '(1 2)) (length '(3)))
 (fold-left (lambda (sum price n) (+ sum (* price n))) 0 '(3 5) '(2)) => I cannot see that (<= (length '(3 5)) (length '(2)))
 (remp 5 '(1 2)) => 5 has to be (-> (U 1 2) Any)
-strict
-(cons* 1 2 3) => 3 has to be (Listof (U 1 2))
+(vector-ref (vector 1 2) (length (cons* 1 '(2)))) => I cannot see that
 in r6rs/lists.body.scm
 - (cons car positives)
 + (cons rest positives)
@@ -108,6 +109,9 @@ right
 (moved (vector 1 2 3 4) 1 2) => #(1 new 2 end)
 (+ 1 (vector-ref (vector-without (vector 1 2 3) 0 2) 0)) => 4
 (let ((v (vector-replace-one (vector "a" "b") 1 "c"))) (string-append (vector-ref v 0) (vector-ref v 1))) => "ac"
+(: but-first (-> Vector Vector))
+(define (but-first v) (if (= 0 (vector-length v)) v (vector-without v 0 1)))
+(but-first (vector 1 "a" 3)) => #("a" 3)
 wrong
 (vector-replace-one letters 4 'z) => I cannot see that (< 4 (vector-length letters))
 (vector-without letters 3 5) => I cannot see that (< 4 (vector-length letters))
@@ -171,7 +175,11 @@ right
 (: ones (-> <u1vector> Integer))
 (define (ones v) (let loop ((i 0) (n 0)) (if (< i (u1vector-length v)) (loop (+ i 1) (+ n (u1vector-ref v i))) n)))
 (ones (u1vector 1 0 1)) => 2
+(: turned (-> (v : <u1vector>) (i : Natural where (< i (u1vector-length v))) Bit))
+(define (turned v i) (if (= 0 (u1vector-ref v i)) 1 0))
+(list (turned seen 2) (turned seen 3)) => (0 1)
 wrong
+(turned seen 5) => I cannot see that (< 5 (u1vector-length seen))
 (u1vector-ref seen 5) => I cannot see that (< 5 (u1vector-length seen))
 (u1vector-ref seen -1) => -1 has to be Natural
 (u1vector-set! seen 0 2) => 2 has to be Bit
@@ -227,7 +235,8 @@ right
 (list (replace-bit-field 3 1 255 0) (copy-bit-field 3 1 0 255)) => (14 241)
 wrong
 (extract-bit-field 3 1.5 255) => 1.5 is Float and has to be Natural
-(clear-bit-field 3 1) => by its type this takes 3 arguments and gets 2
+(clear-bit-field 3 1) => by its type this does not take 2 arguments
+(vector-ref (vector 'a 'b 'c 'd) (extract-bit-field 3 1 255)) => I cannot see that (< (extract-bit-field 3 1 255) (vector-length (vector 'a 'b 'c 'd)))
 (bit-set? -1 5) => -1 has to be Natural
 strict
 (extract-bit-field -3 1 255) => -3 has to be Natural
@@ -242,7 +251,7 @@ in srfi/33.sld
 in srfi/33.sld
 - (bit-field-replace n newfield position (+ position size))
 + (bitwise-ior (bit-field-clear n position (+ position size)) (arithmetic-shift newfield position))
-= accepted: this was here until #1498; no type says that the new field has to be cut
+= is Integer and has to be Natural
 
 # srfi/60
 accepted; 4 procedures with type lines.  0 believed.
@@ -297,12 +306,16 @@ right
 (list (<? boolean-comparator #f #t) (<? pair-comparator '(1 . 2) '(1 . 3)) (<? list-comparator '() '(1)) (<? vector-comparator (vector) (vector 1)) (=? eqv-comparator 1 1)) => (#t #t #t #t #t)
 (comparator-register-default! (make-comparator point? (lambda (a b) (and (point? a) (point? b) (eqv? (point-x a) (point-x b)))) #f #f))
 (=? default-comparator (make-point 1 2) (make-point 1 3)) => #t
+(define entries (make-pair-comparator string-comparator default-comparator))
+(define same (make-comparator #t equal? #f default-hash))
+(list (<? entries '("a" . 1) '("a" . 2)) (=? same 1 "one")) => (#t #f)
 wrong
 (<? string-comparator "a" 1) => 1 has to be String
 (<? words '("a") '(1)) => '(1) is (List 1) and has to be (Listof String)
 (string-append "a" (comparator-max real-comparator 1 2)) => (comparator-max real-comparator 1 2) is (U 1 2) and has to be String
 (comparator-max-in-list real-comparator '()) => '() has to be (Pairof Real (Listof Real))
-(<? (make-vector-comparator real-comparator vector? (lambda (v) 3) vector-ref) (vector 1) (vector 1)) => vector-ref is (case-> (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) A)) (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any)) and has to be (-> Vector Natural Real)
+(<? (make-vector-comparator real-comparator vector? (lambda (v) 3) vector-ref) (vector 1) (vector 1)) => it takes (i : Natural where (< i (vector-length v))) and may be given Natural
+(<? entries '(a . 1) '("b" . 2)) => '(a . 1) is (Pairof 'a 1) and has to be (Pairof String Any)
 (<? (make-vector-comparator string-comparator vector? vector-length vector-ref) (vector 1) (vector 2)) => (vector 1) is (Vectorof Integer) and has to be (Vectorof String)
 (string-hash 'tea) => 'tea has to be String
 (comparator-hash real-comparator "tea") => "tea" has to be Real
@@ -370,13 +383,19 @@ right
 (: share (-> Integer (Listof Symbol) Integer))
 (define (share sweets people) (if (null? people) 0 (euclidean-quotient sweets (length people))))
 (share 10 '(ann bob eve)) => 3
+(define days (vector 'mon 'tue 'wed 'thu 'fri 'sat 'sun))
+(: day (-> Integer Symbol))
+(define (day n) (vector-ref days (euclidean-remainder n (vector-length days))))
+(list (day 8) (day -1)) => (tue sun)
 wrong
+(vector-ref days (balanced-remainder 6 (vector-length days))) => I cannot see that (<= 0 (balanced-remainder 6 (vector-length days)))
+(vector-ref days (euclidean-remainder 8 9)) => I cannot see that (< (euclidean-remainder 8 9) (vector-length days))
 (ceiling/ 5 0) => I cannot see that (not (= 0 0))
 (let ((people '())) (balanced-quotient 10 (length people))) => I cannot see that (not (= (length people) 0))
 (euclidean-remainder "5" 2) => "5" has to be Integer
 (balanced/ 5) => by its type this takes 2 arguments and gets 1
 (ceiling-quotient 5 1.5) => 1.5 is Float and has to be Divisor
-(string-append "a" (round-quotient 5 2)) => (round-quotient 5 2) is Integer and has to be String
+(string-append "a" (round-quotient 5 2)) => (round-quotient 5 2) is Natural and has to be String
 in srfi/141/division.scm
 - (values (- 0 (quotient n d)) (- 0 (remainder n d)))
 + (- 0 (quotient n d))
@@ -431,9 +450,13 @@ right
 (call-with-values (lambda () (fx+/carry fx-greatest 1 0)) (lambda (sum carry) (list (= sum fx-least) carry))) => (#t 1)
 (list (fxnot 0) (fxand 12 10) (fxior 12 10) (fxxor 12 10) (fxif 3 1 8) (fxbit-count 7) (fxlength 8) (fxfirst-set-bit 8)) => (-1 8 14 6 9 3 4 3)
 (list (fxarithmetic-shift 1 3) (fxarithmetic-shift 8 -3) (fxarithmetic-shift-left 1 3) (fxarithmetic-shift-right 8 3)) => (8 1 8 1)
+(: sum (-> (Vectorof Integer) Integer))
+(define (sum v) (let loop ((i 0) (n 0)) (if (fx<? i (vector-length v)) (loop (fx+ i 1) (fx+ n (vector-ref v i))) n)))
+(sum (vector 1 2 3)) => 6
 (list (fxbit-set? 1 2) (fxcopy-bit 2 0 #t) (fxbit-field 214 2 5) (fxbit-field-rotate 6 1 0 4) (fxbit-field-reverse 6 1 4)) => (#t 4 5 12 12)
 wrong
 (fxquotient 5 0) => I cannot see that (not (= 0 0))
+(let loop ((i 0)) (if (fx<=? i 3) (begin (vector-ref (vector 1 2 3) i) (loop (fx+ i 1))))) => I cannot see that (< i (vector-length (vector 1 2 3)))
 (fxsqrt -4) => -4 has to be Natural
 (fxbit-set? -1 5) => -1 has to be Natural
 (fx<? 1 'two) => 'two has to be Integer
@@ -457,7 +480,11 @@ in srfi/143/fixnum.scm
 in srfi/143/fixnum.scm
 - (define fx<=? <=)
 + (define fx<=? <)
-= accepted: the wrong test for the same numbers
+= < is (-> Real Real Real * Boolean) and has to be
+in srfi/143/fixnum.scm
+- (define fxmax max)
++ (define fxmax min)
+= accepted: the wrong one of two numbers is a number too
 in srfi/143/fixnum.scm
 - (define (fxneg x) (- x))
 + (define (fxneg x) (not x))
@@ -476,6 +503,10 @@ right
 (list (bits->list 6) (bits->list 6 5) (list->bits '(#f #t #t)) (bits #f #t #t)) => ((#f #t #t) (#f #t #t #f #f) 6 6)
 (list (bits->vector 6) (vector->bits (vector #t #f #t)) (vector-ref (bits->vector 6 5) 4)) => (#(#f #t #t) 5 #f)
 (list (bitwise-fold cons '() 6) (bitwise-fold (lambda (one? n) (if one? (+ n 1) n)) 0 7)) => ((#t #t #f) 3)
+(: digit (-> Integer Char))
+(define (digit n) (vector-ref (vector #\0 #\1 #\2 #\3 #\4 #\5 #\6 #\7) (bitwise-and n 7)))
+(list (digit 100) (digit (arithmetic-shift 100 -3)) (digit -1)) => (#\4 #\4 #\7)
+(bytevector (bitwise-and 1234 255) (bitwise-and (arithmetic-shift 1234 -8) 255)) => #u8(210 4)
 (let ((n 0)) (bitwise-for-each (lambda (b) (if b (set! n (+ n 1)))) 7) n) => 3
 (bitwise-unfold (lambda (i) (= i 5)) even? (lambda (i) (+ i 1)) 0) => 21
 (let ((next (make-bitwise-generator 2))) (let* ((a (next)) (b (next)) (c (next))) (list a b c))) => (#f #t #f)
@@ -484,6 +515,9 @@ wrong
 (bitwise-and 1 1.5) => 1.5 is Float and has to be Integer
 (arithmetic-shift 1 0.5) => 0.5 is Float and has to be Integer
 (bits->list 6 -1) => -1 has to be Natural
+(vector-ref (vector 'a 'b 'c) (bitwise-and 7 3)) => I cannot see that (< (bitwise-and 7 3) (vector-length (vector 'a 'b 'c)))
+(vector-ref (vector 'a 'b 'c 'd) (bitwise-xor 7 3)) => I cannot see that (< (bitwise-xor 7 3) (vector-length (vector 'a 'b 'c 'd)))
+(bytevector (bitwise-ior 200 300)) => (bitwise-ior 200 300) is Natural and has to be Byte
 (vector-ref (bits->vector 6 5) 5) => I cannot see that (< 5 (vector-length (bits->vector 6 5)))
 (vector-ref (bits->vector 6) 4) => I cannot see that (< 4 (vector-length (bits->vector 6)))
 (+ 1 (bits->list 6)) => (bits->list 6) is (Listof Boolean) and has to be Number

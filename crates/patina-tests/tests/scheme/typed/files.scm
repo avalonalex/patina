@@ -144,7 +144,7 @@
      "a.sld:2:24: f: in (car x)"
      "   x is Any and has to be (Pairof Any Any)"
      "   nobody has said what x is: f needs a type line, such as (: f (-> ...))"
-     "a.sld (a): refused, 1 complaint; 1 without"
+     "a.sld (a): refused, 1 complaint; 1 procedure without a type line"
      "main.scm:1:23: in (a)"
      "   (a) was refused, so nobody looks at what imports it"
      "main.scm: refused, 1 complaint")
@@ -155,7 +155,7 @@
        "(f \"five\")"))
      "a.sld:2:10: f: in (define (f x) (+ 1 x))"
      "   this is exported, so it needs a type line, such as (: f (-> ...))"
-     "a.sld (a): refused, 1 complaint; 1 without"
+     "a.sld (a): refused, 1 complaint; 1 procedure without a type line"
      "main.scm:1:23: in (a)"
      "   (a) was refused, so nobody looks at what imports it"
      "main.scm: refused, 1 complaint")
@@ -164,7 +164,7 @@
       ("main.scm" "(import (scheme base) (a))"
        "(f 5)"
        "(+ 1 (f 5))"))
-     "a.sld (a): accepted; 1 without"
+     "a.sld (a): accepted; 1 procedure without a type line"
      "main.scm:3:1: in (+ 1 (f 5))"
      "   (f 5) is Any and has to be Number"
      "main.scm: refused, 1 complaint")
@@ -318,7 +318,7 @@
      (("main.scm" "(import (except (scheme base) list))"
        "(define (list) 5)"
        "(+ 1 (list))"))
-     "main.scm: accepted; 1 without")
+     "main.scm: accepted; 1 procedure without a type line")
   (refused "a library that nobody has checked" ("main.scm")
      (("a.sld" "(define-library (a) (export f (rename car first)) (import (scheme base)) (begin (define (f x) x)))")
       ("main.scm" "(import (scheme base) (a))"
@@ -407,7 +407,7 @@
      "main.scm:4:1: in (half \"five\")"
      "   this stands for (by-two \"five\")"
      "   \"five\" has to be Number"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (accepted "only macros, so no types are needed" ("main.scm")
      (("a.sld" "(define-library (a) (export while) (import (scheme base))"
        "  (begin (define-syntax while"
@@ -416,7 +416,7 @@
        "(define (f) (let ((x 5)) (while (> x 0) (set! x (- x 1)))))"
        "(f)"))
      "a.sld (a): accepted"
-     "main.scm: accepted; 1 without")
+     "main.scm: accepted; 1 procedure without a type line")
   (refused "a word of the macro that is defined here" ("main.scm")
      (("a.sld" "(define-library (a) (export is) (import (scheme base))"
        "  (begin (define-syntax is (syntax-rules (in) ((_ x in l) (member x l)) ((_ x y l) 5)))))")
@@ -495,7 +495,7 @@
       ("body.scm" "(define x \"body\")"))
      "main.scm:3:1: in (+ 1 (f))"
      "   (f) is \"body\" and has to be Number"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (refused "and with the value of the body: #f in chibi" ("main.scm")
      (("main.scm" "(import (scheme base))"
        "(define (f) (include \"body.scm\"))"
@@ -1069,7 +1069,7 @@
        "(typed (export f) (define (f s) (string-length s)))"))
      "main.scm:3:1: in (typed (export f) (define (f s) (string-length s)))"
      "   this is exported, so it needs a type line, such as (: f (-> ...))"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (refused "a record type that a macro makes in the form: when it runs, nobody sees its test" ("main.scm")
      (("main.scm" "(import (scheme base) (patina typed))"
        "(typed (export mk)"
@@ -1290,7 +1290,7 @@
        "(string-length (f 5))"))
      "main.scm:4:1: in (string-length (f 5))"
      "   (f 5) is 5 and has to be String"
-     "main.scm: refused, 1 complaint; 2 without")
+     "main.scm: refused, 1 complaint; 2 procedures without type lines")
   (refused "and where somebody does" ("main.scm")
      (("main.scm" "(import (scheme base))"
        "(define (f x) (if x (cond-expand (debugging (display \"f\")) (else)) 0))"))
@@ -1437,7 +1437,7 @@
        "(typed (export f) (define Integer 5) (: f (-> Integer Integer)) (define (f x) (+ x Integer)))"))
      "main.scm:2:38: f: in (: f (-> Integer Integer))"
      "   there is no type with this name: Integer"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (refused "a private type has the name of a letter" ("main.scm")
      (("main.scm"
        "(import (scheme base) (scheme write) (patina typed))"
@@ -1476,7 +1476,7 @@
      "main.scm:2:1: g: in (: g (-> S Integer))"
      "   there is no type with this name (for any type, write (All (S) (-> ...)) or (define-type (name S) ...)): S"
      "   the typed form that defines it does not export it"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (accepted "a condition about a variable, and another one is assigned" ("main.scm")
      (("main.scm"
        "(import (scheme base) (scheme write) (patina typed))"
@@ -1501,7 +1501,7 @@
        "(typed (export f) (: f (-> Foo Integer)) (define (f x) 1))"))
      "main.scm:2:19: f: in (: f (-> Foo Integer))"
      "   there is no type with this name: Foo"
-     "main.scm: refused, 1 complaint; 1 without")
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
   (refused "two type lines, one of them outside" ("main.scm")
      (("main.scm"
        "(import (scheme base) (scheme write) (patina typed))"
@@ -1554,7 +1554,7 @@
      "other.scm:2:1: f: in (: f (-> (n : Integer where (now? n)) Integer))"
      "   I do not see that now? always gives the same answer for the same arguments, so a type cannot speak of it"
      "   this is in the way: limit"
-     "other.scm: refused, 1 complaint; 1 without"))
+     "other.scm: refused, 1 complaint; 1 procedure without a type line"))
 
 (test-group "a believed procedure, and code in a vector of a template"                 ; #1502
   (refused "it assigns there" ("a.scm" "a.types")
@@ -1988,5 +1988,62 @@
       ("main.scm" "(import (scheme base) (find))" "(define x (find number? '(1 2)))"))
      "find.sld (find): accepted; 1 procedure with a type line"
      "main.scm: accepted"))
+
+;; What the types of the libraries need (#1315).
+(test-group "what a library hands on"
+  (refused "the names of the types too" ("main.scm")
+     (("shapes.sld" "(define-library (shapes) (export area make-square) (import (scheme base) (patina typed notation))"
+       "  (begin (: make-square (-> Number shape)) (define-record-type shape (make-square side) shape? (side side))"
+       "         (define-type Sizes (Listof Number))"
+       "         (: area (-> shape Number)) (define (area s) (* (side s) (side s)))))")
+      ("all.sld" "(define-library (all) (export area make-square) (import (shapes)))")
+      ("main.scm" "(import (scheme base) (all) (patina typed notation))"
+       "(: sizes (-> (Listof shape) Sizes))"
+       "(define (sizes l) (map area l))"
+       "(sizes (list (make-square 2) 3))"))
+     "shapes.sld (shapes): accepted; 1 procedure with a type line"
+     "all.sld (all): accepted"
+     "main.scm:4:1: in (sizes (list (make-square 2) 3))"
+     "   (list (make-square 2) 3) is (List shape 3) and has to be (Listof shape)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line")
+  (refused "but no others" ("main.scm")
+     (("shapes.sld" "(define-library (shapes) (export make-square) (import (scheme base) (patina typed notation))"
+       "  (begin (: make-square (-> Number shape)) (define-record-type shape (make-square side) shape? (side side))))")
+      ("all.sld" "(define-library (all) (export one) (import (scheme base) (shapes)) (begin (define one 1)))")
+      ("main.scm" "(import (scheme base) (all) (patina typed notation))"
+       "(: s (-> shape Integer))"
+       "(define (s x) one)"))
+     "main.scm:2:1: s: in (: s (-> shape Integer))"
+     "   there is no type with this name: shape"
+     "main.scm: refused, 1 complaint; 1 procedure without a type line")
+  (refused "or it says what is wrong there" ("main.scm")
+     (("shapes.sld" "(define-library (shapes) (export make-square) (import (scheme base) (patina typed notation))"
+       "  (begin (: make-square (-> Number Number)) (define (make-square side) (* side \"2\"))))")
+      ("all.sld" "(define-library (all) (export make-square) (import (shapes)))")
+      ("main.scm" "(import (scheme base) (all))" "(make-square 5)"))
+     "shapes.sld:2:72: make-square: in (* side \"2\")"
+     "   \"2\" has to be Number"
+     "shapes.sld (shapes): refused, 1 complaint; 1 procedure with a type line"
+     "all.sld:1:52: in (shapes)"
+     "   (shapes) was refused, so nobody looks at what imports it"
+     "all.sld (all): refused, 1 complaint"
+     "main.scm:1:23: in (all)"
+     "   (all) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "a type can read a field of its records" ("main.scm")
+     (("rooms.sld" "(define-library (rooms) (export make-room (rename size room-size)) (import (scheme base) (patina typed notation))"
+       "  (begin (: make-room (-> Natural room)) (define-record-type room (make-room size) room? (size size))))")
+      ("main.scm" "(import (scheme base) (rooms) (patina typed notation))"
+       "(: last (-> (r : room where (< 0 (room-size r))) Natural))"
+       "(define (last r) (- (room-size r) 1))"
+       "(define (try r) (if (= (room-size r) 0) 0 (last r)))"
+       "(define (wrong r) (if (= (room-size r) 1) 0 (last r)))"
+       "(list (try (make-room 3)) (wrong (make-room 0)))"))
+     "rooms.sld (rooms): accepted"
+     "main.scm:5:45: wrong: in (last r)"
+     "   I cannot see that (< 0 (size r))"
+     "   it is not so if (= (size r) 0)"
+     "   this is what it does for (wrong (make-room 0))"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line; 2 without"))
 
 (test-end)

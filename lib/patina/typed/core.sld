@@ -21,7 +21,7 @@
           nothing-known condition-of
           make-scope
           scope? scope-names scope-types nots-of scope-choices with-names with-name types-of
-          type-of has-type? length-by-type fits-here? part-type owner size? set-worker! set-object-of-variable!
+          type-of has-type? length-known? length-by-type fits-here? part-type owner size? set-worker! set-object-of-variable!
           set-field-read! type-named sizes reading-scope
           term-in names-of-paths steps-of written-tests written-object gap nobody-gets-here? numbers-against
           set-meaning-of! meaning-of looks in-a-question? set-own-test! yes-to compared-as

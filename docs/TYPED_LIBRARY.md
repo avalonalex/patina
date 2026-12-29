@@ -190,7 +190,7 @@ examples/typed/three-mistakes.scm:15:21: average: in (quotient (apply + l) (leng
    I cannot see that (< 0 (length l))
    it is not so if (= (length l) 0)
    this is what it does for (average '())
-examples/typed/three-mistakes.scm: refused, 3 complaints; 3 without
+examples/typed/three-mistakes.scm: refused, 3 complaints; 3 procedures without type lines
 ```
 
 What does `average` have to say so that its complaint goes away? What you would tell a colleague: *the list is not
