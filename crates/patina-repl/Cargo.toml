@@ -30,7 +30,11 @@ tempfile = "3"
 libc = "0.2"
 
 [features]
-# The compiled tier (#1441), off by default.
+# The VM's compiled tier (#1441, docs/VM_JIT.md) is in the `patina` command by
+# default (D8 of PRD/JIT_PRD.md, 2026-12-28); `PATINA_JIT=off` switches it off,
+# and `--no-default-features` builds without it. A host that embeds the VM asks
+# for `patina-vm/jit` itself.
+default = ["jit"]
 jit = ["patina-vm/jit"]
 
 [[bin]]
