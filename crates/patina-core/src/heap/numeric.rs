@@ -160,6 +160,12 @@ fn complex_sqrt(z: Complex64) -> Complex64 {
     if z.im.is_infinite() {
         return Complex64::new(f64::INFINITY, z.im);
     }
+    // Among the smallest flonums half of a part may be 0: so the root of
+    // 2¹⁰⁸·z, over 2⁵⁴.
+    if z.re.abs().max(z.im.abs()) < f64::MIN_POSITIVE {
+        let up = f64::from(1 << 27);
+        return complex_sqrt(z * up * up * up * up) / up / up;
+    }
     // The larger part, and from it the other, since 2·re·im is `z.im`.
     let larger = (z.re.abs() / 2.0 + z.re.hypot(z.im) / 2.0).sqrt();
     let smaller = z.im.abs() / larger / 2.0;
@@ -190,7 +196,13 @@ fn complex_acos(z: Complex64) -> Complex64 {
 fn complex_atan(z: Complex64) -> Complex64 {
     let height = z.im.abs();
     let distance = z.re.hypot(1.0 - height);
-    let im = (4.0 * height / distance / distance).ln_1p() / 4.0;
+    // ln(1 + 4·height/distance²)/4, where the square may be out of range:
+    // next to i or -i that is ln(2/distance)/2.
+    let im = if distance < 1e-150 {
+        (LN_2 - distance.ln()) / 2.0
+    } else {
+        (height / distance * 4.0 / distance).ln_1p() / 4.0
+    };
     Complex64::new(z.atan().re, im.copysign(z.im))
 }
 

@@ -679,7 +679,7 @@ reaches a library R7RS or Patina had made redundant:
   `(scheme case-lambda)`, which is *already* SRFI 16's reference
   implementation, so a second copy would be two definitions to keep in step.
 
-**SRFI 144 carries two marked local edits, and no others.**
+**SRFI 144 carries three marked local edits, and no others.**
 
 `144.sld` is upstream's own library declaration — export list, imports,
 `cond-expand`s and includes — with the *include paths* rewritten: Patina
@@ -695,6 +695,11 @@ infinities: R6RS gives `(numerator +inf.0)` as `+inf.0` and
 `(denominator +inf.0)` as `1.0`, while R7RS leaves a non-rational argument an
 error, and Patina and chibi both raise. SRFI 144 requires the R6RS answers, so
 the delegation supplies them.
+
+`144/144.body.scm` has one more clause in `make-flonum`, for exponents above
+2200: the answer is an infinity, or the zero it was given, and upstream finds
+that by the exact `(expt 2 n)`, which Patina refuses to compute once it would
+be longer than about 2³² bits (#1393).
 
 **No upstream suite is registered for it, and that is recorded rather than
 quiet** — see the `srfi 144` entry in `upstream_srfi_suites.rs`'s `NO_SUITE`.
