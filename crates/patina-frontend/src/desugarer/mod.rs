@@ -905,7 +905,15 @@ impl<'a> Desugarer<'a> {
                 // Each binder at the scopes it was *written* with plus this
                 // form's — the rule `desugar_let_syntax_impl_tagged` states
                 // for a keyword. A binder written in source carries none of
-                // its own and stands in the accumulated scopes.
+                // its own and stands in the accumulated scopes. The form's has
+                // to be the newest (`patina_core::scope_resolve`), so a name
+                // that a later expansion made is no binder here.
+                debug_assert!(
+                    as_written
+                        .largest()
+                        .is_none_or(|newest| *newest <= binding_scope),
+                    "{name} at {as_written} is newer than its form's scope, {binding_scope}"
+                );
                 let scopes = if as_written.is_empty() {
                     new_scopes.clone()
                 } else {

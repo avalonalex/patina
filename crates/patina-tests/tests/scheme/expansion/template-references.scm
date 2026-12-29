@@ -92,7 +92,7 @@
 ;; #445's, measured 2026-09-22; 19 / 18 + 1 skip since #446's, 21 / 20 + 1
 ;; skip since #443's, 23 / 22 + 1 skip since #441's and 25 / 24 + 1 skip
 ;; since #442's, all measured 2026-09-23; 27 / 26 + 1 skip since #837's,
-;; measured 2026-11-14.
+;; measured 2026-11-14; 29 / 28 + 1 skip since #1447's, measured 2026-12-29.
 ;;
 ;; ── One row was rewritten, and the reason is worth reading ──────────────────
 ;;
@@ -241,7 +241,8 @@
 ;; `tally` of its own, beside the one this library exports.
 (define-library (probe measurer)
   (import (scheme base))
-  (export define-measurer tally define-tally-counter)
+  (export define-measurer tally define-tally-counter define-definer
+          define-through-a-macro)
   (begin
     (define-syntax define-measurer
       (syntax-rules ()
@@ -253,7 +254,24 @@
          (begin
            (define tally 0)
            (define-syntax name
-             (syntax-rules () ((_) (begin (set! tally (+ tally 1)) tally))))))))))
+             (syntax-rules () ((_) (begin (set! tally (+ tally 1)) tally))))))))
+    ;; #1447: in the macro this makes, `given` and the `vector-length` beside it
+    ;; can be spelled alike. The first is defined, the second is this library's.
+    (define-syntax define-definer
+      (syntax-rules ()
+        ((_ name given)
+         (define-syntax name
+           (syntax-rules ()
+             ((_ f) (begin (define given 'made)
+                           (define (f v) (list given (vector-length v))))))))))
+    ;; And here both are one name of this template's.
+    (define-syntax define-through-a-macro
+      (syntax-rules ()
+        ((_ name)
+         (begin
+           (define vector-length 'made)
+           (define-syntax get (syntax-rules () ((_) vector-length)))
+           (define name (get))))))))
 
 ;; For the last two rows (#837): a template's call of a procedure the
 ;; program imports from the same library, which the desugarer binds early.
@@ -433,6 +451,10 @@
 ;; the time `measure-generated` was desugared.
 (define-measurer size-generated)
 (define (measure-generated v) (size-generated v))
+;; #1447: the same, beside a definition of a name that the program gave.
+(define-definer define-measured vector-length)
+(define-measured measured)
+(define measured-in-a-body (let () (define-measured f) f))
 (define (vector-length v) 'mine)
 
 (test-equal "and a template's call to a base procedure stays the base procedure"
@@ -458,6 +480,17 @@
 (test-equal "and one mentioning what that generator introduced keeps it"
   (r7:list 2 'library)
   (r7:list (tally-twice) tally))
+
+;; #1447: which of the two it is had been asked with the old rule for scopes, by
+;; which the definition captured the reference as well: a call of `made`.
+(test-equal "and so does one beside a definition of that name from the program"
+  (r7:list (r7:list 'made 2) (r7:list 'made 2))
+  (r7:list (measured (vector 1 2)) (measured-in-a-body (vector 1 2))))
+
+(define-through-a-macro what-it-made)
+(test-equal "while one in a macro beside the template's definition is that one"
+  (r7:list 'made 'made)
+  (r7:list what-it-made (let () (define-through-a-macro here) here)))
 
 ;; `apply` was one of the procedures some part of Patina recognised by
 ;; spelling, a list (`patina_core::by_spelling`, gone since #442) whose names

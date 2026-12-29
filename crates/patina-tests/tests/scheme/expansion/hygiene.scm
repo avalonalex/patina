@@ -28,8 +28,9 @@
 ;; assertions pass on both backends and Gauche. Chibi passes 51; its macro
 ;; forward-write discrepancy is recorded in DIVERGENCES.tsv for investigation.
 ;; #1447 (2026-12-29) adds nine about a name from the use beside one of the
-;; template's: 61 pass on both backends, and 60 on chibi and on Gauche, which
-;; has a discrepancy of its own there.
+;; template's, one about each kind of parameter, and one about a definition
+;; that hides a parameter: 63 pass on both backends, 62 on chibi, and 61 on
+;; Gauche, which has a discrepancy of its own in two of them.
 ;;
 ;; `hygiene_matrix.rs` is not part of that and stays Rust: two tables of shapes
 ;; scored against reference implementations (its header says which, and how
@@ -863,6 +864,54 @@
 
 (test-equal "a macro between two bindings of one name means the outer" 300
   (sum-from 3))
+
+;; And so for each kind of parameter that the inner one can be, in a lambda and
+;; in a definition. Every pair is what the variable is and what the macro says.
+(define-syntax with-each-parameter
+  (syntax-rules ()
+    ((_)
+     (let ((i 'outer))
+       (define-syntax base (syntax-rules () ((_) i)))
+       (define (one i) (list i (base)))
+       (define (rest . i) (list i (base)))
+       (define (dotted j . i) (list i (base)))
+       (list ((lambda (i) (list i (base))) 'inner)
+             ((lambda i (list i (base))) 'inner)
+             ((lambda (j . i) (list i (base))) 'other 'inner)
+             (one 'inner) (rest 'inner) (dotted 'other 'inner))))))
+
+(test-equal "whatever kind of parameter the inner one is"
+  '((inner outer) ((inner) outer) ((inner) outer)
+    (inner outer) ((inner) outer) ((inner) outer))
+  (with-each-parameter))
+
+;; A body can define the name of a parameter of its own procedure. It is a
+;; second binding in the same form, and the later one: all of the body means
+;; the definition, and so does a macro of the body.
+(define-syntax define-as (syntax-rules () ((_ name e) (define name e))))
+(define (hides-by-writing v)
+  (define-syntax the-v (syntax-rules () ((_) v)))
+  (define v 'defined)
+  (list v (the-v)))
+(define (hides-by-a-macro v)
+  (define-syntax the-v (syntax-rules () ((_) v)))
+  (define-as v 'defined)
+  (list v (the-v)))
+(define hides-a-rest
+  (lambda v
+    (define-syntax the-v (syntax-rules () ((_) v)))
+    (define v 'defined)
+    (list v (the-v))))
+(define (assigns-what-it-hides v)
+  (define-syntax set-v! (syntax-rules () ((_ e) (set! v e))))
+  (define v 'defined)
+  (set-v! 'assigned)
+  v)
+
+(test-equal "a definition hides a parameter from the macros of its body too"
+  '((defined defined) (defined defined) (defined defined) assigned)
+  (list (hides-by-writing 'given) (hides-by-a-macro 'given)
+        (hides-a-rest 'given) (assigns-what-it-hides 'given)))
 
 ;; The standard's own forms are macros too. Each of these variables has the name
 ;; of one that Patina's `do`, `guard` and so on bind in their templates. The
