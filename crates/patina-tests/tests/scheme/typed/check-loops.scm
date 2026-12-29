@@ -489,6 +489,8 @@
   (refused (letrec ((a 1) (b (+ a 1))) (list a b)))
   (refused (letrec* ((b (+ a 1)) (a 1)) (list a b)))
   (refused (letrec ((a (f)) (f (lambda () 1))) a))
+  (good (letrec ((f (ann (lambda (n) (if (= n 0) m (f (- n 1)))) (-> Integer Integer))) (m 7)) (f 3)) 7)
+  (refused (letrec ((a (ann (f) Integer)) (f (lambda () 1))) a))
   (good (letrec ((f (lambda (n) (+ n 1)))) (: f (-> Integer Integer)) (define x 5) (f x)) 6)
   (good (letrec ((x 1)) (set! x "a") (string? x)) #t))
 

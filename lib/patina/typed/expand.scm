@@ -304,13 +304,15 @@
 ;; In Patina and chibi the variables and what the body defines are in one body.  So if the body defines
 ;; n, then this is the n that the expressions before it see, and in Scheme it is not.
 (define (expand-letrec l env together?)
+  (define (procedure? e)                ; with a type around it or not
+    (memq (car (if (and (eq? 'ann (car e)) (pair? (second e))) (second e) e)) '(lambda case-lambda)))
   (not-called! '(set!) (map first (first l)))
   (let* ((bs (first l)) (inside (bind (map first bs) env)) (es (each (map second bs) inside))
          (xs (map (lambda (b) (as-variable (first b) inside)) bs)))
     (if together?
         (for-each (lambda (e)
                     (let ((x (any? (lambda (x) (and (mentions? x e) x)) xs)))
-                      (if (and x (not (memq (car e) '(lambda case-lambda))))
+                      (if (and x (not (procedure? e)))
                           (wrong (list (code x) "may have no value yet when" (code e)
                                        "is computed: write letrec* if they come in this order")))))
                   (map (lambda (e) (if (pair? e) e (list e))) es)))

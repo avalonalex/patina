@@ -600,6 +600,16 @@
         (bytevector-u8-ref (bytevector 1 2) 1)
         (vector-ref (vector-append (vector 1) (vector 2 3)) 2))
   (1 2 #\d 2 3))
+(good "what is written in the program has a size, too"
+  (define-type Two (b : Bytevector where (= 2 (bytevector-length b))))
+  (define b #u8(1 2 3))
+  (list (vector-ref #(1 2) 1) (list-ref '(1 2) 1) (string-ref "ab" 1) (bytevector-u8-ref b 2)
+        (bytevector-u8-ref (car (ann '(#u8(1 2)) (Listof Two))) 1))
+  (2 2 #\b 3 2))
+(bad "one too far in bytes that are written there" (bytevector-u8-ref #u8(1 2 3) 3))
+(refused "and one byte is not two"
+  (define-type Two (b : Bytevector where (= 2 (bytevector-length b))))
+  (ann '(#u8(1)) (Listof Two)))
 (bad "one too far in a string" (string-ref (string-append "a" "bc" (string #\d)) 4))
 (bad "one too far in a vector" (vector-ref (vector-append (vector 1) (vector 2 3)) 3))
 (bad "one too far in a list" (list-ref (map (lambda (x) x) (list 1 2)) 2))

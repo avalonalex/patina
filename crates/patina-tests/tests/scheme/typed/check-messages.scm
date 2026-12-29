@@ -230,6 +230,11 @@
   (says ("in (lambda (x) x)"
          "   x can be Integer and has to be (U Natural #f)")
     (ann (lambda (x) x) (-> (U Integer #f) (U Natural #f))))
+  ;; the example knows how long it is
+  (says ("in (ann \"ab\" (s : String where (= 3 (string-length s))))"
+         "   I cannot see that (< 2 (string-length \"ab\"))"
+         "   it is not so if (= (string-length \"ab\") 2)")
+    (ann "ab" (s : String where (= 3 (string-length s)))))
   ;; no test helps here
   (says ("in (lambda (v) (vector-ref v 0))"
          "   (vector-ref v 0) is Integer and has to be Natural"

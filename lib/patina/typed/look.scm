@@ -164,6 +164,7 @@
            (let ((t (if (and want (not (fits? t want)) (constant-in? d want)) want t)))
              (value (cond ((and (vector? d) (tagged? t 'vec))
                            (of-size 'vector-length (vector-length d) t))
+                          ((eq? t 'bytes) (of-size 'bytevector-length (bytevector-length d) t))
                           ((and (list? d) (not (length-by-type t))) (of-size 'length (length d) t))
                           (else t))))))))
 (define (of-size size n t)              ; the values in t of which the size is n
@@ -181,12 +182,15 @@
   (if (or (pair? d) (vector? d)) (any? in? (all-members t))
       (or (fits? (type-of-datum d) t)
           (any? (lambda (m) (and (tagged? m 'such) (in? m))) (all-members t)))))
-(define (so-for-constant? m d)          ; the condition of (such x A P), for a pair or a vector
-  (let* ((o (fresh 'constant)) (size (if (vector? d) 'vector-length 'length))
-         (n (cond ((vector? d) (vector-length d)) ((list? d) (length d)) (else #f)))
-         (facts (list 'is o (type-of-datum d))))
+(define (so-for-constant? m d)          ; the condition of (such x A P)
+  (let* ((o (fresh 'constant)) (facts (list 'is o (type-of-datum d))))
+    (define (of size n) (compare '= (just (list size o)) (fixed n)))
     (prove (condition-of m o)
-           (assume (if n (conj facts (compare '= (just (list size o)) (fixed n))) facts) nothing-known))))
+           (assume (cond ((vector? d) (conj facts (of 'vector-length (vector-length d))))
+                         ((bytevector? d) (conj facts (of 'bytevector-length (bytevector-length d))))
+                         ((list? d) (conj facts (of 'length (length d))))
+                         (else facts))
+                   nothing-known))))
 
 ;;; The value of e can be outside of want.  After the complaint we go on as if it was in there.  If
 ;;; what is known of it says the opposite, it has no name any more, and this way has `failed`.
@@ -201,9 +205,8 @@
          (kind-of (if (fits? (without-conditions t) (without-conditions want)) (lambda (t) t)
                       without-conditions))
          (rest (unfit t want)) (fact (list 'is o want))
-         (named (with-object e r))
-         (missing (and sc (list? complaints)
-                       (gap (list 'is (result-object named) want) (learn named sc)))))
+         (named (with-object e r)) (known (and sc (list? complaints) (learn named sc)))
+         (missing (and known (gap (list 'is (result-object named) want) known))))
     (make-again e r sc want)            ; if it can be made for this, the look ends here
     (if (not (and (eq? t 'any) (said-in? e)))   ; then nobody knows what this would be without
         (complain                               ; the first mistake
@@ -216,7 +219,7 @@
                         (if (and (tagged? t 'many) (eq? 'any shown)) "one value"
                             (code (show (in-words (kind-of shown) sc)))))))
           (or (nobody-has-said-it e t want sc) (and missing (why-not-read missing))
-              (and missing (example-against missing sc))
+              (and missing (example-against missing known))
               (hint e r (without-conditions t) (without-conditions rest)
                     (without-conditions (if (none? want) shown want)) sc))))
     (cond ((and o (assume fact sc)) (make-result want yes yes (conj (result-after r) fact) o))
