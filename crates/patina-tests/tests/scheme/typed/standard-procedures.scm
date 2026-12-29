@@ -98,7 +98,8 @@
 (define atoms                           ; ((type test value ...) ...), the most useful values first
   (list (list 'Integer exact-integer? 0 1 2 -1 3 10 255 256 -2 16 55296 1114111 1114112 large
               (- large))
-        (list 'Natural (lambda (x) (and (exact-integer? x) (<= 0 x))) 0 1 2 3 10 255 256 large)
+        (list 'Natural (lambda (x) (and (exact-integer? x) (<= 0 x)))
+              0 1 2 3 10 255 256 55296 57343 1114111 1114112 large)
         (list 'Byte (lambda (x) (and (exact-integer? x) (<= 0 x 255))) 0 65 255)
         (list 'Rational (lambda (x) (and (real? x) (exact? x))) 0 1 2 -1 1/2 -3/2 large)
         (list 'Fraction (lambda (x) (and (real? x) (exact? x) (not (integer? x)))) 1/2 -3/2)

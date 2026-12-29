@@ -3991,7 +3991,8 @@ shows what to expect from a checker that has had neither, such as this one.
 
 ### Some that were in this one
 
-While the prototype was built, well over a hundred mistakes of the second kind were found in it. For most of them
+This checker has been written twice: first to try everything out, together with this course, and then once more, in
+stages, for Patina. In the first version, well over a hundred mistakes of the second kind were found. For most of them
 there was a program that it accepted and that failed. Each was a place where [the one sentence of chapter
 3](#when-is-a-clause-right) did not hold: a value was not in the set that the checker had for it. And they have fewer
 causes than one would think.
@@ -4008,7 +4009,7 @@ disease from the other side: **a thing is taken for a name.** After `(define a b
 the checker took them for one. But `a` was assigned later, and `b` was not. And a macro can look for a certain word,
 as `cond` looks for `else`. The checker took every variable with the same value for that word.
 
-When the checker was written again for Patina, it had the disease a third time: **a list is taken for a place.** It
+The second version had the disease once more: **a list is taken for a place.** It
 knew a place in a program by the list that stands there. A program that has been read from a file has a list of its own
 at each place. But a program can also be built by another one, with the same list at two places. At one of them a
 procedure was only put into a list, and at the other it was called, too early. The checker took the one place for the
@@ -4031,7 +4032,7 @@ one about `n - 1`, and that to one about `n - 2`. No question ever came back, an
 **Something is known too early.** Every procedure of a program was taken as there from the start. But if
 `(define n (size))` stands above the definition of `size`, there is nothing to call yet. It was the same with records
 and with macros. And `let-values` was treated as `let*-values`: in the second binding, `a` was already the new one. In
-Patina's checker the same mistake came with the procedures that have no type line. If one of them was called too early,
+the second version the same mistake came with the procedures that have no type line. If one of them was called too early,
 that was noticed. But it could also be handed on too early, as in `(define x (h g))` above the definition of `g`. Then
 its name was looked up, its text was found, and nobody asked whether it was there yet.
 
@@ -4060,7 +4061,7 @@ number. `(apply max l)` was accepted, also if `l` can be empty. A direct call wa
 variables will be assigned further down. For that a small procedure ran ahead and looked for `set!`. What macros do
 with names it knew less exactly than the checker itself. There was a program for which it never came back.
 
-Little of this has to do with deep theory. It is what one expects in a program of more than six thousand lines.
+Little of this has to do with deep theory. It is what one expects in a program of more than eight thousand lines.
 
 ### A program for every rule
 
@@ -4068,10 +4069,9 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-`gallery.txt` has sixty-one of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
-its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These are
-some, and you know most of the reasons. (These are the figures of the prototype. For the checker that is in Patina the
-list goes on in [`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt), and has 115 entries.)
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 129 of them. Each entry weakens the checker in one
+place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
+weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
 | entry | the weakened checker believes that ... | then this is accepted, and fails |
 |---|---|---|
@@ -4087,8 +4087,8 @@ If you write a checker, this is the best advice in this chapter: do not only tes
 away, and see that something breaks. A rule for which nothing breaks is either not needed, or you have not understood
 it.
 
-But who says that no rule has been forgotten? For Patina a small program does. It looks for all the places in the
-checker where it can say no. There are 289. Then it compares them with
+But who says that no rule has been forgotten? A small program does. It looks for all the places in the
+checker where it can say no. There are 294. Then it compares them with
 [a list](../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
 is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
 Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
@@ -4096,18 +4096,22 @@ Whoever writes a new rule, or removes one, has to change this list too, or the t
 ### Every rule, asked about everything
 
 A rule can be wrong for years if no program comes to the place where it matters. So one can also turn to the rules
-themselves. `brute-force.scm` builds a small world of 57 values: some numbers, among them `+nan.0`, some symbols,
-strings, lists, vectors and records. In a world of this size one can look at everything. Is the type
-`(Listof Integer)` in `(U Null (Pairof Real Any))`, as the checker says? Then each of the 57 values that is in the
-first must be in the second. Does a fact follow from two others? Then it must be true wherever they are. What does a
-test in a type mean? The same as when Scheme runs it, for all these values. The arithmetic gets hundreds of random
-systems of facts, and where it says that they cannot all be true, no small numbers may be found for which they are.
-And 255 standard procedures are really called with what their types allow, three and a half thousand times: directly,
-through `apply`, and under another type. They have to give what their types promise. (The others stop the program,
-wait, touch files, or take procedures.)
+themselves. A test of the library, [`sets.scm`](../crates/patina-tests/tests/scheme/typed/sets.scm), builds a small
+world of 60 values: some numbers, symbols, strings, lists, vectors, records and procedures. In a world of this size one
+can look at everything. Is the type `(Listof Integer)` in `(U Null (Pairof Real Any))`, as the library says? Then each
+of the 60 values that is in the first must be in the second. The test asks that about every pair of 60 types, and also
+what is in both, and what is left of one without the other.
 
-The mistakes with `eq?` and with `(* 2 x)` came to light in this way, and also that `error-object-message` does not
-accept everything, as the table of types had said.
+[`small-world.scm`](../scripts/typed/small-world.scm) asks the whole checker, about a world of 71 values, and `+nan.0`
+is among them. It makes small programs with a die. In each a type line claims something: what is so after a test, what
+follows from two comparisons, what a procedure gives. If the checker accepts the program, then the claim has to be
+true for each value of the world. That are some two hundred programs a second. The arithmetic gets systems of facts that
+are made up in the same way, and where it says that they cannot all be true, no small numbers may be found for which
+they are. And 278 standard procedures are really called with what their types allow, more than forty thousand times.
+They have to give what their types promise. (The others end the program, or need files.)
+
+In the first version the mistakes with `eq?` and with `(* 2 x)` came to light in this way, and also that
+`error-object-message` does not accept everything, as the table of types had said.
 
 It found one more when this chapter had long been written. `file-error?` was to get a better type: a yes means that
 the argument is an `Error`, and a no means nothing. That is `(-> Any Boolean : Error / Nothing)`. The author wrote
@@ -4120,15 +4124,18 @@ And is the small world itself a good test? Somebody else put five mistakes into 
 and it noticed one of them. It had chosen its arguments with a die, eight times for each procedure, and the die had
 never come to the place where the line was wrong: an index that is as large as the list, a string that is no number, a
 negative number to divide, or one of the numbers from 55296 to 57343, which belong to no character. So now each line
-of the table is also asked with all the values at such edges, each one together with all others. These are nineteen
-thousand calls, and all five mistakes are found. **Tests are programs too. If you want to know what yours are worth,
-put mistakes in.**
+of the table is also asked with all the values at such edges, each one together with all others.
 
-Such a test cannot show that a rule is right, since the world is larger than 57 values. But most wrong rules are wrong
+The test of the second version was written with that in mind. When this chapter was read once more, five such mistakes
+were put in again, and it noticed four. It had tried the numbers that belong to no character where a type says
+`Integer`, but not where it says `Natural`, and `integer->char` takes a `Natural`. It has them there now. **Tests are
+programs too. If you want to know what yours are worth, put mistakes in.**
+
+Such a test cannot show that a rule is right, since the world is larger than 60 values. But most wrong rules are wrong
 in a small world already.
 
-But it finds only what has a place in it. When the types were written again for Patina, each pair of some sixty types
-was held against a small world from the first day. One line of the code looked after a procedure for every `A` with
+But it finds only what has a place in it. When the types were written for the second time, each pair of the sixty types
+was held against the small world from the first day. One line of the code looked after a procedure for every `A` with
 another procedure for every `A` inside it: if the outer one is used for integers, the inner `A` has to stay what it
 is. Another program then took out one part of the code after the other, and ran the tests each time. They did not miss
 this line. So the author took it for needless and left it out. An hour later a reader had a question to which the
@@ -4151,22 +4158,17 @@ a die: `<` becomes `<=`, two arguments change places, a part is left out or put 
 that was not. Most of what comes out is nonsense, and the checker refuses it. What it accepts is run. Each procedure
 gets arguments that fit its type line, made up at random, and what it returns has to be what the type line promises.
 
-<!-- numbers of the last run: PRD/study/typed/README.md -->
-In the last run 546,000 programs were checked. 49,000 of them were accepted, and none of these failed in a way that
-the checker had excluded. What does that say? One can ask the weakened checkers of the gallery. Each of them got
-changed test programs for one minute, about three thousand. 32 of the 61 accepted one that failed. But there is some
-cheating in this number, since some of the test programs had been written for just these mistakes. When only programs
-that are right were changed, it was 16. The others need something that the changed programs hardly ever do, such as
-untyped code beside the typed one, or a test that never ends. The checker itself got more than a hundred times as many
-programs as each of these, so its result is worth something. But it is no proof.
+In the last run HUNTN programs were checked. HUNTA of them were accepted, and none of these failed in a way that the
+checker had excluded. What does that say? As much as the net is worth, and what it is worth, the weakened checkers of
+the gallery can tell. That comes [further down](#and-all-of-it-a-second-time).
 
 ### Somebody who wants to break it
 
-Whoever has written a checker wants it to be right. That is a bad state of mind for testing it. So near the end three
-others got the checker and this course, with one task: find a program that is accepted, and then does what the checker
-had excluded. (They were language models, which can write programs and run them.) In half a day they tried half a
-million programs, most of them made by generators, and a few thousand written by hand. Their lists had about 150
-entries, many of them the same mistake seen from different sides. Much of the list above is theirs.
+Whoever has written a checker wants it to be right. That is a bad state of mind for testing it. So when the first
+version was ready, three others got it, and this course, with one task: find a program that is accepted, and then does
+what the checker had excluded. (They were language models, which can write programs and run them.) In half a day they
+tried half a million programs, most of them made by generators, and a few thousand written by hand. Their lists had
+about 150 entries, many of them the same mistake seen from different sides. Much of the list above is theirs.
 
 When all of that was repaired, three others came, who knew nothing of the first ones, and had an hour each. They tried
 81,000 programs. 22,000 of these were accepted, and they found fifteen new holes. Half of them had to do with a name
@@ -4253,16 +4255,15 @@ of the three, since each of them had been written for a mistake that somebody ha
 
 What was done about it, besides three repairs?
 
-* There is a program now that takes the good programs of the tests and puts a mistake into them, such as `(car 5)`:
-  before each expression, one after the other. These are 39,000 programs, and each of them has to be refused, or to
-  give the same value as before, because nobody ever gets to that place. Of the 630 for a single file of tests, the
-  checker of that evening accepted 46.
+* There is a program now that takes the good programs of the tests and puts a mistake into them, such as `(car 5)`,
+  before an expression. Each of them has to be refused, or to give the same value as before, because nobody ever gets
+  to that place. Of the 630 for a single file of tests, the checker of that evening accepted 46.
 * The small world gives each standard procedure a type that the die has chosen, too, and calls it under that type.
   With the checker of that evening this went wrong 131 times.
 * All of this does not run once, at the end. It runs again after each repair. That is boring, it takes an hour, and it
   belongs to the work.
 
-### And all of it again, for Patina
+### And all of it a second time
 
 The checker that is in Patina now was written afterwards, with this chapter at hand. Each of its stages was attacked
 when it was ready. Then came one more stage, which was to add nothing at all, and only to break what was there.
@@ -4383,10 +4384,10 @@ these is ...". **I know of none is not the same as there is none.** So `x` was a
 procedure or a promise, always, and 5 was forgotten.
 
 How good is the net? The weakened checkers can say it again. At first each of them got changed programs of its own for
-one minute, as with the prototype, and 24 of 100 were caught. Nearly all that minute went into programs that every checker
-refuses. So now the *strong* checker looks at the programs, for a longer time, and whatever it refuses is run without
-it. If that fails, the refusal was needed, and the program is kept: a few for each complaint. Then each weakened checker
-is asked about the kept ones only. A single one that it accepts is enough.
+one minute, and 24 of 100 were caught. Nearly all that minute went into programs that every checker refuses. So now
+the *strong* checker looks at the programs, for a longer time, and whatever it refuses is run without it. If that
+fails, the refusal was needed, and the program is kept: a few for each complaint. Then each weakened checker is asked
+about the kept ones only. A single one that it accepts is enough.
 
 From 70,000 kept programs, 55 of 111 weakened checkers were caught, a little less than half. Where the mistake fits into
 one typed form, it was 51 of 69. Where it takes two forms, some files, or code from outside, it was 4 of 42. So the random
@@ -4401,13 +4402,40 @@ wrong in the other direction. It read the kept programs with one pair of parenth
 anything was caught, and that looked like bad luck. Now each of them first gets the program of its own entry in the gallery, on
 the same way as all the others. If it does not accept that one, then it is the tool that has to be repaired.
 
+And one hole was found by a program that had been lying in a drawer. Before the first version was thrown away, its
+tests were put to the second one, more than a thousand programs. One that has to be refused came through:
+
+```scheme
+(typed
+  (define-syntax k (syntax-rules () ((_) "s")))
+  (define-syntax define-k
+    (syntax-rules () ((_) (define-syntax k (syntax-rules () ((_) 5))))))
+  (define-k)
+  (string-length (k)))
+```
+```text
+in (define-k)
+   this stands for (define-syntax k (syntax-rules () ((_) 5)))
+   the template has the name k for this macro from nobody, and Patina takes every other k in the program for it
+   give the name to the template, where that is used
+```
+
+The two macros called `k` are different ones, because nobody has given the second name to `define-k`. The checker knew
+that, and so do chibi and Gauche in most cases. But at the top of a program, Patina gives the new macro to everybody
+who says `k`. Five rounds of attackers had walked past this place. **Old tests are worth keeping, also those of a
+program that is gone.**
+
 ### The other direction
 
 All these tests ask whether something wrong is accepted. A checker that refuses everything passes them all. So there
 has to be one that looks the other way. [The report on Scheme](https://small.r7rs.org/) explains its procedures with
-small examples. `report.scm` has 288 of that kind. Each of them has to be accepted, or stand on a list, with the
-reason why not. There are 17 on the list. This is one of them:
+small examples. [`report.scm`](../crates/patina-tests/tests/scheme/typed/report.scm) has 288 of that kind. Each of them
+has to be accepted, or stand on a list, with the reason why not. There are 22 on the list. This is one of them:
 
+```scheme
+(typed
+  (string-map (lambda (c) (integer->char (+ 1 (char->integer c)))) "HAL"))
+```
 ```text
 in (integer->char (+ 1 (char->integer c)))
    I cannot see that (<= (char->integer c) 1114110)
@@ -4416,8 +4444,9 @@ in (integer->char (+ 1 (char->integer c)))
 
 In the report this turns `"HAL"` into `"IBM"`, by taking the next character for each. That is right for all characters
 but a few, and the checker does not know which ones are in the text. When all these examples were tried for the first
-time, 33 of them were refused, and about half of those for no good reason. Nobody had noticed. Whoever writes tests
-for a checker thinks of programs that are wrong.
+time, 33 of them were refused, and about half of those for no good reason. Nobody had noticed. And when the second
+version got them, it did not know how long the bytes in `#u8(1 2 3)` are, though it knew that of every other constant.
+Whoever writes tests for a checker thinks of programs that are wrong.
 
 ### What has to be right
 
@@ -4449,8 +4478,8 @@ be nonsense: the checker knows nothing about what you wanted, except what stands
 The last line holds for variables, and also for procedures, record types and macros. In Scheme all of these are there
 only from their definition on.
 
-There are holes, and it is better to know them. [`tests/holes.scm`](../PRD/study/typed/tests/holes.scm) has a program for
-most of them, which is accepted and fails:
+There are holes, and it is better to know them. [`gaps.scm`](../crates/patina-tests/tests/scheme/typed/gaps.scm) has a
+program for most of them, which is accepted and fails:
 
 | what | an example |
 |---|---|
@@ -4465,14 +4494,13 @@ most of them, which is accepted and fails:
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
 | `believe` says something of a variable | then it stays what it is, or nobody has to believe it. If untyped code assigns it later, it is no longer so |
-| Untyped code keeps a continuation | and goes back to a definition of typed code, or to a typed form, that has finished. The variable gets another value then, and so do those that are defined after it. If checked code keeps the `k` itself, the checker knows it, and is careful with all that comes after ([chapter 7](#a-definition-that-happens-twice)). But it cannot see what a procedure from outside does, even one that `believe` names. (The prototype does not look for this at all) |
+| Untyped code keeps a continuation | and goes back to a definition of typed code, or to a typed form, that has finished. The variable gets another value then, and so do those that are defined after it. If checked code keeps the `k` itself, the checker knows it, and is careful with all that comes after ([chapter 7](#a-definition-that-happens-twice)). But it cannot see what a procedure from outside does, even one that `believe` names |
 | A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. If one thing was imported twice, as `stop` and under another name, then the other name fits too. The checker sees two names, and takes another rule than the one that is used |
+| The types of standard procedures leave something open | `(exact +inf.0)`: a number that is not finite has no exact one. [Chapter 19](#what-the-types-of-standard-scheme-leave-open) has the list |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
-| A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two. (Patina's own checker sees it if one of the two is a name of standard Scheme) |
-| The maker of a record leaves out a field | `(define-record-type p (make-p) p? (x p-x set-p-x!))`: what is in `x` before somebody writes into it, the standard does not say, and Gauche raises an error when it is read. (The checker that is in Patina already refuses this) |
+| A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two, unless one of them is a name of standard Scheme |
 | A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and a number elsewhere. The ones that are known stand below |
 | A promise is a pair | in chibi, and `force` writes into it. So a program that looks into a promise as if it was a pair can find something else there after `force` |
-| Nobody looks at what is never reached | `(if #t 5 (if))` is accepted. But it is no program, and a Scheme system refuses it before it runs. (The checker that is in Patina already refuses it too.) |
 
 The types say what standard Scheme says. Where one of the four systems does something else, the type is wrong there.
 These places were found by running many thousand calls on all of them:
@@ -4480,7 +4508,6 @@ These places were found by running many thousand calls on all of them:
 | where | what | what it does |
 |---|---|---|
 | Patina | `real?` of `1+0i` | says yes, while `<` [refuses it](https://github.com/avalonalex/patina/issues/1365) |
-| Patina | `(sqrt +nan.0)` | was a [complex number](https://github.com/avalonalex/patina/issues/1289) when this was written; elsewhere it is `+nan.0`, and that is a `Real` |
 | Gauche | `(log +nan.0)`, and `acos` and `asin` of a complex number that has `+nan.0` or `+inf.0` in it | an error |
 | Gauche | `(expt 2 (/ 1 (expt 10 400)))` | an error, "exponent too big" |
 | Patina | `(expt 2 (expt 2 32))`, and all larger exponents | [`+inf.0`](https://github.com/avalonalex/patina/issues/1393), and that is no `Natural`. Gauche raises an error from 2³¹ on |
@@ -4529,14 +4556,14 @@ procedures with *unsafe* in their names still do it.)
    the yes of `b`. Which program is accepted and fails? What is right?
 2. Take the entry `one-too-many` in the table above. Write its program before you look it up in
    [`gallery.txt`](../scripts/typed/gallery.txt).
-3. Choose a rule in `lib/patina/typed/basics.scm` of the prototype, spoil it, and run the tests with `./run-all.sh`. Does
-   any of them notice? If not, you have found a test that is missing.
+3. Choose a rule in [`lib/patina/typed/rules.scm`](../lib/patina/typed/rules.scm), spoil it, and run the tests of the
+   library with `cargo test --package patina-tests --test scheme_suite`. Does any of them notice? If not, you have found
+   a test that is missing.
 
 ## 18. Decisions and their reasons
 
 A design is what remains when one has said no to the other possibilities. These are the decisions that shape the
-library, and what spoke against the alternatives. What is still open, and for the owner of Patina to decide, is in the
-[plan](../PRD/TYPED_PRD.md).
+library, and what spoke against the alternatives. What is still open is in the [plan](../PRD/TYPED_PRD.md).
 
 ### A library, and Scheme stays as it is
 
@@ -4587,11 +4614,9 @@ without a type line are read at each call, and loops are guessed.
 
 That was not the first idea. It came from looking at real files. A library of 300 lines has a handful of procedures
 that it exports, and dozens of small ones that nobody outside knows. Their types are often hard to say and would help
-nobody. *What it costs:* a procedure that is called a hundred times is read a hundred times, and a mistake in it is
-found only when it is called. (The checker that is in Patina reads what nobody has called in the end, for arguments of
-which nothing is known. So it finds more of the mistakes, and wants a type line now and then where the prototype needs
-none.) The summary of the file checker says which procedures of the whole program were never
-read. One that stands inside of another one, or a `lambda` that nobody calls, it does not mention.
+nobody. *What it costs:* a procedure that is called a hundred times is read a hundred times. One that nobody has called in
+the end is read too, for arguments of which nothing is known. So no mistake in it is left out, and now and then it
+needs a type line although it is right.
 
 ### Numbers belong to it
 
@@ -4599,7 +4624,7 @@ In most languages with types, an index out of range is something for the running
 of something that is no pair is excluded, `vector-ref` is where an accepted program would still fail. And the
 difficulty is not large. Most conditions about whole numbers that programs need can be settled with a method from 1827
 ([chapter 10](#10-how-a-machine-does-sums)). All the arithmetic of this checker, with what it does for products and
-for its examples, has 240 lines. Where it fails, the checker says that it cannot see it.
+for its examples, has 220 lines. Where it fails, the checker says that it cannot see it.
 
 Many other systems hand such questions to a large program, usually [Z3](https://github.com/Z3Prover/z3). That can do
 much more, and one would have to install it, call it from Scheme, and believe it.
@@ -4625,8 +4650,8 @@ such as "for every index", is said in `(patina proof)`.
 ### Proofs are asked for, not found
 
 One could have built all of this on the kernel of `(patina proof)`: programs of its language, checked once and for
-all, and then translated to Scheme. That is the most trustworthy way, and it was tried (the [README of the
-prototype](../PRD/study/typed/README.md#other-designs) tells what came of it). But then one does not write Scheme any
+all, and then translated to Scheme. That is the most trustworthy way, and it was tried (the [notes from the first
+version](../PRD/study/typed/README.md#other-designs) tell what came of it). But then one does not write Scheme any
 more. The bridge of [chapter 15](#15-a-proof-where-the-machine-gives-up) takes one fact from there, when it is needed.
 
 ### Lists do not change
@@ -4635,7 +4660,7 @@ In Scheme a pair can be changed. So a checker can treat lists as Racket does, as
 forget what a test on a part of a list has shown as soon as another procedure is called, because that one may have
 changed the list. [Flow does this](https://flow.org/en/docs/lang/refinements/) for the fields of JavaScript's objects.
 Then `(if (null? (cdr l)) (car l) (loop (cdr l)))` would do, and most longer procedures would not. Few programs change
-pairs: `set-car!` or `set-cdr!` stands in 25 of the 313 library files that come with Patina. So the choice was easy.
+pairs: `set-car!` or `set-cdr!` is called in 20 of the 313 other library files that come with Patina. So the choice was easy.
 Vectors, strings and records are for what changes ([chapter 7](#7-things-that-change)).
 
 ### Types are gone when the program runs
@@ -4671,8 +4696,8 @@ None of them is the best in everything. With the first, one can say whatever can
 where the checker sees nothing. But then one has to ask what was proved and what was not. With the second there is
 least to believe, and most to write: a type line for everything. The third hardly wants any lines, and one understands
 less well why it refuses something. All of them became much longer than their makers had wanted, from 2,800 lines to
-6,750, and this one is the longest. The [README of the prototype](../PRD/study/typed/README.md#other-designs) has the
-numbers, and what others said who tried all four.
+6,750, and the first version of this one was the longest. The [notes](../PRD/study/typed/README.md#other-designs) have
+the numbers, and what others said who tried all four.
 
 ### What others learned the hard way
 
@@ -4697,40 +4722,34 @@ in a file of their own; and types stand where people can read them.
 This chapter is for looking things up. It has the words, the types, the two ways to have a program checked, and what
 to do when the checker complains.
 
-### What is in Patina so far
+### What to import
 
-Nearly all of this. The rest of the chapter is about all of it, as the prototype has it.
+| `(import ...)` | gives |
+|---|---|
+| `(patina typed)` | `typed`, with `use` and `export`, the words `:`, `define-type`, `define-lemma`, `believe`, `ann`, `trust` and `assert`, and the procedures `check-forms`, `watch-loops!` and `type-rule!` |
+| `(patina typed notation)` | the same words, and they check nothing. Only `assert` looks, when the program runs |
+| `(patina typed files)` | `check-file`, `check-files` and `library-folders`, for [programs and libraries in files](#a-checker-for-files) |
+| `(patina typed proof)` | [lemmas](#a-reason-that-is-a-theorem), and `statement-of`. Without it each lemma is refused. So nobody who has none waits for the proof library |
+| `(patina typed check)` | `check-forms`, and the parts that the others are made from |
 
-* `(import (patina typed))` gives `typed`, with `use` and `export`, the words `:`, `define-type`, `define-lemma`,
-  `believe`, `ann`, `trust` and `assert`, and the procedures `watch-loops!` and `type-rule!`.
-* `(import (patina typed proof))` is there for [lemmas](#a-reason-that-is-a-theorem). Without it each of them is refused,
-  and nobody who has none waits for the proof library. It also gives `statement-of`.
-* `(import (patina typed notation))` gives the same words, and they check nothing. (Only `assert` looks, when the program
-  runs.)
-* `(import (patina typed files))` gives `check-file` and `check-files`, for [programs and libraries in
-  files](#a-checker-for-files).
-* `check-forms` comes with `(patina typed)`, or alone with `(patina typed check)`. It gets a whole program, without its
-  `import`, and answers `#t` or `#f`. It knows nothing of the typed forms around it, and remembers nothing.
-* Two things always need a type line: the constructor of a record that takes a field, and a variable that is defined at
-  the top of the program and assigned somewhere. A procedure needs one if another typed form is to use it, if it is put
-  into something before it is called, or if nobody calls it and it does something with its arguments that is not right
-  for every value ([chapter 5](#without-a-type-line)).
-* It knows all standard procedures but `load` and `interaction-environment`
+And this is good to know before one begins:
+
+* Three things always need a type line: what a library exports, the constructor of a record that takes a field, and a
+  variable that is defined at the top of the program and assigned somewhere. A procedure needs one too if another typed
+  form is to use it, if it is put into something before it is called, or if nobody calls it and it does something with
+  its arguments that is not right for every value ([chapter 5](#without-a-type-line)). For everything else a type line
+  is up to you.
+* The checker knows all standard procedures but `load` and `interaction-environment`
   ([below](#what-the-types-of-standard-scheme-leave-open)), and macros made with `define-syntax` and `syntax-rules`, if
   they are defined in the program itself, or in a library that a file imports ([chapter
   20](#what-a-macro-stands-for)).
 * It guesses what the variables of a loop hold ([chapter 8](#8-loops)), and what stays true of them in every round
   ([chapter 11](#11-what-stays-true-in-every-round)). A loop with a variable that has the loop's own name is refused,
   because the systems do not agree which of the two is meant.
-* A type can ask for a test of the program that is made with `define` at its top, and has a type line with one arrow. The
-  test may read nothing that changes ([chapter 12](#which-tests-may-stand-in-a-type)). A test of another typed form comes
-  in with `use`.
-* It knows how large a number is only for exact ones that are whole. A `Real` can be tested, `(< 0 x)`, and nothing
-  follows from the answer.
-* If two of the four systems on which it is tested do not agree what a form means, it refuses the form.
-* The types are those [below](#the-types), but none that take a number ([`Below`](#names-for-such-types)), and no
-  condition [between two fields](#two-fields-that-belong-together) of a record. In a condition there is less than in the
-  prototype; that is said [there](#the-types) too.
+* It computes only with exact whole numbers. What a comparison says about another number, it knows in these words alone:
+  after `(< 0 x)` it knows `(< 0 x)` and `(> x 0)`, but not `(<= 0 x)`.
+* If two of the four systems on which it is tested (Patina's two, chibi and Gauche) do not agree what a form means, it
+  refuses the form.
 
 ### The words
 
@@ -4742,7 +4761,7 @@ Nearly all of this. The rest of the chapter is about all of it, as the prototype
 | `(typed (use name ...) form ...)` | the same. These names come from other typed forms, in this program or in a library, with the types that they have there ([chapter 16](#16-typed-code-meets-other-code)) |
 | `(typed (export name ...) form ...)` | the same, but only these names are defined, and what comes in through them is looked at. `use` can stand before or after it. The definitions come before the expressions |
 | `(: name type)` | the type of `name`. It stands before or after the definition. At the start of a body it can also be about a parameter, or a variable of the loop or the `let` that the body belongs to |
-| `(define-type name type)` | a name for a type. With `(define-type (name A (n : Integer)) type)` it takes types and numbers. Without a `type`, nothing but the name is known of it |
+| `(define-type name type)` | a name for a type. With `(define-type (name A B) type)` it takes types. Without a `type`, nothing but the name is known of it |
 | `(ann e type)` | the value of `e`. *The checker* has to see that it is in this type. What it knows of the value already it does not forget. If a new vector is to hold more later, the type goes around the whole: `(ann (make-vector 2 #f) (Vectorof (U #f Integer)))` |
 | `(trust e type)` | the value of `e`. *You* say that it is in this type. The file checker counts it in its summary |
 | `(assert test)` | *the program* looks, when it runs, and stops with an error if it is not so. After it the checker knows the test. It costs what the test costs, each time |
@@ -4753,15 +4772,12 @@ And these are procedures, for those who work on a program:
 
 | | |
 |---|---|
-| `(check-file file type-file ...)` | checks a file, a program or libraries, without running it. The other files hold type lines for it. If the file is `area.sld` and there is an `area.types` next to it, that one is found by itself. In Patina this and the next one come with `(patina typed files)` |
-| `(check-files file ...)` | several files. For the prototype, give first what the others import. The one in Patina finds that itself |
-| `(check-forms '(form ...))` | checks a list of forms, and answers `#t` or `#f`. Nothing is run. What it has accepted it knows the next time |
+| `(check-file file type-file ...)` | checks a file, a program or libraries, without running it. The other files hold type lines for it. If the file is `area.sld` and there is an `area.types` next to it, that one is found by itself. This, and the next two, come with `(patina typed files)` |
+| `(check-files file ...)` | several files, in any order |
+| `library-folders` | a parameter with a list of folders. There it looks for libraries that are not beside the program |
+| `(check-forms '(form ...))` | checks a whole program, given as a list of forms without its `import`, and answers `#t` or `#f`. Nothing is run. It knows nothing of the typed forms around it, and remembers nothing |
 | `(watch-loops! #t)` | prints what is guessed about the variables of each loop, round by round |
 | `(type-rule! 'rule procedure)` | gives a name to a procedure that computes types |
-| `(forget-program!)`, `(forget-files!)` | begin again: forget what `check-forms` has accepted, or `check-file` |
-
-Three things need a type line: what a library exports, the constructor of a record that takes a field, and a variable
-of the whole program that is assigned. For everything else a type line is up to you.
 
 A program that is refused does not run. If you want to run it all the same, to see what happens, import
 `(patina typed notation)` in the place of `(patina typed)`. It has the same words, and they check nothing. (Only
@@ -4802,8 +4818,8 @@ or a condition of its own, as in `(define-type P (-> Any Boolean : P))`. Take a 
 right about everything else. If it is a `P`, its no is wrong, and so it is none. If it is none, its no is right, and so
 it is one. The words of the notation, such as `U`, `List` and `->`, cannot be names of types.
 
-The constructor of a record needs a type line as soon as it takes a field, because that says what the fields hold. This
-one has a condition between two fields, and that is for the prototype:
+The constructor of a record needs a type line as soon as it takes a field, because that says what the fields hold. The
+type of a field can speak of the field itself, and of nothing else. This one asks for more:
 
 ```scheme
 (typed
@@ -4818,36 +4834,37 @@ in (: make-span (-> (low : Integer) (high : Integer where (<= low ...)) ...))
    the type of a field can only mention this field, and no other one: low
 ```
 
-That `high` is not below `low` was demanded when the record was made. So it is known wherever such a record turns up,
-if typed code has made it, or if `make-span` was exported.
+[Chapter 9](#two-fields-that-belong-together) says what to do instead. And no type takes a number. What such a type
+would say is [written out](#names-for-such-types).
 
 **Tests in types** are written as in a program, and mean what they mean there. These are possible:
 
-* `and`, `or` and `not`,
+* `and`, `or`, `not` and `if`,
 * `(: x A)`, which says that `x` is in the type `A`,
-* `<`, `<=`, `=`, `>`, `>=`, `zero?`, `positive?` and `negative?`, for whole numbers,
+* `<`, `<=`, `=`, `>`, `>=`, `zero?`, `positive?` and `negative?`,
 * tests that ask what kind of thing something is, and have a type that says so: `pair?`, `string?`, `exact-integer?`
   and others,
 * `eq?`, `memq` and their relatives, with a symbol, `#t`, `#f` or `'()`, or a list of these, that stands there,
+* `even?`, `odd?`, `nan?`, `finite?`, `infinite?`, and those for characters, such as `char<?` and `char-alphabetic?`.
+  About these the checker knows only what a test in the program has shown. It does not even see `(even? 4)`,
 * the name of something that may be `#f`, just by itself.
 
-They can be about names that are never assigned, constants, `car` and `cdr`, fields of records that cannot be changed,
-`length`, `vector-length`, `string-length` and `bytevector-length`. `+`, `-` and `*` are for whole numbers only, and
+They can be about names that are never assigned, constants, `car`, `cdr`, `cadr` and all the others of that family,
+fields of records that cannot be changed, `length`, `vector-length`, `string-length` and `bytevector-length`. `+`, `-` and `*` are for whole numbers only, and
 `*` may stand between two unknowns, as in `(* w h)`. A product of more than four of them is too large. As in a program,
 a test may need the ones before it: `(x : Any where (pair? x) (number? (car x)))`. The names in a type are those of the
 standard, also where a program imports them under other names.
 
-And [your own tests](#12-your-own-tests-in-types) are possible. The type that a [rule](#13-types-that-are-computed)
-computes cannot ask for them, but the name of a type that does can stand in it.
-
-The prototype can also have `(if this that other)`, `even?` and other tests that are about numbers, and numbers in
-`memv`.
+And [your own tests](#12-your-own-tests-in-types) are possible, if they are made with `define` at the top of the
+program, have a type line with one arrow, and read nothing that changes ([chapter
+12](#which-tests-may-stand-in-a-type)). A test of another typed form comes in with `use`. The type that a
+[rule](#13-types-that-are-computed) computes cannot ask for your own tests, but the name of a type that does can stand
+in it.
 
 ### What the types of standard Scheme leave open
 
 Every standard procedure has a type, but for the two above. For most of them the type is all that there is to say: if
-the arguments are in it, the call goes well. For these it is not. The checker in Patina accepts such a call, and it can
-fail:
+the arguments are in it, the call goes well. For these it is not. The checker accepts such a call, and it can fail:
 
 | what | for example | in which procedures |
 |---|---|---|
@@ -4915,7 +4932,7 @@ the program runs, each of these forms is alone again, and needs its `use`.
 
 ### A checker for files
 
-This is about the one in Patina. There are two ways to ask it. In a shell, `scripts/typed/check.scm` takes the names of
+There are two ways to ask it. In a shell, `scripts/typed/check.scm` takes the names of
 files. Its exit status is 0 if everything is accepted, so a `make` or a CI job can use it:
 
 ```bash
@@ -4966,12 +4983,6 @@ what imports it. Libraries are looked for beside the program, beside the library
 that `library-folders` or `-I` give. A library that nobody has checked is named in the summary. Its procedures have only
 the types that somebody believes, and what it does while it is loaded nobody has seen.
 
-A file of types can also believe something about a procedure of the library itself. Then nobody looks at that procedure,
-and so it may not do what the checker has to know: give another value to a variable at the top, or need one that is
-defined further down. For the rest a `believe` says more than its type. It says that the whole procedure is right. If it
-puts a text into a vector of numbers, or calls `(add 1 "2")`, then the `believe` is false, even if what comes out has the
-type that stands there.
-
 **Types in a file of their own.** `sorts.sld` has code from [SRFI
 132](https://srfi.schemers.org/srfi-132/srfi-132.html), as it is, without a change. Its type lines are in `sorts.types`.
 Such a file can hold type lines, `define-type` and `believe`, and nothing else, because the program never sees it:
@@ -4986,13 +4997,34 @@ examples/typed/sorts.sld (sorts): accepted; 13 procedures with type lines
     examples/typed/sorts.types:58:1: (believe vector-start+end (case-> (-> (v : Vector) '() (Values ...)) ...))
 ```
 
-**What does "accepted" cover?** The last lines say it, and one should read them. Seven procedures do what their type
-lines say. Two have none. The checker has read them too, but nobody has said what they are for. And four procedures
-were only believed. Those are the exported ones, and what is wrong with them stands in [chapter
-11](#a-program-from-1998). If a `believe` is wrong, then "accepted" is worth nothing, and this is the place to begin
-with. Every `believe` and
-every `trust` is in this list. For a library that passes on the names of others there is one more number: how many of
-them nobody has checked.
+**What does "accepted" cover?** The last lines say it, and one should read them. All thirteen procedures do what their
+type lines say. For two of them there is a second line, which promises more, and that one somebody only believes. If a
+`believe` is wrong, then "accepted" is worth nothing, and this is the place to begin with. Every `believe` and every
+`trust` is in this list. The first line also counts the procedures that have no type line. They have been read too,
+but nobody has said what they are for. And for a library that passes on the names of others there is one more number:
+how many of them nobody has checked.
+
+**Two lines for one procedure.** A `believe` about a procedure of the library itself can stand alone. Then nobody
+looks at that procedure, and the `believe` says that the whole of it is right. If it puts a text into a vector of
+numbers, or calls `(add 1 "2")`, then the `believe` is false, even if what comes out has the type that stands there.
+And so that the checker can follow the rest of the library, such a procedure may not give another value to a variable
+at the top, or need one that is defined further down.
+
+It is better to give it a type line as well, one that the checker can see. This one is for a procedure that takes a
+part out of a vector:
+
+```scheme examples/typed/sorts.types
+(: vector-portion-copy
+   (-> (vec : Vector) (start : Natural) (end : Natural where (<= start end) (<= end (vector-length vec)))
+       (new : Vector where (= (vector-length new) (- end start)))))
+(believe vector-portion-copy
+   (All (A) (-> (vec : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length vec)))
+                (new : (Vectorof A) where (= (vector-length new) (- end start))))))
+```
+
+The procedure is checked for the first line, and whoever uses it gets the second. That no index is wrong, and how long
+the new vector is, has been seen. That its elements come from the old one is believed.
 
 **What it refuses.** It has the same rule as everywhere: if the systems do not agree, the answer is no. For files that
 is above all:
@@ -5059,9 +5091,8 @@ nothing that a checker can see. And `read-grids` makes its boards with `(make-ve
 itself could say that they are for digits and not for any number.
 
 For the rest, no index in this program can be out of range now, for any puzzle. And if somebody makes a mistake? Ten
-were put into it, one at a time (they are in
-[`mutants.txt`](../examples/typed/mutants.txt)). Nine are refused, each with a complaint at
-the right place. Here are four of them:
+were put into it, one at a time (they are in [`libraries.txt`](../scripts/typed/libraries.txt)). Nine are refused, each
+with a complaint at the right place. Here are four of them:
 
 | what the program says | in place of | and what the checker says |
 |---|---|---|
@@ -5078,11 +5109,81 @@ puzzle. To the checker a row and a column are the same: a number from 0 to 8. *A
 fits.* Languages in which a type is more of a name than a set can tell the two apart, if somebody gives them two
 names. Here one would need two kinds of records, and they would be there when the program runs.
 
+### Libraries that have types
+
+Ten of the libraries that Patina ships have a file of types beside them, and three more pass their names on:
+
+| library | what it is for | type lines | believed |
+|---|---|---|---|
+| `(r6rs lists)`, also as `(rnrs lists)` | `find`, `filter`, `partition`, `fold-left` and others | 14 | 4 |
+| `(srfi 33)`, `(srfi 60)` | the bits of a number, in two older ways | 10 | 0 |
+| `(srfi 128)`, also as `(scheme comparator)` | comparing and hashing | 69 | 15 |
+| `(srfi 141)`, also as `(scheme division)` | the many ways to divide whole numbers | 16 | 0 |
+| `(srfi 142)`, `(srfi 151)`, also as `(scheme bitwise)` | the bits of a number | 35 | 8 |
+| `(srfi 143)`, also as `(scheme fixnum)` | small whole numbers | 27 | 1 |
+| `(gleckler vector-edit)` | taking parts out of vectors | 2 | 1 |
+| `(patina bitvector)` | vectors of bits | 9 | 3 |
+
+So the checker knows what they take and give, and a program that imports one of them needs no `believe` for it. Here is
+[one](../examples/typed/first-number.scm):
+
+```scheme first-number.scm
+(import (scheme base) (scheme write) (only (rnrs lists) filter find))
+
+(define mixed '(1 "one" 2 "two"))
+
+(display (apply string-append (filter string? mixed)))
+(newline)
+(display (+ 10 (find number? mixed)))
+(newline)
+```
+
+In the shell one asks with `patina scripts/typed/check.scm examples/typed/first-number.scm`. That looks into the `lib`
+folder by itself. In Scheme one has to say where the libraries are:
+
+```scheme
+(parameterize ((library-folders '("lib")))
+  (check-file "examples/typed/first-number.scm"))
+```
+```text
+lib/r6rs/lists.sld (r6rs lists): accepted; 14 procedures with type lines; 1 without
+  nobody has checked this:
+    lib/r6rs/lists.types:20:1: (believe for-all (All (A B) (case-> (-> (-> A Any) (Listof A) ...) ...)))
+    lib/r6rs/lists.types:22:1: (believe exists (All (A B) (case-> (-> (-> A Any) (Listof A) ...) ...)))
+    lib/r6rs/lists.types:24:1: (believe fold-left (All (A B C) (case-> (-> (-> B A B) B (Listof ...) ...) ...)))
+    lib/r6rs/lists.types:26:1: (believe fold-right (All (A B C) (case-> (-> (-> A B B) B (Listof ...) ...) ...)))
+lib/rnrs/lists.sld (rnrs lists): accepted
+examples/typed/first-number.scm:8:10: in (+ 10 (find number? mixed))
+   (find number? mixed) can be #f and has to be Number
+   each call can give another value: give this one a name with let, and test that
+examples/typed/first-number.scm: refused, 1 complaint
+```
+
+Both procedures look for something. That `filter` gives nothing but strings here, the checker has from the type of
+`string?`, and so `string-append` may have them. And `find` may find nothing. In this list there is a number, but
+nobody has looked.
+
+**What is believed?** Each of the 32 lines with `believe` is one more thing that can be wrong, so it is good to know
+where they come from. For 17 the procedure is written in Rust, and the checker cannot read that. For 7 there is a type
+line beside it, as above. And 8 stand for something that these types cannot say. For example, a comparator for
+everything gives each kind of value a number, and chooses the procedure for a kind by that number.
+
+**And do the types find anything?** Somebody put 68 mistakes into these ten libraries, one at a time. 57 of them are
+refused. The others are of the kind for which there is no type: the wrong one of two things is called the smaller one,
+or the bits come out in the wrong order. A test asks for all of this again each time that something changes. It also
+runs small programs with these libraries, right ones and wrong ones
+([`libraries.txt`](../scripts/typed/libraries.txt)).
+
+Planted mistakes are easier than real ones. But there had been real ones too, nine of them, in the same libraries. Put
+back into the code, five are refused: a rotation divides by the length of an empty field, a procedure that is made for
+one argument has two, a complex number is asked whether it is positive, and two procedures take their arguments in
+another order than the document says. The other four give a wrong answer of the right type, or none at all.
+
 ### Mistakes that nobody had planted
 
-Type lines were also written for some libraries that come with Patina: lists, comparators, trees. They are copies of
-code that is in use in many places. They have tests, and they pass them. Five mistakes came to light. Here are two.
-Both were still there when this was written.
+Type lines were also written for libraries that have none in Patina now, such as trees. Most of these libraries come
+from others. They are in use in many places, they have tests, and they pass them. Still, some mistakes came to light.
+Here are two. Both are repaired now.
 
 `(srfi 128)` compares things of every kind. One of its procedures says whether `a` is smaller than `b`, for two things
 of the same kind. The kinds have numbers, and the empty list has the number 0:
@@ -5096,20 +5197,21 @@ of the same kind. The kinds have numbers, and the empty list has the number 0:
     ...
 ```
 
-`0 is Integer and has to be Boolean`, says the checker. The 0 must have come from a time when the answer was −1, 0
-or 1. Now it is yes or no, and in Scheme everything but `#f` means yes, 0 too. So the empty list is [smaller than
-itself](https://github.com/avalonalex/patina/issues/1290), and whoever sorts with such an answer can get anything.
+`0 has to be Boolean`, says the checker, if the type line promises a yes or a no. The 0 must have come from a time
+when the answer was −1, 0 or 1. Now it is yes or no, and in Scheme everything but `#f` means yes, 0 too. So the empty
+list was [smaller than itself](https://github.com/avalonalex/patina/issues/1290), and whoever sorts with such an
+answer can get anything.
 
-The other one is in the trees behind `(srfi 146)`. To join two trees, one goes down in the higher one until what is
-left is as high as the other, and joins them there. At this place the checker says:
-`tree can be #f and has to be Tree`. How can there be no tree? Only if one goes down too far, and that cannot happen,
-since the two heights were computed before. So somebody looked at how they are computed. The answer is always 0. (A
-pattern asks for the colour `red`, and what stands there is a variable with this name, which fits every colour.) So no
-tree is ever higher than another one, nobody ever goes down, and joined trees become [as deep as a
-list](https://github.com/avalonalex/patina/issues/1291). Everything in them is still found, so no test noticed. It
-only takes hundreds of times longer, and now and then taking something out of such a tree stops with an error. (Behind
-this mistake there is another one. The loop also counts the red nodes, and as long as the height is always 0, nobody
-can see that.)
+The other one was in the trees behind `(srfi 146)`. To join two trees, one goes down in the higher one until what is
+left is as high as the other, and joins them there. At this place the checker said: `tree can be #f and has to be
+Tree`. How can there be no tree? Only if one goes down too far, and that cannot happen, since the two heights were
+computed before. So somebody looked at how they are computed. The answer was always 0. (A pattern asks for the colour
+`red`, and what stood there was a variable with this name, which fits every colour.) So no tree was ever higher than
+another one, nobody ever went down, and joined trees became [as deep as a
+list](https://github.com/avalonalex/patina/issues/1291). Everything in them was still found, so no test noticed. It
+only took hundreds of times longer, and now and then taking something out of such a tree stopped with an error.
+(Behind this mistake there was another one. The loop also counted the red nodes, and as long as the height was always
+0, nobody could see that.)
 
 Look at the second case again. The complaint was not about the mistake. It was about a place where the program relied
 on something and did not say so. **If a checker complains about something that cannot happen, ask why it cannot.**
@@ -5121,14 +5223,11 @@ none.
 One mistake should give one complaint. Now and then there are two, so begin with the first one. Each has the expression,
 then what is wrong with it, and sometimes a hint. These are the most frequent ones.
 
-The checker in Patina and the prototype say nearly the same, in words that are a little different here and there. Where
-they are quite different, the tables have both. Everything that the one in Patina can say about a program stands in two
-of its tests, each with a program that is as small as possible:
-[`check-messages.scm`](../crates/patina-tests/tests/scheme/typed/check-messages.scm) for expressions, and
-[`definition-messages.scm`](../crates/patina-tests/tests/scheme/typed/definition-messages.scm) for definitions. For
-the prototype these are `tests/messages.scm` and `tests/again.scm`. What the one in Patina says about names from outside
-of a `typed` is in `islands.scm` and `again.scm` next to them, and what it says about chapters 12, 13 and 15 in
-`check-own-tests.scm`, `check-computed.scm` and `check-lemmas.scm`.
+Everything that the checker can say about a program stands in its tests, each time with a program that is as small as
+possible: [`check-messages.scm`](../crates/patina-tests/tests/scheme/typed/check-messages.scm) for expressions, and
+[`definition-messages.scm`](../crates/patina-tests/tests/scheme/typed/definition-messages.scm) for definitions. What
+it says about names from outside of a `typed` is in `islands.scm` and `again.scm` next to them, and what it says about
+chapters 12, 13 and 15 in `check-own-tests.scm`, `check-computed.scm` and `check-lemmas.scm`.
 
 **About values:**
 
@@ -5251,7 +5350,7 @@ The first is what the program says, and the second what the macro has made of it
 | `this comes further on, so the condition has to stand there: v` | the same, and `v` is the name of an argument further to the right | `(-> (i : Natural) (v : Vector where (< i (vector-length v))) ...)` |
 | `the type of a field can only mention this field, and no other one` | [above](#the-types) | the condition goes to the procedures that need it, or an `assert` or a test into them |
 | `there is no type with this name, and a value with a name is written (i : Natural)` | in `(i Natural)` the colon is missing | `(i : Natural)` |
-| `this is not a test that a type can use: (even? n)`, or `this cannot stand in a type: (max a b)` | see [above](#the-types) for what is possible | say it in another way, such as `(<= a m) (<= b m)`. Or with `assert` in the program |
+| `this is not a test that a type can use: (integer? x)`, or `this cannot stand in a type: (max a b)` | see [above](#the-types) for what is possible | say it in another way, such as `(<= a m) (<= b m)`. Or with `assert` in the program |
 | `in a condition this has to be Integer: x` | sums and comparisons are for whole numbers | `Integer` for `x`, if it is one |
 | `this product is too large for a type: ...` | more than four factors | a name for a part of it |
 

@@ -31,7 +31,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PATINA = os.environ.get('PATINA', str(ROOT / 'target/release/patina'))
 MARK = '=-=-= block '
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
-           check-file check-files forget-program! forget-files! watch-loops! type-rule! set-prover! theorem def
+           check-file check-files watch-loops! type-rule! set-prover! theorem def
            inductive axiom example check print reduce display newline for-each set! vector-set! begin'''.split()
 PROMPT = '(scheme write) (scheme cxr) (scheme case-lambda) (scheme load) (patina typed)' # what the reader imports
 HEADER = r'''(import (scheme base) (scheme write) (scheme eval) (scheme repl))
@@ -111,8 +111,8 @@ def forms(source):
     return out
 
 def has_value(form, head):
-    """Is there a value to show?  Of a (typed ...) or a (begin ...) it is the value of the last form."""
-    if head in ('typed', 'begin'):
+    """Is there a value to show?  Of a (typed ...) and the like it is the value of the last form."""
+    if head in ('typed', 'begin', 'parameterize'):
         last = forms(form.strip()[len(head) + 1:-1])[-1]
         m = re.match(r"\(\s*([^\s()']+)", last)
         return not m or has_value(last, m.group(1))
