@@ -5614,13 +5614,13 @@ all the others that Patina has. (The larger numbers are rounded.)
 
 | what | how many | |
 |---|---|---|
-| programs that are accepted, and give the right value | 1,070 | `(good form ... value)` |
-| programs that are refused, and fail when they run | 670 | `(bad form ...)` |
+| programs that are accepted, and give the right value | 1,090 | `(good form ... value)` |
+| programs that are refused, and fail when they run | 700 | `(bad form ...)` |
 | the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 580 | `(refused form ...)` |
 | programs that are refused although they run | 110 | `(strict form ... value)`: what one would like to have, and what is wrong without failing |
-| complaints, letter by letter | 530 | `(says (line ...) form ...)` |
-| `typed` forms that follow each other, and what their guards say | 440 | [chapter 16](#from-one-typed-to-another) |
-| a few small files, and all that the checker says about them | 210 | [chapter 19](#a-checker-for-files). The files are in the test, not on the disk |
+| complaints, letter by letter | 540 | `(says (line ...) form ...)` |
+| `typed` forms that follow each other, and what their guards say | 450 | [chapter 16](#from-one-typed-to-another) |
+| a few small files, and all that the checker says about them | 220 | [chapter 19](#a-checker-for-files). The files are in the test, not on the disk |
 | whole programs, each of them also with several mistakes, one at a time | 30 | `(program "name" (form ...) value change ...)` |
 | the examples of the report on Scheme | 295 | 22 are refused, and there it says why |
 | known holes | 16 | [chapter 17](#the-promise-exactly). If one is closed, its test fails |
