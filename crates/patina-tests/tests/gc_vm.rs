@@ -738,13 +738,17 @@ fn a_check_build_refuses_a_placeholder_the_pass_dropped_while_linked() {
     );
 }
 
-/// The libraries of the control below and its twin: #947's displaced load
-/// (`a_load_whose_frame_a_continuation_displaces_keeps_today_s_answer` in
+/// A load whose stub frame a continuation displaced
+/// (`a_load_whose_frame_a_continuation_displaces_delivers_nothing` in
 /// `escape_from_primitive.rs`), with a `(gc)` after the capture in
 /// `(control948 a)`'s body form, which runs again when the continuation is
 /// re-entered from `(control948 b)`'s body, inside the second call's lent
-/// load, whose stub frame the restored frames have displaced.
-fn displaced_load_with_a_collection() -> (tempfile::TempDir, String) {
+/// load (#948). The collection finds the restored frames in place of that
+/// call's: the first call's state is in its stub frame, and it returns its
+/// environment again, while the second call's is garbage. Until #981 the load
+/// kept a handle on that state, to finish the call it had lost.
+#[test]
+fn a_displaced_load_collects_over_the_frames_that_took_its_place() {
     let root = tempfile::TempDir::new().expect("temp dir");
     let dir = root.path().join("control948");
     std::fs::create_dir_all(&dir).expect("library dir");
@@ -775,65 +779,14 @@ fn displaced_load_with_a_collection() -> (tempfile::TempDir, String) {
         (define e (environment '(control948 a) '(scheme base)))
         (define e2 (environment '(scheme base) '(control948 b)))
         (list (guard (c (#t 'no-bv)) (eval 'bv e))
-              (guard (c (#t 'no-e2)) (eval 'e2 (interaction-environment))))"
-        .to_string();
-    (root, program)
-}
-
-/// The twin of the control below: with the copy held by its handle, the
-/// collection in the lent load keeps the displaced call's state, and the
-/// program answers what #947's does.
-#[test]
-fn a_displaced_load_keeps_its_state_across_a_collecting_load() {
-    let (root, program) = displaced_load_with_a_collection();
+              (guard (c (#t 'no-e2)) (eval 'e2 (interaction-environment)))
+              (eval 'av e))";
     let interp = vm_interpreter();
     interp
         .backend()
         .prepend_library_search_path(root.path().to_path_buf());
-    let value = interp.eval_program(&program).expect("the program");
-    assert_eq!(interp.display_tagged(&value), "(b0 no-e2)");
-}
-
-/// A holder under a collecting nested loop panics in a check build (#948).
-/// A load stub's `LoadLibraryAtCall` copies the primitive's state before
-/// its load, which since 4e.8b runs with the driver it lends, and may
-/// collect; the copy is held by a handle. The switch
-/// (`test_support::UnrootedLoadCopy`) keeps it raw instead, a word in a Rust
-/// local no root sees. The program re-enters a continuation that restores
-/// frames over the second call's stub frame, so the copy is the state's only
-/// place, and runs a `(gc)` inside the second call's lent load
-/// ([`displaced_load_with_a_collection`]): the collection frees the state,
-/// and the call's finish reads it, which a check build refuses as a use
-/// after free or, once the slot is reused, a stale reference. Without the
-/// switch the program answers as its twin does. Run in every check build,
-/// as the controls above.
-#[test]
-#[cfg_attr(
-    not(any(debug_assertions, feature = "gc-check")),
-    ignore = "needs a check build"
-)]
-fn a_check_build_refuses_an_unrooted_load_copy_across_a_collecting_load() {
-    let (root, program) = displaced_load_with_a_collection();
-    let interp = vm_interpreter();
-    interp
-        .backend()
-        .prepend_library_search_path(root.path().to_path_buf());
-    let _unrooted = patina_vm::test_support::UnrootedLoadCopy::new();
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = interp.eval_program(&program);
-    }));
-    let payload = caught.expect_err("a read of a state the lent load's collection freed");
-    let message = payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|m| m.to_string()))
-        .unwrap_or_default();
-    assert!(
-        message.starts_with("use-after-free")
-            || message.starts_with("stale")
-            || message.starts_with("a stale reference"),
-        "{message}"
-    );
+    let value = interp.eval_program(program).expect("the program");
+    assert_eq!(interp.display_tagged(&value), "(no-bv no-e2 from-b)");
 }
 
 #[test]

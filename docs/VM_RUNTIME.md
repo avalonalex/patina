@@ -953,33 +953,30 @@ There are **two** probe sets, one per call shape, and they differ in order:
   mark (`resume_step::in_flight`, a negative fixnum made of the id of the
   re-entry boundary the load runs in) while the load runs and
   `LOAD_RETURNED` after, when the outcome waits on `VmState::pending_load`
-  for `ResumePrimitive`. The load delivers its outcome only into the frame
-  that still holds its own mark: a continuation captured in another load's
-  body, of a call that has returned, and re-entered during this load
-  restores that call's frames in its place: the primitive is then resumed
-  from a copy of its index and a handle on its state taken before the load
-  (the handle roots the state, the copy's only place then, across the lent
-  load's collections, #948), its value
-  written into its caller's destination at the caller's window if the frame
-  below the top is that window, and control goes on in the restored frames
-  as after an escape (`finish_displaced_load`), as when the primitive went on
-  from Rust. When the load ends is not as it was: the body's nested loops
-  now exit at the stub frame's top, where they exited at the caller's, a
-  stack offset a `Return` compares for equality, so the restored frames no
-  longer end the load at the first return to the caller's top, one the
-  re-entered caller made from a call of its own. They run on above the
-  load, and a program that asks for the library again is answered a
-  circular dependency, as chibi answers, where it used to finish with the
-  library loaded in the middle of the caller's code. A continuation captured in the body holds the frame
-  with the load in flight: re-entered after the load, the body form returns
-  into the frame's register 0, and `ResumePrimitive` returns that value into
-  the frame below's register 0 rather than the call's destination, which
-  stays unspecified: #779's part 2 as it stood when the
-  primitive loaded from Rust. A body that
-  fails leaves its frames above the stub, as a failed nested loop does; the
-  instruction resumes the primitive with the failure from the copy and the
-  handle, and raises an error it answers over those frames, where
-  the location is the body's, or, for a library it can do without
+  for `ResumePrimitive`. A continuation captured in the body carries the
+  frame with the load in flight. Re-entered after the load, the body form
+  returns into the frame's `RESULT`, and `ResumePrimitive`, finding the
+  mark, resumes the primitive with the library from the registry, so the
+  call returns again, as chibi's does (#981); or, where the body failed or
+  was left by a jump, with an error that says the library is not loaded.
+  The primitive keeps each load's state apart, so it can be resumed from one
+  any number of times. What was left of the body does not run (#779's part
+  2). A form that an `import` loaded from Rust, beneath `eval`'s or `load`'s
+  expansion, has no such frame: it returns where the call it is beneath
+  returns its value (`register_after_the_load`).
+  The load delivers its outcome only into the frame that still holds its own
+  mark. A continuation captured in another load's body, of a call that has
+  returned, and re-entered during this load restores that call's frames in
+  its place: this load's call has been left, as by any jump out of it, so
+  nothing is delivered for it, and control goes on in the restored frames,
+  where a load that failed raises its error (#981). They run above the load,
+  since the body's nested loops exit at the stub frame's top, a stack offset
+  a `Return` compares for equality: a program that asks for the library
+  again meanwhile is answered a circular dependency, as chibi answers. A
+  body that fails leaves its frames above the stub, as a failed nested loop
+  does; the instruction resumes the primitive with the failure, from the
+  stub frame beneath them, and raises an error it answers over those frames,
+  where the location is the body's, or, for a library it can do without
   (`scheme-report-environment`'s optional ones), drops them, with the
   handlers and prompts they installed, and goes on in the stub frame
 - A `with-exception-handler` thunk that finishes without a frame closes its
@@ -1243,7 +1240,7 @@ intercepted at call dispatch time.
   (issue #157)
 - The value form of `call-with-values` does the same since 2026-09-23 (#442):
   a stub frame running `value_cwv_stub`'s `Call producer` /
-  `TailCallWithValues consumer`, head position's tail sequence. It ran the
+  `TailCallWithValues consumer` / `Return`, head position's tail sequence. It ran the
   producer on a nested loop until then, the last control primitive to run a
   thunk of the program's that way, and a continuation captured in the
   producer did not come back through the consumer — `(k 1 2)` inside it

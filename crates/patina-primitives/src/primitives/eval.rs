@@ -86,6 +86,10 @@ fn copy_import_datum<'gc>(cx: &mut Cx<'gc>, datum: Value<'gc>) -> Value<'gc> {
 /// at the call ([`copy_import_datum`]): a library body loaded meanwhile that
 /// changes the lists the program gave changes nothing the call imports, as
 /// when every set was parsed once, at the start, into Rust.
+///
+/// Each load has a state of its own, which nothing changes: a continuation
+/// captured in a library's body holds that load's, and re-entered later
+/// carries on from it, into the same environment (#981).
 mod environment_state {
     pub(super) const SPEC: usize = 0;
     pub(super) const SETS: usize = 1;
@@ -123,26 +127,24 @@ fn primitive_environment<'gc>(
     let spec = cx.alloc_environment_specifier(env, false);
     let copies: Vec<Value<'gc>> = args.iter().map(|&arg| copy_import_datum(cx, arg)).collect();
     let sets = cx.list_from_iter(copies);
-    let state = cx.alloc_vector(vec![spec, sets]);
-    environment_next(cx, state)
+    environment_next(cx, spec, sets)
 }
 
-/// `environment`'s next step: load the library of the first import set
-/// still to import, or answer the environment.
+/// `environment`'s next step: load the library of the first of the import
+/// sets `sets` still to import, or answer the environment `spec`.
 fn environment_next<'gc>(
     cx: &mut Cx<'gc>,
-    state: Value<'gc>,
+    spec: Value<'gc>,
+    sets: Value<'gc>,
 ) -> Result<BuiltinStep<'gc>, EvalError> {
-    let sets = cx.vector_ref(state, environment_state::SETS);
     let Some((set, _)) = cx.try_pair(sets) else {
-        return Ok(BuiltinStep::Done(
-            cx.vector_ref(state, environment_state::SPEC),
-        ));
+        return Ok(BuiltinStep::Done(spec));
     };
     // Parsed again from the call's own copy, which nothing else reaches: it
     // parses as it did at the start.
     let set = parse_import_set(cx, set)?;
     let name = library_name_value(cx, set.library_name());
+    let state = cx.alloc_vector(vec![spec, sets]);
     Ok(BuiltinStep::LoadLibrary { name, state })
 }
 
@@ -156,11 +158,8 @@ fn environment_loaded<'gc>(
     loaded: LoadOutcome,
 ) -> Result<BuiltinStep<'gc>, EvalError> {
     let library = loaded?;
-    let env = namespace_of(
-        cx,
-        cx.vector_ref(state, environment_state::SPEC),
-        "environment",
-    )?;
+    let spec = cx.vector_ref(state, environment_state::SPEC);
+    let env = namespace_of(cx, spec, "environment")?;
     let sets = cx.vector_ref(state, environment_state::SETS);
     let (set, rest) = cx
         .try_pair(sets)
@@ -170,8 +169,7 @@ fn environment_loaded<'gc>(
         let (name, export) = binding.map_err(patina_runtime::LibraryError::into_eval_error)?;
         cx.import_into(&library, NamespaceView::of(&env), name, &export);
     }
-    cx.vector_set(state, environment_state::SETS, rest);
-    environment_next(cx, state)
+    environment_next(cx, spec, rest)
 }
 
 /// Reject core definitions before desugaring: define-syntax installs its
@@ -650,7 +648,8 @@ fn primitive_scheme_report_environment<'gc>(
 
 /// The state `scheme-report-environment` keeps across its loads, a vector:
 /// the environment specifier over the namespace it builds, and which load it
-/// waits for, as a fixnum.
+/// waits for, as a fixnum. One to a load, which nothing changes, as
+/// `environment`'s ([`environment_state`]).
 mod report_state {
     pub(super) const SPEC: usize = 0;
     pub(super) const LOADING: usize = 1;
@@ -761,7 +760,7 @@ fn scheme_report_environment_loaded<'gc>(
         report_state::INEXACT => ("complex", report_state::COMPLEX),
         _ => return Ok(BuiltinStep::Done(spec)),
     };
-    cx.vector_set(state, report_state::LOADING, Value::fixnum(next.1));
+    let state = cx.alloc_vector(vec![spec, Value::fixnum(next.1)]);
     let name = library_name_value(cx, &["scheme".to_string(), next.0.to_string()]);
     Ok(BuiltinStep::LoadLibrary { name, state })
 }

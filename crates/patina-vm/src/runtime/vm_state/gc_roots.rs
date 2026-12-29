@@ -490,13 +490,6 @@ pub(in crate::runtime) mod switches {
         false
     }
 
-    /// Whether a load stub's load keeps its copy of the primitive's state
-    /// raw, unrooted (#948, `test_support::UnrootedLoadCopy`): never.
-    #[inline(always)]
-    pub(in crate::runtime) fn unrooted_load_copy() -> bool {
-        false
-    }
-
     /// Whether every return collects (#1205,
     /// `test_support::CollectAtReturns`): never.
     #[inline(always)]
