@@ -1049,7 +1049,9 @@ impl VmBackend {
                       caller's, and its call site gives the reason; the state is borrowed only \
                       after the load"
         )]
-        let library = self.load_library(import_set.library_name())?;
+        let library = patina_core::walk::ensure_sufficient_stack(|| {
+            self.load_library(import_set.library_name())
+        })?;
         let mut state = self.state.borrow_mut();
         for binding in import_set.resolve_bindings(library.export_names()) {
             let (name, export) = binding?;

@@ -141,6 +141,7 @@ use patina_core::handler_chain::HandlerChain;
 use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
+use patina_core::walk::{MAX_REENTRY_DEPTH, ensure_sufficient_stack};
 use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, Room};
 use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
@@ -1077,8 +1078,9 @@ pub(super) fn classify_error(err: &VmError) -> (patina_core::ExceptionKind, Stri
 }
 
 /// The irritants of the condition a `VmError` raises: the cap in bytes for
-/// `&stack-exhausted` (#907), what `&heap-exhausted` says of the heap (5e.9,
-/// 5g.3), and none for the rest, whose message says everything they have.
+/// `&stack-exhausted` (#907), what a primitive's error of a limit has to say
+/// (`EvalError::limit_irritants`), and none for the rest, whose message says
+/// everything they have.
 ///
 /// # State contract
 ///
@@ -1089,9 +1091,7 @@ pub(super) fn exception_irritants(heap: &patina_core::Heap, err: &VmError) -> Ve
         VmError::StackExhausted { cap } => {
             vec![TaggedValue::fixnum(i64::try_from(*cap).unwrap_or(i64::MAX))]
         }
-        VmError::Primitive(error) => {
-            (error.heap_full()).map_or_else(Vec::new, |full| full.irritants(heap))
-        }
+        VmError::Primitive(error) => error.limit_irritants(heap),
         VmError::WithLocation { error, .. } | VmError::WithDiagnostic { error, .. } => {
             exception_irritants(heap, error)
         }
@@ -2886,6 +2886,12 @@ pub(super) enum Reentry {
 /// one that can meet an arrival outside its loops starts the loop that takes it
 /// ([`run_apply_proc`]).
 ///
+/// The boundaries running at once are the one thing here whose depth the
+/// machine's stack does not limit: each is a Rust call, and `body` runs on a new
+/// segment of the native stack where this one runs low. Past
+/// [`MAX_REENTRY_DEPTH`] of them, `body` is not run, and the answer is the error
+/// that raises `&stack-exhausted` (#1520).
+///
 /// # State contract
 ///
 /// Requires `outside` sampled before the callback pushes anything, and
@@ -2901,10 +2907,15 @@ pub(super) fn across_reentry<T>(
     // outside it. A continuation captured in here carries its id; one
     // captured before it was entered does not, and arriving leaves it.
     let level = state.reentry.len();
+    if level >= MAX_REENTRY_DEPTH {
+        return Err(Reentry::Failed(VmError::Primitive(Box::new(
+            patina_primitives::EvalError::reentry_too_deep(),
+        ))));
+    }
     let id = state.next_reentry;
     state.next_reentry += 1;
     state.reentry.push(Boundary { id, outside });
-    let result = body(state);
+    let result = ensure_sufficient_stack(|| body(state));
     state.reentry.pop();
     // Asked of the transfer, not of the frames, which cannot say. An abort
     // cuts every stack back to its prompt and pushes one stub frame, which can
@@ -2948,11 +2959,18 @@ impl Reentry {
     /// The escape sentinel is deliberately `ContinuationEscape`: it is already
     /// non-catchable, so no `guard` between the primitive and the dispatch
     /// loop can swallow it.
+    ///
+    /// A failure that was a primitive's error is that error again. One that no
+    /// handler takes passes out through every boundary, and each put "Internal
+    /// error: runtime error:" before its message (#1520).
     fn into_eval_error(self) -> patina_primitives::EvalError {
         match self {
             Reentry::Escaped => patina_primitives::EvalError::ContinuationEscape,
-            Reentry::Failed(e) => patina_primitives::EvalError::InternalError(e.to_string())
-                .with_diagnostic(e.diagnostic()),
+            Reentry::Failed(e) => match e.inner() {
+                VmError::Primitive(error) => (**error).clone(),
+                _ => patina_primitives::EvalError::InternalError(e.to_string()),
+            }
+            .with_diagnostic(e.diagnostic()),
         }
     }
 }

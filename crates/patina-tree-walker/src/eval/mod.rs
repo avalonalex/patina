@@ -917,7 +917,9 @@ impl Evaluator {
                       outermost (#677). Holds nothing of its own: `lib_env` is the caller's, and \
                       its call site gives the reason"
         )]
-        let library = self.load_library_with(import_set.library_name(), context)?;
+        let library = patina_core::walk::ensure_sufficient_stack(|| {
+            self.load_library_with(import_set.library_name(), context)
+        })?;
         for binding in import_set.resolve_bindings(library.export_names()) {
             let (name, export) = binding?;
             library.import_into(&self.heap, lib_env, name, &export);

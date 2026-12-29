@@ -38,7 +38,9 @@ pub enum ExceptionKind {
     /// `interrupt?` answers `#t`.
     Interrupt,
     /// The VM's stack reached its soft limit (#907, `PRD/GC_PRD.md` §11.1):
-    /// raised non-continuably by the frame entry that crossed it. An error
+    /// raised non-continuably by the frame entry that crossed it; or, on either
+    /// backend, calls that Rust makes into the machine nest too deep (#1520,
+    /// `walk::MAX_REENTRY_DEPTH`). An error
     /// object, so `error-object?` answers `#t` and ordinary error handling
     /// sees it, as it sees Python's `RecursionError`;
     /// `(patina limits)`'s `stack-exhausted?` tells it apart (the owner's
@@ -190,8 +192,8 @@ pub enum ErrorKind {
     /// A posted interrupt (#701): catchable, but not an error object
     Interrupt,
 
-    /// The VM's stack reached its soft limit (#907): catchable, and an
-    /// error object
+    /// The VM's stack reached its soft limit (#907), or calls from Rust nest
+    /// too deep (#1520): catchable, and an error object
     StackExhausted,
 
     /// The heap has no room under its limit (5e.9, #1057): catchable, and

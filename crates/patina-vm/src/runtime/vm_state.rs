@@ -2092,7 +2092,9 @@ pub(crate) fn vm_process_import_set(
                   the caller's, and its call site gives the reason. With the driver a load stub's \
                   `LoadLibraryAtCall` lent (#948) the load may collect"
     )]
-    let library = vm_load_library(state, import_set.library_name(), lent)?;
+    let library = patina_core::walk::ensure_sufficient_stack(|| {
+        vm_load_library(state, import_set.library_name(), lent)
+    })?;
     for binding in import_set.resolve_bindings(library.export_names()) {
         let (name, export) = binding?;
         import_export(state, lib_env, name, &library, &export);

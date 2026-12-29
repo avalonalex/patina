@@ -255,6 +255,12 @@ memory again. And the last MiB is all the room a handler has: one that
 itself recurses through it loses the top-level form it was running in, and
 the next form starts afresh. The tree-walker (`--tree-walker`) keeps no cap.
 
+A program embedded in Rust can also recurse through a primitive of its host's,
+one that calls back into the program. Those calls take the thread's own stack,
+which grows as they need it. Past 2,000 of them, each inside the one before, the
+next raises the same `stack exhausted`, with 2000 as its irritant, on either
+backend.
+
 The heap has a limit too: 4 GiB, or three quarters of the machine's memory
 (or its container's limit) where that is less. It counts the memory of the
 program's objects and what is held outside the heap for them, a string

@@ -17,12 +17,30 @@ pub struct Trampoline {
     pub kind: TrampolineKind,
     /// The run it was entered from, in one step of it; `None` for the outermost.
     pub caller: Option<Rc<Trampoline>>,
+    /// How many runs it is inside: its caller, its caller's, and so on.
+    pub depth: usize,
 }
 
 impl Trampoline {
     /// A run of its own, entered from `caller`.
     pub fn new(kind: TrampolineKind, caller: Option<Rc<Trampoline>>) -> Rc<Self> {
-        Rc::new(Trampoline { kind, caller })
+        let depth = caller.as_ref().map_or(0, |caller| caller.depth + 1);
+        Rc::new(Trampoline {
+            kind,
+            caller,
+            depth,
+        })
+    }
+}
+
+/// The callers that only this run held go one after another: each inside the
+/// drop of the one before, thousands of them overflow the stack (#1520).
+impl Drop for Trampoline {
+    fn drop(&mut self) {
+        let mut next = self.caller.take();
+        while let Some(mut run) = next.and_then(Rc::into_inner) {
+            next = run.caller.take();
+        }
     }
 }
 
@@ -328,5 +346,32 @@ mod wind_policy_tests {
         );
         assert_eq!(next_wind_step::<u64>(&[], &[], |id| *id), WindStep::Arrive);
         assert_eq!(next_wind_step(&[1], &[2], |id| *id), WindStep::Exit);
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::{Trampoline, TrampolineKind};
+
+    /// A continuation may be the last to hold the runs it was captured inside,
+    /// each held by the next (#1520).
+    #[test]
+    fn a_long_chain_of_runs_is_dropped_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let mut run = Trampoline::new(TrampolineKind::Form, None);
+                for _ in 0..100_000 {
+                    run = Trampoline::new(TrampolineKind::Callback, Some(run));
+                }
+                assert_eq!(run.depth, 100_000);
+                let kept = run.caller.clone().expect("it has one");
+                drop(run);
+                assert_eq!(kept.depth, 99_999, "a run that is held stays");
+                drop(kept);
+            })
+            .expect("spawn")
+            .join()
+            .expect("dropped without overflowing");
     }
 }

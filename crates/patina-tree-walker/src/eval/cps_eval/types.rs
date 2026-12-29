@@ -7,6 +7,7 @@
 //! - `PromptFrame` - Prompt frames for delimited continuations
 //! - `HandlerChain` - The exception handlers in effect
 
+use crate::eval::error::EvalError;
 use patina_core::DynamicWindRecord;
 use patina_core::Environment;
 use patina_core::cps_expr::CpsExpr;
@@ -45,12 +46,20 @@ thread_local! {
 pub(super) struct TrampolineGuard(Rc<Trampoline>);
 
 impl TrampolineGuard {
-    pub(super) fn enter(kind: TrampolineKind) -> Self {
-        let run = CURRENT_TRAMPOLINE.with_borrow_mut(|current| {
-            let caller = current.take();
-            Rc::clone(current.insert(Trampoline::new(kind, caller)))
-        });
-        Self(run)
+    /// Enter a run inside the current one, or answer the error that raises
+    /// `&stack-exhausted` where [`MAX_REENTRY_DEPTH`] of them are running
+    /// (#1520). No handler has been offered it: it is the caller's to raise.
+    ///
+    /// [`MAX_REENTRY_DEPTH`]: patina_core::walk::MAX_REENTRY_DEPTH
+    pub(super) fn enter(kind: TrampolineKind) -> Result<Self, EvalError> {
+        CURRENT_TRAMPOLINE.with_borrow_mut(|current| {
+            let run = Trampoline::new(kind, current.clone());
+            if run.depth > patina_core::walk::MAX_REENTRY_DEPTH {
+                return Err(EvalError::reentry_too_deep());
+            }
+            *current = Some(Rc::clone(&run));
+            Ok(Self(run))
+        })
     }
 
     pub(super) fn kind(&self) -> TrampolineKind {

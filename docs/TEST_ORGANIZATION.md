@@ -210,6 +210,12 @@ substitutes, so their cost grows with the square of their depth. Unit tests in
 `patina-core`, `patina-ir` and `patina-vm` hold each walk and each tree's `Drop`
 to the same on a smaller stack.
 
+`deep_nesting.rs` holds what runs nested to it too (#1520), on the same 2 MiB
+stack: calls that a host's primitive makes back into the program, and code it
+evaluates, nest to `walk::MAX_REENTRY_DEPTH` and are refused past it with an
+error the program catches; and 1,000 libraries, each importing the next, load by
+a program's `import` and by `environment`.
+
 The separate `fuzz/` workspace uses libFuzzer and the same reader comparison.
 It does not format arbitrary-depth data. Invalid UTF-8 is discarded at the
 `&str` API boundary; byte-decoding tests remain in `patina-core`. The target

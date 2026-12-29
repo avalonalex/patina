@@ -47,6 +47,8 @@ impl<'a> CallbackContext<'_, 'a, '_> {
             return self.eval_import(expr, &literals, env);
         }
         let expr = super::lower_quasiquotes_for(expr, self.cps.evaluator, &literals)?;
+        // Here, not in the call: no handler has been offered a refusal (#1520).
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Form)?;
         #[expect(
             clippy::disallowed_methods,
             reason = "[may-collect][holds-nothing] holds the lowered `expr`, not read after the \
@@ -54,6 +56,7 @@ impl<'a> CallbackContext<'_, 'a, '_> {
                       caller's stacks move into its first step"
         )]
         let value = super::eval_cps_with(
+            trampoline,
             &expr,
             literals,
             env.clone(),
@@ -185,7 +188,9 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         proc: TaggedValue,
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, EvalError> {
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback)?;
         unhandled_is_final(self.cps.apply_from_direct_with(
+            trampoline,
             proc,
             args,
             self.prompt_stack.to_vec(),
@@ -220,7 +225,7 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         // On a run of its own that ends as `apply_proc`'s does: the primitive
         // waits for the value in Rust.
         let tree = patina_ir::CpsTransformer::new(&literals).transform(&core_expr, &EVAL_K.into());
-        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback);
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback)?;
         let initial = StepResult::Continue {
             expr: Rc::new(tree),
             env: Rc::clone(env),
