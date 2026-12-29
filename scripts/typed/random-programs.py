@@ -1,48 +1,59 @@
 #!/usr/bin/env python3
-"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--library=FOLDER] [--out=FILE]
+"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted] [--small]
+                          [--library=FOLDER] [--out=FILE] [--keep=FILE] [--ask=FILE [--about=WORDS]]
 
 Looks for programs that the checker accepts and that fail all the same.
 
-It takes the programs of tests/*.scm, also those that have to be refused, and changes them at
+It takes the programs in the tests of (patina typed), also those that have to be refused, and changes them at
 random.  The checker looks at the changed ones, many in one process.  Each one that it accepts runs,
 in a process of its own.  Then its procedures are called with random arguments, as far as type lines
 say what they take.  It is a failure
   - if there is an error that the program does not raise itself,
   - if a value is not what a type line promises,
   - if a program comes to its end, although the checker thinks that it never gets there.
-A program may stop by itself, run for ever, or need too much room.  That is no failure.  And a
+A program that goes well runs once more as real typed forms: it exports its procedures, and they are
+called from outside with anything, or it is cut in two, and the second part uses the first, and
+something is defined again.  Then only the checker or a guard may complain.
+What the types of standard Scheme leave open, such as (exact +inf.0), is no failure: see chapter 19 of
+TYPED_DESIGN.md.  A program may stop by itself, run for ever, or need too much room.  That is no failure.  And a
 program that changes a constant is left out, because the checker does not look for that.
 
 --seed=N          where the random numbers start (default 1).  The same seed makes the same
                   programs, and the time says how many of them.
 --jobs=N          so many Scheme processes run at a time (default 1)
 --right           changes only the programs that are right, not those that have to be refused
---library=FOLDER  the checker is patina/typed.sld in this folder (default: lib beside this script)
+--planted         makes one change to a right program: a mistake, such as (car 5), before an expression
+--small           changes no programs of the tests, but small ones that it makes itself: a value of which the type
+                  does not say all, a test of it, and something that needs to know the answer
+--library=FOLDER  the checker is patina/typed.sld in this folder (default: lib of this checkout)
 --out=FILE        gets what was found, each time a whole program that can be run again
+--keep=FILE       gets programs that this checker refuses and that do fail, a few for each kind of
+                  complaint, for --ask with another checker
+--ask=FILE        makes no programs: does this checker accept one of those in this file?
+--about=WORDS     a complaint of the other checker: programs with one like it are asked about first
 
 PATINA is the binary (default: target/release/patina of this checkout), and PATINA_LIBRARY_PATH says
 where the standard libraries are (default: lib of this checkout).  The exit status is 1 if a program
 is accepted and fails.  Each Scheme process gets a few seconds and 1000 MB, and none is left when
 this script ends or is interrupted.
 """
-import argparse, collections, concurrent.futures, itertools, math, os, pathlib, random, re, signal
+import argparse, json, collections, concurrent.futures, itertools, math, os, pathlib, random, re, signal
 import subprocess, sys, tempfile, threading, time
+from programs import patina, programs, root
 
-here = pathlib.Path(__file__).resolve().parent
-root = here.parents[2]
-patina = os.environ.get('PATINA', str(root / 'target/release/patina'))
 env = dict(os.environ)
 env.setdefault('PATINA_LIBRARY_PATH', str(root / 'lib'))
 
 BATCH = 300                             # so many programs are checked in one process
-CHECK_SECONDS, RUN_SECONDS = 10, .4     # of processor time: for a batch, and for one program
+CHECK_SECONDS, RUN_SECONDS, SESSION_SECONDS = 10, .4, 4        # of processor time: for a batch,
+                                        # for one program, and for one with real typed forms
 SLOW = 3                                # seconds: a check that takes longer is reported
 MEGABYTES = 1000                        # a process that has more is stopped
 
 # ---- Forms.  A list is a list, and everything else is a string, as it stands in the text.
 
 TOKEN = re.compile(r'''(?: \s | ;[^\n]* )*
-    ( "(?:[^"\\] | \\.)*" | \#\\.[^\s()";']* | \#u8\([^()]*\) | \#\( | ,@ | [()'`,]
+    ( "(?:[^"\\] | \\.)*" | \|[^|]*\| | \#\\.[^\s()";']* | \#u8\([^()]*\) | \#\( | ,@ | [()'`,]
     | [^\s()"';`,]+ )''', re.X | re.S)
 SHORT = {"'": 'quote', '`': 'quasiquote', ',': 'unquote', ',@': 'unquote-splicing'}
 
@@ -82,7 +93,7 @@ def lay_out(form, indent=0):
 def can_be_written(form):
     """Whether dots stand only before the last part of a list."""
     if isinstance(form, str): return form != '.'
-    if '.' in form and (form.index('.') != len(form) - 2 or len(form) < 3 or form[0] == '#('):
+    if '.' in form and (form.count('.') > 1 or form.index('.') != len(form) - 2 or len(form) < 3 or form[0] == '#('):
         return False
     return all(can_be_written(part) for part in form if part != '.')
 
@@ -116,19 +127,14 @@ def with_at(form, place, new):
     return form[:i] + [with_at(form[i], place[1:], new)] + form[i + 1:]
 
 def programs_of_the_tests(right):
-    """(where it stands, its forms) for each program in tests/, except the known holes; or only for
-    those that are right."""
-    for file in sorted((here / 'tests').glob('*.scm')):
-        if file.name == 'holes.scm': continue
-        for form in read(file.read_text()):
-            if not isinstance(form, list) or len(form) < 3 or not isinstance(form[1], str): continue
-            if {'trust', 'believe'} & set(names_in(form)): continue     # these may well be wrong
-            if '#0=' in str(form): continue     # the parts of a ring cannot be moved apart
-            where = file.name + ', ' + form[1].strip('"')
-            if form[0] == 'good': yield where, form[2:-1]       # the last thing is its value
-            elif right: continue
-            elif form[0] in ('bad', 'strict', 'refused', 'says') and names_in(form[2:]):
-                yield where, form[2:]                           # in () there is nothing to change
+    """(where it stands, its forms) for each program in the tests, or only for those that are right."""
+    for kind, where, text in programs(('good',) if right else ('good', 'bad', 'strict', 'refused', 'says')):
+        forms = read(text)
+        if {'trust', 'believe'} & set(names_in(forms)): continue        # these may well be wrong
+        if '#0=' in text: continue      # the parts of a ring cannot be moved apart
+        if '-file' in text or 'environment' in text: continue   # nobody has read these programs, so
+                                        # they touch no files, and they load nothing
+        if all(isinstance(form, list) and form for form in forms): yield where, forms
 
 # ---- Changes.
 
@@ -161,11 +167,81 @@ ALIKE = [line.split() for line in '''
     Integer Natural Rational Float Real Number Any
     Integer String Symbol Boolean Char Null
     Listof Vectorof
-    U Pairof'''.strip().split('\n')]
-CONSTANTS = read('''0 1 -1 1/2 1.0 +nan.0 #t #f "s" 'a '() (list 1) (vector 1 "s")''')
+    U Pairof
+    car cdr cadr cddr caar cdar caddr
+    vector list
+    vector-set! vector-fill!
+    + - * max min quotient
+    symbol->string number->string string->symbol
+    Integer Natural Real Rational Number Any String Symbol Boolean Null Float Nothing
+    A B
+    Listof Vectorof Promiseof Parameterof
+    U Pairof List
+    call/cc force
+    delay delay-force
+    if and or begin when unless
+    cond case
+    1 0 -1 5 1/2 1.5 "a" #t #f'''.strip().split('\n')]
+CONSTANTS = read('''0 1 -1 1/2 1.0 +nan.0 #t #f "s" 'a '() '(1 2) '("a" b) (list 1) (vector 1 "s") (vector 1 2)
+    (lambda (x) x) car''')
+SOME_TYPES = read('''Integer String Symbol Any Boolean Null Real Natural (Listof Integer) (Listof Any)
+    (Vectorof Integer) (Vectorof Any) (U Integer String) (U Integer #f) (Pairof Any Any) (-> Any Any)
+    (-> Integer Integer) (Vectorof Real) Vector Procedure Nothing''')
 KINDS = '''boolean? char? exact-integer? list? null? number? pair? procedure? real? string? symbol?
     vector?'''.split()
 FAIL = ['5']                    # a call of 5: accepted only where the checker expects nobody
+MISTAKES = read('''(car 5) (5) (string-length "a" "b") (vector-ref (vector 1) 1) nobody-defines-this
+    (/ 1 0) (letrec ((it (it))) it)''')
+
+# What needs a value of one kind, or almost: a test of `it`, and then one of these.
+USES = read('''(car it) (cdr it) (vector-ref it 0) (vector-ref it 1) (+ it 1) (< it 1) (even? it) (exact it)
+    (vector-ref (vector 1 2 3) it) (make-vector it 0) (list-ref (list 1 2 3) it) (numerator it) (/ 1 it)
+    (string-length it) (string-ref it 0) (symbol->string it) (char-upcase it) (length it) (cadr it) (it) (it 1)
+    (vector-set! it 0 'a) (apply + it) (- (car it) 1) (string-append (car it) "s") (+ 1 (vector-ref it 0))''')
+MORE_TESTS = read('''(<= 0 it) (< it 3) (= 0 it) (not it) it (eq? it 'a) (eqv? it 5) (equal? it '(1 2)) (memv it '(0 1 a))
+    (and (pair? it) (string? (car it))) (and (pair? it) (exact-integer? (car it))) (integer? it) (rational? it)
+    (and (vector? it) (< 0 (vector-length it))) (and (exact-integer? it) (<= 0 it 2))''')
+
+# What belongs together: values with a type that says less than they are, tests that tell more about
+# them, and what needs to know that.  A number that is almost an integer is of interest here, and `9` is not.
+TOGETHER = [[read(line) for line in lines.strip().split('\n')] for lines in '''
+    (ann 1.0 Real) (ann 2 Real) (ann 1/2 Real) (ann 0 Integer) (ann -1 Integer) (ann 3 Integer) (ann +nan.0 Real)
+        (ann +i Number) (ann 1.0 Any) (ann 0 (U Integer #f)) (ann 0.0 Real) (ann 5 Natural)
+    (integer? it) (rational? it) (real? it) (number? it) (exact-integer? it) (exact? it) (<= 0 it) (< it 3) (= 0 it) (= it 1)
+        (< 0 it) (eqv? it 0) (eqv? it 1) (equal? it 1) (memv it '(0 1 2)) (zero? it) (positive? it) (and (integer? it) (<= 0 it 2))
+        (< 0 it 3) (<= it 2) (> it 0) (<= it it)
+    (vector-ref (vector 1 2 3) it) (make-vector it 0) (list-ref (list 1 2 3) it) (numerator it) (/ 1 it) (even? it) (exact it)
+        (< it 1) (string-ref "abc" it) (inexact it) (quotient 5 it) (vector-ref (make-vector 3 0) (- it 1)) (exact (floor it))
+        (vector-ref (vector 1 2) (* it 1)) (list-tail (list 1 2) it) (integer->char it)
+
+    (ann (list 1 "a") (Listof Any)) (ann '() (Listof Integer)) (ann (list 1 2) (Listof Integer)) (ann (cons 1 2) Any)
+        (ann '(1 2) Any) (ann '() Any) (ann (list 1) (U #f (Listof Integer))) (ann (list "a" 1) (Listof (U Integer String)))
+        (ann (list #f 1) (Listof (U Integer #f)))
+    (pair? it) (null? it) (list? it) (not it) (= 1 (length it)) (= 0 (length it)) (< 1 (length it)) (memv 1 it) (member "a" it)
+        (and (pair? it) (pair? (cdr it))) (and (pair? it) (string? (car it))) (and (pair? it) (exact-integer? (car it)))
+        (assv 1 (list it)) (equal? it '(1 2)) (eq? it '())
+    (car it) (cdr it) (cadr it) (length it) (- (car it) 1) (string-append (car it) "s") (apply + it) (list-ref it 1) (+ 1 (cadr it))
+        (for-each car it) (map - it) (list-tail it 1) (string-length (cadr it)) (reverse it) (cddr it) (vector (caar it))
+
+    (ann (vector 1 2) (Vectorof Integer)) (ann (vector) (Vectorof Integer)) (ann (vector 1 "a") Vector) (ann (vector 1) Any)
+        (ann "abc" Any) (ann "" String) (ann (vector "a") (Vectorof Any)) (ann "ab" (U String Integer)) (ann 'a (U Symbol String))
+        (ann #\\a Any)
+    (vector? it) (< 0 (vector-length it)) (= 2 (vector-length it)) (and (vector? it) (< 1 (vector-length it))) (string? it)
+        (< 0 (string-length it)) (symbol? it) (char? it) (equal? it "ab") (eq? it 'a) (and (vector? it) (exact-integer? (vector-ref it 0)))
+        (string=? it "abc")
+    (vector-ref it 0) (vector-ref it 1) (+ 1 (vector-ref it 0)) (vector-set! it 0 'a) (string-ref it 0) (string-length it)
+        (symbol->string it) (char-upcase it) (string-append it "s") (vector-length it) (vector-fill! it "a") (substring it 1 2)
+
+    (ann car Any) (ann (lambda (x) x) Procedure) (ann (lambda (x) x) (U #f (-> Integer Integer))) (ann #f (U #f (-> Integer Integer)))
+        (ann (lambda () 1) Any) (ann (lambda l l) Any)
+    (procedure? it) it (not it) (eq? it car)
+    (it) (it 1) (it "a") (it 1 2) (map it '(1)) (+ 1 (it 1))'''.replace('\n        ', ' ').split('\n\n')]
+# Something of a wider type, as which one can write into it.
+WIDER = {t: read(ts) for t, ts in (line.split(None, 1) for line in '''Integer Any Real (U Integer String) Number
+    String Any (U String Integer)
+    Symbol Any (U Symbol Integer)
+    Any Integer String
+    Natural Integer Any'''.split('\n'))}
 
 # How often each kind of change is made: to a program, to a word, to a longer form in a type line,
 # and to a longer form elsewhere.
@@ -173,7 +249,8 @@ TO_A_PROGRAM = {'at one place': 45, 'a word': 17, 'ask again': 22, 'one more cal
                 'another name': 4, 'move a definition': 5}
 TO_A_WORD = {'one like it': 75, 'a name': 15, 'a constant': 10}
 TO_A_FORM = {'a part of it': 17, 'exchange': 13, 'leave out': 13, 'twice': 8, 'from elsewhere': 24}
-TO_CODE = dict(TO_A_FORM, **{'change something first': 10, 'fail': 4, 'detour': 11})
+TO_CODE = dict(TO_A_FORM, **{'change something first': 10, 'fail': 4, 'detour': 14, 'mistake first': 4,
+                               'test and use': 14, 'use': 6, 'together': 16, 'another meaning': 5})
 
 def one_of(rnd, weights): return rnd.choices(list(weights), weights.values())[0]
 
@@ -181,13 +258,26 @@ def another_word(word, rnd):
     groups = [group for group in ALIKE if word in group]
     return rnd.choice([w for w in rnd.choice(groups) if w != word]) if groups else word
 
+def renamed(form, old, new):
+    if isinstance(form, str): return new if form == old else form
+    return [renamed(part, old, new) for part in form]
+
 class Change:
     """A random change of a program."""
-    def __init__(self, program, rnd):
-        self.program, self.rnd = program, rnd
+    def __init__(self, program, rnd, others=()):
+        self.program, self.rnd, self.others = program, rnd, others
         all_places = [p for p in places(program) if len(p) > 1 and at(program, p) != '#(']
-        self.in_types = [p for p in all_places if program[p[0]][0] == ':' and p[1] > 1]
-        self.in_code = [p for p in all_places if program[p[0]][0] != ':']
+        def in_a_type(p):               # of a type line, or of an ann
+            return (program[p[0]][0] == ':' and p[1] > 1
+                    or any(i == 2 and at(program, p[:n])[:1] == ['ann'] for n, i in enumerate(p) if n))
+        self.in_types = [p for p in all_places if in_a_type(p)]
+        self.in_code = [p for p in all_places if program[p[0]][0] != ':' and not in_a_type(p)]
+
+    def plant(self):
+        """A mistake before one expression."""
+        place = self.rnd.choice([p for p in self.in_code if (len(p) > 2 or p[-1] > 1)
+                                 and at(self.program, p) != '.'])
+        return with_at(self.program, place, ['begin', self.rnd.choice(MISTAKES), at(self.program, place)])
 
     def make(self):
         """The changed program, or None if what was tried does not fit."""
@@ -227,10 +317,7 @@ class Change:
         means something else now: do Scheme and the checker agree on what?"""
         i = self.rnd.randrange(len(self.program))
         old, new = self.name_for((i,)), self.name_for((i,))
-        def renamed(form):
-            if isinstance(form, str): return new if form == old else form
-            return [renamed(part) for part in form]
-        return with_at(self.program, (i,), renamed(self.program[i]))
+        return with_at(self.program, (i,), renamed(self.program[i], old, new))
 
     def another_word(self, word, place):
         kind = one_of(self.rnd, TO_A_WORD)
@@ -240,10 +327,35 @@ class Change:
     def another_form(self, form, place, in_a_type):
         rnd, kind = self.rnd, one_of(self.rnd, TO_A_FORM if in_a_type else TO_CODE)
         if kind == 'from elsewhere':
+            if in_a_type and rnd.random() < .5: return rnd.choice(SOME_TYPES)
+            if self.others and not in_a_type and rnd.random() < .5:
+                other = Change(rnd.choice(self.others)[1], rnd)         # another program
+                longer = [p for p in other.in_code if isinstance(at(other.program, p), list)]
+                return at(other.program, rnd.choice(longer))
             return at(self.program, rnd.choice(self.in_types if in_a_type else self.in_code))
         if kind == 'change something first': return ['begin', self.something_changes(place), form]
         if kind == 'fail': return FAIL
+        if kind == 'mistake first': return ['begin', rnd.choice(MISTAKES), form]
         if kind == 'detour': return self.detour(form)
+        if kind == 'another meaning':   # of a name that stands in this form
+            here = [name for name in set(names_in(form)) if any(name in group for group in ALIKE)]
+            if not here: return None
+            name = rnd.choice(sorted(here))
+            return ['let', [[name, rnd.choice([another_word(name, rnd), '5', ['lambda', 'l', rnd.choice(CONSTANTS)]])]], form]
+        if kind == 'together':
+            values, tests, uses = rnd.choice(TOGETHER)
+            value, test, use = rnd.choice(values), rnd.choice(tests), rnd.choice(uses)
+            if rnd.random() < .3: value = self.detour(value)
+            if rnd.random() < .2: test = ['let', [['it2', 'it']], rnd.choice([test, renamed(test, 'it', 'it2')])]
+            answers = [use, form] if rnd.random() < .8 else [form, use]
+            if rnd.random() < .3: answers = [['begin', self.something_changes(place, ['it']), a] for a in answers]
+            return ['let', [['it', value]], ['if', test, *answers]]
+        if kind in ('use', 'test and use'):
+            value = form if rnd.random() < .5 else self.detour(form)
+            if rnd.random() < .3: value = self.detour(rnd.choice(CONSTANTS))
+            use = rnd.choice(USES)
+            if kind == 'use': return ['let', [['it', value]], use]
+            return ['let', [['it', value]], ['if', self.a_test(), *rnd.choice([(use, form), (form, use)])]]
         parts = range(1 if form and isinstance(form[0], str) else 0, len(form))     # not the head
         if not parts: return None
         i, j = rnd.choice(parts), rnd.choice(parts)
@@ -257,11 +369,50 @@ class Change:
         near = self.program if self.rnd.random() < .3 else self.program[place[0]]
         return self.rnd.choice(variables_in(near) or ['x'])
 
+    def a_test(self):
+        """A test of `it`."""
+        if self.rnd.random() < .5: return self.rnd.choice(MORE_TESTS)
+        return [self.rnd.choice(KINDS), 'it']
+
     def detour(self, form):
         """The same value in another way.  Or only if a test says yes, or no; this may be accepted
         only if the checker is right about the value."""
-        test = self.rnd.choice([[kind, 'it'] for kind in KINDS] + read('(<= 0 it) (= 0 it)'))
+        test = self.a_test()
+        constant, some_type = self.rnd.choice(CONSTANTS), self.rnd.choice(SOME_TYPES)
         return self.rnd.choice([
+            ['let-values', [[['it'], form], [['it2'], constant]], 'it'],
+            ['let-values', [[['it'], constant], [['it2'], 'it']], 'it2'], ['values', form, constant],
+            ['let', [['it', form]], ['let', [['get', ['lambda', [], 'it']]],
+                                     ['set!', 'it', constant], ['get']]],
+            ['let', 'loop', [['i', '0'], ['it', form]],
+             ['if', ['<', 'i', '2'], ['loop', ['+', 'i', '1'], constant], 'it']],
+            ['let', 'loop', [['i', '0'], ['it', constant]],
+             ['if', ['<', 'i', '2'], ['loop', ['+', 'i', '1'], form], 'it']],
+            ['let', [['it', ['make-parameter', form]]], ['parameterize', [['it', constant]], ['it']]],
+            ['car', ['map', ['lambda', ['it'], 'it'], ['list', form, constant]]],
+            ['cadr', ['map', ['lambda', ['it'], 'it'], ['list', form, constant]]],
+            ['guard', ['it', [test, 'it']], ['raise', form]],
+            ['let', [['l', ['list', form, constant]]], ['set-car!', 'l', constant], ['car', 'l']],
+            ['let*', [['it', ['vector', form]], ['it2', 'it']], ['vector-set!', 'it2', '0', constant],
+             ['vector-ref', 'it', '0']],
+            ['call-with-values', ['lambda', [], ['values', form, constant]], ['lambda', ['it', 'it2'], 'it']],
+            ['case', form, [['1', 'a'], constant], ['else', form]],
+            ['ann', form, some_type], ['force', ['delay', form]], ['cadr', ['list', '1', form]],
+            # it comes back, with another value
+            ['let*', [['n', '0'], ['k', ['ann', '#f', 'Any']], ['it', ['call/cc', ['lambda', ['c'], ['set!', 'k', 'c'], form]]]],
+             ['set!', 'n', ['+', 'n', '1']], ['if', ['and', ['=', 'n', '1'], ['procedure?', 'k']], ['k', constant]], 'it'],
+            ['let*', [['n', '0'], ['it2', constant], ['it', ['call/cc', ['lambda', ['c'], ['c', form]]]]],
+             ['set!', 'n', ['+', 'n', '1']], ['if', ['=', 'n', '1'], ['set!', 'it2', 'it']], 'it2'],
+            ['ann', ['call/cc', ['lambda', ['k'], ['k', form]]], some_type],
+            ['let-values', [[['it', 'it2'], ['values', form, constant]]], 'it'],
+            ['let', [['it', form]], ['set!', 'it', constant], 'it'],
+            ['let', [['it', ['vector', form]]], ['vector-set!', 'it', '0', constant],
+             ['vector-ref', 'it', '0']],
+            [['make-parameter', form]], ['cond', [form, '=>', ['lambda', ['it'], 'it']], ['else', constant]],
+            ['or', form, constant], ['and', form, constant],
+            ['guard', ['e', ['#t', form]], ['raise', '1']],
+            [['ann', ['lambda', ['it'], 'it'], ['All', ['A'], ['->', 'A', 'A']]], form],
+            ['car', ['map', ['lambda', ['it'], 'it'], ['list', form]]],
             ['let', [['it', form]], ['if', test, 'it', FAIL]],
             ['let', [['it', form]], ['if', test, FAIL, 'it']],
             ['let', [['it', form]], 'it'], [['lambda', [], form]], [['lambda', ['it'], 'it'], form],
@@ -290,6 +441,14 @@ class Change:
             changes += [[modifier, x, new(t)]]
         change = rnd.choice(changes)
         # Sometimes a procedure makes the change, or it is made by another name.
+        # Or something is written into it as a thing of a wider type.
+        if element != 'Any' or rnd.random() < .5:
+            wide = rnd.choice(WIDER.get(element if isinstance(element, str) else 'Any') or ['Any'])
+            as_t = rnd.choice([['Vectorof', wide], ['Listof', wide]] if kind == 'Any' else
+                              [[kind, wide]] if kind in ('Vectorof', 'Listof') else [t])
+            if as_t is not t and rnd.random() < .4:
+                how = ['vector-set!', 'it', '0'] if as_t[0] == 'Vectorof' else ['set-car!', 'it']
+                return ['let', [['it', ['ann', x, as_t]]], how + [new(wide)]]
         return rnd.choice([change, change, change, [['lambda', [], change]],
                            ['let', [['it', x]], with_at(change, (1,), 'it')]])
 
@@ -333,12 +492,40 @@ class Change:
             new = ['begin', self.something_changes(place, variables_in(test)), new]
         return with_at(self.program, place, new)
 
-def changed(program, rnd):
-    """The program after one, two or three changes."""
+def small_program(rnd):
+    """(what is in it, its forms): a value, a test, and what needs to know the answer."""
+    values, tests, uses = rnd.choice(TOGETHER)
+    value, test, use, other = rnd.choice(values), rnd.choice(tests), rnd.choice(uses), rnd.choice(uses)
+    where = 'small: %s %s' % (show(test), show(use))
+    if rnd.random() < .4: test = [rnd.choice(['and', 'and', 'or']), test, rnd.choice(tests)]
+    if rnd.random() < .15: test = ['not', test]
+    answers = [use, rnd.choice(['0', '0', '"no"', 'it', FAIL, other, ['if', rnd.choice(tests), use, FAIL]])]
+    if rnd.random() < .3: answers.reverse()
+    body, t, another = ['if', test, *answers], value[2], rnd.choice(values)
+    return where, rnd.choice([
+        [['let', [['it', value]], body]],
+        [[':', 'f', ['->', t, 'Any']], ['define', ['f', 'it'], body], ['f', value[1]]],
+        [[':', 'f', ['->', t, t, 'Any']], ['define', ['f', 'it', 'it2'], body], ['f', value[1], value[1]]],
+        [['let', 'loop', [['n', '0'], ['it', value]], ['if', ['<', 'n', '2'], ['loop', ['+', 'n', '1'], another], body]]],
+        [['let*', [['it', value], ['it2', rnd.choice(['it', another])]], body]],
+        [['let', [['it', value]], ['let', [['later', ['lambda', [], body]]], ['set!', 'it', another], ['later']]]],
+        [[':', 'ok?', ['->', t, 'Boolean']], ['define', ['ok?', 'it'], ['if', test, '#t', '#f']],
+         ['let', [['it', value]], ['if', ['ok?', 'it'], *answers]]],
+        [[['ann', ['lambda', ['f'], ['f', value[1]]], ['->', ['->', t, 'Any'], 'Any']], ['lambda', ['it'], body]]],
+        [['define-record-type', 'box', ['box', 'in'], 'box?', ['in', 'in', 'in!']], [':', 'in', t],
+         [':', 'f', ['->', 'box', 'Any']],
+         ['define', ['f', 'b'], ['let', [['it', ['in', 'b']]], ['if', test, *renamed(answers, 'it', ['in', 'b'])]]],
+         ['f', ['box', value[1]]]]])
+
+def changed(program, rnd, others=(), planted=False):
+    """The program after one, two or three changes.  others: where a form can come from."""
+    if planted:
+        try: return Change(program, rnd).plant()
+        except NO_SENSE: return program
     while True:
         new = program
         for _ in range(rnd.choice([1, 1, 1, 2, 2, 3])):
-            try: new = Change(new, rnd).make() or new
+            try: new = Change(new, rnd, others).make() or new
             except NO_SENSE: pass
         if new != program and can_be_written(new): return new
 
@@ -681,6 +868,67 @@ class Types:
         # A loop up to a very large number does not come to an end.  So these calls come last.
         return sorted(calls, key=lambda call: '(expt' in show(call[0])) + others
 
+# These stop by themselves, or leave something open: see chapter 19.
+STOPPING = set('''error raise raise-continuable assert exit emergency-exit expt exact inexact->exact numerator
+    denominator integer->char utf8->string eval guard with-exception-handler read-char peek-char read-line
+    read-string read-u8 close-port close-input-port close-output-port string-set! string-fill! use export'''.split())
+
+def session(program, rnd, others):
+    """[(how, form)]: the definitions of a program as one typed form that exports them, or as two, of
+    which the second uses the first.  Then perhaps one of them is defined again, and there are calls:
+    of what is exported, with anything."""
+    if STOPPING & set(names_in(program)) or ' set-c' in show(program): return None
+    forms = [f for f in program if f[0] in (':', 'define', 'define-type', 'define-record-type')]
+    types = Types(forms, rnd)
+    if USED & (types.defined | set(types.types) | set(types.records)): return None
+    procedures = [x for x in types.lines if x in types.defined and types.arrow(types.lines[x])]
+    if not procedures: return None
+    calls, guarded = [], rnd.random() < .6
+    if guarded: session = [('form', ['typed', ['export'] + procedures] + forms)]
+    else:
+        name = lambda f: head_and_parts(f[1])[0]
+        first = set(rnd.sample(sorted({name(f) for f in forms}), rnd.randrange(1, len({name(f) for f in forms}) + 1)))
+        one, two = [f for f in forms if name(f) in first], [f for f in forms if name(f) not in first]
+        made = {x for f in one if f[0] != ':' for x in names_in(f[1:2] + f[2:3] + f[3:] if f[0] == 'define-record-type'
+                                                                 else f[1:2])[:1 if f[0] != 'define-record-type' else None]}
+        used = sorted(made & set(names_in(two)))
+        session = [('form', ['typed'] + one)]
+        if two: session.append(('form', ['typed'] + ([['use'] + used] if used else []) + two))
+        if rnd.random() < .6:           # something is defined again
+            x = rnd.choice(procedures)
+            again = [f for f in forms if f[0] in (':', 'define') and name(f) == x]
+            try: again = Change(again, rnd, others).make() or again
+            except NO_SENSE: pass
+            if can_be_written(again): session.append(('again', ['typed'] + again))
+    def content(form):      # car as an argument would fail by itself, and say nothing about the program
+        if form == 'car': return ['lambda', 'more', '5']
+        return form[:1] + [content(part) for part in form[1:]] if isinstance(form, list) and form else form
+    def argument(part, x):
+        if guarded and rnd.random() < .3: return content(types.value('Any'))
+        return content(types.argument(part, x))
+    for x in procedures * (8 if guarded else 4):
+        types.taken = {}
+        try:
+            parameters, more, _, _ = parts_of_arrow(types.arrow(types.lines[x]))
+            if not guarded and types.has_conditions(types.lines[x]): continue
+            names, bindings = {}, []
+            for part in parameters:
+                y, part = types.fresh('arg'), put_in(part, names)
+                bindings.append([y, argument(part, y)])
+                if has_name(part): names[part[0]] = y
+        except Unknown: continue
+        arguments = [y for y, _ in bindings]
+        if guarded and rnd.random() < .05: arguments = arguments[1:]
+        call = [x] + arguments
+        if guarded: call = ['let', [['r', call]], ['if', ['procedure?', 'r'], ['r', content(types.value('Any'))], 'r']]
+        elif rnd.random() < .7: call = ['typed', ['use', x], ['let*', bindings, call]] ; bindings = []
+        calls.append(('call', ['let*', bindings, call]))
+    if guarded:                         # the calls make records, so the constructors come out, too
+        made = {x for f in forms if f[0] == 'define-record-type' for x in names_in(f[2:3])[:1]}
+        called = {x for _, call in calls for x in names_in(call)}
+        session[0][1][1] += sorted((made & called) - set(procedures))
+    return session + calls
+
 def whole_call(call):
     bindings, conditions, body = call
     if conditions: body = ['if', ['and'] + conditions, body]
@@ -691,9 +939,8 @@ def whole_call(call):
 STANDARD = ' '.join('(scheme %s)' % name for name in
                     'case-lambda char complex cxr file inexact lazy read time write'.split())
 
-CHECK = """(import (scheme base) (scheme time) (scheme write) (patina typed))
+CHECK = """(import (scheme base) (scheme time) (scheme write) (patina typed check))
 (define (accepted? program out)
-  (forget-program!)
   (parameterize ((current-output-port out)) (check-forms program)))
 (define (check number program)
   (let* ((out (open-output-string)) (start (current-jiffy)) (yes? (accepted? program out))
@@ -708,9 +955,11 @@ ANSWER = re.compile(r'^\((\d+) #([tf]) #([tf]) (\d+) "((?:[^"\\]|\\.)*)"\)$', re
 
 LIBRARY = """;;; For programs that run without the checker: it tells on the error port how it goes.
 (define-library (random-programs)
-  (export error raise raise-continuable assert exit emergency-exit expt promise-broken run)
-  (import (rename (scheme base) (error r:error) (raise r:raise) (expt r:expt)
-                  (raise-continuable r:raise-continuable))
+  (export error raise raise-continuable assert exit emergency-exit expt promise-broken run
+          exact inexact->exact numerator denominator integer->char utf8->string)
+  (import (rename (scheme base) (error r:error) (raise r:raise) (expt r:expt) (exact r:exact)
+                  (numerator r:numerator) (denominator r:denominator) (utf8->string r:utf8->string)
+                  (integer->char r:integer->char) (raise-continuable r:raise-continuable))
           (scheme eval) (scheme repl) (scheme write))
   (begin
     ;; A program may stop by itself: what it raises is remembered, and is no failure.
@@ -725,6 +974,17 @@ LIBRARY = """;;; For programs that run without the checker: it tells on the erro
     (define (expt x n)                  ; for a number that is too large, Patina gives +inf.0
       (if (and (exact? x) (exact? n) (< 10000 (abs n)) (not (memv x '(-1 0 1)))) (raise 'too-large)
           (r:expt x n)))
+    ;; What the types leave open, and chapter 19 says so: then the program stops, too.
+    (define-syntax left-open
+      (syntax-rules ()
+        ((_ (name original fine?) ...)
+         (begin (define (name x . more) (if (fine? x) (apply original x more) (raise 'left-open))) ...))))
+    (define (may-be-exact? x) (or (exact? x) (= 0 (* 0 x))))
+    (define (text? b) (guard (e (#t #f)) (r:utf8->string b) #t))
+    (left-open (exact r:exact may-be-exact?) (inexact->exact r:exact may-be-exact?)
+               (numerator r:numerator may-be-exact?) (denominator r:denominator may-be-exact?)
+               (utf8->string r:utf8->string text?)
+               (integer->char r:integer->char (lambda (n) (not (<= 55296 n 57343)))))
     (define (promise-broken . what) (apply r:error what))
 
     (define (tell number what . more)
@@ -757,10 +1017,34 @@ LIBRARY = """;;; For programs that run without the checker: it tells on the erro
                   (if thunk (goes-well? number thunk))
                   (next (cdr calls) (+ number 1)))))))))
 """
-RUN = """(import (except (scheme base) error raise raise-continuable expt) %s
+RUN = """(import (except (scheme base) error raise raise-continuable expt exact numerator denominator
+                utf8->string integer->char) %s
         (except (patina typed notation) assert) (random-programs))
 (run '%%s '%%s)
 """ % STANDARD
+SEPARATOR = '\n;;;;\n'
+SESSION = """(import (scheme base) (scheme char) (scheme cxr) (scheme inexact) (scheme lazy) (scheme case-lambda)
+        (scheme write) (scheme eval) (scheme repl) (patina typed))
+(define here (interaction-environment))
+(define (say . l) (parameterize ((current-output-port (current-error-port)))
+                    (newline) (for-each display l) (newline)))
+(define going? #t)
+(define (promise-broken . l) (error "typed: an argument is not content"))    ; it can have a type of its own
+(define (go form k)                     ; k gets the message, or #f if all went well
+  (k (guard (e ((error-object? e) (list (error-object-message e) (error-object-irritants e))) (else (list "" e)))
+       (parameterize ((current-output-port (open-output-string))) (eval form here)) #f)))
+(define (starts? s m) (let ((n (string-length s))) (and (<= n (string-length m)) (string=? s (string-copy m 0 n)))))
+(define (by-the-checker? m) (and (stopped? m) (begin (say "@stopped " m) #t)))
+(define (stopped? m)                    ; or by a guard, or before the checker, if it is no program
+  (or (starts? "eval: desugar error" (car m)) (starts? "eval: macro error" (car m)) (equal? (cadr m) 'no-value) (starts? "typed:" (car m))))
+(define (fails m form) (set! going? #f) (say "@fails " m " in " form))
+(define (form f) (if going? (go f (lambda (m) (cond ((not m) #t) ((by-the-checker? m) (set! going? #f)) (else (fails m f)))))))
+(define (again f) (if going? (go f (lambda (m) (if (and m (not (by-the-checker? m))) (fails m f))))))
+(define (call f)                        ; f: (let* (argument ...) call); if an argument fails, nobody is called
+  (if going? (go (list 'let* (cadr f) #t) (lambda (m) (if (not m) (begin (say "@called") (again f)))))))
+%s
+(say "@end")
+"""
 EVENT = re.compile(r'^@(\d+) (.*)$', re.M)
 NO_ROOM = re.compile(r'stack exhausted|address-space reservation|exceeds the supported maximum'
                      r'|make-\w+[^"]* too large')
@@ -822,12 +1106,14 @@ def stop_all():
 Finding = collections.namedtuple('Finding', 'kind number where program call message')
 
 class Search:
-    def __init__(self, seed, library, folder, right):
-        self.seed, self.library, self.folder, self.lock = seed, library, folder, threading.Lock()
+    def __init__(self, seed, library, folder, right, planted=False, small=False):
+        self.small = small
+        self.planted, self.seed, self.library, self.folder, self.lock = planted, seed, library, folder, threading.Lock()
         self.starts, self.seen, self.made = list(programs_of_the_tests(right)), set(), 0
         # The longer a program is, the more time it takes, and the less often it comes.
         self.weights = [len(show(program)) ** -.5 for _, program in self.starts]
         self.counts, self.findings = collections.Counter(), []
+        self.kept, self.keep = collections.defaultdict(list), False
         (folder / 'random-programs.sld').write_text(LIBRARY)
 
     def go_on(self, jobs, seconds):
@@ -855,8 +1141,8 @@ class Search:
         while len(batch) < BATCH:
             self.made += 1
             rnd = random.Random('%d, program %d' % (self.seed, self.made))
-            where, program = rnd.choices(self.starts, self.weights)[0]
-            program = changed(program, rnd)
+            where, program = small_program(rnd) if self.small else rnd.choices(self.starts, self.weights)[0]
+            if not self.small or rnd.random() < .7: program = changed(program, rnd, self.starts, self.planted)
             if show(program) not in self.seen: batch.append((self.made, where, program))
             self.seen.add(show(program))
         return batch
@@ -880,13 +1166,20 @@ class Search:
             self.findings.append(Finding(kind, number, where, program, call, message))
         if milliseconds is None: found('slow', 'no answer within %d seconds' % CHECK_SECONDS)
         elif milliseconds > SLOW * 1000: found('slow', '%.1f seconds' % (milliseconds / 1000))
-        if 'I stumble over' in words: found('stumble', words)
+        if 'this is a mistake of the checker' in words: found('stumble', words)
         how, calls = 'refused', 0
+        if not accepted and self.keep and len(re.findall(r'^(?=\S)', words, re.M)) == 1:
+            kept = self.kept[what_it_says(words) + ' in ' + where]
+            if len(kept) < KEPT and self.run(program, number)[0] == 'fails': kept.append((number, 'program', show(program), words))
         if accepted:
             how, calls, message, call = self.run(program, number)
             if never and how == 'goes well':
                 how, message, program = 'fails', 'the end is reached after all', program + [FAIL]
             if how in ('fails', 'syntax'): found(how, message, call)
+            if how == 'goes well':
+                failed = self.session(program, number, where)
+                if failed: how, _ = 'fails', self.findings.append(
+                    Finding('fails', number, where, program, None, 'in a session: ' + failed[0] + SEPARATOR + failed[1]))
         with self.lock: self.counts.update({'checked': 1, how: 1, 'calls': calls})
 
     def run(self, program, number):
@@ -896,8 +1189,7 @@ class Search:
         except NO_SENSE: calls = []
         thunks = [['let*', bindings, ['and'] + conditions + [['lambda', [], body]]]
                   for bindings, conditions, body in calls]
-        said, why = scheme(self.folder, [self.library, self.folder],
-                           RUN % (show(program), show(thunks)), RUN_SECONDS)
+        said, why = self.run_text(RUN % (show(program), show(thunks)))
         events = [(int(i), what) for i, what in EVENT.findall(said)]
         made = sum(i > 0 for i, _ in events)
         for i, what in events:
@@ -905,13 +1197,79 @@ class Search:
                 kind = 'syntax' if 'desugar error' in what else 'fails'
                 return kind, made, what[7:], whole_call(calls[i - 1]) if i else None
         if why or NO_ROOM.search(said): return 'no end', made, '', None
+        if not said: return 'no end', made, '', None
         if not events: return 'fails', made, 'Patina ends with ' + said[:300], None
         return events[0][1], made, '', None
+
+    def run_text(self, text, seconds=RUN_SECONDS):
+        """What it says.  On a computer that has too much to do a process can end without a word, so
+        then it is asked again."""
+        for _ in range(3):
+            said, why = scheme(self.folder, [self.library, self.folder], text, seconds)
+            if said or why: break
+        return said, why
+
+    def session(self, program, number, where):
+        """Runs an accepted program as typed forms: (message, text) if something fails."""
+        rnd = random.Random('%d, session %d' % (self.seed, number))
+        if rnd.random() < .5 and not self.keep: return None       # a session takes as long as ten other programs
+        try: forms = session(program, rnd, self.starts)
+        except NO_SENSE: forms = None
+        if not forms: return None
+        text = SESSION % ' '.join("(%s '%s)" % (how, show(form)) for how, form in forms)
+        said, why = self.run_text(text, SESSION_SECONDS)
+        with self.lock: self.counts.update({'sessions': 1, 'calls in sessions': said.count('@called')})
+        failed = re.search(r'@fails (.*)', said)
+        stopped = re.search(r'@stopped (.*)', said)
+        if stopped and not failed and self.keep:
+            kept = self.kept['session: ' + what_it_says(said) + ' in ' + where]
+            if len(kept) < KEPT: kept.append((number, 'session', text, said[-600:]))
+        if failed and not STOPS.search(said): return failed[1], text
+
+    def ask(self, kept):
+        """Which of the programs that another run has kept does this checker let through?"""
+        programs = [(number, read(text)[0]) for _, number, kind, text, _ in kept if kind == 'program']
+        through = []
+        for i in range(0, len(programs), BATCH):
+            batch = programs[i:i + BATCH]
+            for (number, program), answer in zip(batch, self.check([p for _, p in batch])):
+                if answer and answer[0]: through.append((number, show(program)))
+            if through: return through
+        for _, number, kind, text, _ in kept:
+            if kind == 'session':
+                failed = re.search(r'@fails (.*)', self.run_text(text, SESSION_SECONDS)[0])
+                if failed and not STOPS.search(failed[1]): return [(number, failed[1])]
+        return through
+
+KEPT = 2        # so many programs are kept for each complaint and each program of the tests that they come from
+ASKED = {'program': 15000, 'session': 200}       # and another checker is asked about so many
+def nearest_first(kept, about):
+    """(complaint, number, kind, text, its words) for each.  First come those where the complaint has
+    the same words as `about`, above all the rare ones; and of these the short programs."""
+    def words_of(text): return set(re.findall(r"""[^\s()'"]+""", text))
+    all_words = [words_of(k[4]) for k in kept]
+    often = collections.Counter(w for words in all_words for w in words)
+    wanted = words_of(about)
+    def weight(words): return sum(math.log(1 + len(kept) / (1 + often[w])) for w in words)
+    def likeness(words): return round(weight(wanted & words) / (weight(wanted | words) or 1), 2)
+    order = sorted((-likeness(words), len(k[3]), n) for n, (k, words) in enumerate(zip(kept, all_words)))
+    return [k for kind, most in ASKED.items() for k in [kept[n] for *_, n in order if kept[n][2] == kind][:most]]
+
+def what_it_says(words):
+    """A complaint without what is special in this program: the texts of the library that are in it."""
+    global texts_of_the_library
+    if not texts_of_the_library:
+        texts_of_the_library = {s for file in (root / 'lib/patina/typed').glob('*.scm')
+                                for s in re.findall(r'"([^"\\\n]{6,})"', file.read_text())}
+    return ' ... '.join(sorted(s for s in texts_of_the_library if s in words)) or 'nothing'
+texts_of_the_library = set()
 
 def as_program(finding):
     """The text of a program that can be run again, with a comment that says what is wrong."""
     kinds = {'fails': 'It is accepted, and it fails', 'stumble': 'The checker stumbles',
              'slow': 'The checker is slow', 'syntax': 'It is accepted, and Patina refuses it'}
+    message, _, text = finding.message.partition(SEPARATOR)
+    if text: return ';;; Program %d, made from %s: %s\n%s' % (finding.number, finding.where, message, text)
     parts = [';;; Program %d, made from %s.' % (finding.number, finding.where),
              ';;; %s: %s' % (kinds[finding.kind], finding.message.replace('\n', ' ')),
              '(import (scheme base) %s\n        (patina typed))' % STANDARD,
@@ -930,6 +1288,8 @@ def summary(counts, findings):
              '%6d took too long or too much room' % counts['no end'],
              '%6d changed a constant' % counts['changes a constant'],
              '%6d have a form that Patina does not know' % kinds['syntax'],
+             '%6d were run once more as typed forms, with %d calls from outside'
+             % (counts['sessions'], counts['calls in sessions']),
              '%6d failed' % len(failing)]
     if failing: lines[-1] += '; the first one is program %d' % min(f.number for f in failing)
     # The messages without what comes after a colon, except where that comes after one word.
@@ -946,17 +1306,34 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--right', action='store_true')
-    parser.add_argument('--library', type=pathlib.Path, default=here / 'lib')
+    parser.add_argument('--planted', action='store_true')
+    parser.add_argument('--small', action='store_true')
+    parser.add_argument('--library', type=pathlib.Path, default=root / 'lib')
     parser.add_argument('--out', type=pathlib.Path)
+    parser.add_argument('--keep', type=pathlib.Path)
+    parser.add_argument('--ask', type=pathlib.Path)
+    parser.add_argument('--about', default='')
     options = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP): signal.signal(number, signal.default_int_handler)
     interrupted = False
     with tempfile.TemporaryDirectory() as folder:
         search = Search(options.seed, options.library.resolve(), pathlib.Path(folder).resolve(),
-                        options.right)
+                        options.right or options.planted, options.planted, options.small)
+        search.keep = bool(options.keep)
+        if options.ask:
+            kept = nearest_first(json.loads(options.ask.read_text()), options.about)
+            try: through = search.ask(kept)
+            finally: stop_all()
+            print('%d programs were asked about, and %d of the first ones got through' % (len(kept), len(through)))
+            for number, text in through[:3]: print('   program %d: %s' % (number, text[:300]))
+            sys.exit(bool(through))
         try: search.go_on(options.jobs, options.seconds)
         except KeyboardInterrupt: interrupted = True
         finally: stop_all()
+    if options.keep:
+        kept = [(says, *l) for says, ls in sorted(search.kept.items()) for l in ls]
+        options.keep.write_text(json.dumps(kept))
+        print('%d programs were kept, %d kinds' % (len(kept), len(search.kept)))
     # What fails comes first, and small programs come before large ones.
     kinds = ['fails', 'stumble', 'slow', 'syntax']
     findings = sorted(search.findings, key=lambda f: (kinds.index(f.kind), len(show(f.program))))

@@ -268,7 +268,7 @@
   (good (let ((x 5)) (define y (+ x 1)) (let* ((z y)) (define x (+ z 1)) x)) 7)
   (good (let-values (((a b) (floor/ 7 2))) (define c (+ a b)) c) 4)
   (good (let*-values (((a b) (floor/ 7 2))) (define c (+ a b)) c) 4)
-  (good (parameterize () (define x 5) x) 5)
+  (strict (parameterize () (define x 5) x) 5)          ; #1464
   (good (guard (e (#t 0)) (define x 5) x) 5)
   (good ((case-lambda ((x) (define y 1) y) (() (define z 2) z))) 2)
   (good (define (f) (begin (define x 1) (define y 2)) (+ x y)) (+ 1 (f)) 4)

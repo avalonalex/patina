@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-27, repository `main` at `d93e2101` |
-| Status | **Begun.** The stages up to [T8](#t8) are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes, and with tests of its own; a type can be computed at each call, and a theorem of `(patina proof)` can be a fact for the checker; `(typed (export f) ...)` looks at what other code gives to `f`; and [`check.scm`](../scripts/typed/check.scm) checks files. All decisions are made. The last one was [D4](#d4), on 2026-12-27, and on that day the owner lifted the limit on the size, too. Next is [B1](#b1), on the owner's word. For the other stages there is a design, and a prototype that runs |
+| Status | **Begun.** The stages up to [T8](#t8) are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes, and with tests of its own; a type can be computed at each call, and a theorem of `(patina proof)` can be a fact for the checker; `(typed (export f) ...)` looks at what other code gives to `f`; and [`check.scm`](../scripts/typed/check.scm) checks files. All decisions are made. The last one was [D4](#d4), on 2026-12-27, and on that day the owner lifted the limit on the size, too. [B1](#b1), which was to break all this, is done as well. Next is [L1](#l1), on the owner's word. For the other stages there is a design, and a prototype that runs |
 | Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
 | Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
@@ -269,15 +269,16 @@ is built, there is also what it has in `lib/`.
 | [T5](#t5), built | Files and libraries. Then the look back: [D2](#d2) | 400, built with 920 | T4 | 19 | [#1310](https://github.com/avalonalex/patina/issues/1310); [#1417](https://github.com/avalonalex/patina/pull/1417) |
 | [T6](#t6), built | Numbers: conditions in types | 1,310, built with 1,448 | T5, [D2](#d2) | 1, 9, 10, 11 | [#1311](https://github.com/avalonalex/patina/issues/1311); [#1429](https://github.com/avalonalex/patina/pull/1429) |
 | [T7](#t7), built | Guards at the border | 290, built with 619 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312); [#1440](https://github.com/avalonalex/patina/pull/1440) |
-| [T8](#t8), built | Your own tests in types, computed types, lemmas | 250, built with 940 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313) |
-| [B1](#b1) | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314) |
+| [T8](#t8), built | Your own tests in types, computed types, lemmas | 250, built with 940 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313); [#1455](https://github.com/avalonalex/patina/pull/1455) |
+| [B1](#b1), built | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314) |
 | [L1](#l1) | Types for some of the libraries that Patina ships; the course moves to `docs/` | tests | B1 | 14, 20, 21 | [#1315](https://github.com/avalonalex/patina/issues/1315) |
 
 A chapter comes with the stage that its last example needs.
 
 **Where one can stop.** After T5 there are types for everyday Scheme, in programs and in files. That was planned with
 4,900 lines, and there were 5,201. After T6, with 6,649, there are types that mention values. T7 and T8 were
-planned as small ones, and neither needs the other. After T7 there were 7,268, and after T8 there are 8,208.
+planned as small ones, and neither needs the other. After T7 there were 7,268, after T8 8,208,
+and the repairs of B1 made it 8,417.
 
 **The lines are those of whole files,** and the files do not come apart exactly where the stages do. What was tried is
 to switch the numbers off ([D0](#d0) (b)). No other stage was built alone. As it stands, T1 needs 180 lines of
@@ -357,7 +358,11 @@ is meant, and when something that was accepted relies on it.
 <a id="b1"></a>**B1. Try to break it.** Checkers with one rule weakened, each with a program that gets through. Programs
 changed at random, by the thousand. Every rule asked about every value of a small world. Libraries with a mistake put
 in. And days of attacks by somebody who wants to win. All of this exists for the prototype; the stage makes tools of it
-that others can run, and begins again when the parts are in their places.
+that others can run, and begins again when the parts are in their places. They are in
+[`scripts/typed/`](../scripts/typed/) now. Five rounds of attacks found about thirty
+ways past the checker, and all but one are repaired: a continuation that goes back into a definition stays a gap that
+[chapter 17](typed/TYPED_DESIGN.md#the-promise-exactly) names. The last round still found five, so nobody should say
+that there are no more.
 
 <a id="l1"></a>**L1. The library.** Type files for some of the libraries that Patina ships, the examples of the course
 in CI, and the course in `docs/`, after somebody who had not seen it has read it and done the exercises.
@@ -431,7 +436,7 @@ Until then a program says with `believe` what it uses of them.
 | `crates/patina-tests/tests/upstream_srfi_suites.rs` | a row for each library file | collector, seldom |
 | a new test file in `crates/patina-repl/tests/` | T5: what the file checker says, in a process of its own | nobody |
 | `scripts/run_suite_oracles.sh` | T0: where chibi and Gauche find the library, as for `(patina proof)` | seldom |
-| `scripts/typed/` | T5: `check.scm`, which checks files. The tools of B1, and the script that checks the text | nobody |
+| `scripts/typed/` | T5: `check.scm`, which checks files. The tools of B1. In L1 the script that checks the text | nobody |
 | `docs/TEST_ORGANIZATION.md`, `AGENTS.md`, `README.md` | a line each | collector, often: keep the change to that line |
 | `lib/srfi/`, `lib/r6rs/`, `lib/gleckler/`, `lib/patina/` | L1: a type file next to each library that gets one. No code changes | seldom |
 | `docs/` | L1: the course, as a document of its own | nobody |

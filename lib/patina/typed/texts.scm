@@ -81,7 +81,8 @@
       (string-append (counted (- (length (names-of formals)) 1) "argument") " or more")))
 (define (given-for formals args sc)
   (define (typed a)
-    (or (argument-result a) (look (argument-expression a) (argument-scope a) #f)))
+    (define e (argument-expression a))
+    (or (argument-result a) (one-value-of e (look e (argument-scope a) #f))))
   (define (text a)
     (let ((e (argument-expression a)) (sc (argument-scope a)))
       (if (symbol? e) (must-be-there! e sc))
@@ -166,11 +167,13 @@
                           (lambda () (inside round (lambda () (read-once t c given sc want)))))))
       (if (eq? r round) (begin (set! complaints outer) (rounds)) r)))
   (let ((round (active-round t c (named given))))
-    (cond ((and round (round-types round)) (next-call round (named given) sc) (value-of-round round))
+    ;; a procedure can be made by something that never gives it, as (begin (raise 1) (lambda () 1))
+    (cond ((not (fold learn sc (filter result? (map cddr (named given))))) never)
+          ((and round (round-types round)) (next-call round (named given) sc) (value-of-round round))
           (round (raise round))
           (else (parameterize ((readings (if (or (text-lines t) (null? given)) (readings)
                                                (cons (place) (readings)))))
-                  (if (calls-itself? t c) (rounds) (single)))))))
+                  (if (or (calls-itself? t c) (pair? (or (text-lines t) '()))) (rounds) (single)))))))
 (define (mentions? x e)                 ; each name means one thing in the whole program
   (if (pair? e) (or (mentions? x (car e)) (mentions? x (cdr e))) (eq? x e)))
 ;; A loop often collects something and gives it back at the end.  If it is refused, it is read again as
@@ -199,6 +202,9 @@
   (define ids (map fresh xs))
   (define start (with-names-for-all given))
   (define sc-at-start (fold learn sc (filter result? (map cddr start))))
+  ;; with names for the values it can turn out that nobody gets here
+  (if sc-at-start (rounds-from sc-at-start start ids xs age lines t c given sc want inside) never))
+(define (rounds-from sc-at-start start ids xs age lines t c given sc want inside)
   (define (line-of x)
     (cond ((assq x lines)
            => (lambda (l)
@@ -306,8 +312,10 @@
 ;; Its texts are looked at for what the round knows now, and that can bring us here once more.  So each
 ;; variable is seen to for itself, and what it is after such a look counts.
 (define (next-call round given sc)      ; the text is called inside of itself
-  (let* ((given (with-names-for-all given)) (sc (fold learn sc (filter result? (map cddr given))))
-         (places (objects-of (round-ids round) given))
+  (let* ((given (with-names-for-all given)) (inside (fold learn sc (filter result? (map cddr given)))))
+    (if inside (call-with-these round given inside))))      ; if not, then nobody gets here
+(define (call-with-these round given sc)
+  (let* ((places (objects-of (round-ids round) given))
          (facts (still-true (round-facts round) places sc))
          (kept (map (lambda (r id)
                       (and r (equal? (result-object r) (cdr (assv id places))) r))

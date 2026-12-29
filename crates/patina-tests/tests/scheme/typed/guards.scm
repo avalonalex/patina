@@ -562,27 +562,35 @@
       (: look (-> N Integer)) (define (look l) 1))
     (look (deep 40)))))
 
-;; What has a procedure in it is another object inside.  So the test that the program defines would be
-;; asked about something that the program never sees.
-(test-group "tests of the program (#1313)"
+;; What has a procedure in it is another object behind a guard, and with eqv? a test can see that.  So
+;; here no type asks for one that takes procedures.  More of that is at the end of again.scm.
+(test-group "tests of the program (#1313, #1460)"
+  (define (compares line)
+    (list "typed: this program is refused, and was not run" (string-append "f: in " line)
+          "   same? asks whether two things are the same, with (eqv? a b) - and what has a procedure in it is another thing behind a guard"
+          "   so where something is exported, or used that was, a type can only ask for it if no procedure fits its type line, and Any fits all"))
   (test-equal "of a procedure"
-    (no-guard "f" "(-> (g : (-> Integer Integer)) (h : (-> Integer Integer) where (same? g h)) Integer)"
-      "its condition asks for a test of something with a procedure in it: that gets a guard here, so it is another one inside, and the test can have another answer there")
+    (compares "(: f (-> (g : (-> Integer Integer)) (h : (-> Integer Integer) ...) ...))")
     (run '((export f) (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
            (: f (-> (g : (-> Integer Integer)) (h : (-> Integer Integer) where (same? g h)) Integer))
            (define (f g h) (if (same? g h) 1 (car '()))))))
   (test-equal "of what a procedure that comes in gives"
-    (no-guard "f" "(-> (-> (a : Any) (r : Any where (same? a r))) Integer)"
-      "its condition asks for a test of something with a procedure in it: that gets a guard here, so it is another one inside, and the test can have another answer there")
+    (compares "(: f (-> (-> (a : Any) (r : Any where (same? a r))) Integer))")
     (run '((export f) (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
            (: f (-> (-> (a : Any) (r : Any where (same? a r))) Integer)) (define (f g) (g f) 1))))
-  (gives '(1 #t) (let ()
-    (typed (export f near)
-      (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
-      (: f (-> (a : Any) (b : Any where (same? a b)) Integer)) (define (f a b) (if (same? a b) 1 (car '())))
+  (test-equal "of what goes out"
+    (compares "(: f (-> (a : Any) (r : Any where (same? a r))))")
+    (run '((export f) (: same? (-> Any Any Boolean)) (define (same? a b) (eqv? a b))
+           (: f (-> (a : Any) (r : Any where (same? a r)))) (define (f a) (if (same? a a) a (raise 1))))))
+  (gives '(1 #t #t) (let ()              ; no procedure fits these, or the test does not compare
+    (typed (export f near five)
+      (: same? (-> (U Symbol Integer) (U Symbol Integer) Boolean)) (define (same? a b) (eqv? a b))
+      (: five? (-> Any Boolean)) (define (five? a) (eqv? a 5))
+      (: f (-> (a : Symbol) (b : Symbol where (same? a b)) Integer)) (define (f a b) (if (same? a b) 1 (car '())))
       (: near (-> (g : (-> Integer Integer)) (n : Integer where (same? n 5)) Boolean))
-      (define (near g n) (same? n 5)))
-    (list (f car car) (near abs 5))))
+      (define (near g n) (same? n 5))
+      (: five (-> (g : Any where (five? g)) Boolean)) (define (five g) (five? g)))
+    (list (f 'a 'a) (near abs 5) (five 5))))
   (gives '((5) 6 1) (let ()              ; of parts that are the same on both sides, and of what goes out
     (typed (export some first-of nth)
       (: short? (-> (Listof Any) Boolean)) (define (short? l) (or (null? l) (null? (cdr l))))
@@ -593,5 +601,43 @@
       (: nth (-> (fs : (Listof (-> Integer))) (k : Integer where (below? k (length fs))) Integer))
       (define (nth fs k) ((list-ref fs k))))
     (list (some 5) (first-of (cons 1 (lambda () 1))) (nth (list (lambda () 1)) 0)))))
+
+;; What the second round of attacks on the checker found (#1314, #1468).
+(test-group "what a guard cannot see"
+  (no-guard-for (-> Any Boolean : (Vectorof Integer)) "(-> Any Boolean : (Vectorof Integer))"
+    "this test can only see what is in it now, and somebody can write into it later")
+  (gives '(3 0) (let ()
+    (typed (export f) (: f (-> (-> Any Boolean : Vector) Any Integer))
+      (define (f v? x) (if (v? x) (vector-length x) 0)))
+    (list (f vector? (vector 1 2 3)) (f vector? 5))))
+  (blames "typed: the result of argument 1 of f has to say whether argument 1 is Integer, and for this one it is wrong:" "a"
+    (let ()
+      (typed (export f) (: f (-> (-> Any Void : Integer) Any Integer))
+        (define (f whole? x) (if (whole? x) (+ x 1) 0)))
+      (f (lambda (x) #t) "a")))
+  (no-guard-for (case-> (-> (Promiseof Integer) Integer) (-> (Promiseof String) String))
+    "(case-> (-> (Promiseof Integer) Integer) (-> (Promiseof String) String))"
+    "one cannot see which of these types a call goes by"))
+
+;; And the third round (#1314, #1475): a condition can say the same as a test.
+(test-group "a condition about what can change"
+  (no-guard-for (-> (x : Any) (b : Boolean where (: x (Vectorof Integer)))) "(Vectorof Integer)"
+    "a condition can only see what is in it now, and somebody can write into it later")
+  (no-guard-for (-> (x : Any) (b : Boolean where (or (: b #f) (not (: x (Listof (Vectorof Integer)))))))
+    "(Listof (Vectorof Integer))"
+    "a condition can only see what is in it now, and somebody can write into it later")
+  (test-equal "inside of the type of a test" "typed: this program is refused, and was not run"
+    (car (run '((export f)
+                (: f (-> (-> Any Boolean : (q : (Pairof Any Any) where (: (car q) (Vectorof Integer))) / Nothing) Integer))
+                (define (f look) 1)))))
+  ;; who has one can write anything into it (#1478)
+  (no-guard-for (-> Any Boolean : (Vectorof Any)) "(-> Any Boolean : (Vectorof Any))"
+    "this test can only see what is in it now, and somebody can write into it later")
+  (no-guard-for (-> (x : Any) (b : Boolean where (: x (Vectorof Any)))) "(Vectorof Any)"
+    "a condition can only see what is in it now, and somebody can write into it later")
+  (gives 3 (let ()
+    (typed (export f) (: f (-> (-> (x : Any) (b : Boolean where (: x Vector))) Any Integer))
+      (define (f v? x) (v? x) (vector-length x)))
+    (f vector? (vector 1 2 3)))))
 
 (test-end "typed-guards")

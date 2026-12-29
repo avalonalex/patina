@@ -335,4 +335,14 @@
        (define (f x) (string-length (if (eq? x #t) "a" x)))
        (f (equal? 'a 'b))))
 
+;; A lambda is in it, but it can be a promise all the same (#1314, #1486).
+(test-group "make-promise and a lambda"
+  (bad (: f (-> Boolean Any))
+       (define (f c)
+         (let ((x (force (make-promise (if c (lambda () 1) (make-promise 5))))))
+           (if (or (procedure? x) (promise? x)) 1 (car '()))))
+       (f #f))
+  (good ((force (make-promise (lambda () 1)))) 1)
+  (good (: p (Promiseof (-> Integer Integer))) (define p (make-promise (lambda (x) x))) ((force p) 2) 2))
+
 (test-end)

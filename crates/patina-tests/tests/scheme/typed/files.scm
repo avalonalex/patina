@@ -675,7 +675,7 @@
      "main.scm: refused, 1 complaint")
   (refused "numbers and names that all systems read" ("main.scm")
      (("main.scm" "(import (scheme base))"
-       "'(-1/2 .5 5. +5 -1.5e-3 #xFF #e1.5 #b-101 +i 1+2i -inf.0 -nan.0 ... .a - + -> <=? a.b a@b @ λ ~ ^ _)"
+       "'(-1/2 .5 5. +5 -1.5e-3 #xFF #e15 #i1/2 #b-101 +i 1+2i -0.5e1i 1/2+1/3i -inf.0 -nan.0 ... .a - + -> <=? a.b a@b @ λ ~ ^ _)"
        "(string-length 5)"))
      "main.scm:3:1: in (string-length 5)"
      "   5 has to be String"
@@ -1277,7 +1277,7 @@
      "main.scm: refused, 1 complaint")
   (refused "other numbers and names that all systems read" ("main.scm")
      (("main.scm" "(import (scheme base))"
-       "(define x→y '(1.5E3 #X1F #E1.5 \"a\"b\"c\"))"
+       "(define x→y '(1.5E3 #X1F #E15 \"a\"b\"c\"))"
        "(define n (car x→y))"
        "(string-length n)"))
      "main.scm:4:1: in (string-length n)"
@@ -1624,5 +1624,97 @@
      "other.scm: refused, 1 complaint; 1 procedure with a type line"
      "  nobody has checked this:"
      "    other.scm:2:1: (define-lemma l (-> (a : Natural) (b : Natural) (p : Void where ...)) ...)"))
+
+;; The third round of attacks (#1314, #1473): the checker is right about the program that it has read, and
+;; one of the systems runs another one.
+(define-syntax not-read
+  (syntax-rules () ((_ text why) (test-equal text (list #f (string-append "   main.scm:2:1: " why) "main.scm: refused, 1 complaint")
+                                   (answer '("main.scm") (list (list "main.scm" "(import (scheme base))" text)))))))
+(define-syntax is-read                  ; and then it says something else
+  (syntax-rules () ((_ text) (test-equal text '(#t "main.scm: accepted")
+                               (answer '("main.scm") (list (list "main.scm" "(import (scheme base))" text)))))))
+(test-group "one program is read, and another one runs"
+  (refused "chibi looks for an include in the folders of all libraries" ("main.scm")
+     (("a.sld" "(define-library (a) (export f) (import (scheme base) (patina typed))"
+       "  (begin (: f (-> Integer))) (include \"impl.scm\"))")
+      ("impl.scm" "(define (f) 1)")
+      ("/lib/impl.scm" "(define (f) \"s\")")
+      ("main.scm" "(import (scheme base) (a))" "(+ 1 (f))"))
+     "a.sld:2:30: in (include \"impl.scm\")"
+     "   chibi looks for this in the folders of all libraries, and there is another one, /lib/impl.scm: give this one another name"
+     "a.sld (a): refused, 1 complaint"
+     "main.scm:1:23: in (a)"
+     "   (a) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (accepted "and this is another file" ("main.scm")
+     (("sub/a.sld" "(define-library (sub a) (export f) (import (scheme base) (patina typed))"
+       "  (begin (: f (-> Integer))) (include \"impl.scm\"))")
+      ("sub/impl.scm" "(define (f) 1)")
+      ("/lib/impl.scm" "(define (f) \"s\")")
+      ("main.scm" "(import (scheme base) (sub a))" "(+ 1 (f))"))
+     "sub/a.sld (sub a): accepted; 1 procedure with a type line"
+     "main.scm: accepted")
+  (refused "Gauche imports what it is asked for" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(cond-expand ((or srfi-43 r7rs) (define x 1)))"))
+     "main.scm:2:1: in (cond-expand ((or srfi-43 r7rs) (define x 1)))"
+     "   Gauche imports this library when it is asked for it: srfi-43"
+     "   ask for a library: (library (srfi n))"
+     "main.scm: refused, 1 complaint")
+  (refused "a name that is taken" ("main.scm")
+     (("user.sld" "(define-library (user) (export name) (import (scheme base) (patina typed))"
+       "  (begin (: name (-> String)) (define (name) \"Ann\")))")
+      ("main.scm" "(import (scheme base) (user))" "(name)"))
+     "user.sld:1:1: in (define-library (user) (export name) (import (scheme base) (patina ...)) ...)"
+     "   one of the systems has a library (user) of its own, and does not look for another one"
+     "user.sld (user): refused, 1 complaint"
+     "main.scm:1:23: in (user)"
+     "   (user) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "is the checker there?" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(cond-expand ((library (patina typed check)) 1) (else (car '())))"))
+     "main.scm:2:1: in (cond-expand ((library (patina typed check)) 1) (else (car '())))"
+     "   the systems do not agree whether (patina typed check) is there"
+     "main.scm: refused, 1 complaint")
+  (refused "in chibi an only does not find a new name" ("main.scm")
+     (("main.scm" "(import (scheme base) (only (prefix (scheme cxr) c:) c:caddr))"))
+     "main.scm:1:23: in (only (prefix (scheme cxr) c:) c:caddr)"
+     "   chibi does not find these names behind a new one: put the only inside"
+     "main.scm: refused, 1 complaint")
+  (accepted "but so it does" ("main.scm")
+     (("main.scm" "(import (scheme base) (prefix (only (scheme cxr) caddr) c:))" "(c:caddr '(1 2 3))"))
+     "main.scm: accepted")
+  (refused "Gauche takes a.scm for the library" ("main.scm")
+     (("a.scm" "(import (scheme base))")
+      ("/lib/a.sld" "(define-library (a) (export) (import (scheme base)))")
+      ("main.scm" "(import (scheme base) (a))"))
+     "main.scm:1:23: in (a)"
+     "   Gauche can take a.scm for the library (a)"
+     "main.scm: refused, 1 complaint")
+  (not-read "#e4.35" "I cannot read this: #e4.35")
+  (not-read "#e1e3" "I cannot read this: #e1e3")
+  (not-read "#e+5i" "I cannot read this: #e+5i")
+  (not-read "+0/5i" "I cannot read this: +0/5i")
+  (not-read "1+.0e5i" "I cannot read this: 1+.0e5i")
+  (not-read "100000000000000000000e-19" "I cannot read this: 100000000000000000000e-19")
+  (not-read "#\\😀" "write this character with its number: #\\x1f600")
+  (is-read "'(1+1/5i -0.5i 12e3 100000000000000000000.0e-19 100000000000000000000 #e12 #\\x1F600 \"😀\" #\\λ)"))
+
+(test-group "a believed procedure is called by what it needs"                  ; #1488
+  (refused "by the definition itself" ("b.scm" "b.types")
+     (("b.scm" "(import (scheme base) (scheme write))" "(define (f) (+ n 1))" "(define n (f))" "(display n)")
+      ("b.types" "(believe f (-> Integer))"))
+     "b.types:1:1: in (believe f (-> Integer))"
+     "   nobody looks at f then, and it needs n which comes further down: put it below that"
+     "b.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    b.types:1:1: (believe f (-> Integer))")
+  (accepted "by nobody" ("b.scm" "b.types")
+     (("b.scm" "(import (scheme base) (scheme write))" "(define (f) (+ n 1))" "(define n (+ 1 2))" "(display (f))")
+      ("b.types" "(believe f (-> Integer))"))
+     "b.scm: accepted"
+     "  nobody has checked this:"
+     "    b.types:1:1: (believe f (-> Integer))"))
 
 (test-end)

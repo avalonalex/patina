@@ -442,15 +442,16 @@
   (define (up-to n) (combine -1 (just o) 1 (fixed n)))
   (define (bounds t)                    ; (lowest highest), or #f for one that nobody knows
     (case (tag t)
-      ((or) (fold (lambda (t b)
-                    (map (lambda (which a b) (and a b (which a b))) (list min max) (bounds t) b))
-                  (bounds (second t)) (cddr t)))
+      ((or) (if (none? t) '(#f #f)      ; also behind a name
+                (fold (lambda (t b)
+                        (map (lambda (which a b) (and a b (which a b))) (list min max) (bounds t) b))
+                      (bounds (second t)) (cddr t))))
       ((such) (bounds (third t))) ((use) (bounds (unfold t)))
       (else (range-of t))))
   (append (if (size? o) (about-size o sc) '())
       (append-map
        (lambda (t)
-         (let ((b (if (none? t) '(#f #f) (bounds t))))
+         (let ((b (bounds t)))
            (append (if (first b) (list (from (first b))) '())
                    (if (second b) (list (up-to (second b))) '())
                    (sums-of-type t o))))

@@ -121,6 +121,7 @@
                 (parameterize ((only-kept (if kept? x (only-kept)))) (mentioned v d sc want)))
                ((variable-object v) => (lambda (o) (value-of o sc)))
                ((and d (definition-line d)) => value)   ; a procedure
+               ((nothing-runs?) (wrong (list (code x) "has no value yet")))     ; so what is asked can wait
                (else (as-a none (value 'any))))))       ; there is a complaint about its value
       ((standard) (value (second b)))
       ((object) (value-of (second b) sc))

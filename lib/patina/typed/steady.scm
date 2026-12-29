@@ -36,6 +36,7 @@
 
 (define (begin-sources! items sc)       ; before the types of the program are read
   (set! home-now (new-home items (scope-names sc) '() #f #f #f))
+  (if guards-near? (set! guarded-homes (cons home-now guarded-homes)))
   (for-each (lambda (x) (let ((s (source-of x home-now))) (if s (ask-for! s)))) asked-in-types))
 (define (source-of x home)              ; of this name in that program, or #f
   (define (item-of x)
@@ -88,7 +89,15 @@
 ;; Code that calls the procedure of this rule gets a new one from now on, and s is the old text.
 (define (note-replaced! rule)
   (let ((s (source-of-rule rule)))
-    (if s (begin (set-source-replaced?! s #t) (set-source-calls! s #f)))))     ; that look says nothing now
+    (if s
+        (begin
+          (set-source-replaced?! s #t)
+          (for-each (lambda (l)         ; those looks say nothing now
+                      (let ((v (source-verdict (cdr l))))
+                        (if (and v (memq s (cddr v)))
+                            (begin (set-source-calls! (cdr l) #f) (set-source-verdict! (cdr l) #f)))))
+                    sources)
+          (set-source-calls! s #f) (set-source-verdict! s #f)))))
 (define (assigned-in-home? x home)
   (define (assigned e)
     (cond ((or (not (pair? e)) (eq? 'quote (car e))) '())
@@ -151,6 +160,12 @@
                                  (append (list "this is in the way:" (code (car bad)))
                                          (if (and (form-of? (car bad) 'define) (equal? '(...) (cddr (car bad))))
                                              '("in a later typed form") '()))))
+                        ((and (near-guards? s) (sees-guards? s))
+                         => (lambda (e)
+                              (no (list (code x) "asks whether two things are the same, with" (code e) "- and what"
+                                        "has a procedure in it is another thing behind a guard")
+                                  (list "so where something is exported, or used that was, a type can only ask for"
+                                        "it if no procedure fits its type line, and" (code 'Any) "fits all"))))
                         (else (list (source-id s) (for-any-type t))))))
              ((and b (eq? 'variable (second b)) (not (reads-a-field? x (with-names names nothing-known))))
               (no (list "a type can only ask for a procedure that is defined at the top of a program, with"
@@ -161,6 +176,7 @@
 ;;; it come to an end that is no call of a procedure of the program; the sources that it calls; and for
 ;;; each call of itself what the arguments are.
 (define (walk-through s)
+  (define compares #f)                  ; a call that asks whether two things are the same object
   (define wrong-place #f) (define ends? #t) (define callees '()) (define own-calls '())
   (define home (source-home s))
   (define (bad! e) (if (not wrong-place) (set! wrong-place (list e))))
@@ -228,6 +244,9 @@
           (else #f)))
   (define (item-of x)
     (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) (home-items home)))
+  (define (standard? f)                 ; and not one of the program with this name
+    (let ((o (assq f (home-outside home))))
+      (and o (not (item-of f)) (eq? 'standard (second o)) (standard-name-of f))))
   (define (call e env)
     (let* ((f (car e)) (b (and (symbol? f) (assq f env))) (i (and (symbol? f) (not b) (item-of f))))
       (define (arguments) (each (cdr e) env))
@@ -248,26 +267,45 @@
                                 (arguments)))
             (i (bad! e))
             (else
-             (let ((o (assq f (home-outside home))))
-               (cond ((not (and o (eq? 'standard (second o)) (standard-name-of f))) (bad! e))
-                     ((not (steady-call? e)) (bad! e))
-                     (else (if (not (ends-for-sure? e)) (set! ends? #f)) (arguments))))))))
-  ;; what e is a part of
+             (cond ((not (and (standard? f) (steady-call? e))) (bad! e))
+                   (else (if (not (ends-for-sure? e)) (set! ends? #f))
+                         (if (compares-objects? e) (set! compares e))
+                         (arguments)))))))
+  ;; what e is a part of, and how: by `tail`, only with cdr, or `part`, or `less`
   (define (part-of e env)
     (cond ((symbol? e) (let ((b (assq e env))) (and b (pair? (cdr b)) (cdr b))))
           ((not (and (pair? e) (list? e) (pair? (cdr e)))) #f)
-          ((or (path-name? (car e))
-               (let ((i (item-of (car e)))) (and i ((kind? 'record) i) (field-read-by (car e) i))))
-           (let ((p (part-of (second e) env))) (and p (cons (car p) 'part))))
-          ((and (eq? '- (car e)) (= 3 (length e)) (whole? (third e)) (> (third e) 0))
-           (let ((p (part-of (second e) env))) (and p (not (eq? 'part (cdr p))) (cons (car p) 'less))))
+          ((let ((i (item-of (car e))))
+             (if i (and ((kind? 'record) i) (field-read-by (car e) i))
+                 (and (path-name? (car e)) (standard? (car e)))))
+           (let ((p (part-of (second e) env)))
+             (and p (cons (car p) (if (and (memq (car e) '(cdr cddr cdddr cddddr)) (memq (cdr p) '(#f tail)))
+                                      'tail 'part)))))
+          ((and (eq? '- (car e)) (standard? '-) (= 3 (length e)) (whole? (third e)) (> (third e) 0))
+           (let ((p (part-of (second e) env))) (and p (memq (cdr p) '(#f less)) (cons (car p) 'less))))
           (else #f)))
   (define formals (first (source-lines s)))
   (define xs (names-of formals))
   (if (assigned-in-home? (source-name s) home) (bad! (list 'set! (source-name s) '...)))
   (if (source-replaced? s) (bad! (list 'define (source-name s) '...)))
   (body (cdr (source-lines s)) (append (map (lambda (x) (cons x (cons x #f))) xs) '()))
-  (list wrong-place ends? callees own-calls (and (list? formals) formals)))
+  (list wrong-place ends? callees own-calls (and (list? formals) formals) compares))
+;; What has a procedure in it is another object behind a guard.  A test that compares objects can have
+;; one answer there, and another one here; and in a form that uses something with a guard, a definition
+;; has what is behind it, and an expression has not.  So where there are guards, no type can speak of
+;; such a test, if it can get a procedure at all.  And its text can come from another program.
+(define guards-near? #f)                ; does this program export something, or use what has a guard?
+(define guarded-homes '())              ; the programs that do
+(define (near-guards? s)
+  (or guards-near? (any? (lambda (s) (memq (source-home s) guarded-homes)) (cdr (judge s)))))
+(define (sees-guards? s)                ; the call that compares, or #f
+  (define (secret? t)
+    (somewhere? (lambda (t) (cond ((tagged? t 'fn 'both 'any 'void 'procedure 'var) #t)
+                                  ((tagged? t 'rec 'own 'vec) #f) (else 'inside)))
+                t))
+  (and (not (first (judge s))) (tagged? (source-type s) 'fn 'both)
+       (or (tagged? (source-type s) 'both) (any? secret? (fn-params (source-type s))))
+       (any? (lambda (s) (list-ref (source-calls s) 5)) (cdr (judge s)))))
 (define (field-read-by x i)             ; the field of this record type that x reads
   (any? (lambda (field) (and (eq? x (second field)) field)) (fields-of (item-form i))))
 (define (path-name? x) (and (assq x standard-procedures) (memq x names-of-paths) #t))
@@ -302,6 +340,9 @@
                 (or (and (pair? a) (one? (car a)))
                     (and (pair? b) ((if (memq f '(eq? equal?)) one? each?) (car b)))))))
         (else (or (memq f always-ends) (memq f can-fail)))))
+(define (compares-objects? e)
+  (define (constant? e) (if (pair? e) (eq? 'quote (car e)) (not (symbol? e))))
+  (and (memq (car e) '(eqv? memv assv)) (not (any? constant? (cdr e)))))
 (define (ends-for-sure? e)              ; without an error, if the arguments are what it takes
   (cond ((path-name? (car e)) #t)
         ((memq (car e) '(remainder modulo quotient floor-quotient
@@ -341,15 +382,39 @@
     (and formals
          (any? (lambda (i)
                  (let* ((x (list-ref formals i)) (ps (and (tagged? t 'fn) (fn-params t)))
-                        (natural? (and ps (< i (length ps)) (fits? (plain (list-ref ps i)) 'nat))))
+                        (p (and ps (< i (length ps)) (list-ref ps i)))
+                        (natural? (and p (fits? (plain p) 'nat)))
+                        (tails-end? (and p (no-circle? p #t))) (parts-end? (and tails-end? (no-circle? p #f))))
                    (and (every? (lambda (call)
                                   (and (= (length call) (length formals))
                                        (let ((p (list-ref call i)))
                                          (and p (eq? x (car p))
-                                              (or (eq? 'part (cdr p)) (and natural? (eq? 'less (cdr p))))))))
+                                              (case (cdr p)
+                                                ((tail) tails-end?) ((part) parts-end?) ((less) natural?)
+                                                (else #f))))))
                                 (fourth l))
                         i)))
                (numbers-below (length formals))))))
+
+;; A list can contain itself: code outside can make such a one, and `read` can.  Then its cdr is no
+;; smaller, and a test that goes down it never ends.  But a (Listof T) comes to an end, and so does
+;; what a type describes down to its last part.  tails-only?: if one only takes the cdr.
+(define (no-circle? t tails-only?)
+  (let next ((t t) (inside '()))        ; inside: the types with a name that we are in
+    (define (all? ts inside) (every? (lambda (t) (next t inside)) ts))
+    (cond ((no-parts? t) (not (tagged? t 'any 'void 'record)))
+          ((list-type? t) (or tails-only? (next (third t) inside)))
+          ((member t inside) #t)
+          ((> (length inside) 40) #f)
+          (else
+           (case (car t)
+             ((pair) (and (or tails-only? (next (second t) inside)) (next (third t) inside)))
+             ((or) (all? (cdr t) inside))
+             ((such) (next (third t) inside))
+             ((use) (next (unfold t) (cons t inside)))
+             ((rec) (or tails-only? (all? (field-types t) (cons t inside))))
+             ((vec fn both param) #t)   ; one cannot go down there
+             (else #f))))))
 
 ;;; What an answer means: what is known if the test says yes, and what if it says no.  This is read
 ;;; once, for any arguments of the types in its type line.
@@ -440,7 +505,7 @@
       (let ((rule (rule-for s))) (set! rules-of-sources (cons (cons rule s) rules-of-sources)) rule)))
 (define (rule-if-asked x d rule)        ; for a call of x: d is its definition, or it has this rule
   (let ((s (cond ((not meaning-of) #f) (d (source-of-item (definition-item d))) (else (source-of-rule rule)))))
-    (if s (and (source-asked? s) (not (first (judge s))) (tagged? (source-type s) 'fn) (rule-for s))
+    (if s (and (source-asked? s) (not (first (judge s))) (not (and (near-guards? s) (sees-guards? s))) (tagged? (source-type s) 'fn) (rule-for s))
         (if d (definition-rule d) rule))))
 (define (rule-for-others x type)        ; so that the types of other programs can ask for it
   (let ((s (and (tagged? type 'fn 'both) (not (assigned-in-home? x home-now)) (source-of x home-now))))

@@ -1593,7 +1593,8 @@ in (vector-set! v 0 "Tom")
 ### Variables and records
 
 Let us call everything into which something can be written later a *place*. An element of a vector is one, and so is
-an assigned variable. Inside a procedure the checker looks at all assignments and finds out what can be in it. A
+an assigned variable. Inside a procedure the checker looks at all assignments and finds out what can be in it. (So
+the type line of a procedure says what its argument is at the beginning, and `set!` may put something else into it.) A
 variable of the whole program can be assigned from anywhere, so it needs a type line:
 
 ```scheme
@@ -3756,7 +3757,10 @@ Not everything that Scheme programmers do fits such a line. `(memv x '(2 3))` is
 list and no `#t`. So for tests that come from outside, write `(-> A Any)` and not `(-> A Boolean)`. And if such a test
 is about a type variable, as in `(-> A Boolean : B)`, then its yes can be taken as it is: what a `B` is, only the
 outside knows. But its no would say that this value is *not* one, and nobody can see that. So write
-`(-> A Boolean : B / Nothing)`: the no says nothing.
+`(-> A Boolean : B / Nothing)`: the no says nothing. Nor may a test from outside say that something is a `(Vectorof
+Integer)`. That can be right now and wrong a moment later, when somebody has written into the vector. And it may not
+say `(Vectorof Any)`, since who has one of those can write anything into it, and perhaps it is a `(Vectorof Integer)` of
+somebody else. What `vector?` can say is `Vector`: one can read from it, and not write.
 
 A procedure that crosses the border gets a wrapper, a new one each time. So it is another object afterwards. If
 `add-hook!` and `remove-hook!` are both exported and compare with `eq?`, the second never finds what the first has kept.
@@ -3963,7 +3967,8 @@ program that is refused only because of this rule*.
 
 `gallery.txt` has sixty-one of them. Each entry weakens the checker in one place, in a way that looks reasonable. Then
 its program must be refused by the checker as it is, accepted by the weakened one, and fail when it runs. These are
-some, and you know most of the reasons:
+some, and you know most of the reasons. (These are the figures of the prototype. For the checker that is in Patina the
+list goes on in [`scripts/typed/gallery.txt`](../../scripts/typed/gallery.txt), and has 115 entries.)
 
 | entry | the weakened checker believes that ... | then this is accepted, and fails |
 |---|---|---|
@@ -3978,6 +3983,12 @@ some, and you know most of the reasons:
 If you write a checker, this is the best advice in this chapter: do not only test that a rule says no. Take the rule
 away, and see that something breaks. A rule for which nothing breaks is either not needed, or you have not understood
 it.
+
+But who says that no rule has been forgotten? For Patina a small program does. It looks for all the places in the
+checker where it can say no. There are 289. Then it compares them with
+[a list](../../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
+is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
+Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
 
 ### Every rule, asked about everything
 
@@ -4148,6 +4159,145 @@ What was done about it, besides three repairs?
 * All of this does not run once, at the end. It runs again after each repair. That is boring, it takes an hour, and it
   belongs to the work.
 
+### And all of it again, for Patina
+
+The checker that is in Patina now was written afterwards, with this chapter at hand. Each of its stages was attacked
+when it was ready. Then came one more stage, which was to add nothing at all, and only to break what was there.
+In five rounds, seventeen attackers who had not written it looked for programs that are accepted and fail. After each
+round came the repairs, and in the next one somebody looked at the repairs. They found about thirty ways in, and the
+fifth round still found five. Here are five of the holes. All of them look different, and all of them are old acquaintances.
+
+```scheme
+(typed (export l same?)
+  (: same? (-> Any Any Boolean))
+  (define (same? a b) (eqv? a b))
+  (: l (p : (Pairof Any Any) where (same? (car p) (cdr p))))
+  (define l
+    (let ((p (cons car car)))
+      (if (same? (car p) (cdr p)) p (raise 'never)))))
+```
+```text
+l: in (: l (p : (Pairof Any Any) where (same? (car p) (cdr p))))
+   same? asks whether two things are the same, with (eqv? a b) - and what has a procedure in it is another thing behind a guard
+   so where something is exported, or used that was, a type can only ask for it if no procedure fits its type line, and Any fits all
+```
+
+Both parts of `l` are the same thing here, and the type says so. That is right, and once it was accepted. Then another
+form can rely on it:
+
+```scheme -
+(typed (use l same?)
+  (if (same? (car l) (cdr l)) (write 'yes) (car '())))
+```
+
+This is right too, one would think. But between the two there is a guard. It puts a new procedure around each one that
+goes through ([chapter 16](#16-typed-code-meets-other-code)), and so `car` and `car` went in as one thing and came out
+as two. **A thing is taken for a thing**, one could say, after the name that was taken for a thing and the thing that
+was taken for a name. The repair was too narrow. It asked whether there are guards in *this* program, and the next
+attackers let a macro bring the test over from another one.
+
+```scheme
+(import (scheme read))
+(typed
+  (: turns? (-> Any Boolean))
+  (define (turns? x) (if (pair? x) (not (turns? (cdr x))) #t))
+  (: f (-> (x : (Pairof Any Any)) (y : Any where (if (turns? y) (not (turns? x)) (turns? x))) Any))
+  (define (f x y) (if (eqv? y x) (car '()) 1))
+  (define x (read (open-input-string "#0=(a . #0#)")))
+  (if (pair? x) (f x (cdr x)) 2))
+```
+```text
+in (f x (cdr x))
+   I cannot see that (or (not (turns? (cdr x))) (not (turns? x)))
+```
+
+`turns?` says yes to a list with two elements, no to one with three, and so on. The checker may read what its answer
+means, because it always ends: it calls itself with the `cdr`, and that is smaller. But the list that `read` makes here
+is its own `cdr`. For this list `turns?` never ends. If it did, it would have to say yes exactly if it says no, and
+from that everything follows, also that nobody ever comes to `(car '())`. Nothing hangs when the program runs, since the
+question stands only in a type. Now a `cdr` counts as smaller only if the type of the list says that there is an end.
+`(Listof Any)` does, and `Any` does not. The mistake is not in a line. It is in the word *smaller*.
+
+Nobody writes such a program. But this one is quite ordinary:
+
+```scheme
+(typed
+  (: all-but-last (-> (l : (Listof Integer) where (pair? l)) Integer))
+  (define (all-but-last l)
+    (let loop ((m l) (sum 0))
+      (if (null? m)
+          (symbol->string sum)
+          (loop (cdr m) (if (= (length (cdr m)) 0) sum (+ sum (car m)))))))
+  (all-but-last '(1 2 3)))
+```
+```text
+all-but-last: in (symbol->string sum)
+   sum is Integer and has to be Symbol
+```
+
+It adds up all numbers but the last, and then its author wanted `number->string`, or nothing. The checker did not look
+at this line, because it believed that nobody ever comes there. In a loop, each comparison of the text becomes a
+statement that may be true in every round, and what a round breaks is crossed out ([chapter
+8](#8-loops)). So a wrong statement does no harm. One of them was that `(length (cdr m))` is
+at least 0. It is true in the first round, where `m` is a pair. In the last one `m` is `()`, and there is no `(cdr m)`. Is
+the statement broken then? Nobody could show that it was, so it stayed. But who knows something about `(cdr m)` knows
+that there is one, so `m` is a pair, in every round, and `(null? m)` is never true. **Nothing
+wrong can be said of what does not exist.** Eight stages had gone by when somebody saw this.
+
+```scheme
+(typed
+  (let-values (((a b) (let loop ((i 0) (it (values 1 (lambda (x) x))))
+                        (if (< i 2) (loop (+ i 1) 5) it))))
+    (b a)))
+```
+```text
+in (let loop ((i 0) (it (values 1 (lambda (x) x)))) (if (< i 2) ...))
+   (values 1 (lambda (x) x)) is (Values 1 (-> Any Any : (U '() (Pairof Any Any) Number #t Char String Symbol Vector Bytevector Procedure Record Eof Void Port Error Other) / Nothing)) and has to be one value
+```
+
+An argument is one value and not two, and for that there was a rule. But a `lambda` that is an argument is looked at
+later, when it is known what is wanted of it. This rule stood in one of the two places. No person found this one. The
+random programs did, when four attackers had just been at work.
+
+```scheme
+(import (scheme lazy))
+(typed
+  (: f (-> Boolean Any))
+  (define (f c)
+    (let ((x (force (make-promise (if c (lambda () 1) (make-promise 5))))))
+      (if (or (procedure? x) (promise? x)) 1 (car '()))))
+  (f #f))
+```
+```text
+f: in (car '())
+   '() has to be (Pairof Any Any)
+```
+
+`make-promise` gives a promise back as it is, and makes one of anything else. So its rule asked: is there anything
+among the kinds of this argument that can be a promise? There was not, as there were no kinds at all. The argument has a
+`lambda` in it, and so it was to be looked at later. A list without elements passes every test of the form "each of
+these is ...". **I know of none is not the same as there is none.** So `x` was a
+procedure or a promise, always, and 5 was forgotten.
+
+How good is the net? The weakened checkers can say it again. At first each of them got changed programs of its own for
+one minute, as with the prototype, and 24 of 100 were caught. Nearly all that minute went into programs that every checker
+refuses. So now the *strong* checker looks at the programs, for a longer time, and whatever it refuses is run without
+it. If that fails, the refusal was needed, and the program is kept: a few for each complaint. Then each weakened checker
+is asked about the kept ones only. A single one that it accepts is enough.
+
+From 70,000 kept programs, 55 of 111 weakened checkers were caught, a little less than half. Where the mistake fits into
+one typed form, it was 51 of 69. Where it takes two forms, some files, or code from outside, it was 4 of 42. So the random
+programs are a good net inside of a form, and a poor one at its borders. There one still needs somebody who
+thinks. Of the holes that the attackers found, most were at the borders too.
+
+And who tests the tests? A line that said "15 of 15 are caught" stood in the notes for this chapter for half a day. It was wrong.
+The random programs had failed for each of the fifteen, and they failed for the strong checker too, because the tool
+gave a procedure to somebody who wanted another one. Since then a run begins with the strong checker, and if anything
+fails there, it says nothing about the others and stops. The next tool was
+wrong in the other direction. It read the kept programs with one pair of parentheses too many, so each weakened checker saw a call of something that is no procedure, and refused. Hardly
+anything was caught, and that looked like bad luck. Now each of them first gets the program of its own entry in the gallery, on
+the same way as all the others. If it does not accept that one, then it is the tool that has to be repaired.
+
 ### The other direction
 
 All these tests ask whether something wrong is accepted. A checker that refuses everything passes them all. So there
@@ -4211,7 +4361,8 @@ most of them, which is accepted and fails:
 | An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant |
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
-| A continuation goes back to a definition, or to a form of the program, that has finished | the variable gets another value then, and so do those that are defined after it. The procedures that were made before see it, and so does a condition, or a test in a type, that reads it. Inside of a body standard Scheme forbids this. And at the top of a program all four systems go on with the next form that they have not read yet. So the form that has called the continuation `k` is never finished, and `(define x (k 1))` leaves `x` without a value |
+| `believe` says something of a variable | then it stays what it is, or nobody has to believe it. If untyped code assigns it later, it is no longer so |
+| A continuation goes back to a definition, or to a form of the program, that has finished | typed code can do this alone, without any help from outside: it only has to keep the `k` of a `call/cc` somewhere. The variable gets another value then, and so do those that are defined after it. The procedures that were made before see it, and so does a condition, or a test in a type, that reads it. Inside of a body standard Scheme forbids this. And at the top of a program all four systems go on with the next form that they have not read yet. So the form that has called the continuation `k` is never finished, and `(define x (k 1))` leaves `x` without a value |
 | A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. If one thing was imported twice, as `stop` and under another name, then the other name fits too. The checker sees two names, and takes another rule than the one that is used |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two. (Patina's own checker sees it if one of the two is a name of standard Scheme) |
@@ -4232,12 +4383,19 @@ These places were found by running many thousand calls on all of them:
 | Patina | `(expt 2 (expt 2 32))`, and all larger exponents | [`+inf.0`](https://github.com/avalonalex/patina/issues/1393), and that is no `Natural`. Gauche raises an error from 2³¹ on |
 | Gauche | `(quotient (expt 2 70) 0)`, and the others that divide a large number by zero | 0 on Apple's processors. On Intel's it is stopped, and nobody can catch that. The other systems raise an error |
 | Gauche | a `guard` without a clause that fits, after `(raise 5)`, inside of a handler that returns | the value of the handler becomes the value of the `guard`, and can be of any type. The other systems say that a handler has returned |
-| Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2, because the first and the last `lambda` do nothing |
+| Gauche | `(dynamic-wind (lambda () 1) (lambda () 2) (lambda () 3))` | a procedure and not 2. It is so if the last `lambda` only gives a constant, whatever the first one does, and what comes out can be of any type |
+| Gauche | a continuation that was taken in a clause of a `guard`, and is called when the `guard` has finished | "attempt to return from a ghost continuation" |
 | Gauche | code that is never reached | wrong numbers of arguments in it are a mistake, as in `(if #t 5 (cons 5))`, and `(let () (define a b) (define b a) a)` too. With `(let () (define x ((lambda (t) x) x)) x)` its compiler does not come to an end |
+| Gauche | a `case-lambda` that is called where it is written, as in `((case-lambda ((a . r) a) (() 0)))` | an error, if a clause with a rest argument stands before one that takes fewer. With a name it is right |
+| Gauche | more than twenty values, as in `(values 1 2 3 ... 21)` | an error, "values got too many args" |
+| Gauche | a name was a macro in one `typed` form, and a later one defines it as a procedure | the later form still sees the macro. The other systems stop with an error of their own |
 | chibi | `floor-remainder` of numbers near 2 to the power of 62 | can be negative: `(floor-remainder -4611686018427387904 536870911)`. `modulo` is right |
 | chibi | `(let loop ((loop 1)) loop)` | the loop and not 1. The other systems take the variable |
 | chibi | `(- 1/2 +i)`, `(atan +i)`, `(expt +i 0)` | chibi itself crashes |
 | chibi | a continuation goes back into a `string-map` that has finished | an error: "port is closed" |
+| chibi | the procedure of a `vector-map` writes into the vector that is just being read | it still sees the old elements. In the other systems it sees the new ones |
+| Gauche | the procedure of a `string-map` writes into the string that is just being read | here it is Gauche that still sees the old ones |
+| Gauche | the word `unquote` or `unquote-splicing` alone, in a template inside of a template: `` `(1 `(,unquote-splicing)) `` | an error, "invalid unquote-splicing form in this context". The other systems take it for a symbol |
 | chibi | the last procedure of a `dynamic-wind` calls a continuation from outside of it | "out of stack space" |
 
 The first line of the longer table looks like this:
@@ -4266,7 +4424,8 @@ procedures with *unsafe* in their names still do it.)
 
 1. In the forty lines, add `(or a b)` to `learn` like this: if it says yes, learn from the yes of `a` and then from
    the yes of `b`. Which program is accepted and fails? What is right?
-2. Take the entry `one-too-many` in the table above. Write its program before you look it up in `gallery.txt`.
+2. Take the entry `one-too-many` in the table above. Write its program before you look it up in
+   [`gallery.txt`](../../scripts/typed/gallery.txt).
 3. Choose a rule in `lib/patina/typed/basics.scm` of the prototype, spoil it, and run the tests with `./run-all.sh`. Does
    any of them notice? If not, you have found a test that is missing.
 
@@ -4637,6 +4796,8 @@ imported. Both make room for a new variable before the form runs.)
 
 A name that was accepted keeps its type for the whole session, since other code may rely on it. A procedure with a
 type line can be defined again, with the same type or a smaller one. (A test on whose answer something relies cannot.)
+All that the new one needs has to be there before anything runs that could call it, and with other code around that is
+nearly everything.
 For everything else take another name, or start again.
 
 **A checker for files.** `(check-file "area.sld")` reads a file and does not run it. It sees the imports, follows them,
@@ -4740,23 +4901,25 @@ is above all:
 | has a `cond-expand` in which no clause fits | an error in Patina and Gauche, and nothing in chibi |
 | gets an `include` from a macro | nobody says beside which file one has to look |
 | is included from another folder, and has an `include` itself | in a program Patina and Gauche look beside the file, and chibi where it was started. In the declarations of a library all of them look beside the library |
-| has an `include` inside a `begin` of a library | chibi looks for that file where the program was started. Outside of the `begin`, as a declaration, all look beside the library |
+| has an `include` inside a `begin` of a library | chibi looks for that file where the program was started. Outside of the `begin`, as a declaration, all look beside the library. But chibi looks beside the *other* libraries too, so there may be no second file with this name |
 | wants the value of an `include` | `#f` in chibi, and in the others the value of the last expression |
-| imports a library that is in two of the folders, or that has the name of a standard one | they look into the folders in another order |
+| imports a library that is in two of the folders, or that has the name of a standard one | they look into the folders in another order. And Gauche takes `a.scm` for the library `(a)`, if it comes first |
+| imports a library of yours with the name `(user)`, `(meta)`, `(null)`, or one that begins with `chibi`, `gauche` or `r7rs` | one of them has such a library from the start, and never opens your file |
+| imports `(only (prefix (a) b:) b:c)` | chibi looks for the name that was there before. The `only` has to be inside |
 | has an `import` in a library after a `begin` | Gauche does not know the names in what stands before |
-| asks with `cond-expand` for a library of yours, `(library (a))` | Gauche looks for it in another way |
+| asks with `cond-expand` for a library of yours, `(library (a))`, or for `srfi-43` | Gauche looks for the first in another way, and the second it *imports* when it is asked for it. Then `vector-map` is another one |
 | does not import `...`, and has a macro with dots | chibi takes them for a variable |
 | imports a library whose file has something after it | chibi and Gauche run that too, and Patina does not |
 | uses a macro that looks for a word, such as `in`, that its library defines, and the program has another `in` | chibi finds it, or does not, in other cases than Patina |
 | has something that this system reads in another way than the checker | the checker needs the places, so it has a reader of its own. It reads each file with `read` as well, and compares |
-| has a name or a number that is not written as in the standard, or `1@0` or `1+0i` | `1@0` is 1 in Patina and 1.0 in Gauche, and `a\|b\|` is one name in chibi and two in Patina |
+| has a name or a number that is not written as in the standard, or `1@0` or `1+0i` | `1@0` is 1 in Patina and 1.0 in Gauche, and `a\|b\|` is one name in chibi and two in Patina. `#e4.35` is a number near to 4.35 in chibi, and exact in the others |
 
 A `cond-expand` is read for the system on which the checker runs. On another one the program is another program, so
 check it there too. The checker itself runs on all of them. And a library in the same file as its program is not for
 chibi 0.12, which knows `define-library` only in a file of its own: such a program stops there in its first line. So
 does one with `(only (a) g)`, if `(a)` exports `g` with a `rename`: that chibi does not find it.
 
-What the attackers found here ([#1414](https://github.com/avalonalex/patina/issues/1414)) was nearly always the same
+What the attackers found here ([#1414](https://github.com/avalonalex/patina/issues/1414), [#1473](https://github.com/avalonalex/patina/issues/1473)) was nearly always the same
 mistake: the checker was right about the program that it had read, and the system then ran another one.
 
 ### A whole program
@@ -4947,7 +5110,7 @@ The first is what the program says, and the second what the macro has made of it
 | `this form does something before it defines it again` | checked code uses the name, and in some systems it has no value from the moment when this form begins | the definition first, or in a form of its own |
 | `I do not know load yet` | what it does depends on a file, or on the prompt. The same goes for `interaction-environment` | say what it gives, where you use it: `((trust load (-> String Any)) name)` |
 | `there is no type with this name: Shape`, or `there is no type Shape` | the same for the name of a type | a `define-type`, or `(use Shape)`. For a letter: `(All (A) ...)` around the type |
-| `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet`, or `this may be used before its definition` | a definition further down has not run at this moment. The same is said of macros | put the definition first |
+| `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet`, or `this may be used before its definition` | a definition further down has not run at this moment. The same is said of macros. If `(f 5)` has nothing to do with it: the name in front was defined before, and other checked code calls it | put the definition first |
 | `if the lambda around this is for later ...` | the same in a `lambda` that stands in the middle of a definition. It is looked at where it stands, and that is too early | `(define (show-help) ...)` with a type line, and put the name where the `lambda` was |
 | `x has a type line and no definition here` | often a name with a typing error, or a type line for an argument | correct it. An argument gets its type in the type line of the procedure. For something that is defined elsewhere it is `believe` |
 | `a body ends with an expression` | the last thing in it is a definition, a type line or an empty `(begin)`. What comes out then is nothing, or not the same on all systems | an expression at the end |
@@ -5043,35 +5206,35 @@ core. If a list is in several types together and in none of them alone, they get
 pigeons sit in two holes, one in each? [`limits.scm`](../../crates/patina-tests/tests/scheme/typed/limits.scm) asks this
 as a question about types, and they know the answer. With four pigeons and three holes they give up, and say no.)
 
-The checker has about 4,600 lines more, `typed` with its guards and all else that belongs to it 1,000, and the reader
-of files 550. In this order the files are easiest to read:
+The checker has about 4,800 lines more, `typed` with its guards and all else that belongs to it 1,100, and the reader
+of files 600. In this order the files are easiest to read:
 
 | file | lines | what it does | chapter |
 |---|---|---|---|
 | `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
 | `complain.scm` | 88 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 432 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
-| `look.scm` | 229 | an expression, and what comes out of it | 3 |
+| `facts.scm` | 433 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
+| `look.scm` | 230 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 114 | what helps, for a complaint that does not say it itself | 19 |
 | `forms.scm` | 273 | `if`, `cond`, `let` and the other forms | 4 |
-| `rules.scm` | 352 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
+| `rules.scm` | 354 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 99 | procedures, held against their type lines | 5 |
-| `calls.scm` | 256 | calls, and what `A` is at each of them | 5, 6 |
-| `texts.scm` | 336 | procedures without a type line, and loops | 5, 8 |
-| `guesses.scm` | 77 | what could stay true in every round of a loop | 8, 11 |
+| `calls.scm` | 259 | calls, and what `A` is at each of them | 5, 6 |
+| `texts.scm` | 342 | procedures without a type line, and loops | 5, 8 |
+| `guesses.scm` | 82 | what could stay true in every round of a loop | 8, 11 |
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 358 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 373 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 424 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `steady.scm` | 481 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 820 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 545 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `macros.scm`, `expand.scm` | 866 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `shapes.scm`, `table.scm`, `front.scm` | 549 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 415 | what is remembered of the forms before, `use`, and what is defined again | 16 |
-| `guards.scm` | 390 | what stands at the door of a form with `(export ...)` | 16 |
-| `imports.scm` | 243 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
-| `reader.scm`, `files.scm` | 570 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
+| `known.scm` | 440 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
+| `imports.scm` | 246 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `reader.scm`, `files.scm` | 612 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
 
@@ -5269,11 +5432,11 @@ What is in Patina already has its tests in
 [`crates/patina-tests/tests/scheme/typed/`](../../crates/patina-tests/tests/scheme/typed/), and they run with all the
 others that Patina has. Two of these files hold every pair of some fifty or sixty types against a world of values. Two
 are about `typed` and `use`: one form at a time, and forms that follow each other. One is about
-[files](#a-checker-for-files): 62 times a few small files and all that the checker says about them. (The files are in
+[files](#a-checker-for-files): 180 times a few small files and all that the checker says about them. (The files are in
 the test, not on the disk. The real libraries of the table above are looked at by a test in Rust,
 [`typed_check.rs`](../../crates/patina-repl/tests/typed_check.rs), with 59 wrong versions of them. Eight of these are
-accepted, and the list says for each why that is no mistake of the checker.) One is about sums alone. Sixteen are
-about the checker: about 2,100 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about 310
+accepted, and the list says for each why that is no mistake of the checker.) One is about sums alone. Eighteen are
+about the checker: about 2,200 small programs, `good`, `bad`, `strict` and `refused` ones; what it says about 310
 others; and thirty whole programs, each of them also with five to seven single mistakes. And one is the checker of
 [chapter 3](#3-a-checker-in-forty-lines) with its examples.
 
@@ -5284,11 +5447,20 @@ checker gave another answer there. Now it is written in another way. It happened
 
 ```bash
 PRD/study/typed/run-all.sh              # the tests, on every system that is there
-PRD/study/typed/gallery.py              # the weakened checkers
 PRD/study/typed/mutants.py              # wrong versions of real libraries
-PRD/study/typed/random-programs.py 60   # changed programs, for 60 seconds
-PRD/study/typed/gallery.py --random=60  # the same for each weakened checker
 PRD/study/typed/check-document.py       # this document; --hosts for all systems
+```
+
+The first two are for the prototype. For the checker that is in Patina there are more, and what takes less than a
+minute runs in CI. Others can use them:
+
+```bash
+scripts/typed/refusals.py --quick                 # does each place that says no have a reason?
+scripts/typed/gallery.py                          # the weakened checkers
+scripts/typed/random-programs.py 60               # changed programs, for 60 seconds
+scripts/typed/random-programs.py 60 --planted     # right programs with one mistake put in
+scripts/typed/gallery.py --random=600 --right     # do such programs find the weakened checkers?
+target/release/patina scripts/typed/small-world.scm 60
 ```
 
 ## 21. How fast it is

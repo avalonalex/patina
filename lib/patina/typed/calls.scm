@@ -31,15 +31,18 @@
           (else (it))))
   (map (lambda (e r) (make-argument e sc r)) es (side-by-side read es sc)))
 (define (makes-procedure? e sc)
-  (let next ((e e) (sc sc) (n 0))       ; n: so many texts are around this one
-    (define (one? e) (next e sc n))
+  (define seen '())                     ; what the procedures without a type line give, if we were there
+  (let next ((e e) (sc sc))
+    (define (one? e) (next e sc))
     (cond ((symbol? e) (text-named e sc))
           ((not (and (pair? e) (list? e))) #f)
           ((form-of? e 'lambda 'case-lambda) #t)
           ((text-named (car e) sc)
            => (lambda (t)
-                (and (< n 5) (any? (lambda (c) (next (last c) (text-scope t) (+ n 1)))
-                                   (text-clauses t)))))
+                (any? (lambda (c)
+                        (and (not (memq c seen))
+                             (begin (set! seen (cons c seen)) (next (last c) (text-scope t)))))
+                      (text-clauses t))))
           (else (and (or (form-of? e 'if 'begin 'let 'let* 'and 'or 'when 'unless)
                          (any? (lambda (name) (standard? (car e) name sc))
                                '(list cons vector values)))
@@ -158,8 +161,10 @@
                           (substitute (filter (lambda (b) (not (none? (cdr b)))) guess) p))))))
 ;; What is wanted can decide what a new vector is made for, and which of the numbers in a value have to
 ;; be known.  sc is #f if e is no code, and only says in a complaint what is meant.
+;; A name is not made here: the variable has its type.  And if a loop is a value, then what it will be
+;; given has the name of its own variable, which has the type that is asked for.
 (define (looked-at-again e sc want)
-  (and sc (has-inside? want '(vec param rec own such)) (attempt (lambda () (look e sc want)))))
+  (and sc (not (symbol? e)) (has-inside? want '(vec param rec own such)) (attempt (lambda () (look e sc want)))))
 (define (holds-places? t) (has-inside? t '(vec param rec own)))        ; something that can be written to
 (define (has-inside? t tags)
   (let next ((t t) (names '()))         ; names: of the types that we are inside of

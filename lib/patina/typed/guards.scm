@@ -35,21 +35,6 @@
   (define whole-type t)
   (define open '())                     ; the guards of types with a name: they can mention themselves
   (define bound '())                    ; the numbers that env has a value for
-  ;; and of these, those that are another object on the other side, or have one in them: (id type . in?)
-  (define wrapped '())
-  (define (bind! id t in?)
-    (set! bound (cons id bound)) (if (wrapped? t in?) (set! wrapped (cons (cons id (cons t in?)) wrapped))))
-  (define (wrapped-now o)               ; (type . in?) of such a value; #f if it is the same on both sides
-    (define (now t in?) (and (wrapped? t in?) (cons t in?)))
-    (cond ((integer? o) (cond ((assv o wrapped) => cdr) (else #f)))
-          ((not (pair? o)) #f)
-          ((memq (car o) '(car cdr))
-           (let* ((w (wrapped-now (second o))) (t (and w (plain (car w)))))
-             (cond ((not w) #f)
-                   ((tagged? t 'pair) (now ((if (eq? 'car (car o)) second third) t) (cdr w)))
-                   ((and (list-type? t) (eq? 'car (car o))) (now (third t) (cdr w)))
-                   (else w))))
-          (else #f)))                   ; a number, the answer of a test, or a field: records are shared
   (define (test p) (cons (lambda (v env) (p v)) #f))
   (define (refuse t . why) (cannot! t why) nothing-to-do)
   ;; Record and the like have no test.  Where such a value goes out, it is known to be one of them if
@@ -121,8 +106,7 @@
            (once (wrapped? t in?) (lambda () (part (unfold t))))))
       ((rec) (record-guard t in? once))
       ((such)
-       ;; what goes out is looked at before it is wrapped, if at all
-       (if in? (bind! (second t) (third t) in?) (set! bound (cons (second t) bound)))
+       (set! bound (cons (second t) bound)) ; what goes out is looked at before it is wrapped
        (let* ((g (part (third t))) (so? (fact-test (fourth t))))
          (cons (lambda (v env) (and ((car g) v env) (so? (cons (cons (second t) v) env)))) (cdr g))))
       ((fn both)
@@ -227,7 +211,7 @@
     (define manys (filter (lambda (m) (tagged? m 'many)) (parts (fn-result f))))
     (define (with-guard t) (cons t (go t in?)))
     (define test (and in? (fn-test f)))
-    (if (pair? (fn-names f)) (for-each (lambda (id t) (bind! id t (not in?))) (fn-names f) (fn-params f)))
+    (set! bound (append (fn-names f) bound))
     (if (and (pair? manys)
              (not (and (= (length manys) (length (parts (fn-result f))))
                        (every? (lambda (m) (= (length m) (length (car manys)))) manys))))
@@ -235,6 +219,8 @@
     ;; What a type variable is, nobody knows but the outside.  So a yes can be taken as it is, and a no
     ;; would say that something is not in it.
     (cond ((and test (any? carries? test)) (refuse f "nobody can see whether this test is right"))
+          ((and test (any? can-stop-being? test))
+           (refuse f "this test can only see what is in it now, and somebody can write into it later"))
           ((and test (pair? (type-variables (second test))))
            (refuse f "nobody can see whether a no of this test is right.  Then let only its yes say something:"
                    (words "(-> ... Boolean : " (type-in-words (first test)) " / Nothing)"))))
@@ -302,7 +288,7 @@
           (apply f xs)                  ; still a tail call
           (call-with-values (lambda () (apply f xs))
             (lambda vs
-              (cond ((and in? (eq? 'void (fn-result (car c)))) (if (pair? vs) (car vs)))
+              (cond ((and in? (not test) (eq? 'void (fn-result (car c)))) (if (pair? vs) (car vs)))
                     (else
                      (if in? (look-at vs))
                      (apply values (map (lambda (r v) (pass (cdr r) v env who)) results vs))))))))
@@ -334,6 +320,8 @@
               (g (cond ((carries? (third p)) (refuse (third p) "a condition mentions it, and there is no test for it"))
                        ((and (not is?) (somewhere? (lambda (t) (or (tagged? t 'var 'void) 'inside)) (third p)))
                         (refuse (third p) "a condition says that something is not in it, and nobody can see that"))
+                       ((can-stop-being? (third p))
+                        (refuse (third p) "a condition can only see what is in it now, and somebody can write into it later"))
                        (else (go (third p) #t)))))
          (lambda (env) (if ((car g) (o env) env) is? (not is?)))))))
   (define (sum-at s)
@@ -352,9 +340,9 @@
           ((tagged? o 'ask)
            (let ((test (value-of (second o))) (os (map-in-order at (cddr o))))
              (if (not test) (refuse t "its condition asks for a test that has no value outside"))
-             (if (and (not (symbol? (second o))) (any? wrapped-now (cddr o)))
-                 (refuse t "its condition asks for a test of something with a procedure in it: that gets a guard"
-                         "here, so it is another one inside, and the test can have another answer there"))
+             (if (cond ((assv (second o) sources) => (lambda (l) (sees-guards? (cdr l)))) (else #f))
+                 (refuse t "its condition asks whether two things are the same, and what has a procedure in it"
+                         "is another thing behind a guard"))
              (lambda (env) (if (apply (test) (map-in-order (lambda (o) (o env)) os)) #t #f))))
           (else
            (let ((inside (at (second o)))
@@ -404,6 +392,15 @@
       (somewhere? (lambda (t) (cond ((tagged? t 'fn 'both 'any 'void 'procedure) #t)
                                     ((tagged? t 'rec 'own 'vec) #f) (else 'inside)))
                   t)))
+;; A (Vectorof Integer), say, that is a (Vectorof Any), too.  Or the other way round: who believes the
+;; second can write anything into it.
+(define (can-stop-being? t)
+  (define (said? p)                     ; or a condition says so of a part
+    (case (car p) ((and or) (any? said? (cdr p))) ((is isnt) (can-stop-being? (third p))) (else #f)))
+  (somewhere? (lambda (t) (cond ((tagged? t 'vec) #t)
+                                ((and (tagged? t 'rec) (pair? (cddr t))) #t)
+                                ((and (tagged? t 'such) (said? (fourth t))) #t) (else 'inside)))
+              t))
 ;; What can be seen of it: the other values in this type are those that look the same.
 (define (as-seen t)
   (cond ((not (unseen? t)) t)
@@ -415,10 +412,12 @@
            ((such) (as-seen (third t)))
            ((rec) (append (list 'rec (second t)) (map (lambda (t) unknown) (cddr t))))
            ((vec) 'vector)
+           ((own) (if (promise-type? t) (list 'own (second t) 'any) 'any))
            ((use) (if (list-type? t) (list-of (as-seen (third t))) 'any))
            (else 'any)))))
 (define (unseen? t)
-  (and t (somewhere? (lambda (t) (cond ((tagged? t 'var 'record 'env 'other) #t) ((promise-type? t) #f)
+  (and t (somewhere? (lambda (t) (cond ((tagged? t 'var 'record 'env 'other) #t)
+                                       ((promise-type? t) (not (eq? 'any (third t))))
                                        ((tagged? t 'own) #t) ((tagged? t 'fn 'both) #f) (else 'inside)))
                      t)))
 (define atom-tests

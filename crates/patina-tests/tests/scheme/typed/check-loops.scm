@@ -610,4 +610,70 @@
   (test-equal '() (watched '((let loop ((i 0)) 5))))
   (test-equal '() (watched '((define (f x) x) (f 1))))
   (test-equal '() (printed '((do ((i 0 (+ i 1))) ((= i 5) i))))))
+;; An argument that makes a procedure and never gives it: the checker stumbled over that (#1314).
+(test-group "the argument never comes"
+  (good (define (h g) (if #f (h g) 0))
+        (guard (e (#t "caught")) (h (begin (raise "a") (lambda (x) x)))) "caught")
+  (good (define (h n g) (if (< n 1) 0 (h (- n 1) (begin (raise "a") (lambda (x) x)))))
+        (guard (e (#t 5)) (h 3 (lambda (x) x))) 5)
+  (good (guard (e (#t 5)) (let h ((n 3) (g (begin (raise "a") (lambda (x) x)))) (if (< n 1) 0 (h (- n 1) g)))) 5))
+;; A loop with a type line that is handed on as a value: what it gets then was not looked at (#1314).
+(test-group "a loop is a value"
+  (says ("in (for-each loop '(5))" "   I cannot see that (<= i 2)" "   it is not so if (= i 5)")
+    (let loop ((i 0))
+      (: i (k : Natural where (< k 3)))
+      (if (= i 0) (for-each loop '(5)) (vector-ref (vector 1 2 3) i))))
+  (says ("in (apply loop '(\"a\"))" "   i is \"a\" and has to be Integer")
+    (let loop ((i 0))
+      (: i (k : Integer where (< k 3)))
+      (if (eqv? i 0) (apply loop '("a")) (+ i 1))))
+  (bad (: f (-> (U #f (k : Natural where (< k 3)))))
+       (define (f) (let loop ((x #f)) (if x x (apply loop '(5)))))
+       (vector-ref (vector 1 2 3) (or (f) 0)))
+  (bad (let ((w (vector 1 2)))
+         (let loop ((v (vector 1)))
+           (: v (Vectorof (U Integer String)))
+           (if (< 1 (vector-length v)) (vector-set! v 0 "a") (for-each loop (list w))))
+         (+ 1 (vector-ref w 0))))
+  (good (let loop ((i 0))
+          (: i (k : Natural where (< k 3)))
+          (if (= i 0) (begin (for-each loop '(1 2)) 7) (vector-ref (vector 1 2 3) i))) 7)
+  (good (let loop ((v (vector 1)))
+          (: v (Vectorof (U Integer String)))
+          (if (or (= 0 (vector-length v)) (string? (vector-ref v 0))) 5 (loop (vector "a")))) 5))
+;; Only when the values have names it turns out that nobody gets here.
+(test-group "a loop that is never reached"
+  (good (: f (-> Natural Any)) (define (f j) (if (< j 0) (let lp ((a (max 0 j))) (lp a)) 0)) (f 1) 0)
+  (good (: f (-> (j : Natural where (< 0 j)) Any))
+        (define (f j) (if (>= (quotient j 2) j) (let lp ((a (max 0 j)) (k 0)) (if (> k 3) k (lp a (+ k 1)))) 0)) (f 1) 0))
+
+;; A guess about the rest of a list, when there is no rest any more (#1314, #1474).
+(test-group "a guess about what is not there"
+  (bad (let lp ((m (list 0)))
+         (if (null? m) (car 5) (begin (= (length (cdr m)) 7) (lp (cdr m))))))
+  (bad (: all-but-last (-> (l : (Listof Integer) where (pair? l)) Integer))
+       (define (all-but-last l)
+         (let loop ((m l) (sum 0))
+           (if (null? m) (symbol->string sum)
+               (loop (cdr m) (if (= (length (cdr m)) 0) sum (+ sum (car m)))))))
+       (all-but-last '(1 2 3)))
+  (good (: all-but-last (-> (l : (Listof Integer) where (pair? l)) Integer))
+        (define (all-but-last l)
+          (let loop ((m l) (sum 0))
+            (if (null? m) sum
+                (loop (cdr m) (if (= (length (cdr m)) 0) sum (+ sum (car m)))))))
+        (all-but-last '(1 2 3)) 3)
+  (bad (do ((m (list 0) (cdr m))) ((null? m) (car 5)) (= (length (cdr m)) 7)))
+  (bad (define (f m) (if (null? m) (car 5) (begin (= (length (cdr m)) 7) (f (cdr m))))) (f (list 0)))
+  (bad (: g (-> (l : (Listof Integer) where (pair? l)) (r : (Listof Integer) where (pair? r))))
+       (define (g l) (let lp ((m l) (k 0)) (if (= k 1) m (begin (< (* k (length (cdr m))) 7) (lp (cdr m) 1)))))
+       (car (g '(1))))
+  (bad (let lp ((m (list (list 1)))) (if (null? m) (car 5) (begin (= (length (cdr (car m))) 7) (lp (cdr m)))))))
+
+;; A line for a variable of a loop that never goes round (#1314, #1481).
+(test-group "a line in a loop that is no loop"
+  (strict (let l ((w 5)) (: w String) w) 5)
+  (strict (let l ((w 5)) (: w (k : Integer where (= k 7))) w) 5)
+  (good (let l ((w 5)) (: w (k : Integer where (< k 7))) w) 5))
+
 (test-end "typed-check-loops")

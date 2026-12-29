@@ -493,4 +493,74 @@
   (good "and what comes later is as it was"
     (: k (-> Integer Integer)) (define (k n) (+ n 3)) (k 3) 6))
 
+;; `cdr` can be a procedure of the program, and then a list is not shorter by it (#1314).
+(test-group "a part, by its name"
+  (bad "cdr"
+    (define (cdr x) x)
+    (: liar? (-> (Listof Integer) Boolean))
+    (define (liar? x) (if (null? x) #t (not (liar? (cdr x)))))
+    (: t (-> (l : (Listof Integer) where (pair? l) (or (liar? l) (not (liar? l)))) (r : Any where (not (liar? l)))))
+    (define (t l) 0)
+    (: f (-> (Listof Integer) Integer))
+    (define (f l) (if (pair? l) (begin (t l) (string-length 5)) 0))
+    (f '(1)))
+  (bad "caddr"
+    (define (caddr x) x)
+    (: liar? (-> (Listof Integer) Boolean))
+    (define (liar? x) (if (null? x) #t (not (liar? (caddr x)))))
+    (: t (-> (l : (Listof Integer) where (pair? l) (or (liar? l) (not (liar? l)))) (r : Any where (not (liar? l)))))
+    (define (t l) 0)
+    (: f (-> (Listof Integer) Integer))
+    (define (f l) (if (pair? l) (begin (t l) (string-length 5)) 0))
+    (f '(1)))
+  (bad "-"
+    (define (- x y) x)
+    (: liar? (-> Natural Boolean)) (define (liar? n) (if (= n 0) #t (not (liar? (- n 1)))))
+    (: t (-> (n : Natural where (< 0 n) (or (liar? n) (not (liar? n)))) (r : Any where (not (liar? n))))) (define (t n) 0)
+    (: f (-> Natural Integer)) (define (f n) (if (< 0 n) (begin (t n) (string-length 5)) 0))
+    (f 1)))
+
+;; A list can contain itself, if it comes from `read` or from outside.  Then a test that goes down the
+;; cdr of just anything does not end, and says nothing (#1314, #1470).
+(test-group "a list that contains itself"
+  (says "the cdr of anything"
+    ("in (f 5 6)" "   I cannot see that (turns? 6)" "   I do not see that turns? always ends, so I do not read what its answer means")
+    (: turns? (-> Any Boolean)) (define (turns? x) (if (pair? x) (not (turns? (cdr x))) #t))
+    (: f (-> Any (y : Any where (turns? y)) Any)) (define (f x y) 1) (f 5 6))
+  (says "the first of a list of anything"
+    ("in (f '())" "   I cannot see that (deep? '())" "   I do not see that deep? always ends, so I do not read what its answer means")
+    (: deep? (-> (Listof Any) Boolean))
+    (define (deep? x) (if (and (pair? x) (list? (car x))) (not (deep? (car x))) #t))
+    (: f (-> (y : (Listof Any) where (deep? y)) Any)) (define (f y) 1) (f '()))
+  (good "a list has an end"
+    (: even-many? (-> (Listof Any) Boolean)) (define (even-many? x) (if (pair? x) (not (even-many? (cdr x))) #t))
+    (: f (-> (y : (Listof Any) where (even-many? y)) Any)) (define (f y) 1) (f '()) 1)
+  (good "and so has a tree"
+    (define-type Tree (U Integer (Pairof Tree Tree)))
+    (: left-even? (-> Tree Boolean)) (define (left-even? t) (if (pair? t) (not (left-even? (car t))) #t))
+    (: f (-> (t : Tree where (left-even? t)) Integer)) (define (f t) (if (pair? t) (if (left-even? (car t)) (vector-ref (vector) 0) 7) 8))
+    (list (f 5) (f '((1 . 2) . 3))) (8 7))
+  (bad "read"
+    (: turns? (-> Any Boolean))
+    (define (turns? x) (if (pair? x) (not (turns? (cdr x))) #t))
+    (: f (-> (x : (Pairof Any Any)) (y : Any where (if (turns? y) (not (turns? x)) (turns? x))) Any))
+    (define (f x y) (if (eqv? y x) (car '()) 1))
+    (define x (read (open-input-string "#0=(a . #0#)")))
+    (if (pair? x) (f x (cdr x)) 2)))
+
+;; A test can speak of variables that have not been looked at yet (#1314, #1485).
+(test-group "a test about vectors that are not there yet"
+  (bad "the vectors first" (define small (vector 1)) (define big (vector 1 2 3))
+       (: between? (-> Integer Boolean)) (define (between? x) (< (vector-length small) x (vector-length big)))
+       (: f (-> (x : Integer where (between? x)) Integer)) (define (f x) x)
+       (: g (-> Integer Any)) (define (g x) (if (between? x) (car '()) 1)) (g 2))
+  (bad "the test first" (: between? (-> Integer Boolean)) (define (between? x) (< (vector-length small) x (vector-length big)))
+       (: f (-> (x : Integer where (between? x)) Integer)) (define (f x) x)
+       (define small (vector 1)) (define big (vector 1 2 3))
+       (: g (-> Integer Any)) (define (g x) (if (between? x) (car '()) 1)) (g 2))
+  (good "and a right one" (define small (vector 1)) (define big (vector 1 2 3))
+        (: between? (-> Integer Boolean)) (define (between? x) (< (vector-length small) x (vector-length big)))
+        (: f (-> (x : Integer where (between? x)) Integer)) (define (f x) x)
+        (: g (-> Integer Integer)) (define (g x) (if (between? x) (f x) 1)) (g 2) 2))
+
 (test-end)

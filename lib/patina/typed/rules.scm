@@ -267,7 +267,9 @@
       (let* ((r (argument-result (car args))) (ms (if r (kinds-in (result-type r)) '()))
              (id (fresh 'A)) (a (list 'var id)))
         (define (gives p a) (make-fn (list id) (list p) #f (list 'own 'Promiseof a) #f))
-        (cond ((every? (lambda (m) (apart? m '(own Promiseof))) ms) (gives a a))
+        (cond ((and (not r) (not (form-of? (argument-expression (car args)) 'lambda 'case-lambda)))
+               (gives 'any 'any))       ; a lambda is in it, and nobody knows what else it can be
+              ((every? (lambda (m) (apart? m '(own Promiseof))) ms) (gives a a))
               ((every? promise-type? ms) (gives (list 'own 'Promiseof a) a))
               (else (gives 'any 'any)))))))
 
