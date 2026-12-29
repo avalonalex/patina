@@ -20,8 +20,10 @@
 //! substitutes, so their cost grows with the square of their depth, and 1,000
 //! nested `let`s take seconds even in a release build.
 //!
-//! The last tests nest what runs, not what is written: a host's primitive that
-//! calls back into the program, and libraries that import one another (#1520).
+//! The last tests nest what runs, not what is written: recursions through
+//! `dynamic-wind` and its like (#769), a host's primitive that calls back into
+//! the program, and libraries that import one another (#1520). And data a
+//! program builds, which has no limit to its depth, is written at any (#668).
 
 mod common;
 use common::{
@@ -195,6 +197,25 @@ fn a_cond_of_many_clauses_runs_on_a_small_stack() {
         let clauses: String = (1..=500).map(|i| format!("((= x {i}) {i}) ")).collect();
         let program = format!("(import (scheme base))\n(define x 500)\n(cond {clauses}(else 0))");
         assert_runs(&program, "500", "a cond of 500 clauses");
+    });
+}
+
+/// Code that is long and not nested. Each expression of a body but the last
+/// goes to a continuation whose body is the rest, and the CPS transform made
+/// those by recursing: the tree-walker aborted on a body of 20,000 on the main
+/// thread's stack (#1413).
+#[test]
+fn a_body_of_many_expressions_runs_on_a_small_stack() {
+    on_small_stack(|| {
+        let many = "(set! n (+ n 1)) ".repeat(50_000);
+        let program = format!(
+            "(import (scheme base))
+             (define n 0)
+             (define (body) {many} n)
+             (define (in-a-form) (when #t {many} n))
+             (begin {many} (list (body) (in-a-form)))"
+        );
+        assert_runs(&program, "(100000 150000)", "three bodies of 50,000");
     });
 }
 
@@ -372,6 +393,136 @@ fn a_collection_that_frees_a_deep_continuation_drops_its_chain() {
         let program = deep_recursion("(car '())")
             + "(define answer (guard (e (#t 'caught)) (deep 0 #f)))\n(gc)\nanswer";
         assert_runs(&program, "caught", "a guard, then a collection");
+    });
+}
+
+/// The procedures whose thunk runs under a step the tree-walker comes back to:
+/// a definition of `(under thunk)` for each.
+const UNDER: [(&str, &str); 4] = [
+    (
+        "dynamic-wind",
+        "(dynamic-wind (lambda () #f) thunk (lambda () #f))",
+    ),
+    (
+        "call-with-values",
+        "(call-with-values thunk (lambda (v) v))",
+    ),
+    (
+        "with-exception-handler",
+        "(with-exception-handler (lambda (e) (raise e)) thunk)",
+    ),
+    ("force", "(force (make-promise* thunk))"),
+];
+
+/// A recursion as deep through each of them, which ends by returning, by an
+/// escape, or by an error nothing catches. The tree-walker kept what each comes
+/// back to in the step itself, and copied all of it at every call: 20,000
+/// levels took 17 seconds, and 300,000 aborted the process as they were
+/// dropped (#769).
+#[test]
+fn a_recursion_through_a_procedure_that_takes_a_thunk_runs_as_deep() {
+    on_small_stack(|| {
+        for (name, under) in UNDER {
+            let program = format!(
+                "(import (scheme base) (scheme lazy))
+                 (define-syntax make-promise*
+                   (syntax-rules () ((_ thunk) (delay (thunk)))))
+                 (define (under thunk) {under})
+                 (define (tail n end)
+                   (if (= n 0) (end) (under (lambda () (tail (- n 1) end)))))
+                 (define (pending n end)
+                   (if (= n 0) (end) (+ 1 (under (lambda () (pending (- n 1) end))))))"
+            );
+            let answers = format!(
+                "{program}
+                 (list (tail {DEEP_RECURSION} (lambda () 0))
+                       (pending {DEEP_RECURSION} (lambda () 0))
+                       (call-with-values
+                         (lambda ()
+                           (call/cc (lambda (k) (tail 20000 (lambda () (k 1 2))))))
+                         list))"
+            );
+            assert_runs(&answers, "(0 300000 (1 2))", name);
+            let error = format!("{program} (tail {DEEP_RECURSION} (lambda () (car '())))");
+            for (backend, outcome) in on_both_backends(&error) {
+                let error = outcome.expect_err("the recursion ends in an error");
+                assert!(
+                    error.contains("car expects a pair"),
+                    "an uncaught error under {name} on the {backend}: {error}"
+                );
+            }
+        }
+    });
+}
+
+/// `(nest n)`: a datum `n` deep whose levels are, in turn, each kind of datum
+/// the writer goes into.
+const NEST: &str = "
+    (import (scheme base) (scheme write))
+    (define (nest n)
+      (do ((i 0 (+ i 1))
+           (x 'x (case (modulo i 5)
+                   ((0) (list x))
+                   ((1) (vector x))
+                   ((2) (cons 1 x))
+                   ((3) (list 'quote x))
+                   (else (guard (e (#t e)) (error \"m\" x))))))
+          ((= i n) x)))
+    (define (text write x)
+      (let ((port (open-output-string)))
+        (write x port)
+        (get-output-string port)))";
+
+/// Data has no limit to its depth, and is written at any. The writer recursed
+/// for each level, and both backends aborted at 25,000 on the main thread
+/// (#668).
+#[test]
+fn data_nested_a_million_deep_is_written_on_a_small_stack() {
+    on_small_stack(|| {
+        let program = format!(
+            "{NEST}
+             (define deep (nest 1000000))
+             (map (lambda (write) (string-length (text write deep)))
+                  (list write display write-shared write-simple))"
+        );
+        // Five levels are `#<error-object: m '(1 . #((x)))>`, 31 characters
+        // around the datum inside, and `write-simple`'s `(quote …)` is 7 more
+        // than `'`.
+        assert_runs(
+            &program,
+            "(6200001 6200001 6200001 7600001)",
+            "a million levels",
+        );
+    });
+}
+
+/// The text of a datum that contains itself has no end without datum labels,
+/// so `write-simple` refuses it, whichever way the cycle goes. It aborted the
+/// process, or filled the memory where the cycle is a list's (#668). One that
+/// only shares its parts is written, however often it comes back to them.
+#[test]
+fn write_simple_refuses_a_datum_that_contains_itself() {
+    on_small_stack(|| {
+        let program = format!(
+            "{NEST}
+             (define (refused? x)
+               (guard (e ((error-object? e) #t)) (text write-simple x) #f))
+             (define a (list 1 2)) (set-car! a a)
+             (define b (list 1 2)) (set-cdr! (cdr b) b)
+             (define c (vector 1 2)) (vector-set! c 1 c)
+             (define d (list 1))
+             (define e (guard (e (#t e)) (error \"boom\" d)))
+             (set-car! d e)
+             (define shared (make-vector 1100000 (list 1)))
+             (list (map refused? (list a b c d e))
+                   (string-length (text write-simple shared))
+                   (text write a))"
+        );
+        assert_runs(
+            &program,
+            "((#t #t #t #t #t) 4400002 \"#0=(#0# 2)\")",
+            "circular data",
+        );
     });
 }
 
