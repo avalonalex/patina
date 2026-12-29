@@ -199,27 +199,30 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/again.scm", 316),
     ("typed/arithmetic.scm", 48),
     ("typed/check-calls.scm", 204),
-    ("typed/check-changes.scm", 181),
+    ("typed/check-changes.scm", 195),
     ("typed/check-computed.scm", 62),
-    ("typed/check-conditions.scm", 185),
+    ("typed/check-conditions.scm", 188),
     ("typed/check-decisions.scm", 155),
     ("typed/check-definitions.scm", 270),
     ("typed/check-earlier.scm", 141),
     ("typed/check-forms.scm", 267),
     ("typed/check-indexes.scm", 72),
     ("typed/check-lemmas.scm", 38),
-    ("typed/check-loops.scm", 279),
-    ("typed/check-macros.scm", 225),
-    ("typed/check-messages.scm", 174),
-    ("typed/check-own-tests.scm", 104),
+    ("typed/check-loops.scm", 282),
+    ("typed/check-macros.scm", 229),
+    ("typed/check-messages.scm", 175),
+    ("typed/check-own-tests.scm", 108),
     ("typed/check-products.scm", 39),
     ("typed/check-programs.scm", 206),
     ("typed/check-records.scm", 85),
     ("typed/check-rules.scm", 195),
+    ("typed/compared.scm", 12),
     ("typed/constants.scm", 58),
     ("typed/definition-messages.scm", 111),
-    ("typed/files.scm", 206),
-    ("typed/forty-lines.scm", 9),
+    ("typed/exercises.scm", 63),
+    ("typed/files.scm", 209),
+    ("typed/forty-lines.scm", 15),
+    ("typed/gaps.scm", 16),
     ("typed/generic.scm", 148),
     ("typed/guards.scm", 183),
     ("typed/islands.scm", 86),
@@ -228,6 +231,7 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/notation.scm", 246),
     ("typed/procedures.scm", 57),
     ("typed/records.scm", 239),
+    ("typed/report.scm", 295),
     ("typed/sets.scm", 123),
     ("typed/standard-procedures.scm", 297),
 ];
@@ -550,7 +554,9 @@ fn under_stress() -> bool {
 /// Test Suite, both backends do.
 fn on_the_vm_alone(name: &str) -> bool {
     let compiled = std::env::var_os("PATINA_JIT").is_some_and(|asked| !asked.is_empty());
-    compiled || under_stress() && name.starts_with("typed/check-")
+    let checks_programs = name.starts_with("typed/check-")
+        || matches!(name, "typed/exercises.scm" | "typed/report.scm");
+    compiled || under_stress() && checks_programs
 }
 
 /// What is wrong with one file, which has to run at least `floor` assertions

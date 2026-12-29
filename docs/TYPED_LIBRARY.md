@@ -187,7 +187,7 @@ examples/typed/three-mistakes.scm:13:32: sum: in (vector-ref v i)
    it is not so if (= (vector-length v) 3) and (= i 3)
    this is what it does for (sum (vector 1 2 3))
 examples/typed/three-mistakes.scm:15:21: average: in (quotient (apply + l) (length l))
-   I cannot see that (not (= (length l) 0))
+   I cannot see that (< 0 (length l))
    it is not so if (= (length l) 0)
    this is what it does for (average '())
 examples/typed/three-mistakes.scm: refused, 3 complaints; 3 without
@@ -3961,29 +3961,43 @@ from tests, [with a proof](https://www2.ccs.neu.edu/racket/pubs/icfp10-thf.pdf) 
 worked in this way since then, and so does the checker of this course. In September 2026 one of its authors and two
 others published [a new proof](https://arxiv.org/abs/2609.16299), this time checked by a machine, because the old one
 was wrong. So were some of the definitions, and Typed Racket has the most important of these mistakes too. It accepts
-a program like this one (tried on 28 December 2026, with the version of that day):
+this program (tried on 28 December 2026, with the version of that day), and then adds 1 to a text:
 
-```scheme
-(typed
-  (: later (-> (x : Any) (-> (sure? : (-> Any Boolean : (: x Number))) Number)))
-  (define (later x)
-    (lambda (sure?) (if (sure? x) (+ x 1) 0)))
-  ((later "text") (lambda (y) #t)))
-```
-```text
-in ((later "text") (lambda (y) #t))
-   this can say yes, and I cannot see that then (number? "text")
+```scheme -
+(((lambda ([x : Any])
+    (lambda ([sure? : (Any -> Boolean : #:+ (Number @ x))])
+      (if (sure? x) (add1 x) 0)))
+  (ann "text" Any))
+ (lambda ([y : Any]) #t))
 ```
 
-`later` takes something, and returns a procedure. That one wants a test which says yes only if *`x`* is a number. So
-the inner type mentions `x`. Now somebody calls `(later "text")`. There is no `x` any more. What becomes of the type
-that mentioned it?
+The outer procedure takes something, `x`, and returns a procedure. That one wants a test which says yes only if *`x`*
+is a number: `(Number @ x)`. So the inner type mentions `x`. Now somebody calls the outer one with a text. There is no
+`x` any more. What becomes of the type that mentioned it?
 
 The old answer was: what one cannot say any more is left out. For a *result* this is right. If I promise less than I
 could, nobody is hurt. But here the condition is about an *argument*, and there, leaving it out means to ask for less
-than one needs. Then any test will do, and `(lambda (y) #t)` is accepted. It is the direction that turns round, once
-more, from [chapter 5](#5-procedures). Our checker puts what is known of the argument in the place of `x`, and leaves
-something out only where the type gets larger by that.
+than one needs. Then any test will do, and `(lambda ([y : Any]) #t)` is accepted. It is the direction that turns
+round, once more, from [chapter 5](#5-procedures).
+
+In this library a yes can only speak of what the test was given, so one cannot write this program. But a condition
+about numbers takes the same step. Here the inner type mentions `v`, and then a new vector comes, which has no name:
+
+```scheme
+(typed
+  (: later (-> (v : Vector) (-> (i : Natural where (< i (vector-length v))) Any)))
+  (define (later v)
+    (lambda (i) (vector-ref v i)))
+  ((later (vector 1 2)) 5))
+```
+```text
+in ((later (vector 1 2)) 5)
+   I cannot see that (< 5 (vector-length (vector 1 2)))
+   it is not so if (= (vector-length (vector 1 2)) 2)
+```
+
+Our checker puts what is known of the argument in the place of `v`, and leaves something out only where the type gets
+larger by that.
 
 So a proof on paper did not find it, and neither did sixteen years of use. That does not make either worthless. It
 shows what to expect from a checker that has had neither, such as this one.
@@ -4208,13 +4222,18 @@ then a third. This is the first:
 ```
 ```text
 f: in (car 5)
-   5 is Integer and has to be (Pairof Any Any)
+   5 has to be (Pairof Any Any)
+f: in (define (f) (define w (car 5)) w)
+   w is Any and has to be Integer
 ```
 
 One can hardly write a simpler mistake, and at midnight the checker accepted this program. It had seen the mistake and
 made a note that `w` is broken, so that it would not complain again wherever `w` is used. But the use of `w` ended the
 look at `f`, and then only what had ended it counted. That was the note, and a note without words was not shown to
 anybody.
+
+Inside of a procedure there are no such notes any more. The checker knows nothing of `w` then, and so it complains
+twice. That is not as nice to read, but it cannot get lost.
 
 The second one gives a standard procedure to somebody who wants another one, and the third one gives a new vector a
 second name:
@@ -4227,7 +4246,7 @@ second name:
 ```
 ```text
 in (f -)
-   - is (case-> (-> Integer Integer * Integer) (-> Float Float * Float) (-> Real Real * Real) (-> Number Number * Number)) and has to be (-> Integer String)
+   - is (case-> (-> Integer Integer * Integer) (-> Rational Rational * Rational) (-> Real Real * Real) (-> Number Number * Number)) and has to be (-> Integer String)
 ```
 
 ```scheme
