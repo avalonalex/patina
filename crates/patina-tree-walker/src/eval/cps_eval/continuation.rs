@@ -416,23 +416,28 @@ impl<'a> CpsEvaluator<'a> {
             // Note: ParameterizeCleanup has been removed.
             // Parameterize is now a macro using dynamic-wind (lib/scheme/base/parameters.scm)
             ContValue::DynamicWindSetup {
-                wind_record,
+                before,
+                after,
                 body,
-                cleanup_cont,
+                original_cont,
             } => {
-                // "Before" thunk has returned (value is ignored)
-                // Now push the wind record and call the body
-
-                // Push the wind record
+                // The before thunk has returned (its value is ignored), so the
+                // extent is entered. Its record remembers the handlers and
+                // prompts there are here, the `dynamic-wind` call's: a thunk a
+                // jump runs later gets these, not the jump's (R7RS §6.10).
+                let record =
+                    DynamicWindRecord::new(before, after, exception_handlers, prompt_stack.len());
                 let mut new_winds = dynamic_winds;
-                new_winds.push(wind_record);
+                new_winds.push(record);
 
-                // Body is already TaggedValue - use directly for ApplyProc.proc
-                // Call the body thunk with the cleanup continuation
                 Ok(StepResult::ApplyProc {
                     proc: body,
                     args: vec![],
-                    cont: *cleanup_cont,
+                    cont: ContValue::DynamicWindCleanup {
+                        after,
+                        wind_id: record.id,
+                        original_cont,
+                    },
                     env: self.evaluator.global_env.clone(),
                     cont_env,
                     prompt_stack,

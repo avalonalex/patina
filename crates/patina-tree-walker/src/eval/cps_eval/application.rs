@@ -597,40 +597,21 @@ impl<'a> CpsEvaluator<'a> {
                 exception_handlers,
             );
         }
-        // Keep all thunks as TaggedValue for ApplyProc
-        let before = args[0]; // Keep as TaggedValue
-        let body = args[1]; // Keep as TaggedValue
-        let after = args[2]; // Keep as TaggedValue
-
-        // The record remembers the handlers and prompts of this call: a thunk a
-        // continuation jump runs later gets these, not the jump's (R7RS §6.10 —
-        // see the type's doc).
-        let wind_record =
-            DynamicWindRecord::new(before, after, exception_handlers, prompt_stack.len());
-        let wind_id = wind_record.id;
-
-        // Create cleanup continuation that will:
-        // 1. Pop the wind record
-        // 2. Call the after thunk
-        // 3. Continue with the original continuation
-        let cleanup_cont = ContValue::DynamicWindCleanup {
-            after, // TaggedValue
-            wind_id,
-            original_cont: Box::new(cont),
+        let [before, body, after] = args[..] else {
+            unreachable!("three arguments");
         };
 
-        // Create a continuation for after the "before" thunk completes
-        let setup_cont = ContValue::DynamicWindSetup {
-            wind_record,
-            body, // TaggedValue
-            cleanup_cont: Box::new(cleanup_cont),
-        };
-
-        // Call the before thunk - result is ignored
+        // The before thunk's value is ignored; the rest of the call is in the
+        // continuation it returns to.
         Ok(StepResult::ApplyProc {
             proc: before,
             args: vec![],
-            cont: setup_cont,
+            cont: ContValue::DynamicWindSetup {
+                before,
+                after,
+                body,
+                original_cont: Box::new(cont),
+            },
             env: self.evaluator.global_env.clone(),
             cont_env,
             prompt_stack,

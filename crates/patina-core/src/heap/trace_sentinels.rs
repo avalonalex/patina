@@ -782,7 +782,7 @@ fn cps_continuation_fields() {
 
 /// Every `ContValue` variant that holds a value, each field with a sentinel,
 /// chained through each variant's inner continuation so the walk down
-/// `original_cont`, `cleanup_cont` and `cont` is covered too.
+/// `original_cont` and `cont` is covered too.
 #[test]
 fn cont_value_variants() {
     let shared = new_shared_heap();
@@ -793,18 +793,8 @@ fn cont_value_variants() {
     let promise = s.vector(h, "ContValue::ForceCache.promise");
     let state = s.string(h, "ContValue::ResumePrimitive.state");
     let cleanup_after = s.object(h, "ContValue::DynamicWindCleanup.after");
-    let setup_before = s.pair(
-        h,
-        "ContValue::DynamicWindSetup.wind_record: WindRecord.before",
-    );
-    let setup_after = s.vector(
-        h,
-        "ContValue::DynamicWindSetup.wind_record: WindRecord.after",
-    );
-    let setup_handler = s.string(
-        h,
-        "ContValue::DynamicWindSetup.wind_record: WindRecord.handlers",
-    );
+    let setup_before = s.pair(h, "ContValue::DynamicWindSetup.before");
+    let setup_after = s.vector(h, "ContValue::DynamicWindSetup.after");
     let setup_body = s.object(h, "ContValue::DynamicWindSetup.body");
     let result_value = s.pair(h, "ContValue::DynamicWindAfterDone.result_value");
     let original_exception = s.vector(h, "ContValue::RaiseHandlerReturn.original_exception");
@@ -861,9 +851,10 @@ fn cont_value_variants() {
         original_cont: Box::new(handler_cleanup),
     };
     let setup = ContValue::DynamicWindSetup {
-        wind_record: wind_holding(&shared, setup_before, setup_after, setup_handler),
+        before: setup_before,
+        after: setup_after,
         body: setup_body,
-        cleanup_cont: Box::new(after_done),
+        original_cont: Box::new(after_done),
     };
     let cleanup = ContValue::DynamicWindCleanup {
         after: cleanup_after,

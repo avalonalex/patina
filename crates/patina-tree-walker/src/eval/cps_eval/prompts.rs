@@ -246,14 +246,14 @@ impl<'a> CpsEvaluator<'a> {
 
         // The landing: the machine as it will be once the abort has arrived —
         // every stack cut back to the prompt, and the prompt's own handlers
-        // (#922) — with the handler call as what it resumes into. Travelling there is what runs the after-thunks of
-        // every extent being left, each in its own `dynamic-wind` call's
-        // environment (`wind.rs`); `prompt_stack` goes along so that a thunk on
-        // the way can itself abort. The landing belongs to the
-        // trampoline the prompt was pushed in, not to this one: an abort from
-        // inside a primitive's callback to a prompt outside it has to unwind
-        // through the primitive, and that is what the jump's arrival decides
-        // from this id.
+        // (#922) — with the handler call as what it resumes into. Travelling
+        // there is what runs the after-thunks of every extent being left, each
+        // in its own `dynamic-wind` call's environment (`wind.rs`);
+        // `prompt_stack` goes along so that a thunk on the way can itself abort.
+        // The landing belongs to the trampoline the prompt was pushed in, not to
+        // this one: an abort from inside a primitive's callback to a prompt
+        // outside it has to unwind through the primitive, and that is what the
+        // jump's arrival decides from this id.
         let landing = self.capture(
             &ContValue::AbortLanding {
                 handler: frame.handler,

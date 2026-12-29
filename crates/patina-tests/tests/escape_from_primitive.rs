@@ -759,7 +759,9 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
     // first would have, and the first call's caller goes on. The loop the
     // value reaches had counted the second call's handlers and prompts, and
     // must not close by them (#1200's sweep did, until it told the two apart):
-    // it took a handler still in force, and left a prompt that was over.
+    // it took a handler still in force, and left a prompt that was over. Both
+    // calls are under a handler of their own, whose frame (#922) would put one
+    // alone at another depth, where its return is refused.
     for (program, expected) in [
         (
             "(let ((k #f) (used #f)) \
@@ -770,12 +772,10 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
                            (used #f) \
                            (else (set! used #t) (k #f))))) \
                  (note (raise-continuable 'after))) \
-               (with-exception-handler (lambda (e) 'around) \
-                 (lambda () \
-                   (with-exception-handler (lambda (e) 'first) body) \
-                   (body) \
-                   (reverse log))))",
-            "(first first around)",
+               (with-exception-handler (lambda (e) 'first) body) \
+               (with-exception-handler (lambda (e) 'second) body) \
+               (reverse log))",
+            "(first first second)",
         ),
         (
             "(let ((k #f) (used #f) (t (make-continuation-prompt-tag 't))) \

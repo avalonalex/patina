@@ -236,6 +236,12 @@ impl ContValue {
                     wind_id: _,
                     original_cont,
                 }
+                | ContValue::DynamicWindSetup {
+                    before: _,
+                    after: _,
+                    body: _,
+                    original_cont,
+                }
                 | ContValue::DynamicWindAfterDone {
                     result_value: _,
                     original_cont,
@@ -246,11 +252,6 @@ impl ContValue {
                     original_exception: _,
                     original_cont,
                 } => original_cont,
-                ContValue::DynamicWindSetup {
-                    wind_record: _,
-                    body: _,
-                    cleanup_cont,
-                } => cleanup_cont,
                 ContValue::AbortLanding {
                     handler: _,
                     tag: _,
@@ -579,16 +580,22 @@ pub enum ContValue {
         #[trace(tail)]
         original_cont: Box<ContValue>,
     },
-    /// Special continuation for dynamic-wind setup
-    /// After the "before" thunk returns, push wind record and call body
+    /// The `before` thunk of a `dynamic-wind` call is running. When it returns,
+    /// the extent is entered: its record is made and pushed, and `body` called.
+    ///
+    /// The record is made then and not at the call, as the VM's `PushWind` does:
+    /// a composable continuation captured in the thunk is resumed under other
+    /// handlers and inside other prompts, and those are the extent's.
     DynamicWindSetup {
-        /// The wind record to push
-        wind_record: DynamicWindRecord,
-        /// The body thunk to call (as TaggedValue)
+        /// The `before` thunk, for the record.
+        before: TaggedValue,
+        /// The `after` thunk, for the record and for the body's return.
+        after: TaggedValue,
+        /// The body thunk to call.
         body: TaggedValue,
-        /// The cleanup continuation (will pop and call after)
+        /// The `dynamic-wind` call's continuation.
         #[trace(tail)]
-        cleanup_cont: Box<ContValue>,
+        original_cont: Box<ContValue>,
     },
     /// Special continuation for dynamic-wind after thunk completion
     /// After the "after" thunk returns, continue with the saved body result
@@ -953,15 +960,11 @@ mod level_tests {
                 original_exception: None,
                 original_cont,
             },
-            |cleanup_cont| ContValue::DynamicWindSetup {
-                wind_record: DynamicWindRecord::new(
-                    TaggedValue::NULL,
-                    TaggedValue::NULL,
-                    HandlerChain::EMPTY,
-                    0,
-                ),
+            |original_cont| ContValue::DynamicWindSetup {
+                before: TaggedValue::NULL,
+                after: TaggedValue::NULL,
                 body: TaggedValue::NULL,
-                cleanup_cont,
+                original_cont,
             },
             |cont| ContValue::AbortLanding {
                 handler: TaggedValue::NULL,

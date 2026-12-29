@@ -1749,6 +1749,29 @@
   (list (resumed-thunks (lambda (f) (f)) (lambda (x) x))
         (resumed-thunks (lambda (f) (f)) (lambda (x) (abort-current-continuation t-kept x)))))
 
+;; A continuation captured in the before thunk has the extent still to enter, and
+;; enters it where it is resumed. The tree-walker had made the extent's record at
+;; the `dynamic-wind` call, and answered `outside` where an abort left it.
+(define (captured-in-the-before-thunk leave)
+  (let ((saved #f) (armed #f) (log '()))
+    (define (region)
+      (list (dynamic-wind
+              (lambda ()
+                (call-with-composable-continuation (lambda (k) (if (not saved) (set! saved k)))
+                  u-kept))
+              (lambda () (if armed (leave 'left)))
+              (lambda () (if armed (set! log (cons (raise-continuable 'after) log)))))))
+    (or-lost (lambda (e) (list 'outside e))
+      (lambda () (list (call-with-continuation-prompt region u-kept))))
+    (set! armed #t)
+    (or-lost (lambda (e) (list 'invoker e))
+      (lambda () (list (call-with-continuation-prompt (lambda () (saved #f)) t-kept list))))
+    log))
+(test-equal "…and so where the capture was made in the before thunk"
+  '(((invoker after)) ((invoker after)))
+  (list (captured-in-the-before-thunk (lambda (x) x))
+        (captured-in-the-before-thunk (lambda (x) (abort-current-continuation t-kept x)))))
+
 ;; ─ A prompt inside an extent goes when the extent is left (issue #1273)
 ;;
 ;; An after thunk that a transfer runs could abort to a prompt made inside the
@@ -1788,7 +1811,7 @@
 ;; The same in a resumed region, whose prompts are at another place in the invoke
 ;; site's stack: one outside the extent is still there, and one inside is not.
 (test-equal "…in a resumed region either, where one outside it is found"
-  '((site (in-outer again)) no-prompt)
+  '((site (in-outer again)) (at-the-site again))
   (map
     (lambda (which)
       (let ((outer (make-continuation-prompt-tag 'outer))
@@ -1806,7 +1829,7 @@
                                     (call-with-composable-continuation
                                       (lambda (k) (set! saved k)) u-kept)
                                     (if armed (abort-current-continuation t-kept 'first)))
-                                  inner)))
+                                  inner (lambda (v) (list 'in-the-extent v)))))
                         (lambda ()
                           (if armed
                               (begin (set! armed #f)
@@ -1815,12 +1838,41 @@
               outer (lambda (v) (list 'in-outer v))))
           u-kept)
         (set! armed #t)
-        (guard (e ((error-object? e) 'no-prompt))
-          (call-with-continuation-prompt
-            (lambda ()
-              (call-with-continuation-prompt (lambda () (list 'site (saved #f))) inner))
-            t-kept (lambda (v) (list 'landed v))))))
+        (call-with-continuation-prompt
+          (lambda ()
+            (call-with-continuation-prompt (lambda () (list 'site (saved #f)))
+              inner (lambda (v) (list 'at-the-site v))))
+          t-kept (lambda (v) (list 'landed v)))))
     '(outer inner)))
+
+;; Nor in one captured in the before thunk, inside more prompts than there are
+;; where it is resumed.
+(test-equal "…nor where the capture was made in the before thunk" '(no-prompt ())
+  (let ((inner (make-continuation-prompt-tag 'inner)) (saved #f) (armed #f) (seen '()))
+    (define (region)
+      (list (dynamic-wind
+              (lambda ()
+                (call-with-composable-continuation (lambda (k) (if (not saved) (set! saved k)))
+                  u-kept))
+              (lambda ()
+                (if armed
+                    (call-with-continuation-prompt
+                      (lambda () (abort-current-continuation t-kept 'first))
+                      inner (lambda (v) (set! seen (cons v seen)) v))))
+              (lambda ()
+                (if armed
+                    (begin (set! armed #f) (abort-current-continuation inner 'again)))))))
+    (define (inside n)
+      (if (= n 0)
+          (call-with-continuation-prompt region u-kept)
+          (call-with-continuation-prompt (lambda () (list (inside (- n 1)))) t-kept list)))
+    (inside 5)
+    (set! armed #t)
+    (let ((answer
+            (guard (e ((error-object? e) 'no-prompt))
+              (call-with-continuation-prompt (lambda () (list 'site (saved #f)))
+                t-kept (lambda (v) (list 'landed v))))))
+      (list answer seen))))
 
 ;; A before thunk is still at the place the jump comes from, as in Gauche: nothing
 ;; there has been left yet, and the place the jump goes to is not there yet.

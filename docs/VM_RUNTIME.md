@@ -1088,9 +1088,11 @@ intercepted at call dispatch time.
   instructions: `Call thunk` / `PopHandler` / `Return`. So the handler is in effect
   exactly while the thunk runs, whatever leaves the thunk or comes back to it: a
   continuation captured in the thunk ends the handler where it comes to stand, and
-  a jump out of it has the handlers of where it goes. The frame costs a
-  `with-exception-handler` a few instructions; until #922 the call left none, and
-  the handler ended when the stack fell to the depth it was installed at
+  a jump out of it has the handlers of where it goes. Until #922 the call left no
+  frame, and the handler ended when the stack fell to the depth it was installed
+  at. The frame and the chain's link cost an install about 230 machine
+  instructions, 40 cycles, and the link costs a raise about as much (Apple M4 Pro,
+  2026-12-28): 6% on a loop of nothing but `guard` and `raise`
 - `vm_raise_value()`: marks the handler as running and pushes `raise_step_stub` —
   three instructions, `Call handler` / `ResumeRaise` / `Return` — then returns. Both
   kinds of raise take that one shape; a register says which. **What the raise

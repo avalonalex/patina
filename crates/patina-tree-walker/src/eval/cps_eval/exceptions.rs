@@ -171,11 +171,11 @@ fn exit_in_progress(
             ContValue::CallWithValuesConsumer { original_cont, .. }
             | ContValue::ForceCache { original_cont, .. }
             | ContValue::ResumePrimitive { original_cont, .. }
+            | ContValue::DynamicWindSetup { original_cont, .. }
             | ContValue::DynamicWindCleanup { original_cont, .. }
             | ContValue::DynamicWindAfterDone { original_cont, .. }
             | ContValue::ExceptionHandlerCleanup { original_cont }
             | ContValue::RaiseHandlerReturn { original_cont, .. } => conts.push(original_cont),
-            ContValue::DynamicWindSetup { cleanup_cont, .. } => conts.push(cleanup_cont),
             ContValue::AbortLanding { cont, .. } => conts.push(cont),
             ContValue::Halt | ContValue::PromptBoundary { .. } => {}
         }

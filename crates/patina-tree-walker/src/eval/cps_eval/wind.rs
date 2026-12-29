@@ -33,10 +33,10 @@ impl<'a> CpsEvaluator<'a> {
     ///
     /// Each thunk runs in the dynamic environment of its own `dynamic-wind`
     /// call (R7RS §6.10): the wind stack below its record, and the handlers the
-    /// record holds. So a raise in an after-thunk reaches the
-    /// `guard` whose escape is running it, the guard's handler fires a second
-    /// time, and its second jump — starting from the stack this one had got
-    /// to — abandons this jump and runs the after-thunks still outstanding.
+    /// record holds. So a raise in an after-thunk reaches the `guard` whose
+    /// escape is running it, the guard's handler fires a second time, and its
+    /// second jump — starting from the stack this one had got to — abandons this
+    /// jump and runs the after-thunks still outstanding.
     /// That is the `finally` rule Track L §6 asked for: the after-thunk's
     /// exception replaces the one in flight, and unwinding continues.
     ///
@@ -118,7 +118,7 @@ impl<'a> CpsEvaluator<'a> {
     /// That is a jump to a continuation outside every extent — chibi's `exit`
     /// is exactly that, followed by `emergency-exit` — so it is one. The travel
     /// runs each after thunk innermost first, as a step whose continuation is
-    /// the jump and under the handler stack of its own `dynamic-wind` call, and
+    /// the jump and under the handlers of its own `dynamic-wind` call, and
     /// arriving at the [`ContValue::ExitLanding`] ends the process. An after
     /// thunk that escapes abandons the exit as it would any jump, and one that
     /// calls `exit` starts a new travel from where this one had got to.
