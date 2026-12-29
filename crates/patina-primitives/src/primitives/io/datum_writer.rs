@@ -3,9 +3,9 @@
 //! This module implements R7RS datum labels (#n= and #n#) for handling
 //! circular and shared structures in output operations.
 //!
-//! The write path walks values through the context (#706): `write_tagged`
-//! and `find_circular_tagged` for the compound types (pairs, vectors,
-//! strings), and the leaf object types (BigInt, Symbol, etc.) by their kind
+//! The write path walks values through the context (#706): the compound types
+//! (pairs, vectors, error objects) in two loops, `find_circular` and `write`,
+//! and the leaf object types (BigInt, Symbol, etc.) by their kind
 //! (`Cx::object_type`), each read through its own accessor: the writer is
 //! lent no object (#1053). `format_write` and its siblings take the context. A host that
 //! holds a word crosses it in first (`NoGcScope::cross`), as the interpreter's
@@ -383,10 +383,10 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         // function cannot render a nested value, so an error object's
         // irritants would be silently dropped here — which is the failure the
         // exhaustive match exists to prevent, arriving through a different
-        // door. Both callers that can render them intercept the exception
-        // first (`write_tagged`, `format_simple_recursive_tagged`), leaving
-        // only `format_tagged_leaf`'s numeric path, where a complex number's
-        // parts are never exceptions. A fourth caller must intercept it too;
+        // door. The caller that can render them intercepts the exception
+        // first (`DatumLabelWriter::write`), leaving only
+        // `format_tagged_leaf`'s numeric path, where a complex number's parts
+        // are never exceptions. A third caller must intercept it too;
         // the assertion is how that is found in a debug build, and the lossy
         // rendering below is what a release build degrades to rather than
         // panicking inside a formatter.
@@ -499,34 +499,76 @@ enum Entry {
     Seen,
 }
 
-/// Writer that handles circular/shared structures using datum labels
-pub(super) struct DatumLabelWriter<'a, 'gc> {
+/// What pass 1 still has to do.
+enum Search<'gc> {
+    /// Walk this value.
+    Visit(Value<'gc>),
+    /// Everything below the value at this address is walked: it is off the
+    /// path from the root.
+    Leave(usize),
+}
+
+/// What is still to be written of a datum whose beginning is.
+enum Rest<'gc> {
+    /// The cdr of a pair whose car is written, and the parenthesis that ends
+    /// the list.
+    Tail(Value<'gc>),
+    /// A vector's elements from this index on, and its parenthesis.
+    Elements(Value<'gc>, usize),
+    /// One irritant of an error object, after a space.
+    Irritant(Value<'gc>),
+    /// What ends a datum.
+    Close(char),
+}
+
+/// Which data the writer labels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Labelling {
+    /// Those that contain themselves: `write` and `display`.
+    Circular,
+    /// Those reached more than once as well: `write-shared`.
+    Shared,
+    /// None: `write-simple`, which makes no first pass and abbreviates no
+    /// `quote` either.
+    Nothing,
+}
+
+/// How many pairs, vectors and error objects `write-simple` opens before it
+/// looks whether the datum contains itself. Its text then has no end, and the
+/// writer would fill the memory with it.
+const SIMPLE_UNCHECKED: usize = 1 << 20;
+
+/// Writer that handles circular/shared structures using datum labels.
+///
+/// Both passes keep what they still have to do on a stack of their own
+/// ([`Search`], [`Rest`]) and never recurse, so a datum may be as deep as
+/// memory allows. They recursed until #668, a native frame or two a level, and
+/// a datum nested 25,000 deep overflowed the stack and aborted the process,
+/// which no `guard` can catch. A level is 16 bytes of the first stack and 24 of
+/// the second.
+struct DatumLabelWriter<'a, 'gc> {
     /// Maps pointer addresses to label numbers for circular structures
     labels: HashMap<usize, usize>,
     /// Set of addresses currently on the traversal stack (for detecting cycles)
     on_stack: HashMap<usize, bool>,
-    /// Scratch for pass 1's iterative walk down a cons chain. A field so that
-    /// walking many short lists costs one allocation, not one per list.
-    spine: Vec<usize>,
     /// Next label number to assign
     next_label: usize,
     /// Whether we're in display mode (strings without quotes, chars without #\)
     display_mode: bool,
-    /// Whether to label all shared structures (write-shared) or only circular (write)
-    label_shared: bool,
+    /// Which data get a label
+    labelling: Labelling,
     /// The context the values are read through
     cx: &'a Cx<'gc>,
 }
 
 impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
-    pub(super) fn new(display_mode: bool, label_shared: bool, cx: &'a Cx<'gc>) -> Self {
+    fn new(display_mode: bool, labelling: Labelling, cx: &'a Cx<'gc>) -> Self {
         Self {
             labels: HashMap::new(),
             on_stack: HashMap::new(),
-            spine: Vec::new(),
             next_label: 0,
             display_mode,
-            label_shared,
+            labelling,
             cx,
         }
     }
@@ -577,7 +619,7 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
             // Reached again, but not from within itself: shared, not
             // circular. Only `write-shared` labels these.
             Entry::Seen => {
-                if self.label_shared {
+                if self.labelling == Labelling::Shared {
                     self.assign_label(addr);
                 }
                 false
@@ -586,95 +628,184 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
         }
     }
 
-    /// Find circular structures starting from a value (primary path).
-    /// Only recurses into compound types (pairs, vectors, error objects).
-    /// Immediate types, strings, and closures have no sub-structure.
-    pub(super) fn find_circular_tagged(&mut self, tv: Value<'gc>) {
-        if tv.is_pair() {
-            // The cdr chain is walked, not recursed into. A list's spine is
-            // length, not nesting, and spending a frame per element on it is
-            // what made `(write <100_000-element list>)` abort the process —
-            // a stack overflow, which is not a Scheme error and which no
-            // `guard` can catch. Only the cars recurse.
-            //
-            // Every pair of the spine stays on `on_stack` until the walk
-            // ends, which is what the recursion's unwind did; the addresses
-            // are cleared together at the end. `spine` is a field rather than
-            // a local so that a datum full of small lists does not allocate
-            // once per list.
-            let base = self.spine.len();
-            let mut current = tv;
-            loop {
-                let addr = current.raw() as usize;
-                if !self.visit(addr) {
-                    break;
-                }
-                self.spine.push(addr);
+    /// Whether `tv` is of a kind the writer descends into: a pair, a vector
+    /// or an error object. Immediates, strings, closures and the rest have
+    /// nothing below them that is written.
+    ///
+    /// An error object is one of them because its irritants are ordinary
+    /// values that the writer prints, so it is labelled on the same terms as
+    /// the pair and the vector. Including cycles. An earlier comment reasoned
+    /// that an exception could not be part of one, because `alloc_exception`
+    /// takes its irritants by value and nothing mutates them afterwards. That
+    /// is true of the `Vec` and false of the values in it — an irritant is an
+    /// ordinary mutable pair:
+    ///
+    ///   (define xs (list 1))
+    ///   (define e (guard (c (#t c)) (error "boom" xs)))
+    ///   (set-car! xs e)          ; e -> xs -> e
+    ///
+    /// which aborted the process on `(write e)`, `(display e)` and on
+    /// reporting `(raise e)`.
+    fn descends_into(&self, tv: Value<'gc>) -> bool {
+        tv.is_pair() || tv.is_vector() || (tv.is_object() && self.is_exception(tv))
+    }
 
-                let (car_tv, cdr_tv) = self.cx.get_pair(current);
-                self.find_circular_tagged(car_tv);
-                if !cdr_tv.is_pair() {
-                    self.find_circular_tagged(cdr_tv);
-                    break;
-                }
-                current = cdr_tv;
-            }
-            for i in base..self.spine.len() {
-                self.on_stack.insert(self.spine[i], false);
-            }
-            self.spine.truncate(base);
-        } else if tv.is_vector() {
-            let addr = tv.raw() as usize;
-            if !self.visit(addr) {
-                return;
-            }
-            let elements: Vec<Value<'gc>> = self.cx.vector_elements(tv).to_vec();
-            for elem_tv in &elements {
-                self.find_circular_tagged(*elem_tv);
-            }
-            self.on_stack.insert(addr, false);
-        } else if tv.is_object() && self.is_exception(tv) {
-            // An error object's irritants are ordinary values that the writer
-            // prints, so it is labelled on the same terms as the pair and the
-            // vector above: the rule is about what the writer descends into.
-            //
-            // Including cycles. An earlier comment here reasoned that an
-            // exception could not be part of one, because `alloc_exception`
-            // takes its irritants by value and nothing mutates them
-            // afterwards. That is true of the `Vec` and false of the values
-            // in it — an irritant is an ordinary mutable pair:
-            //
-            //   (define xs (list 1))
-            //   (define e (guard (c (#t c)) (error "boom" xs)))
-            //   (set-car! xs e)          ; e -> xs -> e
-            //
-            // which aborted the process on `(write e)`, `(display e)` and on
-            // reporting `(raise e)`.
-            let addr = tv.raw() as usize;
-            if !self.visit(addr) {
-                return;
-            }
-            let irritants = self.cx.exception_irritants(tv).unwrap_or_default();
-            for irritant in irritants {
-                self.find_circular_tagged(irritant);
-            }
-            self.on_stack.insert(addr, false);
+    /// Find circular structures starting from a value.
+    ///
+    /// Depth first, a value's parts in the order they are written, since that
+    /// is the order the labels are numbered in. What is still to be walked is
+    /// pushed last part first.
+    fn find_circular(&mut self, tv: Value<'gc>) {
+        if !self.descends_into(tv) {
+            return;
         }
-        // Immediate types, strings, closures, other objects: no compound structure to traverse
+        let mut pending = vec![Search::Visit(tv)];
+        while let Some(next) = pending.pop() {
+            let tv = match next {
+                Search::Visit(tv) => tv,
+                Search::Leave(addr) => {
+                    self.on_stack.insert(addr, false);
+                    continue;
+                }
+            };
+            let addr = tv.raw() as usize;
+            if !self.visit(addr) {
+                continue;
+            }
+            pending.push(Search::Leave(addr));
+            if tv.is_pair() {
+                let (car_tv, cdr_tv) = self.cx.get_pair(tv);
+                for part in [cdr_tv, car_tv] {
+                    if self.descends_into(part) {
+                        pending.push(Search::Visit(part));
+                    }
+                }
+            } else if tv.is_vector() {
+                for part in self.cx.vector_elements(tv).iter().rev() {
+                    if self.descends_into(part) {
+                        pending.push(Search::Visit(part));
+                    }
+                }
+            } else {
+                let irritants = self.cx.exception_irritants(tv).unwrap_or_default();
+                for part in irritants.into_iter().rev() {
+                    if self.descends_into(part) {
+                        pending.push(Search::Visit(part));
+                    }
+                }
+            }
+        }
     }
 
     // =========================================================================
     // Pass 2: Write with labels
     // =========================================================================
 
-    /// Write a value with datum labels (primary path).
-    /// Handles immediate types and native heap types directly.
-    pub(super) fn write_tagged(
-        &self,
-        tv: Value<'gc>,
-        out: &mut String,
-        emitted: &mut HashSet<usize>,
-    ) {
+    /// Write `root` with the labels pass 1 gave. `None` where it is written
+    /// without labels and contains itself, so that its text has no end.
+    fn write(&self, root: Value<'gc>) -> Option<String> {
+        let mut out = String::new();
+        let mut emitted = HashSet::new();
+        let mut opened = 0;
+        // What is written next, and what comes after it, innermost last.
+        let mut next = Some(root);
+        let mut rest = Vec::new();
+        loop {
+            if opened == SIMPLE_UNCHECKED && self.labelling == Labelling::Nothing {
+                // Asked once: `opened` goes on from here.
+                opened += 1;
+                if contains_itself(self.cx, root) {
+                    return None;
+                }
+            }
+            let Some(tv) = next.take() else {
+                match rest.pop() {
+                    None => return Some(out),
+                    Some(Rest::Tail(cdr_tv)) => {
+                        if cdr_tv.is_null() {
+                            // End of a proper list.
+                            out.push(')');
+                        } else if cdr_tv.is_pair() && !self.is_labelled(cdr_tv) {
+                            // An unlabelled tail continues the list inline.
+                            opened += 1;
+                            out.push(' ');
+                            let (car_tv, cdr_tv) = self.cx.get_pair(cdr_tv);
+                            rest.push(Rest::Tail(cdr_tv));
+                            next = Some(car_tv);
+                        } else {
+                            // An improper tail is written as itself, after a
+                            // dot. So is a *labelled* one, because a label has
+                            // to be written where the pair it names is:
+                            // `(1 . #0=(2 3 . #0#))`.
+                            out.push_str(" . ");
+                            rest.push(Rest::Close(')'));
+                            next = Some(cdr_tv);
+                        }
+                    }
+                    Some(Rest::Elements(vector, index)) => {
+                        next = self.cx.vector_elements(vector).get(index);
+                        if next.is_none() {
+                            out.push(')');
+                        } else {
+                            if index > 0 {
+                                out.push(' ');
+                            }
+                            rest.push(Rest::Elements(vector, index + 1));
+                        }
+                    }
+                    Some(Rest::Irritant(irritant)) => {
+                        out.push(' ');
+                        next = Some(irritant);
+                    }
+                    Some(Rest::Close(end)) => out.push(end),
+                }
+                continue;
+            };
+
+            if !self.descends_into(tv) {
+                self.write_leaf(tv, &mut out);
+                continue;
+            }
+            // Before the contents are read: a back-reference writes `#n#` and
+            // nothing else, so a second occurrence must not pay to copy a
+            // message and irritants it will throw away.
+            if self.emit_label(tv, &mut out, &mut emitted) {
+                continue;
+            }
+            opened += 1;
+            if tv.is_pair() {
+                if let Some((prefix, quoted)) = self.quote_shorthand(tv) {
+                    out.push_str(prefix);
+                    next = Some(quoted);
+                    continue;
+                }
+                out.push('(');
+                let (car_tv, cdr_tv) = self.cx.get_pair(tv);
+                rest.push(Rest::Tail(cdr_tv));
+                next = Some(car_tv);
+            } else if tv.is_vector() {
+                out.push_str("#(");
+                rest.push(Rest::Elements(tv, 0));
+            } else {
+                // An error object is rendered here rather than in
+                // `format_leaf_object` because only this function can render
+                // it properly: the irritants get the ambient display/write
+                // mode and the datum labels, the same treatment a vector's
+                // elements get.
+                let (_, message, irritants) = self
+                    .cx
+                    .get_exception(tv)
+                    .expect("neither a pair nor a vector");
+                out.push_str(ERROR_OBJECT_OPEN);
+                out.push_str(&message);
+                rest.push(Rest::Close('>'));
+                rest.extend(irritants.into_iter().rev().map(Rest::Irritant));
+            }
+        }
+    }
+
+    /// Write a value the writer does not descend into.
+    fn write_leaf(&self, tv: Value<'gc>, out: &mut String) {
         // Immediate types — format directly
         if tv.is_fixnum() {
             out.push_str(&tv.as_fixnum_unchecked().to_string());
@@ -707,40 +838,6 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
             return;
         }
 
-        // Native heap pair
-        if tv.is_pair() {
-            if self.emit_label(tv, out, emitted) {
-                return;
-            }
-
-            if self.write_quote_shorthand_tagged(tv, out, emitted) {
-                return;
-            }
-
-            out.push('(');
-            self.write_tagged_list_contents(tv, out, emitted);
-            out.push(')');
-            return;
-        }
-
-        // Native heap vector
-        if tv.is_vector() {
-            if self.emit_label(tv, out, emitted) {
-                return;
-            }
-
-            let elements: Vec<Value<'gc>> = self.cx.vector_elements(tv).to_vec();
-            out.push_str("#(");
-            for (i, elem_tv) in elements.iter().enumerate() {
-                if i > 0 {
-                    out.push(' ');
-                }
-                self.write_tagged(*elem_tv, out, emitted);
-            }
-            out.push(')');
-            return;
-        }
-
         // Native heap string
         if tv.is_string() {
             let chars = self.cx.string_chars(tv);
@@ -765,34 +862,6 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
                 }
                 out.push('"');
             }
-            return;
-        }
-
-        // An error object is the one "leaf" holding values the writer prints.
-        // It is rendered here rather than in `format_leaf_object` because only
-        // this function can render them properly: the irritants get the
-        // ambient display/write mode and the datum labels, the same treatment
-        // a vector's elements get.
-        // `is_exception` first, and `emit_label` before the contents are
-        // extracted: a back-reference writes `#n#` and nothing else, so a
-        // second occurrence must not pay to copy a message and irritants it
-        // will throw away.
-        if self.is_exception(tv) {
-            if self.emit_label(tv, out, emitted) {
-                return;
-            }
-            let (message, irritants) = self
-                .cx
-                .get_exception(tv)
-                .map(|(_, message, irritants)| (message, irritants))
-                .expect("is_exception just said so");
-            out.push_str(ERROR_OBJECT_OPEN);
-            out.push_str(&message);
-            for irritant in irritants {
-                out.push(' ');
-                self.write_tagged(irritant, out, emitted);
-            }
-            out.push('>');
             return;
         }
 
@@ -845,102 +914,28 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
         self.cx.is_exception(tv)
     }
 
-    /// Write list contents from a native heap pair.
-    fn write_tagged_list_contents(
-        &self,
-        tv: Value<'gc>,
-        out: &mut String,
-        emitted: &mut HashSet<usize>,
-    ) {
-        // The spine is walked, not recursed into: no tail costs a frame, so
-        // depth is the datum's nesting and never its length. `write` on a
-        // 100_000-element list used to abort the process, and a stack
-        // overflow is not a Scheme error — no `guard` can catch it.
-        //
-        // A *labelled* tail leaves the list notation, because a label has to
-        // be written where the pair it names is written: `(1 . #0=(2 3 .
-        // #0#))`. That opens a paren, so it looks like it has to recurse —
-        // but the paren only has to be *closed* eventually, not closed by a
-        // returning call. Counting the ones still open and emitting them at
-        // the end keeps a fully shared spine flat too, which is what
-        // `write-shared` produces from a list consed with all of its tails.
-        let mut deferred_closes = 0usize;
-        let mut current = tv;
-        loop {
-            let (car_tv, cdr_tv) = self.cx.get_pair(current);
-
-            self.write_tagged(car_tv, out, emitted);
-
-            // End of a proper list.
-            if cdr_tv.is_null() {
-                break;
-            }
-
-            // An improper tail is written as itself, after a dot.
-            if !cdr_tv.is_pair() {
-                out.push_str(" . ");
-                self.write_tagged(cdr_tv, out, emitted);
-                break;
-            }
-
-            // An unlabelled tail continues the list inline — the common case,
-            // and the one that must not nest.
-            if !self.is_labelled(cdr_tv) {
-                out.push(' ');
-                current = cdr_tv;
-                continue;
-            }
-
-            out.push_str(" . ");
-            // Already written once: a back-reference finishes the datum.
-            if self.emit_label(cdr_tv, out, emitted) {
-                break;
-            }
-            // `#n='x` is self-contained, so there is no paren to defer.
-            if self.write_quote_shorthand_tagged(cdr_tv, out, emitted) {
-                break;
-            }
-            out.push('(');
-            deferred_closes += 1;
-            current = cdr_tv;
-        }
-
-        for _ in 0..deferred_closes {
-            out.push(')');
-        }
-    }
-
-    /// Write `(quote x)` as `'x`, and the same for the other three prefixes,
-    /// reporting whether it applied. Nothing is written unless it does.
+    /// The prefix and the datum of `(quote x)`, which is written `'x`, and the
+    /// same for the other three prefixes. `None` for any other pair.
     ///
-    /// Writes into the caller's `emitted` set: the shorthand is part of the
-    /// enclosing datum, so it has to know which labels that datum has already
-    /// defined. Rendering it separately defines one label twice (issue #188).
-    ///
-    /// Runs for every pair the writer meets, so the cheap disqualifier — the
+    /// Asked of every pair the writer opens, so the cheap disqualifier — the
     /// car is not one of four symbols — is tested before anything else is
     /// read.
-    fn write_quote_shorthand_tagged(
-        &self,
-        tv: Value<'gc>,
-        out: &mut String,
-        emitted: &mut HashSet<usize>,
-    ) -> bool {
-        let prefix = match self.cx.get_symbol_or_identifier_name(self.cx.car(tv)) {
-            Some("quote") => Some("'"),
-            Some("quasiquote") => Some("`"),
-            Some("unquote") => Some(","),
-            Some("unquote-splicing") => Some(",@"),
-            _ => None,
-        };
-        let Some(prefix) = prefix else {
-            return false;
+    fn quote_shorthand(&self, tv: Value<'gc>) -> Option<(&'static str, Value<'gc>)> {
+        if self.labelling == Labelling::Nothing {
+            return None;
+        }
+        let prefix = match self.cx.get_symbol_or_identifier_name(self.cx.car(tv))? {
+            "quote" => "'",
+            "quasiquote" => "`",
+            "unquote" => ",",
+            "unquote-splicing" => ",@",
+            _ => return None,
         };
 
         // The cdr must be a single-element list: a pair, with a null cdr...
         let cdr_tv = self.cx.cdr(tv);
         if !cdr_tv.is_pair() {
-            return false;
+            return None;
         }
 
         // ...and carrying no label, because `'x` writes no pair for it and a
@@ -948,18 +943,19 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
         // through the list notation, which has somewhere to put it:
         // `(quote . #0=((1)))`, which is what chibi and Gauche both answer.
         if self.is_labelled(cdr_tv) {
-            return false;
+            return None;
         }
 
-        let (inner_car, inner_cdr) = self.cx.get_pair(cdr_tv);
-        if !inner_cdr.is_null() {
-            return false;
-        }
-
-        out.push_str(prefix);
-        self.write_tagged(inner_car, out, emitted);
-        true
+        let (quoted, end) = self.cx.get_pair(cdr_tv);
+        end.is_null().then_some((prefix, quoted))
     }
+}
+
+/// Whether a datum contains itself.
+fn contains_itself<'gc>(cx: &Cx<'gc>, tv: Value<'gc>) -> bool {
+    let mut search = DatumLabelWriter::new(false, Labelling::Circular, cx);
+    search.find_circular(tv);
+    !search.labels.is_empty()
 }
 
 // =============================================================================
@@ -968,22 +964,23 @@ impl<'a, 'gc> DatumLabelWriter<'a, 'gc> {
 
 /// Format a value for write (machine-readable, datum labels for circular only)
 pub fn format_write<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> String {
-    format_labelled(cx, v, false, false)
+    format_labelled(cx, v, false, Labelling::Circular)
 }
 
 /// Format a value for display (human-readable, datum labels for circular only)
 pub fn format_display<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> String {
-    format_labelled(cx, v, true, false)
+    format_labelled(cx, v, true, Labelling::Circular)
 }
 
 /// Format a value for write-shared (datum labels for all shared)
 pub(super) fn format_write_shared<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> String {
-    format_labelled(cx, v, false, true)
+    format_labelled(cx, v, false, Labelling::Shared)
 }
 
-/// Format a value for write-simple (no datum labels)
-pub(super) fn format_write_simple<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> String {
-    format_simple_recursive_tagged(cx, v, false)
+/// Format a value for write-simple (no datum labels). `None` for a datum that
+/// contains itself, whose text would have no end.
+pub(super) fn format_write_simple<'gc>(cx: &Cx<'gc>, v: Value<'gc>) -> Option<String> {
+    DatumLabelWriter::new(false, Labelling::Nothing, cx).write(v)
 }
 
 /// The writers on a word, for this module's tests, which hold words: each
@@ -1000,7 +997,9 @@ fn format_write_shared_tagged(tv: TaggedValue, heap: &patina_core::SharedHeap) -
 
 #[cfg(test)]
 fn format_write_simple_tagged(tv: TaggedValue, heap: &patina_core::SharedHeap) -> String {
-    patina_core::NoGcScope::cross(heap, [tv], |cx, [v]| format_write_simple(cx, v))
+    patina_core::NoGcScope::cross(heap, [tv], |cx, [v]| {
+        format_write_simple(cx, v).expect("a datum without a cycle")
+    })
 }
 
 /// The two passes of a labelled write: find the labels, then write.
@@ -1008,139 +1007,13 @@ fn format_labelled<'gc>(
     cx: &Cx<'gc>,
     v: Value<'gc>,
     display_mode: bool,
-    label_shared: bool,
+    labelling: Labelling,
 ) -> String {
-    let mut writer = DatumLabelWriter::new(display_mode, label_shared, cx);
-    writer.find_circular_tagged(v);
-
-    let mut output = String::new();
-    let mut emitted = HashSet::new();
-    writer.write_tagged(v, &mut output, &mut emitted);
-    output
-}
-
-// =============================================================================
-// Simple recursive formatting (no circular structure handling)
-// =============================================================================
-
-/// Format a value without circular structure handling (primary path).
-/// Handles immediate types and native heap types directly.
-fn format_simple_recursive_tagged<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display: bool) -> String {
-    // Immediate types
-    if tv.is_fixnum() {
-        return tv.as_fixnum_unchecked().to_string();
-    }
-    if tv.is_null() {
-        return "()".to_string();
-    }
-    if tv.is_boolean() {
-        return if tv.as_bool_unchecked() { "#t" } else { "#f" }.to_string();
-    }
-    if tv.is_char() {
-        if display {
-            return tv.as_char_unchecked().to_string();
-        }
-        // TaggedValue::Display handles named chars (#\space, #\newline, etc.)
-        return tv.to_string();
-    }
-    if tv.is_eof() {
-        return "#<eof>".to_string();
-    }
-    if tv == Value::UNSPECIFIED {
-        return "#<unspecified>".to_string();
-    }
-
-    // Native heap pair
-    if tv.is_pair() {
-        let (car_tv, cdr_tv) = cx.get_pair(tv);
-        let mut result = String::from("(");
-        result.push_str(&format_simple_recursive_tagged(cx, car_tv, display));
-        format_simple_list_tail(cx, cdr_tv, &mut result, display);
-        result.push(')');
-        return result;
-    }
-
-    // Native heap vector
-    if tv.is_vector() {
-        let elements: Vec<Value<'gc>> = cx.vector_elements(tv).to_vec();
-        let mut result = String::from("#(");
-        for (i, elem_tv) in elements.iter().enumerate() {
-            if i > 0 {
-                result.push(' ');
-            }
-            result.push_str(&format_simple_recursive_tagged(cx, *elem_tv, display));
-        }
-        result.push(')');
-        return result;
-    }
-
-    // Native heap string
-    if tv.is_string() {
-        let chars = cx.string_chars(tv);
-        if display {
-            return chars.to_utf8();
-        }
-        let mut result = String::from("\"");
-        for c in chars.iter() {
-            match c {
-                '"' => result.push_str("\\\""),
-                '\\' => result.push_str("\\\\"),
-                '\n' => result.push_str("\\n"),
-                '\r' => result.push_str("\\r"),
-                '\t' => result.push_str("\\t"),
-                c if c.is_control() => {
-                    result.push_str(&format!("\\x{:02x};", c as u32));
-                }
-                c => result.push(c),
-            }
-        }
-        result.push('"');
-        return result;
-    }
-
-    // Leaf kinds
-    // See `write_tagged` for why the error object is rendered here. This is
-    // `write-simple`'s path, so its irritants get no datum labels — R7RS
-    // §6.13.3 lets `write-simple` diverge on a cycle, and a circular irritant
-    // is a cycle like any other.
-    if let Some((_, message, irritants)) = cx.get_exception(tv) {
-        let mut result = String::from(ERROR_OBJECT_OPEN);
-        result.push_str(&message);
-        for irritant in irritants {
-            result.push(' ');
-            result.push_str(&format_simple_recursive_tagged(cx, irritant, display));
-        }
-        result.push('>');
-        return result;
-    }
-    let mut result = String::new();
-    format_leaf_object(cx, tv, display, &mut result);
-    result
-}
-
-/// Format remaining list elements (cdr chain) in simple mode.
-fn format_simple_list_tail<'gc>(
-    cx: &Cx<'gc>,
-    start: Value<'gc>,
-    result: &mut String,
-    display: bool,
-) {
-    let mut cdr_tv = start;
-    loop {
-        if cdr_tv.is_null() {
-            break;
-        } else if cdr_tv.is_pair() {
-            let (car, next) = cx.get_pair(cdr_tv);
-            result.push(' ');
-            result.push_str(&format_simple_recursive_tagged(cx, car, display));
-            cdr_tv = next;
-        } else {
-            // Non-pair, non-null — dotted pair
-            result.push_str(" . ");
-            result.push_str(&format_simple_recursive_tagged(cx, cdr_tv, display));
-            break;
-        }
-    }
+    let mut writer = DatumLabelWriter::new(display_mode, labelling, cx);
+    writer.find_circular(v);
+    writer
+        .write(v)
+        .expect("a cycle has a label, so its text ends")
 }
 
 #[cfg(test)]
@@ -1194,6 +1067,28 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// `write-simple` looks for a cycle once, after [`SIMPLE_UNCHECKED`]
+    /// pairs, and only a cycle stops it: not a part written many times, and
+    /// not a list that is only long.
+    #[test]
+    fn write_simple_refuses_a_cycle_and_nothing_else() {
+        let heap = patina_core::new_shared_heap();
+        patina_core::NoGcScope::with_cx(&heap, |cx| {
+            let part = cx.alloc_pair(Value::fixnum(1), Value::NULL);
+            let mut list = Value::NULL;
+            for _ in 0..SIMPLE_UNCHECKED {
+                list = cx.alloc_pair(part, list);
+            }
+            let text = format_write_simple(cx, list).expect("no cycle");
+            assert_eq!(text.len(), 4 * SIMPLE_UNCHECKED + 1);
+
+            // The cycle is in the last thing written.
+            cx.set_cdr(part, list);
+            assert_eq!(format_write_simple(cx, list), None);
+            assert!(format_write(cx, list).starts_with("#0=((1 . #0#) (1 . #0#)"));
+        });
     }
 
     #[test]

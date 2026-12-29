@@ -2303,8 +2303,6 @@ source runs 70 to 130 times as fast. So it would make a good benchmark for a [JI
 - `quote` drops the positions of what it quotes. A message can therefore name the theorem and the tactic and show the
   goal, but it cannot point into the statement. A form that keeps positions belongs to the plan for
   [`syntax-case`](../PRD/macro/SYNTAX_CASE_DESIGN.md).
-- `write` stops the process on data nested about 25,000 deep ([#668](https://github.com/avalonalex/patina/issues/668)),
-  so a proof of that depth cannot be written out for the second check.
 
 **What Patina could do later, if somebody needs it.** Positions in quoted terms, as said. Keeping programs away from the
 `%record…` procedures, which `(scheme base)` and `(patina internal records)` hand out. It would have to be all of them:
