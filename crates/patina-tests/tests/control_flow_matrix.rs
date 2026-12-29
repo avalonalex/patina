@@ -93,12 +93,9 @@
 //! al., ICFP 2007 §3.3, which Racket implements, and with the bug Guile
 //! 2.2.0's NEWS records fixing (its delimited continuations had captured the
 //! whole handler stack); re-run [`dump_programs`]'s Guile files under Guile 3
-//! to measure them. The rows cover a raise in the resumed body only. A wind
-//! record captured inside the prompt still carries the whole handler stack
-//! of its own `dynamic-wind` call, outer handlers included, and an escape out
-//! of a resumed region runs its `after` thunk under them, where a normal exit
-//! runs it under the invoke site's: the same on both backends, and the
-//! owner's question on #945, which no row here pins. Gauche 0.9.15, run through a shim spelling the prompt API with
+//! to measure them. The rows cover a raise in the resumed body only; the wind
+//! thunks of a resumed region, which #945 asked about, have rows in
+//! `prompts.scm`. Gauche 0.9.15, run through a shim spelling the prompt API with
 //! `(gauche partcont)`'s `reset` and `shift`, answers `outer` on three
 //! spellings — its partial continuations carry the whole handler stack, as
 //! Guile's did before 2.2 — and `((out in out in) (in out in out))` on
@@ -129,6 +126,20 @@
 //! documented semantics: a handler is installed for the extent of its thunk.
 //! Every program written for chibi and Gauche was run again that day, and
 //! answers as its row records.
+//!
+//! **The `abort-from-handler` and `abort+after-inner-abort` rows (2026-12-28,
+//! #922 and #1273)** ask what an abort leaves behind. In the first a handler
+//! outside a prompt aborts to it, and is still installed: in the prompt's
+//! handler and after the prompt. Both backends had lost it. In the second the
+//! `after` thunk that an abort runs aborts to a prompt inside the extent, which
+//! has been left, so that there is no such prompt. Both backends found it, and
+//! the body they had left went on. These programs only escape to their prompts,
+//! so chibi 0.12 and Gauche 0.9.15 ran them with prompts spelled by `call/cc`
+//! and `dynamic-wind` ([`ESCAPE_PROMPT_SHIM`]). Both answer the first as here,
+//! and Gauche the second; there chibi runs the `after` thunk again, as in its
+//! other escapes out of one. Gauche has these procedures in `(gauche base)` as
+//! well: with those it answers the second as here, and the first with an error
+//! of its own, `attempt to return from a ghost continuation`.
 //!
 //! # Re-measuring
 //!
@@ -318,6 +329,13 @@ enum Transfer {
     /// Raise continuably in the body, inside a prompt, to a handler installed
     /// outside it, then again once the prompt has returned (#1201).
     RaiseInPrompt,
+    /// Raise in the body to a handler installed outside the prompt, which
+    /// aborts to it; then raise continuably in the prompt's handler and once
+    /// the prompt has returned (#922).
+    AbortFromHandler,
+    /// [`Transfer::Abort`], from inside a second prompt in the body, to which
+    /// the after thunk then aborts (#1273).
+    AbortThenAbortInside,
 }
 
 impl Extent {
@@ -376,11 +394,13 @@ impl Transfer {
             Transfer::ReenterHandlerTail => "reenter+handler-tail",
             Transfer::ResumeHandlerTail => "resume+handler-tail",
             Transfer::RaiseInPrompt => "raise-in-prompt",
+            Transfer::AbortFromHandler => "abort-from-handler",
+            Transfer::AbortThenAbortInside => "abort+after-inner-abort",
         }
     }
     /// Whether the shape needs the prompt API — which chibi does not have,
     /// nor Gauche in full, so [`dump_programs`] writes no file for them but
-    /// those of [`Transfer::gauche_has_a_shim`], and which the tree-walker
+    /// those of [`Transfer::prompt_shim`], and which the tree-walker
     /// did not have until 2026-09-04.
     fn needs_prompts(self) -> bool {
         matches!(
@@ -397,11 +417,21 @@ impl Transfer {
                 | Transfer::ResumeUnderOtherHandler
                 | Transfer::ResumeHandlerTail
                 | Transfer::RaiseInPrompt
+                | Transfer::AbortFromHandler
+                | Transfer::AbortThenAbortInside
         )
     }
-    /// The prompt shapes Gauche is an oracle of, under [`GAUCHE_PROMPT_SHIM`].
-    fn gauche_has_a_shim(self) -> bool {
-        matches!(self, Transfer::ResumeHandlerTail | Transfer::RaiseInPrompt)
+    /// What `oracle` needs in front of a prompt shape to be asked it at all.
+    fn prompt_shim(self, oracle: &str) -> Option<&'static str> {
+        match (self, oracle) {
+            (Transfer::ResumeHandlerTail | Transfer::RaiseInPrompt, "gauche") => {
+                Some(GAUCHE_PROMPT_SHIM)
+            }
+            (Transfer::AbortFromHandler | Transfer::AbortThenAbortInside, "chibi" | "gauche") => {
+                Some(ESCAPE_PROMPT_SHIM)
+            }
+            _ => None,
+        }
     }
     /// Whether the program installs a handler, for which `racket/base` has no
     /// `with-exception-handler`.
@@ -413,6 +443,8 @@ impl Transfer {
                 | Transfer::ReenterHandlerTail
                 | Transfer::ResumeHandlerTail
                 | Transfer::RaiseInPrompt
+                | Transfer::AbortFromHandler
+                | Transfer::AbortThenAbortInside
         )
     }
 }
@@ -446,6 +478,8 @@ const TRANSFERS: &[Transfer] = &[
     Transfer::ReenterHandlerTail,
     Transfer::ResumeHandlerTail,
     Transfer::RaiseInPrompt,
+    Transfer::AbortFromHandler,
+    Transfer::AbortThenAbortInside,
 ];
 
 /// One point in the space.
@@ -526,7 +560,7 @@ const PATINA_PRELUDE: &str = "(define (abort/k tag v)\n\
      \x20   tag))\n";
 
 /// What Gauche needs in front of a prompt program it is an oracle of
-/// ([`Transfer::gauche_has_a_shim`]): Patina's prompt API in terms of
+/// ([`Transfer::prompt_shim`]): Patina's prompt API in terms of
 /// `(gauche partcont)`'s `reset` and `shift`. The handler of an `abort/k`
 /// goes in the tag, since `shift` takes the code to run in place of the
 /// region where Patina's prompt names it.
@@ -536,6 +570,23 @@ const GAUCHE_PROMPT_SHIM: &str = "(import (scheme base) (scheme write) (gauche p
      \x20 (vector-set! tag 1 handler)\n\
      \x20 (reset (body)))\n\
      (define (abort/k tag v) (shift k ((vector-ref tag 1) v k)))\n";
+
+/// Prompts for a program that only escapes to them: the prompt is a full
+/// continuation, which the abort invokes with the call of the handler. A prompt
+/// is there while its body runs, and not while a jump has left it.
+const ESCAPE_PROMPT_SHIM: &str = "(import (scheme base) (scheme write))\n\
+     (define (make-continuation-prompt-tag name) (vector name '()))\n\
+     (define (call-with-continuation-prompt body tag handler)\n\
+     \x20 (let ((outside (vector-ref tag 1)))\n\
+     \x20   ((call/cc\n\
+     \x20      (lambda (k)\n\
+     \x20        (let ((inside (cons (lambda (v) (k (lambda () (handler v)))) outside)))\n\
+     \x20          (dynamic-wind\n\
+     \x20            (lambda () (vector-set! tag 1 inside))\n\
+     \x20            (lambda () (let ((r (body))) (lambda () r)))\n\
+     \x20            (lambda () (vector-set! tag 1 outside)))))))))\n\
+     (define (abort-current-continuation tag v)\n\
+     \x20 (if (null? (vector-ref tag 1)) (error \"no prompt\") ((car (vector-ref tag 1)) v)))\n";
 
 /// The program for one shape, as Patina runs it: [`PATINA_PRELUDE`] in front
 /// of [`program`]'s text.
@@ -585,6 +636,11 @@ fn program(shape: &Shape) -> String {
              (lambda () (abort/k t 'ab))))) (list v (raise-continuable 'c)))"
         }
         Transfer::RaiseInPrompt => "(list 'got (raise-continuable 'b))",
+        Transfer::AbortFromHandler => "(list 'got (raise 'b))",
+        Transfer::AbortThenAbortInside => {
+            "(list 'got (call-with-continuation-prompt \
+             (lambda () (abort-current-continuation t 'ab)) ti (lambda (v . _) (list 'in v))))"
+        }
     };
     // Thunk-capture transfers log both sides of the capture, distinguishing
     // resuming its remainder from incorrectly restarting the whole thunk.
@@ -614,6 +670,10 @@ fn program(shape: &Shape) -> String {
             "(note 'out-1) (abort-current-continuation t 'ab) (note 'out-2)"
         }
         Transfer::ResumeFromAfter => "(note 'out-1) (abort/k t 'ab) (note 'out-2)",
+        Transfer::AbortThenAbortInside => {
+            "(note 'out-1) (when (= n 0) (set! n 1) (abort-current-continuation ti 'back)) \
+             (note 'out-2)"
+        }
         _ => out,
     };
     let core = positioned(shape, &extent(shape, before, body, after));
@@ -688,6 +748,21 @@ fn program(shape: &Shape) -> String {
              (define r (with-exception-handler (lambda (c) 'outer) (lambda () \
              (let ((v (call-with-continuation-prompt (lambda () {core}) t (lambda (v . _) (list 'h v))))) \
              (list v (raise-continuable 'c))))))\n(list r (reverse log))"
+        ),
+        Transfer::AbortFromHandler => format!(
+            "{prelude}\n(define t (make-continuation-prompt-tag 'p))\n\
+             (define r (with-exception-handler \
+             (lambda (c) (if (eq? c 'b) (abort-current-continuation t 'ab) (list 'outer c))) (lambda () \
+             (let ((v (call-with-continuation-prompt (lambda () {core}) t \
+             (lambda (v . _) (list 'h v (raise-continuable 'd)))))) \
+             (list v (raise-continuable 'c))))))\n(list r (reverse log))"
+        ),
+        Transfer::AbortThenAbortInside => format!(
+            "{prelude}\n(define t (make-continuation-prompt-tag 'p))\n\
+             (define ti (make-continuation-prompt-tag 'inside))\n(define n 0)\n\
+             (define r (guard (e ((error-object? e) 'no-prompt)) \
+             (call-with-continuation-prompt (lambda () {core}) t (lambda (v . _) (list 'h v)))))\n\
+             (list r (reverse log))"
         ),
         Transfer::ResumeThenReenterThunk => format!(
             "{prelude}\n(define t (make-continuation-prompt-tag 'p))\n(define k* #f)\n\
@@ -1011,6 +1086,34 @@ const MATRIX: &[Shape] = &[
     Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::RaiseInPrompt,
             correct: "(((w (got outer)) outer) (in out))", vm: "(((w (got outer)) outer) (in out))", tw: "(((w (got outer)) outer) (in out))",
             oracles: "gauche", issue: "" },
+    // A handler that aborted was gone, in the prompt's handler and after the
+    // prompt: an uncaught error.
+    Shape { extent: Extent::Head, position: Position::Tail, transfer: Transfer::AbortFromHandler,
+            correct: "(((h ab (outer d)) (outer c)) (in out))", vm: "(((h ab (outer d)) (outer c)) (in out))", tw: "(((h ab (outer d)) (outer c)) (in out))",
+            oracles: "chibi, gauche", issue: "" },
+    Shape { extent: Extent::Head, position: Position::NonTail, transfer: Transfer::AbortFromHandler,
+            correct: "(((h ab (outer d)) (outer c)) (in out))", vm: "(((h ab (outer d)) (outer c)) (in out))", tw: "(((h ab (outer d)) (outer c)) (in out))",
+            oracles: "chibi, gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::Tail, transfer: Transfer::AbortFromHandler,
+            correct: "(((h ab (outer d)) (outer c)) (in out))", vm: "(((h ab (outer d)) (outer c)) (in out))", tw: "(((h ab (outer d)) (outer c)) (in out))",
+            oracles: "chibi, gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::AbortFromHandler,
+            correct: "(((h ab (outer d)) (outer c)) (in out))", vm: "(((h ab (outer d)) (outer c)) (in out))", tw: "(((h ab (outer d)) (outer c)) (in out))",
+            oracles: "chibi, gauche", issue: "" },
+    // The after thunk found the prompt inside the extent it was leaving, and
+    // the body went on: `(got (in back))`, and `out-1` a second time.
+    Shape { extent: Extent::Head, position: Position::Tail, transfer: Transfer::AbortThenAbortInside,
+            correct: "(no-prompt (in out-1))", vm: "(no-prompt (in out-1))", tw: "(no-prompt (in out-1))",
+            oracles: "gauche", issue: "" },
+    Shape { extent: Extent::Head, position: Position::NonTail, transfer: Transfer::AbortThenAbortInside,
+            correct: "(no-prompt (in out-1))", vm: "(no-prompt (in out-1))", tw: "(no-prompt (in out-1))",
+            oracles: "gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::Tail, transfer: Transfer::AbortThenAbortInside,
+            correct: "(no-prompt (in out-1))", vm: "(no-prompt (in out-1))", tw: "(no-prompt (in out-1))",
+            oracles: "gauche", issue: "" },
+    Shape { extent: Extent::Value, position: Position::NonTail, transfer: Transfer::AbortThenAbortInside,
+            correct: "(no-prompt (in out-1))", vm: "(no-prompt (in out-1))", tw: "(no-prompt (in out-1))",
+            oracles: "gauche", issue: "" },
 ];
 
 /// Write every program out, once per oracle, **ready to run**.
@@ -1045,8 +1148,8 @@ const MATRIX: &[Shape] = &[
 /// ```
 ///
 /// chibi has no tagged prompt API and Gauche only part of one, so their
-/// directories hold only the shapes that do not need it, and Gauche's the two
-/// it answers under [`GAUCHE_PROMPT_SHIM`].
+/// directories hold only the shapes that do not need it and those that
+/// [`Transfer::prompt_shim`] has a prelude for.
 #[test]
 #[ignore]
 fn dump_programs() {
@@ -1084,12 +1187,15 @@ fn dump_programs() {
         for shape in MATRIX {
             // chibi and Gauche cannot express these prompts, so a file for
             // them would only fail in a way that says nothing, but for the
-            // two shapes Gauche runs under a shim.
-            let shimmed = *oracle == "gauche" && shape.transfer.gauche_has_a_shim();
-            if shape.transfer.needs_prompts() && matches!(*oracle, "chibi" | "gauche") && !shimmed {
+            // shapes that a shim lets them run.
+            let shim = shape.transfer.prompt_shim(oracle);
+            if shape.transfer.needs_prompts()
+                && matches!(*oracle, "chibi" | "gauche")
+                && shim.is_none()
+            {
                 continue;
             }
-            let prelude = if shimmed { GAUCHE_PROMPT_SHIM } else { prelude };
+            let prelude = shim.unwrap_or(prelude);
             // `racket/base` has no `with-exception-handler` or
             // `raise-continuable` (its handlers are
             // `call-with-exception-handler`'s), so a program that installs a

@@ -885,7 +885,7 @@ pub(crate) mod tests {
             crosses_callback: false,
             dynamic_winds: vec![],
             prompt_stack: vec![],
-            exception_handlers: vec![],
+            exception_handlers: crate::handler_chain::HandlerChain::EMPTY,
             captured_cont_env: cont_env,
             resume: None,
         })

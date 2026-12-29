@@ -2674,14 +2674,11 @@ mod tests {
     }
 
     #[test]
-    fn wind_records_keep_thunks_and_backend_handler_payloads_alive() {
-        // A backend handler may carry more than one root. The derived wind
-        // trace must report every handler's and retain both thunks.
-        use crate::{Trace, WindRecord};
+    fn wind_records_keep_their_thunks_and_handlers_alive() {
+        use crate::handler_chain::HandlerChain;
+        use crate::{DynamicWindRecord, Trace};
 
-        #[derive(Trace)]
-        struct Handler([TaggedValue; 2]);
-        struct Winds(Vec<WindRecord<Handler>>);
+        struct Winds(Vec<DynamicWindRecord>);
         // SAFETY: test-only. It reports through the records' derived trace,
         // which reports every value they hold, and keeps nothing of the
         // visitor.
@@ -2696,25 +2693,22 @@ mod tests {
         for _ in 0..2 {
             let before = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
             let after = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
-            let handlers = (0..2)
-                .map(|_| {
-                    Handler([
-                        heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL),
-                        heap.alloc_pair(TaggedValue::fixnum(4), TaggedValue::NULL),
-                    ])
-                })
-                .collect::<Vec<_>>();
+            let handlers = (3..5).fold(HandlerChain::EMPTY, |chain, n| {
+                let handler = heap.alloc_pair(TaggedValue::fixnum(n), TaggedValue::NULL);
+                chain.install(&heap, handler)
+            });
             winds
                 .0
-                .push(WindRecord::new(before, after, handlers.into()));
+                .push(DynamicWindRecord::new(before, after, handlers, 0));
         }
         let dead = heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::NULL);
+        // Each record's thunks, two handlers and their links.
         let stats = MajorGc::new().collect(&mut heap, &[&winds]);
         assert_eq!(stats.last_marked, 12);
         assert_eq!(stats.last_swept, 1);
         assert!(heap.was_swept(dead));
 
-        // Removing the records must release the same payloads.
+        // Removing the records must release the same objects.
         winds.0.clear();
         let stats = MajorGc::new().collect(&mut heap, &[&winds]);
         assert_eq!(stats.last_swept, 12);
@@ -3246,7 +3240,7 @@ mod tests {
             crosses_callback: false,
             dynamic_winds: vec![],
             prompt_stack: vec![],
-            exception_handlers: vec![],
+            exception_handlers: crate::handler_chain::HandlerChain::EMPTY,
             captured_cont_env: ContEnv::new(),
             resume: None,
         })
@@ -3736,7 +3730,7 @@ mod tests {
             crosses_callback: false,
             dynamic_winds: vec![],
             prompt_stack: vec![],
-            exception_handlers: vec![],
+            exception_handlers: crate::handler_chain::HandlerChain::EMPTY,
             captured_cont_env: ContEnv::new().insert(Rc::from("k"), entry),
             resume: None,
         });

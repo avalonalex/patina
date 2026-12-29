@@ -218,8 +218,8 @@ issues and the archive before filing**, for the same reason.
   two instruments for control-flow work: §5.6's table of which dynamic state
   each transfer saves, restores or truncates, with the oracle panel (Chez,
   chibi, Gauche, Guile, Racket) that measured it, and its executable
-  counterpart `crates/patina-tests/tests/control_flow_matrix.rs` — 84 rows
-  (2 extent forms × 2 positions × 21 transfers), each naming the external
+  counterpart `crates/patina-tests/tests/control_flow_matrix.rs` — 92 rows
+  (2 extent forms × 2 positions × 23 transfers), each naming the external
   implementations behind its expected answer, except the four
   `resume+outer-handler` rows (#944) and one `resume+handler-tail` row
   (#1200), which rest on documented semantics with no oracle behind them.

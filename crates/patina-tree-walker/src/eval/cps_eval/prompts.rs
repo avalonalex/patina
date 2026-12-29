@@ -23,13 +23,13 @@
 //! - **Abort.** The abort *jumps* to a landing whose stacks are cut back to
 //!   the frame and whose `resume` calls the handler with the abort's values:
 //!   the jump's travel runs every after-thunk between here and the prompt
-//!   under its own record's handler stack, which is what the VM arrived at in
+//!   under its own record's handlers, which is what the VM arrived at in
 //!   #165 and what A1 in §5.6 measures.
 //! - **Composable invoke.** Re-enter the captured extents outermost first —
-//!   each `before` thunk a step under the *invoke site's* handler stack
-//!   (`tests/scheme/control/prompts.scm` pins why not the record's) — then push a frame with
-//!   the invoke site's continuation in it, append the captured prompts and
-//!   handlers, and deliver the value into the chain. When the chain reaches
+//!   each `before` thunk a step under the region's part of its record's
+//!   handlers, on top of the invoke site's — then push a frame with the invoke
+//!   site's continuation in it, append the captured prompts, put the captured
+//!   handlers on, and deliver the value into the chain. When the chain reaches
 //!   its boundary it pops that frame and returns to the invoker. The frame
 //!   carries no tag: a delimited continuation does not include its prompt,
 //!   so an abort inside the resumed computation finds the invoke site's
@@ -49,13 +49,12 @@
 //! The table in §5.6 lists them; on this backend the rows read:
 //!
 //! - a capture saves all three stacks, an arrival restores all three;
-//! - an abort's landing carries each stack cut to the frame's recorded depth
-//!   — recorded, because a `with-exception-handler` in tail position of the
-//!   body and one whose thunk tail-called the prompt are the same depth by
-//!   any other measure (§5.6's last paragraph);
-//! - a composable continuation's carried prompts store depths relative to
-//!   the region's base and the invoke adds the site's lengths back (#164);
-//! - `raise` still touches nothing but the handler stack.
+//! - an abort's landing carries the prompts and winds there were at its
+//!   prompt, and the prompt's own handlers (#922);
+//! - a composable continuation's carried winds and prompts are numbered from
+//!   the region's base, and its handlers are the ones above the prompt's: the
+//!   invoke adds the site's (#164, #1212);
+//! - `raise` still touches nothing but the handlers.
 //!
 //! # What is shared with `call/cc`
 //!
@@ -71,9 +70,7 @@
 
 use super::CpsEvaluator;
 use super::continuation::continuation_cont_value;
-use super::types::{
-    ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult, current_trampoline,
-};
+use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult, current_trampoline};
 use crate::eval::error::EvalError;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{CpsContinuation, DynamicWindRecord, ExceptionKind, next_prompt_id};
@@ -96,7 +93,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         mut prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         if args.is_empty() {
             return self.maybe_route_error_through_cps(
@@ -156,7 +153,7 @@ impl<'a> CpsEvaluator<'a> {
             handler,
             cont,
             wind_depth: dynamic_winds.len(),
-            handler_depth: exception_handlers.len(),
+            handlers: exception_handlers,
             trampoline: current_trampoline(),
         });
         Ok(StepResult::ApplyProc {
@@ -187,7 +184,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         if args.is_empty() {
             return self.maybe_route_error_through_cps(
@@ -247,23 +244,16 @@ impl<'a> CpsEvaluator<'a> {
         };
         let frame = prompt_stack[idx].clone();
 
-        // Clamp rather than slice, as the VM does: a `raise` pops the handler
-        // entry it is running *before* calling it, so a handler that aborts to
-        // a prompt established under itself arrives with a shorter stack than
-        // the prompt recorded.
-        let wind_depth = frame.wind_depth.min(dynamic_winds.len());
-        let handler_depth = frame.handler_depth.min(exception_handlers.len());
-
         // The landing: the machine as it will be once the abort has arrived —
-        // every stack cut back to the prompt — with the handler call as what
-        // it resumes into. Travelling there is what runs the after-thunks of
-        // every extent being left, each in its own `dynamic-wind` call's
-        // environment (`wind.rs`); `prompt_stack` goes along uncut so that a
-        // thunk on the way can itself abort. The landing belongs to the
-        // trampoline the prompt was pushed in, not to this one: an abort from
-        // inside a primitive's callback to a prompt outside it has to unwind
-        // through the primitive, and that is what the jump's arrival decides
-        // from this id.
+        // every stack cut back to the prompt, and the prompt's own handlers
+        // (#922) — with the handler call as what it resumes into. Travelling
+        // there is what runs the after-thunks of every extent being left, each
+        // in its own `dynamic-wind` call's environment (`wind.rs`);
+        // `prompt_stack` goes along so that a thunk on the way can itself abort.
+        // The landing belongs to the trampoline the prompt was pushed in, not to
+        // this one: an abort from inside a primitive's callback to a prompt
+        // outside it has to unwind through the primitive, and that is what the
+        // jump's arrival decides from this id.
         let landing = self.capture(
             &ContValue::AbortLanding {
                 handler: frame.handler,
@@ -275,8 +265,8 @@ impl<'a> CpsEvaluator<'a> {
             None,
             frame.trampoline,
             false,
-            &dynamic_winds[..wind_depth],
-            &exception_handlers[..handler_depth],
+            &dynamic_winds[..frame.wind_depth],
+            frame.handlers,
             &prompt_stack[..idx],
         );
         self.jump_to_continuation(value, landing, cont_env, prompt_stack, dynamic_winds)
@@ -293,7 +283,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         if args.is_empty() || args.len() > 2 {
             return self.maybe_route_error_through_cps(
@@ -351,7 +341,7 @@ impl<'a> CpsEvaluator<'a> {
             &cont_env,
             &prompt_stack,
             &dynamic_winds,
-            &exception_handlers,
+            exception_handlers,
         );
         Ok(StepResult::ApplyProc {
             proc: args[0],
@@ -376,24 +366,33 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: &ContEnv,
         prompt_stack: &[PromptFrame],
         dynamic_winds: &[DynamicWindRecord],
-        exception_handlers: &[ExceptionHandler],
+        exception_handlers: HandlerChain,
     ) -> TaggedValue {
         let frame = &prompt_stack[idx];
-        // Clamped, as the abort's are (see there).
-        let wind_depth = frame.wind_depth.min(dynamic_winds.len());
-        let handler_depth = frame.handler_depth.min(exception_handlers.len());
+        let heap = self.evaluator.heap.borrow();
+        let (winds, prompts) = (frame.wind_depth, idx + 1);
         // The delimited continuation: this call's own continuation, which
         // ends at the frame's boundary, with the dynamic state above the
-        // frame. The carried prompts' depths become relative to that base, so
-        // that an invoke can put them on stacks of any length.
-        let inner_prompts: Vec<PromptFrame> = prompt_stack[idx + 1..]
+        // frame. All of it becomes relative to that base, so that an invoke can
+        // put it on stacks of any length and on other handlers.
+        let handlers = exception_handlers.region(&heap, frame.handlers, HandlerChain::EMPTY);
+        let inner_winds: Vec<DynamicWindRecord> = dynamic_winds[winds..]
+            .iter()
+            .map(|record| DynamicWindRecord {
+                handlers: handlers.of(&heap, record.handlers),
+                prompts: record.prompts - prompts,
+                ..*record
+            })
+            .collect();
+        let inner_prompts: Vec<PromptFrame> = prompt_stack[prompts..]
             .iter()
             .map(|inner| PromptFrame {
-                wind_depth: inner.wind_depth.saturating_sub(wind_depth),
-                handler_depth: inner.handler_depth.saturating_sub(handler_depth),
+                wind_depth: inner.wind_depth - winds,
+                handlers: handlers.of(&heap, inner.handlers),
                 ..inner.clone()
             })
             .collect();
+        drop(heap);
         // A prompt in another trampoline means the region between here and
         // it crosses a primitive's callback, and the chain cannot reach the
         // boundary (`CpsContinuation::crosses_callback`).
@@ -403,8 +402,8 @@ impl<'a> CpsEvaluator<'a> {
             Some(frame.id),
             current_trampoline(),
             frame.trampoline != current_trampoline(),
-            &dynamic_winds[wind_depth..],
-            &exception_handlers[handler_depth..],
+            &inner_winds,
+            handlers.newest(),
             &inner_prompts,
         );
         self.evaluator.heap.borrow().alloc_continuation(delimited)
@@ -426,7 +425,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         if target.crosses_callback {
             return self.maybe_route_error_through_cps(
@@ -470,18 +469,18 @@ impl<'a> CpsEvaluator<'a> {
         cont: ContValue,
         cont_env: ContEnv,
         mut prompt_stack: Vec<PromptFrame>,
-        dynamic_winds: Vec<DynamicWindRecord>,
-        mut exception_handlers: Vec<ExceptionHandler>,
+        mut dynamic_winds: Vec<DynamicWindRecord>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         if let Some(record) = target.dynamic_winds.get(index) {
-            // Under the invoke site's handler stack — `exception_handlers` as
-            // it stands — and not the record's own, which is the difference
-            // between this and a jump's `push_wind_step`: a jump's target
-            // replaces the machine, so the record's stack is the only
-            // candidate; this one extends it, so the site's stack is a prefix
-            // of the right answer, and installing the record's would lose the
-            // site's handlers and resurrect capture-site ones whose extent is
-            // over.
+            // Under the handlers of its own `dynamic-wind` call, as R7RS 6.10 has
+            // it, of which the region has the part inside its prompt. The rest
+            // are the invoke site's: a jump's target replaces the machine, and
+            // this one extends it, so the capture site's handlers outside the
+            // prompt, whose extent may be over, are not in it.
+            let heap = self.evaluator.heap.borrow();
+            let region = (record.handlers).region(&heap, HandlerChain::EMPTY, exception_handlers);
+            drop(heap);
             let before = record.before;
             return Ok(StepResult::ApplyProc {
                 proc: before,
@@ -496,39 +495,46 @@ impl<'a> CpsEvaluator<'a> {
                 cont_env,
                 prompt_stack,
                 dynamic_winds,
-                exception_handlers,
+                exception_handlers: region.newest(),
             });
         }
 
         // Every extent is entered: the captured records now sit on top of the
         // invoke site's, and that base is what the carried prompts' relative
         // depths are added to.
+        let heap = self.evaluator.heap.borrow();
+        let handlers =
+            (target.exception_handlers).region(&heap, HandlerChain::EMPTY, exception_handlers);
         let boundary = target
             .boundary
             .expect("resume_composable is only reached for a composable continuation");
         let wind_base = dynamic_winds
             .len()
             .saturating_sub(target.dynamic_winds.len());
-        let handler_base = exception_handlers.len();
         prompt_stack.push(PromptFrame {
             id: boundary,
             tag: None,
             handler: TaggedValue::FALSE,
             cont,
             wind_depth: wind_base,
-            handler_depth: handler_base,
+            handlers: exception_handlers,
             trampoline: current_trampoline(),
         });
+        // A record was entered before the region's prompts were here to count.
+        let entered = &mut dynamic_winds[wind_base..];
+        for (record, carried) in entered.iter_mut().zip(&target.dynamic_winds) {
+            record.prompts = prompt_stack.len() + carried.prompts;
+        }
         // Relocated in trampoline as well as in depth: the frames are live
         // on *this* run's stack now, so an abort to one of them is a jump
         // here, whatever run captured them.
         prompt_stack.extend(target.prompt_stack.iter().map(|inner| PromptFrame {
             wind_depth: inner.wind_depth + wind_base,
-            handler_depth: inner.handler_depth + handler_base,
+            handlers: handlers.of(&heap, inner.handlers),
             trampoline: current_trampoline(),
             ..inner.clone()
         }));
-        exception_handlers.extend(target.exception_handlers.iter().cloned());
+        drop(heap);
 
         Ok(StepResult::InvokeContinuation {
             cont: continuation_cont_value(&target),
@@ -537,7 +543,7 @@ impl<'a> CpsEvaluator<'a> {
             cont_env: target.captured_cont_env.clone(),
             prompt_stack,
             dynamic_winds,
-            exception_handlers,
+            exception_handlers: handlers.newest(),
         })
     }
 }

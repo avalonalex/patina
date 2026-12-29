@@ -371,7 +371,7 @@ fn handles_over_host_payloads_mark_the_same() {
             let mut k = capture(env, ContEnv::new());
             Rc::get_mut(&mut k)
                 .expect("a capture of this test's")
-                .exception_handlers
+                .dynamic_winds
                 .reserve(i as usize);
             let k = heap.alloc_continuation(k);
             let env = namespace(heap, held[3]);

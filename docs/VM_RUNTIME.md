@@ -155,8 +155,9 @@ make them immutable, but cannot replace the machine's heap/environment pair.
 
 The dynamic components in §5.6 live in
 [`ExecutionState`](../crates/patina-vm/src/runtime/execution_state.rs): the
-register stack, which holds the frames and the registers (§2.1), and the
-prompt, wind and handler stacks. Its collections are private even to the
+register stack, which holds the frames and the registers (§2.1), the
+prompt and wind stacks, and the chain of exception handlers (§2.5). Its
+collections are private even to the
 rest of `runtime`. Instruction handlers can inspect frames through views and
 write register **slots**, but cannot grow or cut the stack or change a
 frame's header. A word of the stack is a `ValueSlot`, a register or
@@ -246,7 +247,7 @@ collections private to `ExecutionState`. Its public inherent methods fell from
 |---|---|---|
 | `backend.rs` | filesystem, two library registries, tracer; swap globals for a library body; inspect code slots and compiler registry | paired library configuration, tracer attachment, `with_globals` (removed by #823), count/compiler accessors |
 | `runtime/vm_state.rs` | dispatch PC/register writes, returns, extent steps, top-level error reset, library/eval swaps | `ExecutionState` operations; scoped globals (until #823 removed the swap); private code, invalidation and continuation-store methods |
-| `runtime/control.rs` | closure/stub frame allocation and tail reuse; prompt/handler/wind stacks; capture, full arrival, abort prefixes, composable relocation | same control policy over `ExecutionState` operations; fixed heap/registry handles |
+| `runtime/control.rs` | closure/stub frame allocation and tail reuse; prompt/handler/wind stacks (the handlers a chain since #922, §2.5); capture, full arrival, abort prefixes, composable relocation | same control policy over `ExecutionState` operations; fixed heap/registry handles |
 | `runtime/gc_roots.rs` | read live roots; prune weak stores through `RefCell` | moved beneath `vm_state`; read-only execution slices, private weak-store pruning until 4e.5 deleted the stores (#945). One write since: the collection's walk of the frames clears each dead register through its `Cell` (#906, §3.2), as the retirement pass in this file did before it |
 | `tests/callprimitive.rs` | configure compiler fixture environments; inspect primitive registry | `global_env()` / `primitive_registry()`; assertions unchanged |
 | `tests/smoke.rs`, `tests/gc_weak_continuations.rs` | allocate/free raw register vectors; pin weak-table fixtures in registers and inspect store lengths | white-box fixtures moved beneath `vm_state`; matched frame/window setup, same weak-store assertions, which 4e.5 made the continuation objects' (`continuation_object_tests.rs`, #945) |
@@ -262,16 +263,15 @@ pub struct PromptFrame {
     pub handler:                 TaggedValue,
     pub dst:                     Reg,
     pub dynamic_wind_depth:      usize,
-    pub exception_handler_depth: usize,  // the boundary an abort unwinds to
-    pub handlers_below:          usize,  // how many of those are from further down (§5.5)
+    pub handlers:                HandlerChain,  // in effect where the prompt was made (§2.5)
 }
 ```
 
 ### 2.4 `DynamicWindRecord`
 
-The VM has a wind record of its own since GC stage 4e.4 (#944; D5 on #782),
-its handlers a heap vector; the tree-walker keeps core's
-`patina_core::WindRecord<H>`, whose handlers are an `Rc<[H]>`:
+Both backends have the one record, `patina_core::DynamicWindRecord`, which is
+the dynamic environment of its `dynamic-wind` call, where R7RS 6.10 has the
+thunks called:
 
 ```rust
 #[derive(Clone, Copy)]
@@ -279,72 +279,74 @@ pub struct DynamicWindRecord {
     pub id:       u64,            // unique per `dynamic-wind` call (core's counter)
     pub before:   TaggedValue,
     pub after:    TaggedValue,
-    pub handlers: Extent<ExceptionHandler>,  // a heap vector, or `()` for none
+    pub handlers: HandlerChain,   // in effect at the call (§2.5)
+    pub prompts:  usize,          // how many prompts were live there
 }
 ```
 
-The VM's handler includes a frame depth; the tree-walker's does not. Handler
-installation, clamping, and relocation remain backend-specific. Copying a
-record shares the saved handler vector, which nothing writes after
-`PushWind` makes it (`captured_handlers`: the live handler stack's words, or
-the empty extent, which allocates nothing, where none is installed; until
-4e.4 a fresh `Rc<[_]>`, or a thread-local's shared empty one,
-`EMPTY_HANDLERS`). The live handler stack keeps the extent it last made
-(`HandlerStack`), and every record and full capture made before the stack
-changes shares it, as do an abort's landing and a delimited capture whose
-slice is the whole stack: a `dynamic-wind` in a loop under one handler stack
-makes one vector, not one a call, while nothing in the loop pushes or pops a
-handler. Every write to the stack goes through `HandlerStack::edit`, which
-drops the kept extent, so a `raise-continuable` (which pops the handler it
-runs and pushes it back) or a `guard` inside the loop makes the next record
-a fresh vector; a full arrival keeps the extent it read. Identities may repeat in a composed stack, so traversal
-compares prefixes positionally (`next_wind_step_by_id`, core's policy over
-the two stacks' ids). The record's trace is derived (`patina_core::Trace`,
-#686): both thunks and the handler vector, pinned.
+A record is made by `PushWind` and holds one word for the handlers, whatever is
+installed: nothing is copied. (From 4e.4, #944, to #922 the VM's record had a
+heap vector of the handler stack's words, which records made under one stack
+shared; the tree-walker's had an `Rc<[H]>`.) `prompts` is what a jump that
+leaves the extent cuts the prompts back to (#1273, §5.3). The tree-walker keeps
+its prompts in the continuation and counts there. Identities may repeat in a
+composed stack, so traversal compares prefixes positionally
+(`next_wind_step_by_id`, core's policy over the two stacks' ids). The record's
+trace is derived (`patina_core::Trace`, #686): both thunks and the handlers'
+word, pinned.
 
 **An extent** (`types::continuation::Extent<T>`, #944) is a stack of
-prompts, wind records or handlers, outermost first, as the words of one
+prompts or wind records, outermost first, as the words of one
 heap vector: decision 18's "winds, handlers and prompts as separate
-immutable heap objects". A handler is two words (the procedure, its depth
-as a fixnum), a wind record four (its id, both thunks, its handler
-vector), a prompt seven (its tag and handler, and its five counts as
-fixnums). The live stacks stay Rust `Vec`s; a capture writes each one it
+immutable heap objects". A wind record is five words (its id, both thunks,
+its handlers, its count of prompts), a prompt six (its tag, handler and
+handlers, and its three counts as fixnums). The live stacks stay Rust `Vec`s; a capture writes each one it
 keeps into a vector (`Extent::capture`), charged as heap bytes there, and
 an arrival reads it back into the live stack's buffer (`read_into`), where
 `Vec` clones were. The empty extent is `()`, shared by every empty capture.
 No program reaches the vectors, so their immutability is the machine's rule.
 
-### 2.5 `ExceptionHandler`
+### 2.5 `HandlerChain`
 
-```rust
-pub struct ExceptionHandler {
-    pub handler:       TaggedValue,
-    pub stack_depth:   Depth,
-}
-```
+R7RS 6.11 makes the current exception handler part of the dynamic environment,
+so it belongs to the continuation. Both backends keep the handlers in effect as
+one word, `patina_core::handler_chain::HandlerChain`: `()` for none, or the
+newest link of a chain of heap objects that nothing writes after they are made.
 
-Pushed by `with-exception-handler`, popped on thunk return. Exception handlers
-are captured/restored by `call/cc`.
+- `with-exception-handler` puts an **installed** link on for its thunk.
+- A raise puts a **running** link on for the handler it calls, and takes nothing
+  off. The link says which handler is current while that one runs, "the outer
+  one".
+
+A link is a vector of four words (the handler, or `()` for a running link; for a
+running one the chain of the outer handler; the rest of the chain; the chain's
+length), and no program can reach one. Each is taken off by an instruction of the
+frame that made the call it was put on for, `PopHandler` or `ResumeRaise` (§5.2),
+so where a handler ends is a pc, which a continuation captured under it keeps.
+
+Whatever has to come back to an environment keeps the word: a prompt, a wind
+record, a captured continuation. Since a raise takes nothing off, the chain at any
+point inside a prompt is an extension of the prompt's own, and the links above that
+one are what was installed inside: `HandlerChain::region` takes them for a delimited
+capture, and puts them on the invoke site's chain for an invoke. It compares the
+two chains link by link, by identity, so it asks for no count or depth. The one
+place where the chain is no extension of the innermost prompt's is a `before` thunk
+that a jump runs (§5.3), and there the part that both have is what is taken as
+outside.
+
+Until #922 each backend had a stack of handlers, a raise took the one it called
+off, and a prompt kept the stack's *length*. A length says which handlers it means
+only while none is running: an abort out of a handler left that one uninstalled
+(#922), and a capture made in one took the wrong part (#1212). On the VM a handler
+also had a stack depth, by which a return knew that its thunk was over. #1200,
+#1201 and #1210 were each a case where that depth was another place's.
 
 **A depth is a byte offset** (`types/depth.rs`; #903, #908): the register
-stack's top, measured from its base, where a prompt or a handler was
+stack's top, measured from its base, where a prompt was
 established, where a delimited capture starts, and where a dispatch loop
-stops. Until 4d.7b it counted frames. A depth read off a stack names a
+stops. Until 4d.7b it counted frames. A depth names a
 place between two frames, and so does one moved with the frames it was
-recorded among: a carried prompt's, and the handler's a `raise-continuable`
-puts back a distance below its stub, whose distance in a delimited
-capture's copy is held to the region it copies (§5.2). Two are not such
-places. `Depth::relocate`'s saturating case moves a depth past the frames it
-was recorded among, for a handler recorded below the prompt its continuation
-was delimited by, which `install_thunk_handlers`' clamp can produce. That
-depth can fall inside a frame of the stack it lands on. And
-`Depth::inside_frame` puts one inside a frame on purpose, for a handler that
-is live somewhere else than where it was installed, or in another's stead
-(§5.5). Either is only compared, never cut at: the handler is dropped once
-the stack's top is at or below it. Under a count of frames the first named a
-frame boundary of the invoking stack that was no more the handler's own, so
-where the two readings differ is in how many of that stack's frames return
-before the stale handler goes. No test in the suites tells them apart.
+recorded among, a carried prompt's (`Depth::relocate`).
 
 ### 2.6 Continuation Objects
 
@@ -354,7 +356,7 @@ before the stale handler goes. No test in the suites tells them apart.
 pub struct VmContinuation {
     pub dynamic_winds:      Extent<DynamicWindRecord>,  // heap vectors (#944)
     pub prompt_stack:       Extent<PromptFrame>,
-    pub exception_handlers: Extent<ExceptionHandler>,
+    pub handlers:           HandlerChain,                // §2.5
     pub deliver_reg:        Reg,    // where to write value on invocation
     pub exit_status:        Option<i32>,
     pub abort_landing:      bool,
@@ -365,15 +367,15 @@ pub struct VmDelimitedContinuation {
     pub dynamic_winds:      Extent<DynamicWindRecord>,
     pub deliver_reg:        Option<Reg>,  // the hole, in the top frame;
                                           // None = nothing captured (identity)
-    pub depth_at_capture:   Depth,        // the depth the slice started at;
-                                          // the two below are relative to it
-    pub wind_depth_at_capture: usize,
-    pub handler_depth_at_capture: usize,
     pub prompt_stack:       Extent<PromptFrame>,
-    pub exception_handlers: Extent<ExceptionHandler>,  // only those inside
-                                                       // the prompt (D7)
+    pub handlers:           HandlerChain, // only those inside the prompt (D7),
+                                          // as a chain that ends there
 }
 ```
+
+A delimited one's prompts and winds are numbered from its own prompt, as if
+nothing were outside it, and each of their chains is re-made to end there too, so
+that an invoke has only the invoke site's place and chain to add.
 
 **A capture copies words** (#908). A full capture copies the register stack
 out of its reservation: its words, as one run of stores, into the payload of
@@ -391,7 +393,7 @@ outermost frame is written as a bottom frame. Invoking it appends those
 words to the live stack and writes one of them, that frame's distance to the
 frame it now sits above: the frames between need no fix-up, since each
 records a distance and not a position. Until 4d.7b each frame's
-`register_base` was rebased on every invoke. The prompts and handlers a
+`register_base` was rebased on every invoke. The prompts a
 delimited continuation carries still have their depths moved
 (`Depth::relocate`).
 
@@ -399,12 +401,12 @@ delimited continuation carries still have their depths moved
 header and a run of words in the collector's blocks or, over 8 KiB, the
 large-object space (5d.6, #1056; `patina-core/src/heap/block_continuations.rs`),
 of one of two kinds, written at the capture and never again
-(`types::continuation`'s layout). Its first eight words are its head: its
-three extents, each a heap vector of its records' words or `()` (#944), the
-copy's base, the hole (`deliver_reg`), and three fixnums of its kind's own —
-a full one's exit status, flags (`abort_landing`, `stack_reserve_open`) and
-count of re-entry boundaries, whose ids follow; a delimited one's three
-capture depths. The rest is the copy of the register stack: all of it for a
+(`types::continuation`'s layout). Its first five words are its head: its
+two extents, each a heap vector of its records' words or `()` (#944), its
+handlers' word, the copy's base and the hole (`deliver_reg`); and a full one has
+three fixnums more: its exit status, flags (`abort_landing`,
+`stack_reserve_open`) and count of re-entry boundaries, whose ids follow. The
+rest is the copy of the register stack: all of it for a
 full capture, the words above the prompt's depth for a delimited one, copied
 straight into the object (`FrameStack::words_to_copy`), the top frame's pc
 spilled into its header, which the copy keeps in place of a field. The
@@ -585,7 +587,7 @@ buffer, so the depth at which the cap is met has not moved.
 - **A full continuation carries the reserve's state**
   (`VmContinuation::stack_reserve_open`), and its arrival puts the limit
   back to it (`VmState::stack_limit_after_arrival`), as it puts back the
-  handler stack. Captured in the extent of a handler for `&stack-exhausted`,
+  handlers. Captured in the extent of a handler for `&stack-exhausted`,
   it finds the reserve open again; captured anywhere else, the soft limit
   armed. A `guard` whose clauses all decline does the first, to raise the
   condition again from the raise site (R7RS 7.3): with the limit left
@@ -609,7 +611,7 @@ buffer, so the depth at which the cap is met has not moved.
   refused before anything is cut or left, as an exhaustion at the abort's call,
   so its two paths agree and each has room for what it builds.
 - **Inside a primitive's callback** (a nested loop) nothing differs: the
-  handler stack is the machine's, so the condition raised there reaches a
+  handlers are the machine's, so the condition raised there reaches a
   handler installed outside the primitive's call, and the hard cap met
   there is no more catchable than anywhere else. A closure's entry polls
   after its push instead. The push is refused where the frame would end
@@ -856,7 +858,7 @@ granted, outside it:
 ### 4.4 Return
 
 On `Return { val }`, the dispatch loop itself returns to a frame above every
-open prompt's and handler's and above its own exit depth (`Running::floor`),
+open prompt's and above its own exit depth (`Running::floor`),
 if the call has a destination: it writes the value there and runs on. Any
 other return goes on outside it:
 1. Read result value
@@ -878,8 +880,11 @@ other return goes on outside it:
    (`ExecutionState::answer_floor`, which `run_apply_proc` sets and every
    other re-entry boundary clears), and the delivering site raises it as an
    error a program can catch, in the frame that called the primitive (#972,
-   #1048), after the returned frame's handlers and prompts have closed
-   (`route_error`). A full continuation whose own delivery is the
+   #1048), after the returned frame's prompts have closed
+   (`route_error`). The stack brought back can be smaller than that of the
+   callback it was brought back in; the loop that meets the refusal then
+   leaves it, unraised, to the loop that owns the frame (`dispatch_loop`).
+   A full continuation whose own delivery is the
    callback's return (the callback tail-called `call/cc`) is judged where
    it arrives by whether its boundaries are all still live
    (`deliver_arrival`), since a jump out of a nested boundary arrives
@@ -891,8 +896,9 @@ other return goes on outside it:
    for it. A callee that answers such
    a call here and now (a primitive, `values`, a parameter) hands its value
    to `ExecutionState::answer`, which `call_any` takes back at once
-5. Run cleanup: `pop_resolved_prompts()`, `pop_exception_handlers()`. Wind
-   records are not swept here — `PopWind` pops each one (§5.3)
+5. Run cleanup: `pop_resolved_prompts()`. Handlers and wind records are not
+   swept here: `PopHandler`, `ResumeRaise` and `PopWind` take each one off (§5.2,
+   §5.3)
 
 ### 4.5 Helper Functions
 
@@ -979,10 +985,10 @@ There are **two** probe sets, one per call shape, and they differ in order:
   where the location is the body's, or, for a library it can do without
   (`scheme-report-environment`'s optional ones), drops them, with the
   handlers and prompts they installed, and goes on in the stub frame
-- A `with-exception-handler` thunk that finishes without a frame closes its
-  handler extent by truncating to the handler-stack length recorded before
-  installation. A prompt body does the same for prompts. Neither can rely on
-  a `Return`, and neither may blindly pop the last entry after re-entry.
+- A prompt body that finishes without a frame closes its prompt by the index
+  recorded before it was pushed. It cannot rely on a `Return`, and may not blindly
+  pop the last entry after re-entry. (A `with-exception-handler` thunk needs
+  nothing of the kind: the call has a frame of its own, §5.2.)
 
 ### 4.6 Shared policy and runtime boundaries
 
@@ -995,8 +1001,9 @@ calls no Scheme code. Recompute the action after each thunk, because a thunk
 may replace the transfer being performed.
 
 The backends own execution of that action: pop before calling `after`; call
-`before` before pushing its record; run under the record's handlers; preserve
-live prompts until arrival. The VM stores the remainder in a `ResumeWindJump`
+`before` before pushing its record; run under the record's handlers; on an exit
+drop the prompts made inside the extent, and keep the others until arrival
+(#1273). The VM stores the remainder in a `ResumeWindJump`
 frame and the tree-walker in `ContValue::Jump`. The remainder must be captured
 with a continuation made inside the thunk. At arrival each backend installs
 its own representation of the target's frames/chain, values, winds, prompts,
@@ -1004,8 +1011,9 @@ and handlers. Frame indices, CPS environments, prompt relocation, GC roots,
 and escape signals remain backend responsibilities.
 
 Composable invocation is a separate operation: it appends a captured region
-and returns to its invoker. Its entry thunks run under the invoke site's
-handlers, so it must not use the replacement traversal. A raise also does not
+and returns to its invoker. Its entry thunks run under the region's handlers of
+their own `dynamic-wind` calls, on top of the invoke site's, so it must not use the
+replacement traversal. A raise also does not
 traverse winds: it calls the handler in the raise site's dynamic environment.
 
 Rust callbacks are a runtime boundary. The VM's `across_reentry` and pending
@@ -1069,8 +1077,8 @@ intercepted at call dispatch time.
 | `DefaultPromptHandler` | none: `%default-prompt-handler`, bound nowhere | What an abort calls in place of a prompt's `#f` handler, with the prompt's tag before the values: takes one thunk and calls it under a prompt of that tag whose handler is `#f` again; another count is its arity error, raised where the handler runs (#1029) |
 | `Values` | `values` | One value is itself; any other count is a `#<values>` heap object |
 | `CallWithValues` | `call-with-values` | Push a `value_cwv_stub` frame: call the producer, then tail-call the consumer with its values |
-| `WithExceptionHandler` | `with-exception-handler` | Push handler, run thunk, pop on return |
-| `Raise` | `raise` | Pop handler, push `raise_step_stub` — **no unwind** (§5.2) |
+| `WithExceptionHandler` | `with-exception-handler` | Install the handler, run the thunk in `handler_stub`'s frame, whose next instruction ends it (§5.2) |
+| `Raise` | `raise` | Mark the handler as running, push `raise_step_stub` — **no unwind** (§5.2) |
 | `RaiseContinuable` | `raise-continuable` | Like Raise but handler returns to raise site |
 | `Error` | `error` | Construct error object, then Raise |
 | `Force` | `force` | A done promise's value, or a non-promise itself; a delayed promise's thunk runs in `force_stub`'s frame (`Call thunk` / `ResumeForce` / `Return`, #476) |
@@ -1078,39 +1086,37 @@ intercepted at call dispatch time.
 
 ### 5.2 Exception Handling
 
-- `ExceptionHandler` stack on VmState, pushed/popped by `WithExceptionHandler`
-- `vm_raise_value()`: pops the handler and pushes `raise_step_stub` — three
-  instructions, `Call handler` / `ResumeRaise` / `Return` — then returns. Both
+- The handlers in effect are a chain (§2.5), one word of `ExecutionState`
+- `with-exception-handler` puts its handler on and pushes `handler_stub`, three
+  instructions: `Call thunk` / `PopHandler` / `Return`. So the handler is in effect
+  exactly while the thunk runs, whatever leaves the thunk or comes back to it: a
+  continuation captured in the thunk ends the handler where it comes to stand, and
+  a jump out of it has the handlers of where it goes. Until #922 the call left no
+  frame, and the handler ended when the stack fell to the depth it was installed
+  at. The frame and the chain's link cost an install about 230 machine
+  instructions, 40 cycles, and the link costs a raise about as much (Apple M4 Pro,
+  2026-12-28): 6% on a loop of nothing but `guard` and `raise`
+- `vm_raise_value()`: marks the handler as running and pushes `raise_step_stub` —
+  three instructions, `Call handler` / `ResumeRaise` / `Return` — then returns. Both
   kinds of raise take that one shape; a register says which. **What the raise
   still owes is therefore a pc**, and a continuation captured inside the
-  handler carries it: `ResumeRaise` re-pushes the handler for a continuable
-  raise (R7RS 6.11 reinstalls it once the handler returns) and raises the
-  secondary exception for a non-continuable one. Until 2026-09-05 both were
+  handler carries it: `ResumeRaise` ends the handler's run and, for a
+  non-continuable raise, raises the secondary exception, in the handler's
+  environment. Until 2026-09-05 both were
   Rust after a nested `run_loop_until_outcome`, which cost four divergences at
   once — a `guard` silently uninstalled after a declining clause, a composable
   continuation that lost its handler, a non-continuable handler allowed to
   return, and (because that call went through the narrow `call_any`) a
   continuation rejected as a handler for a primitive's error. Issue #178; the
   same "make the remainder a frame" move as #157, #158, #165 and #167
-- The handler's recorded depth is restored from a **distance below the stub's
-  own frame**, not an absolute index: the stub can be captured and replayed
-  somewhere else — resumed through a composable continuation, re-entered
-  through `handler-k` — and only a distance relocates with it. It is the true
-  distance, whatever prompts lie between: the handler's thunk may go on after
-  they have returned, and its next raise is the handler's too (#1201). A
-  delimited capture made while such a raise runs a handler from outside its
-  prompt holds the distance, in its own copy of the stub's frame, to the
-  bottom of the region it copies (`hold_raises_to_region`), since a replay
-  does not have that thunk and the handler has to go when the region returns
-  (#178). It finds those raises by walking the region's frames, which it does
-  only once a raise has run a handler from outside its innermost prompt
-  (`VmState::raised_past_prompt`). Until 2026-12-23 the raise itself measured
-  from the innermost prompt, for every case: right for the replay, and where
-  the raise happened the handler went with the prompt. It still does for a
-  handler that is live in another's stead (§5.5)
+- A handler that runs is still in the chain, so an abort or a capture made in it
+  finds there what it would find in its thunk. A delimited capture whose prompt is
+  inside that handler's thunk has the running mark in its region and not the
+  handler: a raise after the handler has returned goes to the invoke site's, as it
+  does where the capture was made outside a handler (D7 on #782; #178, #1212)
 - A raise does **not** touch the wind stack: R7RS 6.11 calls the handler "in the dynamic
   environment of the call to `raise`", and a raise crosses no dynamic extent,
-  so no `after` thunk is due. Popping the handler is the only change a raise
+  so no `after` thunk is due. Marking the handler is the only change a raise
   makes. `guard` unwinds by escaping through `guard-k`, an ordinary
   continuation, and re-raises by jumping back in through `handler-k` (see
   `lib/scheme/base/exceptions.scm`). It captures `handler-k` only where its
@@ -1118,19 +1124,13 @@ intercepted at call dispatch time.
   for the capture (#1346). Unwinding here instead ran an after thunk
   twice and left `guard` with no raise point to return to — Track L triage
   families 22 and 28, fixed 2026-09-01
-- `ExceptionHandler` records only the handler and the frame depth. It used to
-  carry the wind depth `raise` unwound to; nothing unwinds, so nothing reads it
-- `pop_exception_handlers()`: cleanup on normal thunk return. A continuation's
-  arrival is that return where the capture was the tail of the thunk, and
-  closes the handler there (`pop_finished_handlers`, #1200; §5.5, "Who closes
-  a prompt, or a handler")
 - Error classification: `classify_error()` maps `VmError` →
   `ExceptionKind` (FileError, ReadError, etc.)
 - `&heap-exhausted` (5e.9, #1057) is raised by `poll_slow`, right after a
   collection that found the heap full (`Heap::exhausted`), as an interrupt is
   there; and by a capture that has no room for its copy of the stack
   (`collects_before_capture`). `docs/GC_DESIGN.md` §6.5 has the rules
-- Exception handlers captured/restored by `call/cc`
+- Exception handlers captured/restored by `call/cc`, as the chain's word
 
 ### 5.3 Dynamic Wind
 
@@ -1139,8 +1139,9 @@ intercepted at call dispatch time.
   grow `dynamic_winds` by re-pushing records that already exist:
   `ResumeWindJump` (entering an extent of the jump target) and the
   composable-continuation invokes (appending the extents they captured). Each
-  record carries the **exception handler stack of its own call**
-  (`DynamicWindRecord::handlers`), which is the part of the dynamic
+  record carries the **exception handlers of its own call**
+  (`DynamicWindRecord::handlers`) and how many prompts were live there
+  (`prompts`), which with the wind stack below it are the dynamic
   environment R7RS 6.10 gives its thunks
 - `step_wind_jump()`: one step of a jump to a full continuation. It finds the
   common prefix of the live and target wind stacks and runs **one** thunk —
@@ -1162,12 +1163,17 @@ intercepted at call dispatch time.
   nested Rust call until 2026-09-02, and a continuation captured in one
   re-entered the *jump site's* frame instead — mid-sequence, at its
   `PopWind` (Track L §6, the `finally` rule)
-- The handler stack a thunk runs under comes from its record, not from the
-  machine. `install_thunk_handlers` clamps the recorded frame depths to the
-  depth the stub frame was pushed at first, which is the same at every step;
-  `pop_exception_handlers` reads them, and they belong to a stack that may have
-  moved on. For the same reason it marks them (§5.5), but for those that the
-  live stack has in the same place, from the bottom up
+- The handlers a thunk runs under come from its record, not from the
+  machine: each step puts the record's word in effect. There is no restore, and
+  none is owed, since the next step puts its own there and arrival replaces the
+  machine
+- **An exit takes the prompts made inside its extent along** (#1273,
+  `leave_to_environment`): the `after` thunk has the prompts of the `dynamic-wind`
+  call, as it has when the body returns, and an abort in it cannot land in the
+  body that the jump has left. **An entry leaves the prompts as they are**: until
+  the jump arrives the machine is the jump site's, less what was left, so an abort
+  in a `before` thunk can land on a prompt there, as in Gauche, and one of the
+  target's has no frames to land on yet
 - The common prefix is keyed on `DynamicWindRecord::id`, unique per
   `dynamic-wind` *call* and minted by `patina_core::next_dynamic_wind_id`. The
   `before` thunk is not an identity — two calls may share one closure
@@ -1178,24 +1184,27 @@ intercepted at call dispatch time.
 - **A thunk run by a *transfer* goes through `step_wind_jump`** — a jump, and
   since #165 an abort, which travels to a continuation whose top frame calls
   the prompt handler. Each such thunk runs in a stub frame and under its own
-  record's handler stack
+  record's environment
 - **A composable invoke's re-entry thunks are frames too, but not the jump's**
   (issue #167). Each runs under a `ResumeComposableInvoke` stub — the exact
   analogue of `ResumeWindJump`, so that "the rest of the invoke" is a pc a
   re-entering continuation restores rather than a Rust frame it abandons —
-  and under the **invoke site's** handler stack, with no
-  `install_thunk_handlers`. Making them go through `step_wind_jump` was tried
+  and under **the region's part of its record's handlers, on top of the invoke
+  site's** (`enter_carried_environment`): those installed inside the prompt are
+  the continuation's, and what was outside it is the invoke site's now. The record
+  that is pushed when the thunk returns keeps that chain, for its `after`. Making
+  these thunks go through `step_wind_jump` was tried
   and reverted: a jump's target *replaces* the machine, which is what makes
-  installing the record's captured stack right there, while a composable
+  the record's captured handlers right there, while a composable
   target *extends* it, so the same call loses the invoke site's handlers and
   resurrects capture-site ones whose extent is over — measured against Guile
-  and against the release before it. The stub keeps the frame and leaves the
-  handler question alone, which is why it is a fourth mechanism and not a
-  third use of the third
+  and against the release before it. Until #922 they ran under the invoke site's
+  alone, without the region's, and an `after` thunk run by an escape out of the
+  region under the capture site's, outer ones included (#945)
 - **The thunks of an ordinary `dynamic-wind` are neither.** Head position
   compiles to plain `Call`s around `PushWind`/`PopWind`, and the value form
   runs the same instructions in `value_wind_stub`; both run under whatever
-  handler stack is live, which is the right one, because no transfer is
+  handlers are in effect, which are the right ones, because no transfer is
   happening
 - A composable invoke has two values to place, and `invoke_delimited` is the
   one place that places them. The delivered value goes into the innermost
@@ -1215,8 +1224,7 @@ intercepted at call dispatch time.
   full one reports. The distinction is what the caller still owes: a jump
   replaces the stack and voids the Rust work above it, while a composable
   continuation *returns*, so a `call-with-values` consumer still has to be
-  applied, a jump still has to be finished, a `raise-continuable` entry still
-  has to be re-pushed. `call_any` returning the sentinel is why the value form
+  applied and a jump still has to be finished. `call_any` returning the sentinel is why the value form
   of `call-with-values` dropped its consumer where the head form did not. That
   a resumed invoke can push **more than one** frame is the other half of the
   same rule: a caller that then runs its own dispatch loop must read the depth
@@ -1269,8 +1277,9 @@ intercepted at call dispatch time.
 
 **Delimited capture (`call-with-composable-continuation`):** find the
 matching prompt by tag, and capture frames `[prompt.stack_depth..]`,
-registers, winds, and the dynamic environment above the prompt — the prompts
-nested inside it and the handlers installed inside it — leaving nothing.
+registers, and the dynamic environment above the prompt — the winds and prompts
+nested inside it and the part of the handlers' chain that the prompt's own does
+not have (`capture_region`) — leaving nothing.
 
 **Abort:** the handler protocol is Racket's and SRFI 226's (#1029): the
 handler receives the abort's values and no continuation, and a handler that
@@ -1289,76 +1298,40 @@ the handler as `(handler value k)` with its first value only.
    replaced by the default handler, `%default-prompt-handler`, applied to the
    prompt's tag and the values
 3. **Jump** to it. The travel runs the after-thunks of every extent between
-   here and the prompt, each under its own record's handler stack and in a
+   here and the prompt, each in the environment of its own record and in a
    frame of its own; arrival installs the rest
+
+The handler runs with the prompt's own handlers (`PromptFrame::handlers`), and so
+does what follows the prompt, wherever the abort was made: in the body, in a
+handler that runs, or in a wind thunk. Until #922 the abort kept as many of the
+handlers there were as the prompt had counted.
 
 Step 3 is why the abort has no unwinding code of its own: leaving every extent
 between here and a target is exactly a jump's travel, and the version that did
-it by hand got the thunks' handler stack wrong and lost the abort's value when
+it by hand got the thunks' handlers wrong and lost the abort's value when
 a continuation captured in a thunk was re-entered (#165).
 
-Invoking it appends all of that back, relocated, in place — not as the target
-of a jump; see §5.3 for the one attempt at that and why it was reverted. A
-`PromptFrame` records a position in **three** stacks —
-frames, winds, handlers — and all three move: relocating only the frame depth
-left an abort to a carried prompt truncating the invoke site's wind and
-handler stacks at depths that meant nothing there. Its `handlers_below`
-(below) moves with the third, but over the invoke site's handlers it is counted
-anew: which of them end in the prompt depends on where the invoke is.
-
-A capture and an abort both tell the handlers installed inside the prompt by
-the length it recorded, as the tree-walker does: those past it go with the
-region, and as many as it counted stay. These are not always the ones the
-prompt was made under. While a raise runs a handler from outside the prompt,
-that one is off the stack, the length counts a place too many, and one that the
-running handler has installed since may stand in it: a capture leaves that one
-out (#1212), and an abort lands with it, or with one fewer (#922). An abort out
-of a wind thunk lands with the thunk's, which are its record's. Where a program
-has one handler in all these places, the count at least leaves it one for its
-next raise. So until #922 is fixed nothing may sort the ones that stay by their
-depth, which for these is that of another place. Tried for #1201, it left such a
-program's next raise uncaught; the rows are in
-`tests/scheme/control/prompts.scm`, under "An abort keeps as many handlers as
-its prompt recorded".
-
-One that stays so is marked by moving its depth a byte off the frame boundary
-(`Depth::inside_frame`, by `ExecutionState::displace_handlers` at an abort and
-by `install_thunk_handlers` for a thunk's that is not live in the same place).
-It is then treated in every respect as handlers were before #1200 and #1201:
-
-- a return drops it once the stack is at or below its depth;
-- an arrival, which closes the handlers of exactly the depth it restores, does
-  not take it for one whose thunk ends there, as a frame of the right size
-  would otherwise make it;
-- a raise that runs it puts it back no further down than the innermost prompt.
-  At its own depth it could outlive the extent of the one it stands for.
-
-An abort knows one by its depth and its place. A running handler installs its own
-above the depth where the abort lands. One can also have that very depth: it was
-installed in the tail of the prompt's body, or by the handler of a prompt nested
-there, after an abort further up had lost the program's. But so can the prompt's
-own, where the prompt ends their thunks, and those are finished when its handler
-is, so they stay as they are. The place tells the two apart: a prompt records how
-many of its handlers were installed below it (`PromptFrame::handlers_below`), and
-one of its own depth within that count is marked.
-
-What an invoke appended comes off again by the ordinary depth sweep as the
-resumed frames return (`pop_resolved_extents`), and at a dispatch loop's own
+Invoking a delimited continuation appends its region, relocated, in place — not as
+the target of a jump; see §5.3 for the one attempt at that and why it was reverted
+(`append_delimited`). The region is numbered from its own prompt, so a carried
+prompt's depth and count of winds, and a carried record's count of prompts, move by
+the invoke site's (`Depth::relocate`), and every chain of handlers is put on the
+invoke site's. What an invoke appended comes off again as the resumed frames run:
+the winds and handlers by the instructions that end them, and the prompts by the
+ordinary depth sweep (`pop_resolved_prompts`), and at a dispatch loop's own
 exit depth, where that sweep does nothing by design, by the loop's truncation of
-both stacks to their lengths at its entry.
+the prompts to their number at its entry.
 
-**A continuation can carry a prompt past its own body, or a handler past its
-thunk**, and those are closed on arrival (issues #176 and #1200,
-`step_wind_jump`; for a composable one `append_delimited`, #1210). The
+**A continuation can carry a prompt past its own body**, and it is closed on
+arrival (issue #176, `step_wind_jump`; for a composable one `append_delimited`,
+#1210). The
 program that needs it is the one no depth can classify: `(call/cc …)` in
 **tail position** of a prompt body. The tail call pops the body's frame before
 the capture, so the prompt's `stack_depth` already equals `frames.len()` while
 the body is still running — an abort at that moment must still find the
 prompt, and Guile 3.0.11 and Racket 9.3 both answer that it does — and the
 identical reading holds once the body's value has been delivered and the
-prompt is over. It is the frame-depth twin of the recorded
-`exception_handler_depth` in §5.6's last paragraph: a tail call erases the
-frame a depth test needs.
+prompt is over: a tail call erases the frame a depth test needs.
 
 Arrival is the one moment the reading *is* exact, which is why the sweep sits
 there and not at a loop's exit. The value is being delivered right then, into
@@ -1367,45 +1340,39 @@ already delivered its own — the only thing that could still have delivered it
 was the frame that is gone. Left in place, no later sweep reaches it, because
 no `Return` will ever cross its depth again.
 
-A handler whose thunk ends in the `call/cc` is the same case, and the usual
-early exit from a loop has that shape. Only prompts were closed until
-2026-12-23, so the handler stayed for the rest of the program and answered its
-later raises (#1200). It has exactly the depth the arrival restores. A deeper
-one is not finished but live in another's stead (above), and goes at the next
-return, as it always has.
+A handler whose thunk ends in the `call/cc` was the same case, and the usual
+early exit from a loop has that shape (#1200). It is none since #922: the thunk's
+call has a frame, `handler_stub`'s, and the arrival returns into it.
 
 **An arrival closes nothing where its value goes back to a Rust primitive**
 (`CallFrame::NO_RETURN`): the continuation was captured in the tail of a
 callback, and the depth it restores is the one the primitive was called at. A
 primitive has no frame, so one that is a prompt's whole body runs at that
-prompt's depth, and at that of a handler whose thunk the prompt ends, and both
-are live until the *primitive* returns. The callback's dispatch loop, which
-the arrival ends, closes what the callback opened, by its counts at entry.
+prompt's depth, and the prompt is live until the *primitive* returns. The
+callback's dispatch loop, which
+the arrival ends, closes what the callback opened, by its count at entry.
 
 Where that primitive has itself returned (`VmState::RETURNED_BOUNDARY`), the
-loop the value reaches is another callback's, and its counts are not these
-stacks': closing by them would take a handler still in force around the first
-call. The return is refused (§4.4), and `route_error` closes both by depth; or
-it is taken for the other callback's answer (#1066), with the finished prompts
-closed at the arrival and the handlers left.
+loop the value reaches is another callback's, and its count is not this
+stack's. The return is refused (§4.4), and `route_error` closes the prompts by
+depth; or it is taken for the other callback's answer (#1066), with the finished
+prompts closed at the arrival.
 
 A loop-exit backstop was tried first and is not enough: it closes the
 two-top-level-form spelling of the issue and leaves the same sequence inside a
 single `let` body dying exactly as before, since no loop returns between the
 re-entry and the abort. Both spellings are pinned in `tests/scheme/control/prompts.scm`.
 
-#### Who closes a prompt, or a handler
+#### Who closes a prompt
 
-Three answers, and the third is the one that is easy to miss. The first two
-close handlers as well.
+Three answers, and the third is the one that is easy to miss.
 
 - **The depth sweep**, for a body with a frame: its `Return` runs
-  `pop_resolved_extents`, which pops every prompt whose `stack_depth` the
+  `pop_resolved_prompts`, which pops every prompt whose `stack_depth` the
   stack has shrunk past.
 - **The dispatch loop**, for a prompt opened inside it: `run_loop_until_outcome`
-  truncates `prompt_stack` to its length at entry, beside the same truncation
-  for `exception_handlers`, because the sweep at a loop's own exit depth
-  deliberately pops nothing. A parameter converter that opens a prompt reaches
+  truncates `prompt_stack` to its length at entry, because the sweep at a loop's
+  own exit depth deliberately pops nothing. A parameter converter that opens a prompt reaches
   this with no prompt body in sight. It does so when its callee returns,
   whether by a `Return` or by a continuation of the callee's own that arrives
   at the exit depth (#1200), and not when control leaves the loop by an abort
@@ -1418,9 +1385,8 @@ close handlers as well.
   re-enter the VM and leave a prompt above this call's, and popping blind took
   that one and left this call's live for the next abort to land on.
 
-A prompt or a handler that a *continuation* carries past its own body or thunk
-is a fourth case, closed on arrival — see the notes on issues #176 and #1200
-above.
+A prompt that a *continuation* carries past its own body is a fourth case, closed
+on arrival — see the notes on issue #176 above.
 
 ---
 
@@ -1486,7 +1452,7 @@ the abort carries. That is what makes the next missed boundary visible.
 
 `VmState` owns an `ExecutionState` carrying five components that belong to a
 *dynamic extent* rather than to the machine: `frames`, `registers`, `dynamic_winds`, `prompt_stack`,
-`exception_handlers`. Every control transfer has to say what it does with each
+`handlers`. Every control transfer has to say what it does with each
 one, and a transfer that forgets a component does not fail loudly — it runs
 under somebody else's dynamic context.
 
@@ -1497,21 +1463,21 @@ by reading, before anyone writes a program that trips over it.
 
 Its executable counterpart is
 `crates/patina-tests/tests/control_flow_matrix.rs`, which enumerates the
-*transfers* rather than the state: 84 shapes over how a `dynamic-wind` is
+*transfers* rather than the state: 92 shapes over how a `dynamic-wind` is
 written, whether it is in tail position, and how control leaves or re-enters
 it. Capture sites include ordinary body/before/after execution, thunks run
 during full-jump and abort travel, and composable capture/resume from each
-site; the matrix header maps all 21 transfer variants to those contexts. The
-last four ask which handler answers a raise made right after a transfer has
-landed: a full continuation captured in the tail of a handler's thunk, left
-and re-entered, a composable one resumed (#1200), and a continuable raise
-inside a prompt, whose handler is outside it (#1201). The one before them,
+site; the matrix header maps all 23 transfer variants to those contexts. The
+last six ask what is in effect right after a transfer has
+landed: which handler answers, after a full continuation captured in the tail of a
+handler's thunk is left and re-entered, a composable one resumed (#1200), a
+continuable raise inside a prompt, whose handler is outside it (#1201), and an
+abort by that handler (#922); and which prompt an `after` thunk that an abort runs
+can find (#1273). The one before them,
 `resume+outer-handler` (#944), is the delimited extent's: a
 composable continuation resumed under another handler does not reinstate a
 handler installed outside its prompt for a raise in the resumed body (D7 on
-#782; a wind record captured inside the prompt still carries its own call's
-whole handler stack, which an escape out of the resumed region runs the
-record's `after` under, left to #945), which no external
+#782), which no external
 implementation run where the rows were added could answer (the matrix
 header says which semantics its answer rests on). Each
 other row records **which** external implementations back its answer, from
@@ -1522,48 +1488,44 @@ disagreement are documented in the matrix header rather than counted as
 agreement. Where this table catches a
 component nobody carried, that one catches a shape nobody tried.
 
-| transfer | frames | registers | dynamic_winds | prompt_stack | exception_handlers |
+| transfer | frames | registers | dynamic_winds | prompt_stack | handlers |
 |---|---|---|---|---|---|
 | `call/cc` capture | save | save | save | save | save |
-| full invoke (arrival) | restore | restore | restore | restore, less those the value finishes | restore, less those the value finishes |
-| delimited capture | save | save | save | save | save |
-| composable invoke | append | append | append (re-enter) | append, less those the value finishes | append, less those the value finishes |
+| full invoke (arrival) | restore | restore | restore | restore, less those the value finishes | restore |
+| delimited capture | save | save | save | save | save the part above the prompt's |
+| composable invoke | append | append | append (re-enter) | append, less those the value finishes | put that part on |
 | abort unwind | *builds a landing and travels to it* — the `full invoke` row, with a stub frame on top that calls the prompt handler | | | | |
-| `raise` | push the stub that calls the handler (§5.2) | — | — | — | pop one; `ResumeRaise` re-pushes on a continuable return, at the depth it had |
-| normal `Return` | pop | free | by `PopWind` | by depth | by depth |
+| `raise` | push the stub that calls the handler (§5.2) | — | — | — | mark one as running; `ResumeRaise` ends that when it has returned |
+| normal `Return` | pop | free | by `PopWind` | by depth | by `PopHandler`, `ResumeRaise` |
 | resumable primitive suspends (`Step::Call`, `Eval`, `Collect`) | push stub | for a `Collect` only: the caller's destination cleared, unless the stub sits at `exit_depth` | — | — | — |
-| wind thunk (jump, abort) | push stub | — | — | — | replaced by the record's own |
-| wind thunk (invoke re-entry) | — | — | — | — | the invoke site's |
-| wind thunk (ordinary call) | — | — | — | — | the live stack |
+| wind thunk (jump, abort) | push stub | — | — | an exit cuts to the record's count; an entry leaves the jump site's | replaced by the record's own |
+| wind thunk (invoke re-entry) | push stub | — | — | the invoke site's | the region's part of the record's, on the invoke site's |
+| wind thunk (ordinary call) | — | — | — | — | — |
 | `exit` | *travels to a target with nothing in it* — the `full invoke` row, except that arrival ends the process | | | | |
 
 Notes on the cells that are not a plain yes:
 
-- **`raise` touches nothing but the handler stack.** A raise crosses no
+- **`raise` touches nothing but the handlers.** A raise crosses no
   dynamic extent, so no after-thunk is due; the unwind happens one level up,
   at `guard`'s continuation jump. See §5.2.
-- **A handler goes back where it was, except in a replay of a region it was
-  installed outside of**, where it goes back at the region's bottom and ends
-  with the region (#178, #1201). The capture decides, in its own copy; see
-  §5.2.
-- **What the value finishes** is a prompt whose body, or a handler whose
-  thunk, ended in the captured call: a tail call has popped its frame, so the
-  delivery is its return and no `Return` follows to close it (#176, #1200,
-  #1210). A value that goes back to a Rust primitive finishes neither; see
+- **What the value finishes** is a prompt whose body
+  ended in the captured call: a tail call has popped its frame, so the
+  delivery is its return and no `Return` follows to close it (#176,
+  #1210). A value that goes back to a Rust primitive finishes none; see
   §5.5.
-- **A thunk run by a transfer runs under its own record's handler stack**
-  (`install_thunk_handlers`, whose only caller is `push_wind_step`), which is
+- **A thunk run by a transfer runs in its own record's environment**, which is
   what R7RS 6.10 asks for: the thunk gets the dynamic environment of the
-  `dynamic-wind` *call*. That is right precisely because a transfer's target
-  replaces the machine, so there is no live stack worth returning to — and it
-  is why a composable invoke's re-entry thunks are **not** routed here (see
-  §5.3). Before #165 the abort's after-thunks ran on a nested loop under the
+  `dynamic-wind` *call*. For a jump and an abort that is the record's handlers as
+  they are, since the target replaces the machine and there is nothing live worth
+  returning to; for a composable invoke's re-entry thunks the part outside the
+  region is the invoke site's instead (§5.3). Before #165 the abort's after-thunks
+  ran on a nested loop under the
   live stack and had the two defects that follow: the wrong handler for a
   raise from a thunk, and a continuation captured in one restarting the thunk
   from the top on re-entry, losing the abort's value.
 - **`exit` is a jump whose target is empty** (#336). Its travel leaves every
   extent the way any jump leaves them, one after thunk per step under its own
-  record's handler stack, and `step_wind_jump` ends the process on arrival
+  record's handlers, and `step_wind_jump` ends the process on arrival
   instead of installing a machine. So an after thunk that escapes abandons the
   exit, one that calls `exit` starts a new travel from where the first had got
   to, and an error nothing handles while the travel's stub frames are still on
@@ -1624,14 +1586,15 @@ Notes on the cells that are not a plain yes:
   collection (#639). Nothing reads it before the value arrives, and a
   continuation that re-enters the caller restores its registers from its
   own snapshot.
-- **A capture saves the extents as heap words; the live stacks stay `Vec`s**
-  (#944). The `save` cells write each extent the capture keeps into an
+- **A capture saves the winds and prompts as heap words; the live stacks stay
+  `Vec`s** (#944). The handlers are heap objects in the live machine too (#922), so
+  saving them is keeping a word. The `save` cells write each extent the capture keeps into an
   immutable heap vector (§2.4, `Extent`), and the `restore` and `append`
   cells read it back, where each was a `Vec` clone until 4e.4. What each
   cell saves or restores did not change, which the matrix and
   `escape_from_primitive.rs` held across the change. A delimited capture
-  saves only the extent above its prompt: the prompts above it, the winds
-  and handlers above the lengths it recorded, never a handler installed
+  saves only the extent above its prompt: the prompts above it, the winds above
+  the number it recorded, and the handlers above its own chain, never one installed
   outside it (D7; the `resume+outer-handler` rows).
 - **Parameter objects are not a sixth component.** `parameterize` expands to
   `dynamic-wind` around a swap (`lib/scheme/base/parameters.scm`), so
@@ -1654,11 +1617,11 @@ so it would only add a sixth mark to rows that are already unanimous.
 
 | | question | Chez | chibi | Gauche | Guile | Racket | Patina |
 |---|---|---|---|---|---|---|---|
-| P1 | a full continuation carries the handler stack | ✓ | ✓ | ✓ | ✓ | — | ✓ (both backends) |
+| P1 | a full continuation carries the handlers | ✓ | ✓ | ✓ | ✓ | — | ✓ (both backends) |
 | P2 | escaping a handler's extent uninstalls it | ✓ | ✓ | ✓ | ✓ | — | ✓ (both backends) |
 | P3 | re-entering that extent re-installs it | ✓ | ✓ | ✓ | ✓ | — | ✓ (both backends) |
 | A1 | **aborting** out of that extent uninstalls it | n/a | n/a | n/a | ✓ | ✓ | ✓ (both backends) |
-| D1 | a composable continuation carries the handler stack | n/a | n/a | ✓ | ✓ | ✓ | ✓ (both backends) |
+| D1 | a composable continuation carries the handlers installed inside it | n/a | n/a | ✓ | ✓ | ✓ | ✓ (both backends) |
 | D2 | a composable continuation re-enters its wind extents | n/a | n/a | ✓ | ✓ | ✓ | ✓ (both backends) |
 | D3 | a composable continuation carries a delimiter inside it | n/a | n/a | n/e | ✓ | ✓ | ✓ (both backends) |
 
@@ -1668,8 +1631,8 @@ so it would only add a sixth mark to rows that are already unanimous.
 escaping `with-handlers` answers a different question.
 
 The tree-walker's marks date from 2026-09-04 (issue #169). Its prompt is not
-a depth in three stacks but a boundary *value* in the continuation, with the
-wind and handler depths recorded on the frame (`cps_eval/prompts.rs`); the
+a place in three stacks but a boundary *value* in the continuation, with the
+wind depth and the handlers recorded on the frame (`cps_eval/prompts.rs`); the
 same matrix rows and the same prompt rows (`tests/scheme/control/prompts.scm`,
 from `cps_features.rs` until #193 Phase 2) score it, so the column is one
 answer reached two ways.
@@ -1716,19 +1679,20 @@ Escaping the same continuation out of its prompt first, so the stale entry was
 swept, made the identical raise unhandled. Fixing #162 alone would have turned
 a working program into a broken one.
 
-**The boundary is a recorded length, not a frame depth**, and this is the part
+**The boundary is the chain the prompt was made with, not a frame depth**, and
+this is the part
 that is easy to get wrong twice. A `with-exception-handler` in *tail position
-of a prompt body* installs at the prompt's own frame depth, because the body
-frame is already popped; so does a handler whose thunk *tail-calls*
-`call-with-continuation-prompt`. The first is inside the prompt and must be
+of a prompt body* is called at the prompt's own depth, because the body
+frame is already popped; and a handler whose thunk *tail-calls*
+`call-with-continuation-prompt` encloses a prompt of that depth.
+The first is inside the prompt and must be
 uninstalled, the second encloses it and must survive, and no comparison
-against `stack_depth` separates them — each choice of `<` or `<=` fixes one
-shape and breaks the other. `PromptFrame::exception_handler_depth` records
-`exception_handlers.len()` at push time, as `dynamic_wind_depth` has always
-done for winds. Both shapes are pinned in `tests/scheme/control/prompts.scm`,
-"an abort uninstalls the handlers of the region it abandons" and the row after
-it. Which handlers the length counts while a raise's handler or a wind thunk
-runs, and why a depth does not tell those apart either, is in §5.5.
+against `stack_depth` separates them: each choice of `<` or `<=` fixes one
+shape and breaks the other. A recorded *length* of the handler stack, which came
+next (#162), does separate them, and is wrong as soon as a handler or a wind thunk
+runs (#922, §2.5). `PromptFrame::handlers` keeps the chain itself. All of these are
+pinned in `tests/scheme/control/prompts.scm`, from "an abort uninstalls the handlers
+of the region it abandons" on.
 
 ---
 
@@ -1745,9 +1709,9 @@ derived trace skips (`trace_frames`, #906, #908), over the
 | Location | What it holds |
 |---|---|
 | `vm.execution`'s register stack | Each frame's code word (its descriptor, #942), its closure, and the registers its map keeps at its pc, reported where they live; the rest of its window is cleared (§2.1, §2.2) |
-| `vm.execution`'s `prompt_stack` | Each prompt's tag and handler |
-| `vm.execution`'s `dynamic_winds` | Each wind record's `before` and `after` thunks and its handler extent (#944) |
-| `vm.execution`'s `exception_handlers` | The live handlers, and the extent last made of them while one is kept (#944) |
+| `vm.execution`'s `prompt_stack` | Each prompt's tag, handler and exception handlers |
+| `vm.execution`'s `dynamic_winds` | Each wind record's `before` and `after` thunks and its handlers |
+| `vm.execution`'s `handlers` | The newest link of the handlers in effect (§2.5) |
 | `vm.execution`'s `running` | The descriptor of the code whose instruction goes on outside the innermost dispatch loop (§2.2, §3.3; #836, #942) |
 | `vm.execution.answer` | The value a callee answered to a call with no destination, until `call_any` takes it (§4.4) |
 | `vm.wind_jump_code` … `vm.force_code`, `vm.resume_codes` | Each stub's descriptor, once built, kept for the machine's life (#942) |

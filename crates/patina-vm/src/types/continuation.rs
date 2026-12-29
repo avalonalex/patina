@@ -4,7 +4,9 @@
 //! See VM_ISA.md §6 and VM_RUNTIME.md §continuations.
 
 use super::{Depth, Reg};
+pub use patina_core::DynamicWindRecord;
 use patina_core::Trace;
+use patina_core::handler_chain::HandlerChain;
 use patina_core::heap::{Heap, VectorElements};
 use patina_core::tagged_value::TaggedValue;
 use std::marker::PhantomData;
@@ -14,10 +16,10 @@ use std::marker::PhantomData;
 ///
 /// Created by `call-with-continuation-prompt`, popped on normal return or abort.
 ///
-/// Its trace reports the tag and the handler, pinned. A captured one is
-/// words in a heap vector ([`Extent`], #944), which the collector traces as
-/// it traces any vector.
-#[derive(Debug, Clone, Copy, Trace)]
+/// Its trace reports the tag, the handler and the handlers' chain, pinned. A
+/// captured one is words in a heap vector ([`Extent`], #944), which the
+/// collector traces as it traces any vector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Trace)]
 pub struct PromptFrame {
     /// The prompt tag (opaque heap object, compared by identity).
     pub tag: TaggedValue,
@@ -42,89 +44,19 @@ pub struct PromptFrame {
     #[trace(skip, reason = "a depth")]
     pub dynamic_wind_depth: usize,
 
-    /// `ExecutionState::exception_handlers.len()` at the time the prompt was pushed:
-    /// the handler stack the prompt's *own* call had, which is also the one
-    /// its handler runs under, and the boundary an abort unwinds to (#162) and
-    /// a delimited capture starts from (#163).
-    ///
-    /// Recorded rather than inferred from `stack_depth`, for the reason
-    /// `dynamic_wind_depth` is recorded: a frame depth does not identify a
-    /// handler's extent. Two different extents share one depth — a
-    /// `with-exception-handler` in **tail position** of a prompt body installs
-    /// at the prompt's own depth because the body frame is already popped, and
-    /// so does a handler whose thunk **tail-calls** `call-with-continuation-prompt`.
-    /// The first is inside the prompt and the second encloses it. Only the
-    /// length taken at push time tells them apart.
-    #[trace(skip, reason = "a depth")]
-    pub exception_handler_depth: usize,
-
-    /// How many of those handlers were installed further down than the prompt.
-    /// The others were installed at its own depth: its call was the end of their
-    /// thunks. What an abort finds at that depth can also have been installed
-    /// there since, in the place of one from further down that was lost (#922),
-    /// and by this count it knows the two apart
-    /// (`ExecutionState::displace_handlers`).
-    #[trace(skip, reason = "a depth")]
-    pub handlers_below: usize,
+    /// The exception handlers in effect where the prompt was made: what is in
+    /// effect for its handler, and again once an abort has landed (#162, #922).
+    /// Those installed since are the part of the chain above this one, which a
+    /// delimited capture takes (#163).
+    pub handlers: HandlerChain,
 }
 
-/// The VM's own wind record (GC stage 4e.4, #944; D5 on #782): the
-/// `dynamic-wind` call's identity, its two thunks, and the handler stack the
-/// call was made under, as an [`Extent`] of heap words. Core's
-/// `WindRecord<H>`, whose handlers are an `Rc<[H]>`, stays the tree-walker's
-/// until 4f.
-///
-/// A record is `Copy`: four words, the handlers by reference. A record
-/// cloned into a continuation shares its handler vector with the live
-/// stack's, as the `Rc` was shared until 4e.4, and nothing writes a
-/// published vector.
-///
-/// The handlers' saved depths are the installing frame depths.
-/// `install_thunk_handlers` clamps them before making the stack live;
-/// composable invocation relocates them with the captured frames.
-///
-/// Its trace reports both thunks and the handler vector, pinned: a handler
-/// reachable only from a record is live for as long as the record can still
-/// run a thunk.
-#[derive(Debug, Clone, Copy, Trace)]
-pub struct DynamicWindRecord {
-    /// Identity of the `dynamic-wind` call this record came from, minted by
-    /// core's counter (`next_dynamic_wind_id`), which both backends share.
-    /// Compare stack prefixes positionally: an id may repeat within one
-    /// live stack once a composable continuation appends its records.
-    #[trace(skip, reason = "a number minted per `dynamic-wind` call")]
-    pub id: u64,
-    /// The "before" thunk to call when entering this dynamic extent.
-    pub before: TaggedValue,
-    /// The "after" thunk to call when leaving this dynamic extent.
-    pub after: TaggedValue,
-    /// The exception handlers installed where `dynamic-wind` was called
-    /// (R7RS 6.10, 6.11): a thunk a continuation jump runs gets *this*
-    /// stack, not the jump site's (Track L §6, the `finally` rule).
-    pub handlers: Extent<ExceptionHandler>,
-}
-
-impl DynamicWindRecord {
-    /// A record with a fresh identity for a `dynamic-wind` call made under
-    /// `handlers`.
-    pub fn new(
-        before: TaggedValue,
-        after: TaggedValue,
-        handlers: Extent<ExceptionHandler>,
-    ) -> Self {
-        Self {
-            id: patina_core::next_dynamic_wind_id(),
-            before,
-            after,
-            handlers,
-        }
-    }
-}
-
-/// A captured extent: a stack of prompts, wind records or handlers, outermost
-/// first, as the words of one heap vector that nothing writes after it is
-/// made (GC stage 4e.4, #944; decision 18's interim shape, "winds, handlers
-/// and prompts as separate immutable heap objects").
+/// A captured extent: a stack of prompts or wind records, outermost first, as
+/// the words of one heap vector that nothing writes after it is made (GC stage
+/// 4e.4, #944; decision 18's interim shape, "winds, handlers and prompts as
+/// separate immutable heap objects"). The handlers were a third such stack
+/// until #922; they are a chain of heap objects in the live machine too now
+/// ([`HandlerChain`]), so a capture keeps its word.
 ///
 /// The live stacks stay Rust `Vec`s (D5 on #782). A capture writes each
 /// stack it keeps into a vector ([`Extent::capture`]), and an arrival reads
@@ -134,8 +66,7 @@ impl DynamicWindRecord {
 /// as heap bytes at its allocation.
 ///
 /// The empty extent is no vector: `()`, which every empty capture shares
-/// and which allocates nothing (in place of `EMPTY_HANDLERS`, the shared
-/// empty `Rc` slice a thread-local held until 4e.4).
+/// and which allocates nothing.
 ///
 /// No program can reach the vector: only the machine's records and
 /// continuations hold it, so its immutability is the machine's own rule,
@@ -179,26 +110,8 @@ fn word_count(word: TaggedValue) -> usize {
         .expect("an extent's count word is a fixnum") as usize
 }
 
-impl ExtentEntry for ExceptionHandler {
-    const WORDS: usize = 2;
-    fn write(&self, out: &mut Vec<TaggedValue>) {
-        let ExceptionHandler {
-            handler,
-            stack_depth,
-        } = *self;
-        out.extend([handler, count_word(stack_depth.bytes())]);
-    }
-    fn read(words: VectorElements<'_>, start: usize) -> Self {
-        let [handler, stack_depth] = words.array(start);
-        ExceptionHandler {
-            handler,
-            stack_depth: Depth::of_bytes(word_count(stack_depth)),
-        }
-    }
-}
-
 impl ExtentEntry for PromptFrame {
-    const WORDS: usize = 7;
+    const WORDS: usize = 6;
     fn write(&self, out: &mut Vec<TaggedValue>) {
         let PromptFrame {
             tag,
@@ -206,8 +119,7 @@ impl ExtentEntry for PromptFrame {
             handler,
             dst,
             dynamic_wind_depth,
-            exception_handler_depth,
-            handlers_below,
+            handlers,
         } = *self;
         out.extend([
             tag,
@@ -215,50 +127,48 @@ impl ExtentEntry for PromptFrame {
             handler,
             count_word(dst as usize),
             count_word(dynamic_wind_depth),
-            count_word(exception_handler_depth),
-            count_word(handlers_below),
+            handlers.word(),
         ]);
     }
     fn read(words: VectorElements<'_>, start: usize) -> Self {
-        let [
-            tag,
-            stack_depth,
-            handler,
-            dst,
-            dynamic_wind_depth,
-            exception_handler_depth,
-            handlers_below,
-        ] = words.array(start);
+        let [tag, stack_depth, handler, dst, winds, handlers] = words.array(start);
         PromptFrame {
             tag,
             stack_depth: Depth::of_bytes(word_count(stack_depth)),
             handler,
             dst: word_count(dst) as Reg,
-            dynamic_wind_depth: word_count(dynamic_wind_depth),
-            exception_handler_depth: word_count(exception_handler_depth),
-            handlers_below: word_count(handlers_below),
+            dynamic_wind_depth: word_count(winds),
+            handlers: HandlerChain::from_word(handlers),
         }
     }
 }
 
 impl ExtentEntry for DynamicWindRecord {
-    const WORDS: usize = 4;
+    const WORDS: usize = 5;
     fn write(&self, out: &mut Vec<TaggedValue>) {
         let DynamicWindRecord {
             id,
             before,
             after,
             handlers,
+            prompts,
         } = *self;
-        out.extend([count_word(id as usize), before, after, handlers.words]);
+        out.extend([
+            count_word(id as usize),
+            before,
+            after,
+            handlers.word(),
+            count_word(prompts),
+        ]);
     }
     fn read(words: VectorElements<'_>, start: usize) -> Self {
-        let [id, before, after, handlers] = words.array(start);
+        let [id, before, after, handlers, prompts] = words.array(start);
         DynamicWindRecord {
             id: word_count(id) as u64,
             before,
             after,
-            handlers: Extent::from_words(handlers),
+            handlers: HandlerChain::from_word(handlers),
+            prompts: word_count(prompts),
         }
     }
 }
@@ -289,8 +199,8 @@ impl<T: ExtentEntry> Extent<T> {
     /// The vector is held only by what the caller stores it in, so it is
     /// stored before the next safe point: by the same instruction, as every
     /// caller does.
-    pub fn capture(heap: &Heap, records: &[T]) -> Self {
-        if records.is_empty() {
+    pub fn capture(heap: &Heap, records: impl ExactSizeIterator<Item = T>) -> Self {
+        if records.len() == 0 {
             return Self::EMPTY;
         }
         let mut words = Vec::with_capacity(records.len() * T::WORDS);
@@ -349,24 +259,6 @@ impl Extent<DynamicWindRecord> {
     }
 }
 
-/// An installed exception handler (from `with-exception-handler`).
-///
-/// Handlers form a stack on `VmState`. When `raise` is called, the
-/// topmost handler is popped and invoked with the exception object.
-/// When the thunk returns normally, handlers installed at depths >= the
-/// returning frame's depth are popped.
-///
-/// Its trace reports the handler, pinned, as [`PromptFrame`]'s does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Trace)]
-pub struct ExceptionHandler {
-    /// The handler procedure: called as `(handler condition)`.
-    pub handler: TaggedValue,
-    /// `ExecutionState::depth()` at the time the handler was installed.
-    /// Used to pop the handler when the thunk returns normally.
-    #[trace(skip, reason = "a frame depth")]
-    pub(crate) stack_depth: Depth,
-}
-
 // ── A continuation's payload ────────────────────────────────────────────
 //
 // A continuation is one heap object, a header and a run of words (GC stage
@@ -378,15 +270,18 @@ pub struct ExceptionHandler {
 //
 //   0  dynamic winds  an extent: a heap vector, or `()` (#944)
 //   1  prompts        an extent
-//   2  handlers       an extent
+//   2  handlers       a chain: its newest link, or `()` (#922)
 //   3  base           the copy's top frame's first register, a word index
 //   4  deliver_reg    the hole: a register number, or `#f` for none
-//   5…7               three words of the kind's own (below): fixnums,
-//                     but a full one's word 5, its exit status, is `#f`
-//                     unless it is an exit's target
-//   8…                a full one's re-entry boundary ids, as many as word 7
-//                     says; then the copy of the stack, frames and
-//                     registers (#908), every word a value or a fixnum
+//
+// and, in a full one,
+//
+//   5  exit status    a fixnum in an exit's target, otherwise `#f`
+//   6  flags          a fixnum
+//   7  boundaries     how many re-entry boundary ids follow, a fixnum
+//
+// then those ids; and last, in both, the copy of the stack, frames and
+// registers (#908), every word a value or a fixnum.
 //
 // The copy's top frame keeps its pc in its header, where a frame below the
 // top does (`FrameStack::words_to_copy`), so nothing else records it.
@@ -403,9 +298,11 @@ pub struct ExceptionHandler {
 // size; its payload was traced only once marking reached the handle, and
 // pruned after marking when it had not.
 
-/// The words of a continuation's head, both kinds: the five shared and the
-/// three of the kind's own.
-pub(crate) const HEAD_WORDS: usize = 8;
+/// The words of a delimited continuation's head, which a full one's begins
+/// with.
+pub(crate) const DELIMITED_HEAD_WORDS: usize = 5;
+/// The words of a full continuation's head.
+pub(crate) const FULL_HEAD_WORDS: usize = DELIMITED_HEAD_WORDS + 3;
 
 const WINDS: usize = 0;
 const PROMPTS: usize = 1;
@@ -416,10 +313,6 @@ const DELIVER: usize = 4;
 const EXIT: usize = 5;
 const FLAGS: usize = 6;
 const REENTRY: usize = 7;
-// A delimited continuation's.
-const DEPTH: usize = 5;
-const WIND_DEPTH: usize = 6;
-const HANDLER_DEPTH: usize = 7;
 
 /// `FLAGS`' bits.
 const ABORT_LANDING: usize = 1;
@@ -462,19 +355,15 @@ fn stack_copy(payload: VectorElements<'_>, at: usize) -> StackCopy<'_> {
     }
 }
 
-/// The three extents of a head, in the order of its words.
+/// The dynamic environment of a head, in the order of its words.
 #[inline(always)]
-fn extents_of(
+fn environment_of(
     payload: VectorElements<'_>,
-) -> (
-    Extent<DynamicWindRecord>,
-    Extent<PromptFrame>,
-    Extent<ExceptionHandler>,
-) {
+) -> (Extent<DynamicWindRecord>, Extent<PromptFrame>, HandlerChain) {
     (
         Extent::from_words(payload.at(WINDS)),
         Extent::from_words(payload.at(PROMPTS)),
-        Extent::from_words(payload.at(HANDLERS)),
+        HandlerChain::from_word(payload.at(HANDLERS)),
     )
 }
 
@@ -494,8 +383,8 @@ pub struct VmContinuation {
     /// Prompt stack at capture time (for restoring barrier state).
     pub prompt_stack: Extent<PromptFrame>,
 
-    /// Exception handler stack at capture time.
-    pub exception_handlers: Extent<ExceptionHandler>,
+    /// The exception handlers in effect at capture time.
+    pub handlers: HandlerChain,
 
     /// Register in the top frame where the delivered value should be written
     /// when the continuation is invoked. This is the `dst` register from the
@@ -533,11 +422,11 @@ impl VmContinuation {
     /// machine's `Rc` until 4e.5, or a thread-local's empty one
     /// (`EMPTY_REENTRY`): most captures happen inside none, and take no
     /// word for them.
-    pub(crate) fn words(&self, reentry: usize, base: usize) -> [TaggedValue; HEAD_WORDS] {
+    pub(crate) fn words(&self, reentry: usize, base: usize) -> [TaggedValue; FULL_HEAD_WORDS] {
         let VmContinuation {
             dynamic_winds,
             prompt_stack,
-            exception_handlers,
+            handlers,
             deliver_reg,
             exit_status,
             abort_landing,
@@ -552,7 +441,7 @@ impl VmContinuation {
         [
             dynamic_winds.word(),
             prompt_stack.word(),
-            exception_handlers.word(),
+            handlers.word(),
             count_word(base),
             count_word(deliver_reg as usize),
             exit_status.map_or(TaggedValue::FALSE, |status| {
@@ -565,12 +454,12 @@ impl VmContinuation {
 
     /// The head `payload` begins with, a full continuation's.
     pub(crate) fn read(payload: VectorElements<'_>) -> Self {
-        let (dynamic_winds, prompt_stack, exception_handlers) = extents_of(payload);
+        let (dynamic_winds, prompt_stack, handlers) = environment_of(payload);
         let flags = word_count(payload.at(FLAGS));
         VmContinuation {
             dynamic_winds,
             prompt_stack,
-            exception_handlers,
+            handlers,
             deliver_reg: word_count(payload.at(DELIVER)) as Reg,
             exit_status: payload.at(EXIT).as_fixnum().map(|status| status as i32),
             abort_landing: flags & ABORT_LANDING != 0,
@@ -585,14 +474,14 @@ impl VmContinuation {
     pub(crate) fn reentry(payload: VectorElements<'_>) -> impl ExactSizeIterator<Item = u64> + '_ {
         let n = word_count(payload.at(REENTRY));
         payload
-            .range(HEAD_WORDS..HEAD_WORDS + n)
+            .range(FULL_HEAD_WORDS..FULL_HEAD_WORDS + n)
             .map(|id| word_count(id) as u64)
     }
 
     /// The copy of the whole register stack at capture time, frames and
     /// registers (#908).
     pub(crate) fn stack(payload: VectorElements<'_>) -> StackCopy<'_> {
-        stack_copy(payload, HEAD_WORDS + word_count(payload.at(REENTRY)))
+        stack_copy(payload, FULL_HEAD_WORDS + word_count(payload.at(REENTRY)))
     }
 }
 
@@ -604,6 +493,14 @@ impl VmContinuation {
 /// and the capture site, as a stack of its own (#908): invoking the
 /// continuation appends its words to the live stack, and writes one of them,
 /// the outermost frame's distance to its new caller.
+///
+/// **What it holds is numbered from its prompt.** A prompt and a wind record say
+/// where they are by a depth of the register stack, a count of winds, a count of
+/// prompts and a chain of handlers. Each of the region's says that from the
+/// delimiting prompt up (`control::capture_delimited`), as if that prompt were
+/// the bottom of the machine, and an invoke adds what the machine has there
+/// (`ExecutionState::append_delimited`). So nothing in it is about the place it
+/// was captured at, and it keeps nothing of that place alive.
 #[derive(Debug, Clone, Copy)]
 pub struct VmDelimitedContinuation {
     /// Dynamic-wind records active within the captured slice.
@@ -624,26 +521,6 @@ pub struct VmDelimitedContinuation {
     /// is then the identity and `(k v)` is `v`.
     pub deliver_reg: Option<Reg>,
 
-    /// `ExecutionState::depth()` the captured slice started at — the prompt's
-    /// own depth. Invoking the continuation lands its outermost frame
-    /// somewhere else, and this is what the difference is measured from: the
-    /// depths recorded in `prompt_stack` and `exception_handlers` below are
-    /// relative to the stack at capture and have to be shifted by it. The
-    /// frames themselves need no such shift, since each records a distance
-    /// to its caller (#908).
-    pub(crate) depth_at_capture: Depth,
-
-    /// `dynamic_winds.len()` and `exception_handlers.len()` the captured
-    /// slices started at. The carried prompts record positions in *those*
-    /// stacks too — a `PromptFrame` names three depths, not one — and an
-    /// abort to a carried prompt truncates all three. Relocating only
-    /// `stack_depth` left the other two pointing at the invoke site's stacks:
-    /// aborting to a carried prompt ran an enclosing `after` thunk early and
-    /// uninstalled handlers that enclose the invoke.
-    pub wind_depth_at_capture: usize,
-    /// See [`Self::wind_depth_at_capture`].
-    pub handler_depth_at_capture: usize,
-
     /// The prompts established *inside* the captured region — everything above
     /// the prompt this continuation was delimited by.
     ///
@@ -653,7 +530,7 @@ pub struct VmDelimitedContinuation {
     /// prompt its own code set up (issue #163).
     pub prompt_stack: Extent<PromptFrame>,
 
-    /// The exception handlers installed *inside* the captured region.
+    /// The exception handlers of the captured region.
     ///
     /// Part of the dynamic environment the captured computation runs in, and
     /// so part of the continuation: a `raise` in the resumed frames must reach
@@ -663,61 +540,49 @@ pub struct VmDelimitedContinuation {
     /// Gauche's with real `with-exception-handler` rather than through the
     /// continuation marks Racket's handlers are made of.
     ///
-    /// Only the handlers inside the captured region, never one installed
-    /// outside the prompt (D7 on #782): invoking the continuation under
-    /// another handler does not reinstate the capture site's outer one for
-    /// the resumed body, which the control-flow matrix's
-    /// `resume+outer-handler` rows pin. The records in `dynamic_winds` are
-    /// not trimmed so: each carries the whole handler stack of its own
-    /// `dynamic-wind` call, outer handlers included, which an escape out of
-    /// a resumed region runs its `after` under (both backends today; the
-    /// owner's question on #945).
-    pub exception_handlers: Extent<ExceptionHandler>,
+    /// Only the handlers of the captured region, never one installed outside the
+    /// prompt (D7 on #782): what the resumed body finds outside its own is what
+    /// is in effect at the invoke, which the control-flow matrix's
+    /// `resume+outer-handler` rows pin. The wind records carried here are held
+    /// to the same rule, so an escape out of a resumed region runs its `after`
+    /// under the region's handlers and then the invoke site's.
+    pub handlers: HandlerChain,
 }
 
 impl VmDelimitedContinuation {
     /// The words of this head, for a payload whose copy of the stack, after
     /// them, has its top frame's first register at `base`, as
     /// [`VmContinuation::words`]'s.
-    pub(crate) fn words(&self, base: usize) -> [TaggedValue; HEAD_WORDS] {
+    pub(crate) fn words(&self, base: usize) -> [TaggedValue; DELIMITED_HEAD_WORDS] {
         let VmDelimitedContinuation {
             dynamic_winds,
             deliver_reg,
-            depth_at_capture,
-            wind_depth_at_capture,
-            handler_depth_at_capture,
             prompt_stack,
-            exception_handlers,
+            handlers,
         } = *self;
         [
             dynamic_winds.word(),
             prompt_stack.word(),
-            exception_handlers.word(),
+            handlers.word(),
             count_word(base),
             option_word(deliver_reg.map(usize::from)),
-            count_word(depth_at_capture.bytes()),
-            count_word(wind_depth_at_capture),
-            count_word(handler_depth_at_capture),
         ]
     }
 
     /// The head `payload` begins with, a delimited continuation's.
     pub(crate) fn read(payload: VectorElements<'_>) -> Self {
-        let (dynamic_winds, prompt_stack, exception_handlers) = extents_of(payload);
+        let (dynamic_winds, prompt_stack, handlers) = environment_of(payload);
         VmDelimitedContinuation {
             dynamic_winds,
             deliver_reg: word_option(payload.at(DELIVER)).map(|reg| reg as Reg),
-            depth_at_capture: Depth::of_bytes(word_count(payload.at(DEPTH))),
-            wind_depth_at_capture: word_count(payload.at(WIND_DEPTH)),
-            handler_depth_at_capture: word_count(payload.at(HANDLER_DEPTH)),
             prompt_stack,
-            exception_handlers,
+            handlers,
         }
     }
 
     /// The copy of the frames from the prompt's depth to the capture site,
     /// with their registers, as a stack of its own (#908).
     pub(crate) fn stack(payload: VectorElements<'_>) -> StackCopy<'_> {
-        stack_copy(payload, HEAD_WORDS)
+        stack_copy(payload, DELIMITED_HEAD_WORDS)
     }
 }

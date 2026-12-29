@@ -1,21 +1,21 @@
 //! Exception routing for CPS evaluation
 //!
 //! This module contains functions for routing errors through the CPS
-//! exception handler stack instead of propagating them as Rust errors.
+//! exception handlers instead of propagating them as Rust errors.
 //!
 //! ## Error Routing Strategy
 //!
 //! All "catchable" errors are routed through Scheme exception handlers when
 //! handlers are installed. Only truly non-catchable errors (internal bugs,
-//! continuation escapes) bypass the handler stack.
+//! continuation escapes) bypass them.
 //!
 //! This provides R7RS-compliant behavior where user code can catch and handle
 //! runtime errors using `guard` or `with-exception-handler`.
 
 use super::CpsEvaluator;
-use super::types::{ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult};
+use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult};
 use crate::eval::error::EvalError;
-use patina_core::DynamicWindRecord;
+use patina_core::{DynamicWindRecord, TaggedValue};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -34,7 +34,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // Non-catchable errors always propagate as Rust errors
         if !err.is_catchable() {
@@ -46,48 +46,67 @@ impl<'a> CpsEvaluator<'a> {
         let (exception_kind, message) = err.to_exception();
 
         // If there are exception handlers, route through them
-        if let Some(handler_entry) = exception_handlers.last().cloned() {
+        let raised = exception_handlers.raise(&self.evaluator.heap.borrow());
+        if let Some((handler, running)) = raised {
             let heap = self.evaluator.heap.borrow();
             let full = err.heap_full();
             let irritants = full.map_or_else(Vec::new, |full| full.irritants(&heap));
             let exception_tagged = heap.alloc_exception(exception_kind, message, irritants);
             drop(heap);
 
-            // Pop the handler (it's been invoked)
-            let new_handlers = exception_handlers[..exception_handlers.len() - 1].to_vec();
-
-            // The wind stack is left as the error found it, for the reason
-            // `apply_raise` records: a raise crosses no dynamic extent, so
-            // the unwind belongs to `guard`'s escape, not here. Routing a
-            // Rust-level error through the handlers has to look exactly like
-            // a `raise` of the same object, or the two paths disagree about
-            // where the handler runs — which is what made `(error "x")` and
-            // `(raise 'x)` order the after-thunk differently.
-
-            // Create continuation for when handler returns
-            // Runtime errors are non-continuable (only user-raised exceptions can be continuable)
-            let raise_return_cont = ContValue::RaiseHandlerReturn {
-                continuable: false,
-                original_exception: Some(exception_tagged),
-                original_cont: Box::new(cont),
-                popped_handler: None,
-            };
-
-            // Handler is already TaggedValue - use directly for ApplyProc.proc
-            // Call the handler in the error's own dynamic extent
-            Ok(StepResult::ApplyProc {
-                proc: handler_entry.handler,
-                args: vec![exception_tagged],
-                cont: raise_return_cont,
-                env: self.evaluator.global_env.clone(),
+            // Runtime errors are non-continuable (only user-raised exceptions
+            // can be continuable).
+            Ok(self.call_handler(
+                handler,
+                exception_tagged,
+                false,
+                cont,
                 cont_env,
                 prompt_stack,
                 dynamic_winds,
-                exception_handlers: new_handlers,
-            })
+                running,
+            ))
         } else {
             // No handlers - propagate the error as-is
             Err(unhandled(err, &cont, &cont_env, &prompt_stack))
+        }
+    }
+
+    /// The step that calls `handler` with `exception`, for a raise that found it
+    /// ([`HandlerChain::raise`]) and has it run under `running`.
+    ///
+    /// The handler is called in the dynamic environment of the raise (R7RS
+    /// 6.11), which crosses no dynamic extent: no after-thunk is due here, and the
+    /// wind stack is left as the raise found it. The unwind belongs to `guard`,
+    /// whose `guard-k` jump runs the after-thunks through the ordinary wind
+    /// machinery (Track L triage families 22 and 28). An error of the evaluator's
+    /// comes through here too, so that `(error "x")` and `(raise 'x)` agree about
+    /// where the handler runs.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn call_handler(
+        &self,
+        handler: TaggedValue,
+        exception: TaggedValue,
+        continuable: bool,
+        cont: ContValue,
+        cont_env: ContEnv,
+        prompt_stack: Vec<PromptFrame>,
+        dynamic_winds: Vec<DynamicWindRecord>,
+        running: HandlerChain,
+    ) -> StepResult {
+        StepResult::ApplyProc {
+            proc: handler,
+            args: vec![exception],
+            cont: ContValue::RaiseHandlerReturn {
+                continuable,
+                original_exception: (!continuable).then_some(exception),
+                original_cont: Box::new(cont),
+            },
+            env: self.evaluator.global_env.clone(),
+            cont_env,
+            prompt_stack,
+            dynamic_winds,
+            exception_handlers: running,
         }
     }
 }
@@ -152,11 +171,11 @@ fn exit_in_progress(
             ContValue::CallWithValuesConsumer { original_cont, .. }
             | ContValue::ForceCache { original_cont, .. }
             | ContValue::ResumePrimitive { original_cont, .. }
+            | ContValue::DynamicWindSetup { original_cont, .. }
             | ContValue::DynamicWindCleanup { original_cont, .. }
             | ContValue::DynamicWindAfterDone { original_cont, .. }
             | ContValue::ExceptionHandlerCleanup { original_cont }
             | ContValue::RaiseHandlerReturn { original_cont, .. } => conts.push(original_cont),
-            ContValue::DynamicWindSetup { cleanup_cont, .. } => conts.push(cleanup_cont),
             ContValue::AbortLanding { cont, .. } => conts.push(cont),
             ContValue::Halt | ContValue::PromptBoundary { .. } => {}
         }

@@ -5,7 +5,7 @@
 //! - Forcing promises in CPS mode
 
 use super::CpsEvaluator;
-use super::types::{ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult};
+use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult};
 use crate::eval::error::EvalError;
 use patina_core::continuation::{WindStep, next_wind_step};
 use patina_core::tagged_value::TaggedValue;
@@ -20,9 +20,9 @@ impl<'a> CpsEvaluator<'a> {
     /// `target` is a full continuation or an abort's landing (`prompts.rs`),
     /// never a composable one: those *return* to their invoker, so they are
     /// entered by `resume_composable` rather than jumped to. `prompt_stack`
-    /// rides along untouched — a thunk on the way may itself abort, and it
-    /// needs the prompt it aborts to still findable; arrival replaces the
-    /// stack with the target's.
+    /// rides along — a thunk on the way may itself abort, and it needs the
+    /// prompt it aborts to still findable; arrival replaces the stack with the
+    /// target's. Only the prompts made inside an extent go with it (#1273).
     ///
     /// This is chibi's "travel to point", one thunk per step: leave the
     /// innermost extent not shared with the target (pop its record, run its
@@ -32,11 +32,11 @@ impl<'a> CpsEvaluator<'a> {
     /// back here.
     ///
     /// Each thunk runs in the dynamic environment of its own `dynamic-wind`
-    /// call (R7RS §6.10): the wind stack below its record, and the handler
-    /// stack the record captured. So a raise in an after-thunk reaches the
-    /// `guard` whose escape is running it, the guard's handler fires a second
-    /// time, and its second jump — starting from the stack this one had got
-    /// to — abandons this jump and runs the after-thunks still outstanding.
+    /// call (R7RS §6.10): the wind stack below its record, and the handlers the
+    /// record holds. So a raise in an after-thunk reaches the `guard` whose
+    /// escape is running it, the guard's handler fires a second time, and its
+    /// second jump — starting from the stack this one had got to — abandons this
+    /// jump and runs the after-thunks still outstanding.
     /// That is the `finally` rule Track L §6 asked for: the after-thunk's
     /// exception replaces the one in flight, and unwinding continues.
     ///
@@ -47,14 +47,14 @@ impl<'a> CpsEvaluator<'a> {
         value: TaggedValue,
         target: Rc<CpsContinuation>,
         cont_env: ContEnv,
-        prompt_stack: Vec<PromptFrame>,
+        mut prompt_stack: Vec<PromptFrame>,
         mut dynamic_winds: Vec<DynamicWindRecord>,
     ) -> Result<StepResult, EvalError> {
         let step = next_wind_step(&dynamic_winds, &target.dynamic_winds, |r| r.id);
 
         if step == WindStep::Exit {
             let record = dynamic_winds.pop().expect("longer than its prefix");
-            let handlers = record.handlers.to_vec();
+            prompt_stack.truncate(record.prompts);
             return Ok(StepResult::ApplyProc {
                 proc: record.after,
                 args: vec![],
@@ -67,13 +67,12 @@ impl<'a> CpsEvaluator<'a> {
                 cont_env,
                 prompt_stack,
                 dynamic_winds,
-                exception_handlers: handlers,
+                exception_handlers: record.handlers,
             });
         }
 
         if let WindStep::Enter(index) = step {
-            let record = target.dynamic_winds[index].clone();
-            let handlers = record.handlers.to_vec();
+            let record = target.dynamic_winds[index];
             return Ok(StepResult::ApplyProc {
                 proc: record.before,
                 args: vec![],
@@ -86,7 +85,7 @@ impl<'a> CpsEvaluator<'a> {
                 cont_env,
                 prompt_stack,
                 dynamic_winds,
-                exception_handlers: handlers,
+                exception_handlers: record.handlers,
             });
         }
 
@@ -119,7 +118,7 @@ impl<'a> CpsEvaluator<'a> {
     /// That is a jump to a continuation outside every extent — chibi's `exit`
     /// is exactly that, followed by `emergency-exit` — so it is one. The travel
     /// runs each after thunk innermost first, as a step whose continuation is
-    /// the jump and under the handler stack of its own `dynamic-wind` call, and
+    /// the jump and under the handlers of its own `dynamic-wind` call, and
     /// arriving at the [`ContValue::ExitLanding`] ends the process. An after
     /// thunk that escapes abandons the exit as it would any jump, and one that
     /// calls `exit` starts a new travel from where this one had got to.
@@ -130,7 +129,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         let status = match patina_runtime::exit_status::requested_status(&args) {
             Ok(status) => status,
@@ -152,7 +151,7 @@ impl<'a> CpsEvaluator<'a> {
             super::types::current_trampoline(),
             false,
             &[],
-            &[],
+            HandlerChain::EMPTY,
             &[],
         );
         self.jump_to_continuation(
@@ -175,7 +174,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         let heap = &self.evaluator.heap;
 
@@ -247,7 +246,7 @@ impl<'a> CpsEvaluator<'a> {
         proc: TaggedValue,
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, EvalError> {
-        self.apply_from_direct_with(proc, args, Vec::new(), Vec::new(), Vec::new())
+        self.apply_from_direct_with(proc, args, Vec::new(), Vec::new(), HandlerChain::EMPTY)
     }
 
     /// Run `proc` on a nested trampoline under the given dynamic environment
@@ -276,7 +275,7 @@ impl<'a> CpsEvaluator<'a> {
         args: Vec<TaggedValue>,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<TaggedValue, EvalError> {
         let env = self.evaluator.global_env.clone();
         let initial = StepResult::ApplyProc {

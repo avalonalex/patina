@@ -1314,7 +1314,9 @@ LOS at 5d, and collect-and-retry (`try_alloc`) at 5e. Invocation stays the VM's
 control intercept. What a continuation is between 4e and stage 5 was settled with decision 18
 on 2026-11-28: design A's interim shape (§2, row 18).
 
-**The extents, as built at 4e.4 ([#944]).** A snapshot's winds, prompts and handlers are each one immutable heap vector
+**The extents, as built at 4e.4 ([#944]; since [#922](https://github.com/avalonalex/patina/issues/922), 2026-12, the
+handlers are no extent but a chain of heap objects that both backends share, `docs/VM_DECISIONS.md` §4, and what this
+paragraph says of handler vectors is history).** A snapshot's winds, prompts and handlers are each one immutable heap vector
 of its records' words (a handler two words, a wind record four, a prompt six, seven since #1215; counts and depths as fixnums), or `()`
 when empty, which allocates nothing and replaced the `EMPTY_HANDLERS` thread-local. The VM has its own wind record,
 whose handler stack is such a vector, shared by reference with every snapshot that copies the record; core's

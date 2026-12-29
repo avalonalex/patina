@@ -49,7 +49,7 @@
 //! | [`call_value`] | `Ok(())`: value in `dst` or frames scheduled | All five dynamic components; heap/code stores |
 //! | [`call_any`] | `Some(v)`: immediate value; `None`: drive scheduled frames | Same as `call_value` |
 //! | [`tail_call_value`] | `Some(v)`: driver returns; `None`: continue dispatch | Reuses/pops caller; may change all dynamic components |
-//! | [`vm_raise_value`] | Schedules handler and resumable raise remainder | Pops a handler; pushes frame/registers; leaves winds/prompts alone |
+//! | [`vm_raise_value`] | Schedules handler and resumable raise remainder | Puts the handler to running; pushes frame/registers; leaves winds/prompts alone |
 //! | [`capture_delimited`] | The continuation's object; caller must root it before yielding | Reads live state; the hole is cleared only in the object's copy |
 //! | [`step_wind_jump`] | Schedules a wind step or installs target | May replace all five components; caller must signal transfer |
 //! | [`abort_to_prompt`] | No normal result: return its `VmError` | Builds/installs a landing or schedules travel, then parks transfer |
@@ -98,11 +98,13 @@
 //! A full jump (including an abort landing) uses the shared wind-step
 //! policy (`next_wind_step_by_id`, over the target's extent as heap
 //! words): pop before running an exiting record's `after`; run an entering
-//! record's `before` before pushing it. Those thunks use their record's saved
-//! handlers; live prompts remain findable until arrival replaces the machine.
+//! record's `before` before pushing it. Those thunks run under their record's
+//! handlers. An exit takes the prompts made inside its extent along, and the
+//! rest remain findable until arrival replaces the machine.
 //! A composable invoke instead extends the live machine and returns to its
-//! caller. Its entry thunks use the invoke site's handlers, then append the
-//! captured region with all frame, wind, and handler depths relocated. It must
+//! caller. Its entry thunks run under their record's part of the region's
+//! handlers, on top of the invoke site's; the last of them returned, it appends
+//! the captured region with everything in it renumbered for its new place. It must
 //! not be routed through the replacement traversal. A raise crosses no wind
 //! extent: only a subsequent continuation jump performs unwinding.
 //!
@@ -110,8 +112,9 @@
 //! `wind_jump_stub` resumes replacement travel; `invoke_step_stub` resumes
 //! extension; `value_wind_stub` completes ordinary dynamic-wind;
 //! `value_cwv_stub` applies a value-form `call-with-values`' consumer;
-//! `abort_handler_stub` tail-calls the landing's handler; `raise_step_stub`
-//! reinstalls a continuable handler or raises a secondary exception;
+//! `abort_handler_stub` tail-calls the landing's handler; `handler_stub` ends
+//! the handler of a `with-exception-handler`; `raise_step_stub` ends a
+//! continuable handler's run or raises a secondary exception;
 //! `force_stub` settles a promise once its thunk has returned. Their
 //! register layouts are shared with the existing `Resume*` instruction arms.
 //! Native Rust stack frames are not captured; moving a call into this module
@@ -132,16 +135,16 @@ use crate::compiler::liveness::destination;
 use crate::error::VmError;
 use crate::types::code_object::{Arity, CodeBody, CodeObject, CodeRef, RegisterMaps};
 use crate::types::continuation::{
-    ExceptionHandler, Extent, VmContinuation, VmDelimitedContinuation,
+    DynamicWindRecord, Extent, VmContinuation, VmDelimitedContinuation,
 };
-use crate::types::frame_stack::{Frames, HEADER_WORDS, WORD_BYTES};
 use crate::types::instruction::{ControlForm, Instruction, PrimitiveFnId};
 use crate::types::{CallFrame, CodeObjectId, Depth, FrameStack, Reg};
 use patina_core::continuation::{WindStep, next_wind_step_by_id};
+use patina_core::handler_chain::HandlerChain;
 use patina_core::heap::{PromiseState, SharedHeap};
 use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, Room, ValueSlot};
+use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, Room};
 use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
 use std::rc::Rc;
@@ -482,7 +485,7 @@ pub(super) fn unpack_values(state: &VmState, primary: TaggedValue) -> Vec<Tagged
 ///
 /// And `Err(VmError::ContinuationEscape)` when the arm transferred control:
 /// `abort-current-continuation` always does, so the close-out its callers run
-/// after the call — `pop_resolved_extents`, the exit-depth check in
+/// after the call — `pop_resolved_prompts`, the exit-depth check in
 /// `tail_call_value_with_probe` — is unreachable for that one.
 ///
 /// **No `exit_depth`.** One was threaded in from `call_value` until 2026-09-05
@@ -692,7 +695,7 @@ fn handle_control_primitive(
             // continuation outside every extent — chibi's `exit` is exactly
             // that, followed by `emergency-exit` — so it is one. The travel
             // runs each after thunk innermost first, in a frame of its own and
-            // under the handler stack of its own `dynamic-wind` call, and the
+            // under the handlers of its own `dynamic-wind` call, and the
             // arrival (`step_wind_jump`) ends the process instead of restoring
             // a machine. An after thunk that escapes abandons the exit as it
             // would any jump, and one that calls `exit` starts a new travel
@@ -705,7 +708,7 @@ fn handle_control_primitive(
                 VmContinuation {
                     dynamic_winds: Extent::EMPTY,
                     prompt_stack: Extent::EMPTY,
-                    exception_handlers: Extent::EMPTY,
+                    handlers: HandlerChain::EMPTY,
                     deliver_reg: 0,
                     exit_status: Some(status),
                     abort_landing: false,
@@ -837,19 +840,17 @@ fn handle_control_primitive(
                 }
             }
 
-            // Push exception handler (captures the frame depth). The handler is
-            // popped when the thunk returns (via pop_exception_handlers) or when
-            // raise invokes it. It records no wind depth: a raise does not
-            // unwind, so there is nothing to unwind *to*.
-            let handler_index = state.execution.push_handler(handler_proc);
-
-            // A frameless result sends no Return to sweep this extent. Close
-            // by the saved index: re-entry can leave entries above our own.
-            // On an error/transfer, leave cleanup to the owning dispatch loop.
-            if let Some(result) = call_any(state, thunk, &[], dst)? {
-                state.execution.close_handlers(handler_index);
-                state.execution.return_into(ReturnFrame::Top, dst, result)?;
-            }
+            // The handler is in effect while a frame of the machine's own calls
+            // the thunk, whose next instruction ends it: so where the handler
+            // ends is a pc that every continuation captured under it keeps. It
+            // records no wind depth: a raise does not unwind, so there is
+            // nothing to unwind *to*.
+            let code = handler_stub(state)?;
+            state.check_stack_room(code.num_regs)?;
+            let base = state.push_frame(code, CallFrame::NO_CLOSURE, dst)?;
+            state.execution.set_top(base, handler_step::THUNK, thunk);
+            let (heap, execution) = state.heap_and_execution();
+            execution.install_handler(&heap.borrow(), handler_proc);
         }
 
         VmControlPrimitive::Raise => {
@@ -915,13 +916,13 @@ fn vm_raise(
     vm_raise_value(state, args[0], dst, continuable)
 }
 
-/// Raise an exception value through the handler stack.
+/// Raise an exception value to the current handler.
 ///
-/// Pops the handler, then pushes the frame that calls it — `raise_step_stub`,
-/// whose instructions after the call are what this raise still owes: putting
-/// the handler back for a continuable raise, raising the secondary exception
-/// for a non-continuable one. This returns as soon as that frame is pushed;
-/// the caller's run loop drives it, exactly as it does for any other call.
+/// Pushes the frame that calls it — `raise_step_stub`, whose instructions after
+/// the call are what this raise still owes: ending the handler's run for a
+/// continuable raise, raising the secondary exception for a non-continuable
+/// one. This returns as soon as that frame is pushed; the caller's run loop
+/// drives it, exactly as it does for any other call.
 ///
 /// **The debt is a frame because it has to be captured.** Until issue #178 it
 /// was Rust: the continuable path ran the handler on a nested
@@ -936,19 +937,21 @@ fn vm_raise(
 /// # State contract
 ///
 /// Requires a live raise site and dst valid if the raise can return.
-/// On handled success pops one handler and appends a stub frame/window;
-/// winds and prompts stay unchanged. No handler yields a SchemeException.
+/// On handled success appends a stub frame/window and puts the handler to
+/// running in the chain; winds and prompts stay unchanged. No handler yields a
+/// SchemeException.
 pub(super) fn vm_raise_value(
     state: &mut VmState,
     exception: TaggedValue,
     dst: u16,
     continuable: bool,
 ) -> Result<(), VmError> {
-    if let Some(handler_entry) = state.execution.pop_handler() {
+    if state.has_handler() {
         // The wind stack is left exactly as the raise found it. R7RS 6.11
         // calls the handler "in the dynamic environment of the call to
         // `raise`, except that the current exception handler is the outer
-        // one" — the pop above is that exception, and it is the only one.
+        // one" — the chain's running link is that exception, and it is the
+        // only one.
         //
         // A raise crosses no dynamic extent, so no after-thunk is due. This
         // used to unwind to the handler's own installation depth first, which
@@ -965,43 +968,16 @@ pub(super) fn vm_raise_value(
         // handler, and let the run loop drive it like any other call. The
         // difference between them is a register the stub reads afterwards.
         let code = raise_step_stub(state)?;
-        // How far below the stub's own frame the handler was installed.
-        // Stored as a distance because the stub frame can be captured and
-        // replayed at another depth; see `raise_step::DEPTH_BELOW`. The true
-        // distance, whatever prompts lie between: the handler's thunk may go
-        // on after they have returned (issue #1201). A delimited capture
-        // holds its own copy to the region (`hold_raises_to_region`).
-        //
-        // One that is live in another's stead has the depth of another place
-        // ([`Depth::inside_frame`]). It goes back no further down than the
-        // innermost prompt, as every handler did until #1201: lower, it could
-        // outlive the extent of the one it stands for.
-        let innermost = (state.execution.prompts().last()).map_or(Depth::BASE, |p| p.stack_depth);
-        let mut place = handler_entry.stack_depth;
-        if place.is_inside_frame() {
-            place = place.max(innermost.inside_frame());
-        }
-        let below = state.execution.depth().distance_above(place);
-        if place < innermost {
-            state.raised_past_prompt = true;
-        }
         let base = push_stub_frame(state, code, raise_step::NUM_REGS)?;
         // `push_stub_frame` leaves `return_reg` at 0, which is right for the
         // stubs that deliver their own value. This one returns through the
         // ordinary `Return`, so it needs the raise's own destination.
         state.execution.set_return_reg(dst);
-        state
-            .execution
-            .set_top(base, raise_step::HANDLER, handler_entry.handler);
-        state
-            .execution
-            .set_top(base, raise_step::EXCEPTION, exception);
-        state.execution.set_top(
-            base,
-            raise_step::DEPTH_BELOW,
-            TaggedValue::fixnum(below as i64),
-        );
-        state.execution.set_top(
+        let (heap, execution) = state.heap_and_execution();
+        let handler = (execution.raise_to_handler(&heap.borrow())).expect("there is a handler");
+        execution.set_top(base, raise_step::HANDLER, handler);
+        execution.set_top(base, raise_step::EXCEPTION, exception);
+        execution.set_top(
             base,
             raise_step::CONTINUABLE,
             TaggedValue::boolean(continuable),
@@ -1144,71 +1120,36 @@ pub(super) fn exception_irritants(heap: &patina_core::Heap, err: &VmError) -> Ve
     }
 }
 
-/// Pop any `PromptFrame`s whose `stack_depth` meets or exceeds the current frame depth
-/// (i.e., the prompt's body returned normally).
-///
-/// # State contract
-///
-/// Use only after normal value delivery or full-jump arrival, never merely
-/// because a tail call popped a frame. Mutates only the prompt stack.
-fn pop_resolved_prompts(state: &mut VmState) {
-    state.execution.pop_resolved_prompts();
-}
-
-/// Close the extents keyed on frames that are no longer on the stack. Called
+/// Close the prompts whose bodies' frames are no longer on the stack. Called
 /// wherever the frame stack has just shrunk and the departing frame's value
 /// has been delivered: `Return`, and each tail-position branch that pops the
 /// frame itself because its callee (a control primitive, a primitive, a
 /// parameter — a `call-with-values` consumer among them, through
 /// `tail_call_value`) delivers straight to the caller.
 ///
-/// A handler is live exactly while the thunk it was installed for has a
-/// frame, which is `stack_depth < depth()`; the same holds of prompts.
-/// So the pops are safe at any such point, and skipping them at one leaves a
-/// stale entry that the next raise finds — the tail-position branches used to
-/// skip them, and `(with-exception-handler h (lambda () (values 1)))` left
-/// `h` installed for the rest of the program.
+/// A prompt is live exactly while its body has a frame, which is
+/// `stack_depth < depth()`. So the pops are safe at any such point, and
+/// skipping them at one leaves a stale entry that the next abort finds.
 ///
-/// Wind records are *not* among the extents closed here, and no longer carry
-/// a depth to close them by. Every record is pushed by `PushWind` and popped
-/// by the `PopWind` that follows it in the same instruction sequence, or by
-/// the jump that leaves its extent. A sweep by depth existed until 2026-09-02
-/// as the only cleanup the **value form** of `dynamic-wind` had left once a
-/// continuation abandoned its Rust frame; the value form runs `PushWind` and
-/// `PopWind` itself now ([`value_wind_stub`]), and the sweep was reachable on
-/// no input.
+/// Nothing else is closed here. A handler and a wind record each end at an
+/// instruction of the frame that began them (`PopHandler` and `ResumeRaise`,
+/// `PopWind`), or with the jump that leaves that frame. Both were swept by
+/// depth once, the records until 2026-09-02 and the handlers until #922.
 ///
-/// **Nothing is popped at the run loop's exit depth.** The depth test cannot
-/// decide there: a handler the loop was *started under* — its thunk's frame
-/// tail-replaced by the control primitive that started the loop, so it sits
-/// at exactly `exit_depth` — is live, while one a tail-called
-/// `with-exception-handler` installed *inside* the loop sits at the same
-/// depth and is dead. `run_loop_until_outcome` closes the second kind from
-/// its own entry count. Prompts at that depth belong to the Rust caller that
-/// started the loop (a prompt body), which closes them itself.
+/// **Nothing is popped at the run loop's exit depth.** Prompts at that depth
+/// belong to the Rust caller that started the loop (a prompt body), which
+/// closes them itself.
 ///
 /// # State contract
 ///
 /// Requires completed value delivery after a frame return, not an in-flight
-/// transfer. Pops resolved prompts/handlers except at the driver exit depth;
-/// leaves frames, registers and winds untouched.
-pub(super) fn pop_resolved_extents(state: &mut VmState, exit_depth: Depth) {
+/// transfer. Pops resolved prompts except at the driver exit depth; leaves
+/// everything else untouched.
+pub(super) fn pop_resolved_prompts(state: &mut VmState, exit_depth: Depth) {
     let depth = state.execution.depth();
-    if depth == exit_depth || depth == Depth::BASE {
-        return;
+    if depth != exit_depth && depth != Depth::BASE {
+        state.execution.pop_resolved_prompts();
     }
-    pop_resolved_prompts(state);
-    pop_exception_handlers(state);
-}
-
-/// Pop exception handlers whose thunk has returned (stack shrank below their depth).
-///
-/// # State contract
-///
-/// Requires a completed thunk return at a depth the owning driver may sweep.
-/// Mutates only the handler stack; no Scheme call or wind traversal.
-fn pop_exception_handlers(state: &mut VmState) {
-    state.execution.pop_resolved_handlers();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1264,8 +1205,8 @@ pub(super) enum WindStub {
 /// so the target and value are in a frame's window from the first step on.
 ///
 /// Each thunk also runs in the dynamic environment of its own `dynamic-wind`
-/// call (R7RS §6.10): the wind stack below its record, and the handler stack
-/// the record captured. So a raise in an after-thunk reaches the `guard`
+/// call (R7RS §6.10): the wind stack below its record, and the handlers and
+/// prompts the record names. So a raise in an after-thunk reaches the `guard`
 /// whose escape is running it, the guard's handler fires a second time, and
 /// its second jump — starting from the stack this one had got to — abandons
 /// this jump and runs the after-thunks still outstanding. That is the
@@ -1345,33 +1286,24 @@ pub(super) fn step_wind_jump_with(
             .pop_wind()
             .expect("longer than its own prefix");
         let base = wind_step_frame(state, target, value, stub)?;
-        return push_wind_step(
-            state,
-            base,
-            TaggedValue::FALSE,
-            record.after,
-            record.handlers,
-            window,
-        );
+        state.execution.leave_to_environment(&record);
+        return push_wind_step(state, base, TaggedValue::FALSE, record.after, window);
     }
 
     // Entering one: run its before-thunk, and push the record only when that
     // returns — `ResumeWindJump` does it, from `ENTERING`.
     //
     if let WindStep::Enter(index) = step {
-        let record = (cc.dynamic_winds)
-            .get(&state.heap().borrow(), index)
-            .expect("the step enters a record of the target's");
         let entering = TaggedValue::fixnum(index as i64);
         let base = wind_step_frame(state, target, value, stub)?;
-        return push_wind_step(
-            state,
-            base,
-            entering,
-            record.before,
-            record.handlers,
-            window,
-        );
+        let (heap, execution) = state.heap_and_execution();
+        let heap = heap.borrow();
+        let record = (cc.dynamic_winds)
+            .get(&heap, index)
+            .expect("the step enters a record of the target's");
+        drop(heap);
+        execution.enter_to_environment(&record);
+        return push_wind_step(state, base, entering, record.before, window);
     }
 
     // Arrived. At `exit`'s target every extent has been left, and there is no
@@ -1425,7 +1357,7 @@ pub(super) fn step_wind_jump_with(
     // A snapshot can carry a prompt whose body is already finished, and this
     // is the one moment that can tell (issue #176).
     //
-    // `pop_resolved_prompts` reads `stack_depth >= depth()` as "the
+    // `ExecutionState::pop_resolved_prompts` reads `stack_depth >= depth()` as "the
     // body's frame is gone, so the prompt is over". That reading is wrong at
     // *capture* time: a body whose tail expression is a control primitive —
     // `(call/cc …)` — has had its frame popped by the tail call while the
@@ -1442,29 +1374,19 @@ pub(super) fn step_wind_jump_with(
     // cross its depth again, and the next abort in the program lands on a
     // prompt whose body returned long before.
     //
-    // A handler goes the same way (issue #1200). Where the `call/cc` was the
-    // tail of the handler's thunk, this delivery is the thunk's return, and
-    // the handler left in place answered the program's later raises. Only a
-    // handler of exactly this depth is one of those (`pop_finished_handlers`).
-    //
     // Not where the value is a callback's return to a Rust primitive
     // ([`CallFrame::NO_RETURN`]). A primitive has no frame, so one that is a
-    // prompt's whole body runs at the depth of that prompt, and of a handler
-    // whose thunk's tail the prompt is, and both are live until the
-    // *primitive* returns. The callback's loop closes what the callback
-    // opened, by its counts at entry (`dispatch_loop`).
+    // prompt's whole body runs at the depth of that prompt, which is live until
+    // the *primitive* returns. The callback's loop closes what the callback
+    // opened, by its count at entry (`dispatch_loop`).
     //
     // Where that primitive has itself returned, the loop the value reaches is
-    // not this callback's, and its counts are not these stacks'. The return
-    // is refused, and `route_error` closes both before it raises; or, at the
+    // not this callback's, and its count is not this stack's. The return is
+    // refused, and `route_error` closes the prompts before it raises; or, at the
     // depth another callback's primitive waits at, it is taken for that one's
-    // answer (#1066), with the prompts closed here and the handlers left.
-    let to_primitive = cc.deliver_reg == CallFrame::NO_RETURN;
-    if !to_primitive || returned {
-        pop_resolved_prompts(state);
-    }
-    if !to_primitive {
-        state.execution.pop_finished_handlers();
+    // answer (#1066), with the prompts closed here.
+    if cc.deliver_reg != CallFrame::NO_RETURN || returned {
+        state.execution.pop_resolved_prompts();
     }
     // Deliver into `deliver_reg` of the top frame. Any `base` the caller
     // hoisted is stale here — the whole register stack was just replaced.
@@ -1559,9 +1481,19 @@ fn wind_step_frame(
 }
 
 /// Run a wind step's thunk above its stub frame at `base`
-/// ([`wind_step_frame`]): install the handler stack the thunk's
-/// `dynamic-wind` call had, write which record the step enters, and call the
+/// ([`wind_step_frame`]): write which record the step enters, and call the
 /// thunk under it.
+///
+/// The caller has put the handlers of the thunk's `dynamic-wind` call in effect
+/// (`ExecutionState::leave_to_environment`). There is no restore, and none
+/// is owed: every step puts its own there, and the arrival replaces the machine.
+/// That does not carry to a transfer whose target *extends* the machine, and a
+/// composable invoke is one: its steps put the invoke site's back
+/// (`ExecutionState::push_carried_wind`). An error that the thunk's *call*
+/// raises (a `dynamic-wind` whose after is `42`) is routed in the thunk's
+/// environment too, which is where a raise from the thunk belongs. A travel
+/// abandoned by an error that nothing catches abandons the machine with it —
+/// `execute` clears the frames and everything else on the way out.
 ///
 /// Closes the jump's `window` once the stub holds the operands, before the
 /// call: a thunk may run a nested loop, which polls.
@@ -1570,75 +1502,28 @@ fn wind_step_frame(
 ///
 /// Requires the step's stub frame on top at `base`, holding the target and
 /// value, and a popped exiting record or an unpushed entering record.
-/// Installs the supplied handlers, writes `ENTERING`, and calls the thunk.
-/// Calls can change all dynamic state.
+/// Writes `ENTERING`, and calls the thunk. Calls can change all dynamic state.
 fn push_wind_step(
     state: &mut VmState,
     base: usize,
     entering: TaggedValue,
     thunk: TaggedValue,
-    handlers: Extent<ExceptionHandler>,
     window: AssertNoGc,
 ) -> Result<(), VmError> {
-    install_thunk_handlers(state, handlers);
     state.execution.set_top(base, wind_step::ENTERING, entering);
     drop(window);
     // Nothing of the jump's continuation is held across the call: the
-    // caller read the thunk and its record's handlers out of the target's
-    // words before it (#945), and the target is rooted in `TARGET`, where
-    // `ResumeWindJump` reads it again. Until 4e.5 `step_wind_jump` held a
-    // clone of the weak store's entry across it, which nothing the call
-    // reaches collecting made sound. The window cannot stay open over the
-    // call, since a nested loop's polls assert that none is (#624).
+    // caller read the thunk out of the target's words before it (#945), and
+    // the target is rooted in `TARGET`, where `ResumeWindJump` reads it again.
+    // Until 4e.5 `step_wind_jump` held a clone of the weak store's entry
+    // across it, which nothing the call reaches collecting made sound. The
+    // window cannot stay open over the call, since a nested loop's polls
+    // assert that none is (#624).
     //
     // A primitive thunk returns here and now; its value is discarded either
     // way, and the stub frame is left on top for `ResumeWindJump` to run.
     call_any(state, thunk, &[], wind_step::THUNK_RESULT)?;
     Ok(())
-}
-
-/// Make `handlers` — the stack of the `dynamic-wind` call a thunk belongs to
-/// — the live handler stack for the length of that thunk.
-///
-/// The depths inside a record's handlers are frame depths of a stack that
-/// need not be the live one: the record may have been made far below the jump
-/// site, or, on a re-entry, above it. `pop_exception_handlers` reads them
-/// literally and would drop a handler as soon as a frame at or above its
-/// recorded depth returned, so each is clamped to the depth the thunk starts
-/// at: the depth the step's stub frame was pushed at, below it, which is the
-/// same at every step since the stub stays for the whole travel (#714).
-/// Clamping against one constant preserves the stack's non-decreasing order.
-///
-/// An abort out of the thunk keeps as many of them as its prompt recorded, in
-/// place of the handlers the prompt was made under (#922). An arrival and a
-/// raise read a handler's depth too, and must not take it for that one's. So
-/// each is marked ([`Depth::inside_frame`]), but for those that the live stack
-/// has in the same place, from the bottom up: an abort at the jump site would
-/// keep the same ones.
-///
-/// There is no restore, and none is owed — *for a jump*, whose target replaces
-/// the machine. Every step installs a stack and arrival installs the target's
-/// own, so the jump site's stack is never the right one to come back to. That
-/// argument does not carry to a transfer whose target would *extend* the live
-/// machine, and a composable invoke is one: there the invoke site's stack is a
-/// prefix of the right answer rather than an irrelevance, which is why its
-/// re-entry thunks run under the live stack and not through here. R7RS 6.10
-/// puts the thunk in its own
-/// call's dynamic environment, not the jump's. That holds for a `VmError` the
-/// thunk's *call* raises too (a `dynamic-wind` whose after is `42`): it is
-/// routed through the record's handlers, which is where a raise from the thunk
-/// belongs. A travel abandoned by an error that nothing catches abandons the
-/// machine with it — `execute` clears the frames and every stack on the way
-/// out.
-///
-/// # State contract
-///
-/// Requires the step's stub frame on top. Replaces only handlers, clamping
-/// their saved depths to that frame's depth; reads the record's extent in
-/// the heap (#944); does not call Scheme.
-fn install_thunk_handlers(state: &mut VmState, handlers: Extent<ExceptionHandler>) {
-    let (heap, execution) = state.heap_and_execution();
-    execution.install_thunk_handlers(&heap.borrow(), handlers);
 }
 
 /// A code object the runtime builds rather than compiles, memoised in `slot`.
@@ -1704,11 +1589,9 @@ fn runtime_stub(
 ///
 /// The boilerplate the two thunk-stepping stubs share — `ResumeWindJump` for a
 /// jump and `ResumeComposableInvoke` for a composable invoke's extent
-/// re-entry. What they do **not** share is deliberately left at the call
-/// sites: the jump installs its record's handler stack and the invoke does
-/// not, because a jump's target replaces the machine and an invoke's extends
-/// it. Passing that as a flag would read as a knob; leaving it as one line at
-/// one of two call sites reads as the decision it is.
+/// re-entry. What they do **not** share is left at the call sites: a jump's
+/// target replaces the machine and an invoke's extends it, so each puts its own
+/// environment in effect for the thunk.
 ///
 /// The two thunk-stepping stubs leave `return_reg` at 0 and nothing ever
 /// returns *into* their frames: the instruction either starts the next
@@ -1839,6 +1722,52 @@ fn value_wind_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
         "dynamic-wind",
         instructions,
         value_wind::NUM_REGS,
+    )
+}
+
+/// The register of the stub frame `with-exception-handler` runs its thunk in.
+/// See [`handler_stub`].
+mod handler_step {
+    /// The thunk, and then what it returned.
+    pub(super) const THUNK: u16 = 0;
+    /// Window size of the stub frame.
+    pub(super) const NUM_REGS: u16 = 1;
+}
+
+/// The frame of a `with-exception-handler`: call the thunk, end the handler,
+/// return what the thunk returned.
+///
+/// The handler was put in effect with this frame and ends at its second
+/// instruction, so it is live exactly while the thunk runs, and a continuation
+/// captured under it ends it where it comes to stand. Until #922 the call left
+/// no frame, and the handler ended by the depth of the stack, which another
+/// thunk's return can reach first, or never.
+///
+/// # State contract
+///
+/// Returns loaded/cached stub code via runtime_stub. Changes only the code
+/// store/cache; no frame is pushed and no Scheme code runs.
+fn handler_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
+    let instructions = || {
+        vec![
+            Instruction::Call {
+                func: handler_step::THUNK,
+                args: vec![],
+                dst: handler_step::THUNK,
+            },
+            Instruction::PopHandler,
+            Instruction::Return {
+                val: handler_step::THUNK,
+            },
+        ]
+    };
+    runtime_stub(
+        state,
+        |s| s.handler_code,
+        |s, id| s.handler_code = Some(id),
+        "with-exception-handler",
+        instructions,
+        handler_step::NUM_REGS,
     )
 }
 
@@ -2462,7 +2391,7 @@ fn tail_start_resumable(
                 .execution
                 .return_into(ReturnFrame::Top, return_reg, value)?;
             // The popped frame's extents close now, as after `Return`.
-            pop_resolved_extents(state, exit_depth);
+            pop_resolved_prompts(state, exit_depth);
         }
         VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, return_reg)?,
     }
@@ -2687,7 +2616,7 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
     // above it (#904).
     state.execution.mark_awaiting();
     let depth_before = state.execution.depth();
-    let handlers_before = state.execution.handlers().len();
+    let handlers_before = state.execution.handlers().len(&state.heap().borrow());
     let prompts_before = state.execution.prompts().len();
     let loaded = lend_for_load(state, base, |state, lent| {
         #[expect(
@@ -2755,9 +2684,13 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
         let step = registry
             .resume_loaded(index, kept, Err(error), &ctx)
             .map_err(eval_to_vm_error)?;
-        state
-            .execution
-            .abandon_above(depth_before, handlers_before, prompts_before);
+        let (heap, execution) = state.heap_and_execution();
+        execution.abandon_above(
+            &heap.borrow(),
+            depth_before,
+            handlers_before,
+            prompts_before,
+        );
         if take_step(state, base, Ok(step))? {
             // Its value is in `RESULT`: on to the stub's `Return`, past the
             // `ResumePrimitive` that would resume it again.
@@ -2951,23 +2884,6 @@ pub(super) fn resume_force(state: &mut VmState, base: usize) -> Result<(), VmErr
         None => state.execution.set_pc(0),
     }
     Ok(())
-}
-
-/// The handler stack a `dynamic-wind` record captures: a heap vector of
-/// the live handlers' words, or the empty extent, which allocates nothing,
-/// where none is installed, as most `dynamic-wind` calls run (#944). The
-/// vector is the one made last while the handler stack has not changed
-/// since (`HandlerStack`), which the live stack keeps.
-///
-/// # State contract
-///
-/// Reads handlers and makes a vector of them in the heap, or reuses the
-/// one made last; leaves all dynamic components unchanged. A new extent is
-/// held by the handler stack from the start, and `PushWind` pushes its
-/// record in the same instruction.
-pub(super) fn captured_handlers(state: &mut VmState) -> Extent<ExceptionHandler> {
-    let (heap, execution) = state.heap_and_execution();
-    execution.capture_handlers(&heap.borrow())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3644,9 +3560,8 @@ pub(super) fn abort_to_prompt(
     // Reusing the jump is the whole point (issue #165). An abort has to leave
     // every extent between here and the prompt, which is what a jump's travel
     // does, and doing it by hand instead is what made this path wrong twice
-    // over: its after-thunks ran under the live handler stack rather than
-    // their own record's (`push_wind_step` installs those, and had the only
-    // caller), and they ran on a nested Rust loop, so a continuation captured
+    // over: its after-thunks ran under the live handlers rather than their own
+    // record's, and they ran on a nested Rust loop, so a continuation captured
     // in one and re-entered restarted the thunk from the top and lost the
     // abort's value — #157's signature, on the third of the four places that
     // ran wind thunks. Travelling to a continuation gets both right, and the
@@ -3657,14 +3572,7 @@ pub(super) fn abort_to_prompt(
         Err(e) => return e,
     };
     let landing_depth = prompt.stack_depth.min(state.execution.depth());
-    let wind_depth = prompt.dynamic_wind_depth.min(state.execution.winds().len());
-    let handler_depth = prompt
-        .exception_handler_depth
-        .min(state.execution.handlers().len());
-    // As many as the prompt recorded, whichever they are by now (#922).
-    state
-        .execution
-        .displace_handlers(&prompt, handler_depth, landing_depth);
+    let wind_depth = prompt.dynamic_wind_depth;
     // Nothing to leave — no extent between the abort and its prompt, which is
     // the common case — means there is no travel to run, and the landing can
     // be cut out of the live machine in place. Building it as a snapshot and
@@ -3704,21 +3612,18 @@ pub(super) fn abort_to_prompt(
     // Onto a copy, whose buffer grows: the push is not refused. The
     // landing is within the cap (checked above), so its arrival has room.
     let _ = push_abort_stub(&mut stack, stub, prompt.dst, handler, val, val2);
-    let (dynamic_winds, prompt_stack, exception_handlers) = {
-        let (heap, execution) = state.heap_and_execution();
-        let heap = &heap.borrow();
+    let (dynamic_winds, prompt_stack) = {
+        let heap = &state.heap().borrow();
+        let (winds, prompts) = (state.execution.winds(), state.execution.prompts());
         (
-            Extent::capture(heap, &execution.winds()[..wind_depth]),
-            Extent::capture(heap, &execution.prompts()[..prompt_idx]),
-            // The live stack's kept extent where no handler was installed
-            // between the prompt and the abort.
-            execution.capture_handler_range(heap, 0..handler_depth),
+            Extent::capture(heap, winds[..wind_depth].iter().copied()),
+            Extent::capture(heap, prompts[..prompt_idx].iter().copied()),
         )
     };
     let target = VmContinuation {
         dynamic_winds,
         prompt_stack,
-        exception_handlers,
+        handlers: prompt.handlers,
         // The jump delivers its value into the top frame's `deliver_reg` on
         // arrival: the stub's `VAL`, which already holds that value, `val`.
         deliver_reg: abort_step::VAL,
@@ -3742,27 +3647,20 @@ pub(super) fn abort_to_prompt(
 /// The registers of the stub frame a raise's handler is called in.
 /// See [`Instruction::ResumeRaise`] and [`raise_step_stub`].
 pub(super) mod raise_step {
-    /// The handler being called, held so that a continuable raise can put it
-    /// back once it returns.
+    /// The handler being called.
     pub(in crate::runtime) const HANDLER: u16 = 0;
     /// The raised object: the handler's argument, and the irritant of the
     /// secondary exception if the handler returns from a non-continuable
     /// raise.
     pub(in crate::runtime) const EXCEPTION: u16 = 1;
-    /// How far *below this frame* the handler's own `stack_depth` sat when
-    /// the raise popped it. A distance, not an index: the frame can be
-    /// captured and replayed at another depth, and only a distance survives
-    /// that (see the `ResumeRaise` arm). In a delimited capture's copy, no
-    /// further than the copy's bottom ([`super::hold_raises_to_region`]).
-    pub(in crate::runtime) const DEPTH_BELOW: u16 = 2;
     /// Whether this was `raise-continuable`.
-    pub(in crate::runtime) const CONTINUABLE: u16 = 3;
+    pub(in crate::runtime) const CONTINUABLE: u16 = 2;
     /// The handler's value. Returned to the raise's own destination for a
     /// continuable raise; for a non-continuable one the `Return` is never
     /// reached with it.
-    pub(in crate::runtime) const RESULT: u16 = 4;
+    pub(in crate::runtime) const RESULT: u16 = 3;
     /// Window size of the stub frame.
-    pub(in crate::runtime) const NUM_REGS: u16 = 5;
+    pub(in crate::runtime) const NUM_REGS: u16 = 4;
 }
 
 /// `(handler exception)`, then whatever the raise still owes, then return —
@@ -3800,76 +3698,6 @@ fn raise_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
         instructions,
         raise_step::NUM_REGS,
     )
-}
-
-/// Hold each raise in the region above `bottom`, which a delimited capture
-/// takes, to that region: its stub frame puts the handler back no further
-/// down than the region's bottom. Answers the copy of the region that says
-/// so, or `None` where no raise reaches below `bottom` and the live frames
-/// can be taken as they are.
-///
-/// A handler installed outside the delimiting prompt sits below the region.
-/// Where the raise happened, that is where a continuable one owes it back: its
-/// thunk may go on after the prompt has returned (issue #1201). A replay does
-/// not have that thunk. Put back at the same distance there, the handler would
-/// sit below every frame the region owns, where no return of theirs closes it,
-/// and answer raises after the region is done, or not, by how many frames
-/// happened to separate the `with-exception-handler` from the prompt (issue
-/// #178). At the region's bottom it goes when the region returns, as Guile
-/// answers.
-///
-/// Done to the copy, because that is what the two cases differ in: the frame
-/// where the raise happened, and one a *full* continuation brings back with
-/// the whole stack below it, keep the true distance.
-///
-/// Which captures need it is read off the frames. The handlers do not say: a
-/// running handler may have installed one of its own where the prompt counted
-/// the one that is running. The walk adds a fifth to the cycles of a capture
-/// 1,000 frames deep, so a program in which no raise has gone past a prompt is
-/// spared it ([`VmState::raised_past_prompt`]).
-///
-/// # State contract
-///
-/// Writes only fixnums, in the copy, before its object is made. Reads two
-/// fields of `state` and its frames, and changes none.
-fn hold_raises_to_region(state: &VmState, bottom: Depth) -> Option<FrameStack> {
-    if !state.raised_past_prompt {
-        return None;
-    }
-    let stub = state.raise_step_code?;
-    let live = state.execution.stack();
-    raises_reaching_below(bottom, live.frames(), live.words(), stub).next()?;
-    let region = state.execution.stack_above(bottom);
-    for (below, to_bottom) in
-        raises_reaching_below(Depth::BASE, region.frames(), region.words(), stub)
-    {
-        below.set(TaggedValue::fixnum(to_bottom as i64));
-    }
-    Some(region)
-}
-
-/// The raises in progress above `bottom` that owe their handler back below it:
-/// for each, the register of its stub frame that says how far down, and how far
-/// `bottom` is. `frames` and `words` are one stack's, the live one's or a
-/// copy's, and `stub` is the code of a raise's stub frame.
-fn raises_reaching_below<'a>(
-    bottom: Depth,
-    frames: Frames<'a>,
-    words: &'a [ValueSlot],
-    stub: TaggedValue,
-) -> impl Iterator<Item = (&'a ValueSlot, usize)> {
-    frames
-        .map(|frame| (frame, (frame.register_base - HEADER_WORDS) * WORD_BYTES))
-        .take_while(move |(_, pushed_at)| *pushed_at >= bottom.bytes())
-        .filter(move |(frame, _)| frame.desc == stub)
-        .map(move |(frame, pushed_at)| {
-            let below = &words[frame.register_base + raise_step::DEPTH_BELOW as usize];
-            (below, pushed_at - bottom.bytes())
-        })
-        .filter(|(below, to_bottom)| {
-            let distance = below.get().as_fixnum();
-            distance.is_some_and(|distance| distance as usize > *to_bottom)
-        })
 }
 
 /// The registers of the stub frame each `before` thunk of a composable
@@ -3912,14 +3740,10 @@ fn invoke_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 /// Push the stub carrying the rest of a composable invoke, and call the
 /// `before` thunk of the extent at `index`.
 ///
-/// The thunk runs under the **invoke site's** handler stack — no
-/// `install_thunk_handlers` here, unlike `push_wind_step`. That difference is
-/// the whole reason this exists rather than reusing the jump: a jump's target
-/// replaces the machine, so the record's own stack is the only candidate; a
-/// composable invoke's extends it, so the invoke site's stack is a prefix of
-/// the right answer. Installing the record's raw list here loses the invoke
-/// site's handlers and resurrects capture-site ones whose extent is over,
-/// which is pinned in `tests/scheme/control/prompts.scm` ("a re-entry thunk runs under the invoke site's handler").
+/// The thunk runs in the environment of its own `dynamic-wind` call, as a jump's
+/// does: the handlers of the region that the call was made under, on top of the
+/// invoke site's, which take the place of those outside the region. They end
+/// with the thunk (`ExecutionState::push_carried_wind`).
 ///
 /// Closes the invoke's `window` (see [`invoke_delimited`]) once the stub
 /// holds `cont` and `value`, before the call: a thunk may run a nested loop,
@@ -3927,16 +3751,16 @@ fn invoke_step_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 ///
 /// # State contract
 ///
-/// Requires the delimited handle, a valid captured-wind index and its
-/// before thunk. Appends a rooted stub and calls the thunk under live handlers;
-/// the call may change all dynamic state. Push the wind record only on resume.
+/// Requires the delimited handle, a valid captured-wind index and its record.
+/// Appends a rooted stub and calls the record's before thunk; the call may
+/// change all dynamic state. Push the wind record only on resume.
 pub(super) fn push_invoke_step(
     state: &mut VmState,
     cont: TaggedValue,
     value: TaggedValue,
     dst: u16,
     index: usize,
-    thunk: TaggedValue,
+    record: DynamicWindRecord,
     window: AssertNoGc,
 ) -> Result<(), VmError> {
     let code = invoke_step_stub(state)?;
@@ -3949,6 +3773,8 @@ pub(super) fn push_invoke_step(
     state
         .execution
         .set_top(base, invoke_step::INDEX, TaggedValue::fixnum(index as i64));
+    let (heap, execution) = state.heap_and_execution();
+    execution.enter_carried_environment(&heap.borrow(), &record);
     drop(window);
 
     // Nothing of the continuation is held across the call: its head is a
@@ -3959,7 +3785,7 @@ pub(super) fn push_invoke_step(
     //
     // A primitive thunk returns here and now; its value is discarded either
     // way, and the stub frame is left on top for the instruction to run.
-    call_any(state, thunk, &[], invoke_step::THUNK_RESULT)?;
+    call_any(state, record.before, &[], invoke_step::THUNK_RESULT)?;
     Ok(())
 }
 
@@ -4116,99 +3942,43 @@ fn abort_handler_stub(state: &mut VmState, shape: usize) -> Result<CodeRef, VmEr
 ///
 /// Requires a current prompt index and a valid hole in the innermost
 /// captured frame, if any. Reads all five dynamic components and returns a
-/// detached continuation without changing them; the live handler stack may
-/// keep the extent made of it, which only caches what it holds
-/// (`HandlerStack`). The caller holds an `AssertNoGc` over the call, and
-/// roots the object before any safe point.
+/// detached continuation without changing them. The caller holds an
+/// `AssertNoGc` over the call, and roots the object before any safe point.
 pub(super) fn capture_delimited(state: &mut VmState, prompt_idx: usize, hole: u16) -> TaggedValue {
-    let prompt = &state.execution.prompts()[prompt_idx];
-    // A prompt's recorded depths can outrun the stacks they index: a `raise`
-    // pops the handler entry it is running *before* calling it, so a handler
-    // that aborts to a prompt established under itself arrives with
-    // `exception_handlers` shorter than the prompt recorded. Clamped, not
-    // sliced — nothing above the boundary is left to capture — and clamped for
-    // all three, since the same "recorded against a stack that has since
-    // shrunk" applies to a jump popping winds mid-travel. Slicing panicked.
-    let depth_at_capture = prompt.stack_depth.min(state.execution.depth());
-    let wind_depth_at_capture = prompt.dynamic_wind_depth.min(state.execution.winds().len());
-    let handler_depth_at_capture = prompt
-        .exception_handler_depth
-        .min(state.execution.handlers().len());
-    let empty = state
-        .execution
-        .stack()
-        .words_above(depth_at_capture.bytes())
-        == 0;
-    // An empty capture is the identity continuation, and it carries no dynamic
-    // environment at all — no frames to run under means nothing for prompts,
-    // handlers or extents to belong to, and an identity invoke appends no
-    // frame whose return could sweep them back off. Established here rather
-    // than assumed at the invoke: an extent open inside the prompt body should
-    // always have a frame of its own (`PushWind` is followed by `PopWind` in
-    // the same code object, so the frame running them cannot tail-call away),
-    // but a release build that met a counter-example would silently re-enter
-    // nothing and push records nothing pops.
-    let (shared, execution) = state.heap_and_execution();
-    let guard = shared.borrow();
-    let heap = &guard;
-    let dynamic_winds = if empty {
-        Extent::EMPTY
-    } else {
-        Extent::capture(heap, &execution.winds()[wind_depth_at_capture..])
-    };
+    let bottom = (state.execution.prompts()[prompt_idx].stack_depth).min(state.execution.depth());
+    let empty = state.execution.stack().words_above(bottom.bytes()) == 0;
     // Everything above the delimiting prompt is *inside* the captured region
-    // and belongs to the continuation: for prompts the slice above
-    // `prompt_idx`, for handlers the slice above the length the prompt
-    // recorded.
+    // and belongs to the continuation: the prompts and winds above it, and the
+    // handlers put on since, never one installed outside it (D7 on #782): the
+    // matrix's `resume+outer-handler` rows pin that an invoke under another
+    // handler does not get the capture site's outer one back.
     //
     // Except when nothing was captured. An empty capture is the identity
-    // continuation — `(k v)` is `v`, no code runs — so there is no region for
-    // a dynamic environment to belong to, and taking one would only leak it:
-    // an identity invoke appends no frame whose return could sweep it back
-    // off. (The set is not always empty: `with-exception-handler` tail-called
-    // from a prompt body installs at the prompt's own depth.)
-    //
-    // Only the handlers above the length the prompt recorded, never one
-    // installed outside it (D7 on #782): the matrix's
-    // `resume+outer-handler` rows pin that an invoke under another handler
-    // does not get the capture site's outer one back for the resumed body.
-    // The wind records captured above are not trimmed: each still carries
-    // the whole handler stack of its own `dynamic-wind` call, outer handlers
-    // included, and an escape out of a resumed region runs its `after`
-    // under them, on both backends today; whether to trim them is the
-    // owner's question on #945.
-    // Where the prompt recorded no handler, the slice is the whole stack,
-    // and the extent the live stack keeps is taken.
-    let (prompt_stack, exception_handlers) = if empty {
-        (Extent::EMPTY, Extent::EMPTY)
+    // continuation, and it carries no dynamic environment at all — no frames to
+    // run under means nothing for prompts, handlers or extents to belong to, and
+    // an identity invoke appends no frame whose return could sweep them back
+    // off. Established here rather than assumed at the invoke: an extent open
+    // inside the prompt body should always have a frame of its own (`PushWind`
+    // is followed by `PopWind` in the same code object, so the frame running
+    // them cannot tail-call away), but a release build that met a
+    // counter-example would silently re-enter nothing and push records nothing
+    // pops.
+    let (dynamic_winds, prompt_stack, handlers) = if empty {
+        (Extent::EMPTY, Extent::EMPTY, HandlerChain::EMPTY)
     } else {
-        let handlers = handler_depth_at_capture..execution.handlers().len();
-        (
-            Extent::capture(heap, &execution.prompts()[prompt_idx + 1..]),
-            execution.capture_handler_range(heap, handlers),
-        )
+        (state.execution).capture_region(&state.heap().borrow(), prompt_idx)
     };
-    // The hole is dead by construction — the capturing call never returns a
-    // value into it — and is cleared in the copy, not kept as it stands,
-    // where the object's allocation clears the copy's dead registers
-    // (`gc_roots::retire_snapshot`, #906, as `call/cc`'s is).
-    let deliver_reg = (!empty).then_some(hole);
-    drop(guard);
     let head = VmDelimitedContinuation {
         dynamic_winds,
-        deliver_reg,
-        depth_at_capture,
-        wind_depth_at_capture,
-        handler_depth_at_capture,
+        // The hole is dead by construction — the capturing call never returns a
+        // value into it — and is cleared in the copy, not kept as it stands,
+        // where the object's allocation clears the copy's dead registers
+        // (`gc_roots::retire_snapshot`, #906, as `call/cc`'s is).
+        deliver_reg: (!empty).then_some(hole),
         prompt_stack,
-        exception_handlers,
+        handlers,
     };
-    let held = hold_raises_to_region(state, depth_at_capture);
-    let frames = match &held {
-        Some(region) => CaptureFrames::Copy(region),
-        None => CaptureFrames::Live(depth_at_capture),
-    };
-    state.alloc_vm_delimited_continuation(head, frames)
+    state.alloc_vm_delimited_continuation(head, CaptureFrames::Live(bottom))
 }
 
 /// How an invoke of a delimited continuation ended.
@@ -4219,9 +3989,8 @@ enum DelimitedInvoke {
     ///
     /// Reported to every caller as a pushed frame, never as a parked escape.
     /// A composable continuation *returns*, so a caller with Rust work left
-    /// — a `call-with-values` consumer to apply, a jump to finish, a handler
-    /// entry to re-push — is still owed that work; the escape sentinel tells
-    /// it the opposite.
+    /// — a `call-with-values` consumer to apply, a jump to finish — is still
+    /// owed that work; the escape sentinel tells it the opposite.
     Resumed,
     /// It captured no frames, so it is the identity continuation: the value
     /// it was invoked with *is* its result, and the caller places that value
@@ -4293,7 +4062,7 @@ fn invoke_delimited(
         // Nothing to re-enter, which is the common case: finish here rather
         // than pay a stub frame to discover there is no thunk to run.
         None => finish_delimited_invoke(state, cont, &dc, value, dst)?,
-        Some(record) => push_invoke_step(state, cont, value, dst, 0, record.before, window)?,
+        Some(record) => push_invoke_step(state, cont, value, dst, 0, record, window)?,
     }
     Ok(DelimitedInvoke::Resumed)
 }
@@ -4393,7 +4162,7 @@ pub(super) fn tail_invoke_delimited(
                 .execution
                 .return_into(ReturnFrame::Top, return_reg, value)?;
             drop(window);
-            pop_resolved_extents(state, exit_depth);
+            pop_resolved_prompts(state, exit_depth);
             Ok(None)
         }
     }
@@ -4682,7 +4451,7 @@ pub(super) fn tail_call_value_with_probe(
             // frame it did push closes them when that frame returns. Then,
             // if this is the exit depth, the enclosing loop is done.
             if state.execution.depth() == depth {
-                pop_resolved_extents(state, exit_depth);
+                pop_resolved_prompts(state, exit_depth);
             }
             if state.execution.depth() == exit_depth {
                 let result = answered(state, return_reg);
@@ -4715,7 +4484,7 @@ pub(super) fn tail_call_value_with_probe(
                 .return_into(ReturnFrame::Top, return_reg, result)?;
 
             // The popped frame's extents close now, as after `Return`.
-            pop_resolved_extents(state, exit_depth);
+            pop_resolved_prompts(state, exit_depth);
             return Ok(None);
         }
 
@@ -4748,7 +4517,7 @@ pub(super) fn tail_call_value_with_probe(
                 .execution
                 .return_into(ReturnFrame::Top, return_reg, result)?;
 
-            pop_resolved_extents(state, exit_depth);
+            pop_resolved_prompts(state, exit_depth);
             return Ok(None);
         }
     }

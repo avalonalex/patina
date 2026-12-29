@@ -419,18 +419,20 @@ fn compiled_code_sees_what_its_callees_redefine() {
     }
 }
 
-/// A handler that an abort left in another one's place (#922) is closed by the
-/// next return to a place below its own, of whatever frame: so no such return
-/// is compiled code's.
+/// Where an abort lands, the handlers are the prompt's again (#922), among them
+/// the one it was made in, and they stay while compiled code runs there. The
+/// one that this handler had installed is gone with it.
 #[test]
-fn a_return_that_closes_a_displaced_handler_is_the_interpreters() {
+fn the_handlers_where_an_abort_lands_outlast_compiled_calls() {
     let program = "
         (import (scheme base))
         (define tag (make-continuation-prompt-tag 'p))
         (define (returns v) v)
         (define (aborts e)
-          (with-exception-handler (lambda (e) 'displaced)
-                                  (lambda () (cons 1 (abort-current-continuation tag e)))))
+          (if (eq? e 'probe)
+              'installed
+              (with-exception-handler (lambda (e) 'gone)
+                                      (lambda () (cons 1 (abort-current-continuation tag e))))))
         (define (prompts)
           (call-with-continuation-prompt
             (lambda ()
@@ -443,7 +445,7 @@ fn a_return_that_closes_a_displaced_handler_is_the_interpreters() {
                 (lambda () (with-exception-handler aborts prompts))))";
     for mode in [Mode::Off, Mode::Eager] {
         if let Some(interpreter) = interpreter(VmBackend::new(), mode) {
-            assert_eq!(evaluate(&interpreter, program), "(1 (again . outer))");
+            assert_eq!(evaluate(&interpreter, program), "(1 (again . installed))");
         }
     }
 }

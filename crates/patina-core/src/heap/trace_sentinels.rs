@@ -16,10 +16,11 @@ use super::sentinels::Sentinels;
 use super::trace::Trace;
 use super::{Heap, PromiseState, SharedHeap, new_shared_heap};
 use crate::compiled_macro::{CompiledMacro, CompiledRule, LiteralId, Pattern, Template};
-use crate::cont_value::{ContEnv, ContValue, ExceptionHandler, PromptFrame};
-use crate::continuation::{CpsContinuation, WindRecord};
+use crate::cont_value::{ContEnv, ContValue, PromptFrame};
+use crate::continuation::{CpsContinuation, DynamicWindRecord};
 use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive, LambdaShape};
 use crate::environment::Environment;
+use crate::handler_chain::HandlerChain;
 use crate::link_table::LinkTable;
 use crate::scope::{ScopeId, ScopeSet};
 use crate::tagged_value::TaggedValue;
@@ -676,6 +677,22 @@ fn literal(value: TaggedValue) -> Rc<CpsExpr> {
     Rc::new(CpsExpr::new(CpsExprKind::Literal(value)))
 }
 
+/// A wind record of these thunks and this one handler, in a link of its own.
+fn wind_holding(
+    heap: &SharedHeap,
+    before: TaggedValue,
+    after: TaggedValue,
+    handler: TaggedValue,
+) -> DynamicWindRecord {
+    DynamicWindRecord {
+        id: 0,
+        before,
+        after,
+        handlers: HandlerChain::EMPTY.install(&heap.borrow(), handler),
+        prompts: 0,
+    }
+}
+
 /// A continuation whose only value is the binding in its environment, for the
 /// variants that hold one. `cps_continuation_fields` covers the rest.
 fn continuation_holding(heap: &SharedHeap, value: TaggedValue) -> Rc<CpsContinuation> {
@@ -688,7 +705,7 @@ fn continuation_holding(heap: &SharedHeap, value: TaggedValue) -> Rc<CpsContinua
         crosses_callback: false,
         dynamic_winds: vec![],
         prompt_stack: vec![],
-        exception_handlers: vec![],
+        exception_handlers: HandlerChain::EMPTY,
         captured_cont_env: ContEnv::new(),
         resume: None,
     })
@@ -712,9 +729,13 @@ fn cps_continuation_fields() {
     let prompt_handler = sentinels.pair(&heap, "CpsContinuation.prompt_stack: PromptFrame.handler");
     let prompt_cont = sentinels.vector(&heap, "CpsContinuation.prompt_stack: PromptFrame.cont");
     let prompt_tag = sentinels.object(&heap, "CpsContinuation.prompt_stack: PromptFrame.tag");
+    let prompt_exceptions =
+        sentinels.string(&heap, "CpsContinuation.prompt_stack: PromptFrame.handlers");
     let handler = sentinels.string(&heap, "CpsContinuation.exception_handlers");
     let cont_env = sentinels.object(&heap, "CpsContinuation.captured_cont_env");
     let resume = sentinels.pair(&heap, "CpsContinuation.resume");
+    let handlers = HandlerChain::EMPTY.install(&heap, handler);
+    let prompt_handlers = HandlerChain::EMPTY.install(&heap, prompt_exceptions);
     drop(heap);
 
     let k = CpsContinuation {
@@ -724,14 +745,7 @@ fn cps_continuation_fields() {
         boundary: None,
         trampoline: 0,
         crosses_callback: false,
-        dynamic_winds: vec![WindRecord {
-            id: 0,
-            before,
-            after,
-            handlers: Rc::from(vec![ExceptionHandler {
-                handler: wind_handler,
-            }]),
-        }],
+        dynamic_winds: vec![wind_holding(&shared, before, after, wind_handler)],
         prompt_stack: vec![PromptFrame {
             id: 0,
             tag: Some(prompt_tag),
@@ -742,9 +756,9 @@ fn cps_continuation_fields() {
             },
             wind_depth: 0,
             trampoline: 0,
-            handler_depth: 0,
+            handlers: prompt_handlers,
         }],
-        exception_handlers: vec![ExceptionHandler { handler }],
+        exception_handlers: handlers,
         captured_cont_env: ContEnv::new().insert(
             Rc::from("k"),
             ContValue::CallWithValuesConsumer {
@@ -768,7 +782,7 @@ fn cps_continuation_fields() {
 
 /// Every `ContValue` variant that holds a value, each field with a sentinel,
 /// chained through each variant's inner continuation so the walk down
-/// `original_cont`, `cleanup_cont` and `cont` is covered too.
+/// `original_cont` and `cont` is covered too.
 #[test]
 fn cont_value_variants() {
     let shared = new_shared_heap();
@@ -779,22 +793,11 @@ fn cont_value_variants() {
     let promise = s.vector(h, "ContValue::ForceCache.promise");
     let state = s.string(h, "ContValue::ResumePrimitive.state");
     let cleanup_after = s.object(h, "ContValue::DynamicWindCleanup.after");
-    let setup_before = s.pair(
-        h,
-        "ContValue::DynamicWindSetup.wind_record: WindRecord.before",
-    );
-    let setup_after = s.vector(
-        h,
-        "ContValue::DynamicWindSetup.wind_record: WindRecord.after",
-    );
-    let setup_handler = s.string(
-        h,
-        "ContValue::DynamicWindSetup.wind_record: WindRecord.handlers",
-    );
+    let setup_before = s.pair(h, "ContValue::DynamicWindSetup.before");
+    let setup_after = s.vector(h, "ContValue::DynamicWindSetup.after");
     let setup_body = s.object(h, "ContValue::DynamicWindSetup.body");
     let result_value = s.pair(h, "ContValue::DynamicWindAfterDone.result_value");
     let original_exception = s.vector(h, "ContValue::RaiseHandlerReturn.original_exception");
-    let popped_handler = s.string(h, "ContValue::RaiseHandlerReturn.popped_handler");
     let abort_handler = s.object(h, "ContValue::AbortLanding.handler");
     let abort_tag = s.pair(h, "ContValue::AbortLanding.tag");
     let invoke_target = s.vector(h, "ContValue::ComposableInvokeStep.target");
@@ -839,9 +842,6 @@ fn cont_value_variants() {
         continuable: false,
         original_exception: Some(original_exception),
         original_cont: Box::new(abort),
-        popped_handler: Some(ExceptionHandler {
-            handler: popped_handler,
-        }),
     };
     let handler_cleanup = ContValue::ExceptionHandlerCleanup {
         original_cont: Box::new(raise),
@@ -851,16 +851,10 @@ fn cont_value_variants() {
         original_cont: Box::new(handler_cleanup),
     };
     let setup = ContValue::DynamicWindSetup {
-        wind_record: WindRecord {
-            id: 0,
-            before: setup_before,
-            after: setup_after,
-            handlers: Rc::from(vec![ExceptionHandler {
-                handler: setup_handler,
-            }]),
-        },
+        before: setup_before,
+        after: setup_after,
         body: setup_body,
-        cleanup_cont: Box::new(after_done),
+        original_cont: Box::new(after_done),
     };
     let cleanup = ContValue::DynamicWindCleanup {
         after: cleanup_after,
@@ -881,14 +875,7 @@ fn cont_value_variants() {
         original_cont: Box::new(force),
     };
     let jump = ContValue::Jump {
-        entered: Some(WindRecord {
-            id: 0,
-            before: jump_before,
-            after: jump_after,
-            handlers: Rc::from(vec![ExceptionHandler {
-                handler: jump_handler,
-            }]),
-        }),
+        entered: Some(wind_holding(&shared, jump_before, jump_after, jump_handler)),
         value: jump_value,
         target: continuation_holding(&shared, jump_target),
     };

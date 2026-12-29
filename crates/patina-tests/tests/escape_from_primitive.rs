@@ -759,7 +759,9 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
     // first would have, and the first call's caller goes on. The loop the
     // value reaches had counted the second call's handlers and prompts, and
     // must not close by them (#1200's sweep did, until it told the two apart):
-    // it took a handler still in force, and left a prompt that was over.
+    // it took a handler still in force, and left a prompt that was over. Both
+    // calls are under a handler of their own, whose frame (#922) would put one
+    // alone at another depth, where its return is refused.
     for (program, expected) in [
         (
             "(let ((k #f) (used #f)) \
@@ -770,12 +772,10 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
                            (used #f) \
                            (else (set! used #t) (k #f))))) \
                  (note (raise-continuable 'after))) \
-               (with-exception-handler (lambda (e) 'around) \
-                 (lambda () \
-                   (with-exception-handler (lambda (e) 'first) body) \
-                   (body) \
-                   (reverse log))))",
-            "(first first around)",
+               (with-exception-handler (lambda (e) 'first) body) \
+               (with-exception-handler (lambda (e) 'second) body) \
+               (reverse log))",
+            "(first first second)",
         ),
         (
             "(let ((k #f) (used #f) (t (make-continuation-prompt-tag 't))) \
@@ -805,6 +805,99 @@ fn a_callback_that_returns_after_its_primitive_has_is_refused_by_the_vm() {
             "{program}"
         );
     }
+}
+
+/// The refusal where the finished call is resumed from *inside another callback*
+/// (#922's review). The resumed stack can be smaller than that callback's, and
+/// then the return is not into a frame of the loop that meets it: raised there,
+/// the handler ran in a loop the escape was abandoning, and the primitive's
+/// caller went on with a value nobody had delivered. The raise's own frame was
+/// left as well, so that with the handlers a chain, one whose thunk was over
+/// answered the rest of the program's raises.
+///
+/// Which stack is smaller is a matter of registers, so the second call is made
+/// from procedures of many numbers of parameters, and the first one under 0 to 4
+/// handlers. From 24 parameters the first stack is the smaller. Below that the
+/// two can be of one size, and the return is taken for the second call's answer
+/// (#1066); a debug build's assertion that a loop ends with the handlers it
+/// began with took that for a fault. So there are two right answers there, and
+/// after either a raise finds the outermost handler.
+#[test]
+fn a_refusal_met_inside_another_callback_leaves_no_handler() {
+    // `member` of `body`, whose caller catches a refusal, or a caller further
+    // out, past handlers that return from it.
+    let caught_there = |call: &str| format!("(guard (e ((error-object? e) 'refused)) {call})");
+    let program = |handlers: usize, parameters: usize, comparator: &str, near: bool| {
+        let first = (0..handlers).fold("(body)".to_string(), |call, i| {
+            format!("(with-exception-handler (lambda (e) 'stale-{i}) (lambda () {call}))")
+        });
+        let names: String = (0..parameters).map(|i| format!(" v{i}")).collect();
+        let arguments: String = (0..parameters).map(|i| format!(" {i}")).collect();
+        let member = format!("(prim-member 1 '(1) (lambda (a b) {comparator}))");
+        let calls = format!("(begin {first} (second{arguments}) 'both)");
+        let (member, calls) = if near {
+            (caught_there(&member), calls)
+        } else {
+            (member, caught_there(&calls))
+        };
+        format!(
+            "(import (scheme base) \
+                (rename (only (patina internal lists) member) (member prim-member))) \
+             (let ((k #f) (used #f) (log '())) \
+               (define (note x) (set! log (cons x log))) \
+               (define (capture) \
+                 (call/cc (lambda (c) \
+                   (cond ((not k) (set! k c)) ((not used) (set! used #t) (k #f))) \
+                   #t))) \
+               (define (body) (note {member}) #t) \
+               (define (second{names}) (car (list (body){names}))) \
+               (with-exception-handler (lambda (e) (list 'outermost e)) \
+                 (lambda () \
+                   (let ((r {calls})) \
+                     (list r (reverse log) (raise-continuable 'x))))))"
+        )
+    };
+    let comparators = [
+        "(capture)",
+        "(let ((x (capture))) (car (list x)))",
+        // The second call resumes the first one from a callback inside its own,
+        // so that the refusal passes the loop of one callback more.
+        "(if k (pair? (prim-member 1 '(1) (lambda (c d) (capture)))) (capture))",
+    ];
+    let mut taken_for_the_seconds = 0;
+    for comparator in comparators {
+        // Refused near by, the second call is made again; and so it is where the
+        // resumed one's `#f` is taken for the second's.
+        for (near, parameters, refused) in [
+            (true, 0..24, "(both ((1) refused (1)) (outermost x))"),
+            (false, 24..32, "(refused ((1)) (outermost x))"),
+        ] {
+            let taken = near.then_some("(both ((1) #f (1)) (outermost x))");
+            let (mut refusals, mut answers) = (0, 0);
+            for (handlers, parameters) in
+                (0..5).flat_map(|h| parameters.clone().map(move |p| (h, p)))
+            {
+                let answer =
+                    common::eval_program_vm(&program(handlers, parameters, comparator, near));
+                if answer == refused {
+                    refusals += 1;
+                } else {
+                    assert_eq!(
+                        Some(answer.as_str()),
+                        taken,
+                        "{comparator}, {handlers} handlers, {parameters} parameters"
+                    );
+                    answers += 1;
+                }
+            }
+            assert!(
+                refusals > answers,
+                "{comparator}: {refusals} refused, {answers} taken"
+            );
+            taken_for_the_seconds += answers;
+        }
+    }
+    assert!(taken_for_the_seconds > 0, "no two stacks were of one size");
 }
 
 /// What the refusal must not take: a continuation used inside the callback

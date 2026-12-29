@@ -17,20 +17,20 @@ use running::{Running, Step};
 
 use super::control::{
     Reentry, WindStub, abort_to_prompt, across_reentry, call_any, call_value,
-    call_value_with_probe, capture_delimited, captured_handlers, classify_error, cx_call_failed,
-    exec_call_primitive, exec_call_primitive_direct, find_prompt, finish_delimited_invoke,
-    invoke_step, is_catchable, park_escape, park_transfer, pop_resolved_extents, push_invoke_step,
-    raise_step, register_after_the_load, resume_step, spread_apply_args, step_wind_jump,
-    step_wind_jump_with, tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
-    unpack_values, vm_raise_value, wind_step,
+    call_value_with_probe, capture_delimited, classify_error, cx_call_failed, exec_call_primitive,
+    exec_call_primitive_direct, find_prompt, finish_delimited_invoke, invoke_step, is_catchable,
+    park_escape, park_transfer, pop_resolved_prompts, push_invoke_step, raise_step,
+    register_after_the_load, resume_step, spread_apply_args, step_wind_jump, step_wind_jump_with,
+    tail_call_value, tail_call_value_with_probe, tail_invoke_delimited, unpack_values,
+    vm_raise_value, wind_step,
 };
-use super::execution_state::ReturnFrame;
+use super::execution_state::{DeadReturn, ReturnFrame};
 use crate::compiler::liveness::{check_operands, destination};
 use crate::error::{VmError, frame_refusal};
 use crate::types::code_object::{CodeBody, CodeObject, CodeRef, RegisterMapCensus, RegisterMaps};
 use crate::types::continuation::{
-    DynamicWindRecord, ExceptionHandler, HEAD_WORDS, VmContinuation, VmDelimitedContinuation,
-    count_word,
+    DELIMITED_HEAD_WORDS, DynamicWindRecord, FULL_HEAD_WORDS, VmContinuation,
+    VmDelimitedContinuation, count_word,
 };
 use crate::types::frame_stack::{NoRoom, make_bottom_frame, starts_at_a_bottom_frame};
 use crate::types::instruction::{
@@ -220,15 +220,13 @@ pub struct VmState {
     /// extent re-entry runs in (`invoke_step_stub`). Built on the first
     /// invoke that has a `before` thunk to run.
     pub(super) invoke_step_code: Option<TaggedValue>,
+    /// The three-instruction stub `with-exception-handler` calls its thunk
+    /// in (`handler_stub`). Built on the first such call.
+    pub(super) handler_code: Option<TaggedValue>,
     /// The three-instruction stub a raise's handler is called in
     /// (`raise_step_stub`). Built on the first raise that reaches a
     /// handler; a program that never raises never builds one.
     pub(super) raise_step_code: Option<TaggedValue>,
-    /// Whether a raise has ever run a handler installed outside its innermost
-    /// prompt. Until one has, no raise in progress reaches below a prompt,
-    /// and no delimited capture looks for one (`hold_raises_to_region`).
-    #[trace(skip, reason = "a flag")]
-    pub(super) raised_past_prompt: bool,
     /// The three-instruction stub a delayed promise's thunk is run in
     /// (`force_stub`). Built on the first `force` of a promise not yet done.
     pub(super) force_code: Option<TaggedValue>,
@@ -638,8 +636,8 @@ impl VmState {
             value_cwv_code: None,
             abort_handler_codes: [None; super::control::abort_step::SHAPES],
             invoke_step_code: None,
+            handler_code: None,
             raise_step_code: None,
-            raised_past_prompt: false,
             force_code: None,
             resume_codes: [None; super::control::resume_step::VARIANTS],
             parameter_set,
@@ -1681,7 +1679,7 @@ impl VmState {
     ) -> TaggedValue {
         let (stack, base) = frames.words(&self.execution);
         let ids = self.reentry.iter().map(|&id| count_word(id as usize));
-        let at = HEAD_WORDS + ids.len();
+        let at = FULL_HEAD_WORDS + ids.len();
         self.heap.borrow().alloc_vm_continuation(
             head.words(ids.len(), base),
             ids,
@@ -1707,7 +1705,7 @@ impl VmState {
             head.words(base),
             stack,
             |heap, payload| {
-                let copy = &payload[HEAD_WORDS..];
+                let copy = &payload[DELIMITED_HEAD_WORDS..];
                 make_bottom_frame(copy);
                 gc_roots::retire_snapshot(copy, base, head.deliver_reg, heap);
                 let (frames, registers) = copy_census_shape(copy, base);
@@ -1733,6 +1731,11 @@ impl VmState {
         let heap = self.heap.borrow();
         heap.vm_delimited_continuation_words(tv)
             .map(VmDelimitedContinuation::read)
+    }
+
+    /// Whether a raise made here has a handler to go to.
+    pub(super) fn has_handler(&self) -> bool {
+        self.execution.handlers().has_handler(&self.heap.borrow())
     }
 
     /// A full continuation's arrival (#945): the stack, the extents and the
@@ -2684,35 +2687,19 @@ pub(super) enum LoopDriver<'l> {
 
 /// [`run_loop_until_outcome`]'s loop, run with `VmState::driver` set for it.
 fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmError> {
-    // A handler installed during this loop is dead once the loop's frame has
-    // returned, and this count is the only thing that identifies it: a
-    // tail-called `with-exception-handler` installs at `exit_depth`, which is
-    // also where a handler this loop was *started under* sits when whatever
-    // started it tail-replaced its thunk's frame. So the exit-depth `Return`
-    // pops nothing (see `pop_resolved_extents`) and the loop closes its own on
-    // the way out.
-    //
-    // The examples were control primitives that ran a thunk of the program's
-    // on a nested loop: the value form of `dynamic-wind` until 2026-09-02
-    // (issue #157), then `call-with-values`' producer reached as a value —
-    // `(with-exception-handler h (lambda () (cwv p c)))` ran `p` with `h` at
-    // that depth, still owed a raise from `c` — until 2026-09-23 (#442). Both
-    // run their thunks as frames of a stub now. The count stays: whether a
-    // loop still started some other way can begin from a tail-replaced frame
-    // has not been re-checked, and it costs a load.
-    let handlers_at_entry = state.execution.handlers().len();
-    // The same for prompts. A nested loop that returns at its own exit depth
-    // pops nothing there by design (`pop_resolved_extents`), so a prompt
-    // opened *inside* it — by a parameter converter, by a primitive's
-    // comparator — outlives the loop and is found by the next abort. The
-    // handler half of this has been here since those extents were keyed on
-    // frame depth; `finish_delimited_invoke`'s comment has named the prompt
-    // half as missing for as long.
+    // A nested loop that returns at its own exit depth pops no prompt there by
+    // design (`pop_resolved_prompts`), so one opened *inside* it — by a
+    // parameter converter, by a primitive's comparator — outlives the loop and is
+    // found by the next abort. The loop closes its own on the way out, by this
+    // count. A handler needs none: the frame that put it in effect is above the
+    // exit depth, and has taken it off.
     //
     // Not the fix for a prompt a *continuation's snapshot* carries past its
     // own body: that one is closed on arrival (issue #176), because no loop
     // need return between the re-entry and the abort that finds it.
     let prompts_at_entry = state.execution.prompts().len();
+    #[cfg(debug_assertions)]
+    let handlers_at_entry = state.execution.handlers().len(&state.heap.borrow());
     // The re-entry boundaries this loop runs inside. A continuation arriving
     // from outside the innermost of them leaves it, and this loop with it,
     // however many frames it restored (`VmState::reentry_kept`).
@@ -2755,7 +2742,16 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
         };
         match step {
             Ok(Some(val)) => {
-                state.execution.close_handlers(handlers_at_entry);
+                // Not in a callback of a Rust primitive: what returns at its exit
+                // can be a callback whose primitive has returned, taken for it
+                // (#1066), with the handlers of the place that one was called at.
+                #[cfg(debug_assertions)]
+                assert!(
+                    reentry_level > 0
+                        || state.execution.handlers().len(&state.heap.borrow())
+                            == handlers_at_entry,
+                    "a frame that returned left its handler in effect"
+                );
                 state.execution.close_prompts(prompts_at_entry);
                 return Ok(LoopExit::Returned(val));
             }
@@ -2768,17 +2764,19 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                 if let Some(value) = state.pending_escape.take() {
                     let left = state.reentry_kept.is_some_and(|kept| kept < reentry_level);
                     let landed = state.execution.depth();
-                    if left || landed <= exit_depth {
+                    // A refused return has answered nobody, so one that landed
+                    // at this loop's exit is no answer of its callback either.
+                    let refused = state.execution.return_was_refused();
+                    if left || landed < exit_depth || (landed == exit_depth && !refused) {
                         // A callback that tail-called `call/cc` and was left
                         // through the continuation has returned, as if by its
                         // `Return`: what it opened closes here too (#1200).
                         // One left for any other continuation has not, whether
                         // that is from outside or a returned callback's, nor
-                        // has one an abort leaves: the stacks are the
-                        // destination's then, and the counts are not theirs.
+                        // has one an abort leaves: the prompts are the
+                        // destination's then, and the count is not theirs.
                         let own = state.reentry_kept.is_none_or(|kept| kept == reentry_level);
                         if own && landed == exit_depth && !state.pending_transfer {
-                            state.execution.close_handlers(handlers_at_entry);
                             state.execution.close_prompts(prompts_at_entry);
                         }
                         // Still in flight: this loop does not own the frame
@@ -2797,6 +2795,12 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                     // or this loop could not be running.
                     state.pending_transfer = false;
                     state.reentry_kept = None;
+                    // A return was refused further in, and left to be raised
+                    // here (below).
+                    if refused {
+                        route_error(state, DeadReturn.into(), exit_depth)?;
+                        continue;
+                    }
                     // A continuation reinstated: a poll site (§12), since the
                     // frame it landed in resumes at a pc no entry poll sees.
                     if let Err(e) = poll(state) {
@@ -2805,6 +2809,15 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                     continue;
                 }
 
+                // A return that was refused may have been into a frame below
+                // this loop's: a continuation brought back a smaller stack. The
+                // error is that frame's, so the loop that owns it raises it.
+                // Raised here, its handler would run in a loop that the escape
+                // abandons, and the raise's own frame be left for the owner to
+                // go on in.
+                if state.execution.return_was_refused() && state.execution.depth() < exit_depth {
+                    return Err(e);
+                }
                 route_error(state, e, exit_depth)?;
             }
         }
@@ -2816,21 +2829,19 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
 /// with the handler's call, or answered when it is not catchable or no
 /// handler is installed, for the loop to return.
 ///
-/// A refused return ([`DeadReturn`](super::execution_state::DeadReturn)) is
-/// raised after the returned frame's handlers and prompts have closed, as
-/// they close after any return: the delivering site left before its own
-/// close-out, and a handler the callback installed in tail position is not
-/// the one the error is for.
+/// A refused return ([`DeadReturn`]) is
+/// raised after the returned frame's prompts have closed, as they close after
+/// any return: the delivering site left before its own close-out.
 fn route_error(state: &mut VmState, e: VmError, exit_depth: Depth) -> Result<(), VmError> {
     if state.execution.take_dead_return() {
-        pop_resolved_extents(state, exit_depth);
+        pop_resolved_prompts(state, exit_depth);
     }
     clear_failed_destination(state);
     // Attach source location from the current frame's code object if available.
     let e = attach_source_location(state, e);
 
     // Route catchable errors through exception handlers
-    if is_catchable(&e) && !state.execution.handlers().is_empty() {
+    if is_catchable(&e) && state.has_handler() {
         let (kind, message) = classify_error(&e);
         let heap = state.heap.borrow();
         let irritants = super::control::exception_irritants(&heap, &e);
@@ -3670,7 +3681,7 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
                             frame.return_reg,
                             result,
                         )?;
-                        pop_resolved_extents(state, exit_depth);
+                        pop_resolved_prompts(state, exit_depth);
                         if state.mutator.poll_due() || switches::collect_at_returns() {
                             collect_if_overdue(state)?;
                         }
@@ -3736,11 +3747,9 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
                 return run.outside(move |state, base| {
                     let before_val = state.reg_at(base, before);
                     let after_val = state.reg_at(base, after);
-                    // The handlers' extent: a vector the live handler stack
-                    // keeps from the moment it is made (#944), or the one it
-                    // kept.
-                    let handlers = captured_handlers(state);
-                    let record = DynamicWindRecord::new(before_val, after_val, handlers);
+                    let (handlers, prompts) =
+                        (state.execution.handlers(), state.execution.prompts().len());
+                    let record = DynamicWindRecord::new(before_val, after_val, handlers, prompts);
                     state.execution.push_wind(record);
                     Ok(None)
                 });
@@ -3788,6 +3797,15 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
             Instruction::ResumeForce => {
                 return run.outside(|state, base| {
                     super::control::resume_force(state, base).map(|()| None)
+                });
+            }
+
+            // The thunk of a `with-exception-handler` has returned into its
+            // stub frame; see [`Instruction::PopHandler`].
+            Instruction::PopHandler => {
+                return run.outside(|state, _| {
+                    state.execution.pop_handler(&state.heap.borrow());
+                    Ok(None)
                 });
             }
 
@@ -4265,43 +4283,24 @@ fn store_global(
 /// `ResumeRaise`: what a raise still owes once its handler has returned into
 /// its stub frame, whose window starts at `base`.
 fn resume_raise(state: &mut VmState, base: usize) -> Result<(), VmError> {
-    let handler = state.reg_at(base, raise_step::HANDLER);
     let exception = state.reg_at(base, raise_step::EXCEPTION);
     let continuable = state.reg_at(base, raise_step::CONTINUABLE);
 
     if continuable.is_truthy() {
-        // Read here rather than above: the non-continuable branch
-        // never uses it, and decoding it there would report a
-        // malformed register on a path that does not read one.
-        let below = state
-            .reg_at(base, raise_step::DEPTH_BELOW)
-            .as_fixnum()
-            .ok_or_else(|| VmError::Runtime {
-                message: "raise step: stub register is not a fixnum".into(),
-            })? as usize;
-        // R7RS 6.11: the handler is installed again for the rest of
-        // the thunk's extent once it has returned from a
-        // `raise-continuable`. Its depth is restored from a distance
-        // below this frame rather than from an absolute index,
-        // because this frame may have been captured and replayed
-        // somewhere else — resumed through a composable continuation,
-        // or re-entered through the `handler-k` a declining `guard`
-        // clause invokes. An absolute index would name a frame in the
-        // stack the raise happened on, and after either of those the
-        // live stack is a different one.
-        let stub_depth = state.execution.top_frame_depth();
-        state.execution.restore_handler(ExceptionHandler {
-            handler,
-            stack_depth: stub_depth.lowered_by(below),
-        });
+        // R7RS 6.11: the handlers of the `raise-continuable` are in effect again
+        // for the rest of the thunk's extent. They are what is left once the
+        // running handler's link is off, wherever this frame stands by now:
+        // resumed through a composable continuation, or re-entered through the
+        // `handler-k` a declining `guard` clause invokes.
+        state.execution.pop_handler(&state.heap.borrow());
         // The `Return` after this one delivers the handler's value as
         // the value of `(raise-continuable …)`.
         Ok(())
     } else {
         // R7RS 6.11: "If the handler returns, a secondary exception
         // is raised in the same dynamic environment as the handler."
-        // That environment is the one standing right here — the entry
-        // this raise popped has deliberately not been put back.
+        // That environment is the one standing right here: the handler that
+        // returned is still the running one.
         let secondary = state.heap.borrow().alloc_exception(
             patina_core::ExceptionKind::Error,
             "exception handler returned from non-continuable exception".to_string(),
@@ -4426,10 +4425,10 @@ fn resume_composable_invoke(
     let record = record.ok_or_else(|| VmError::Runtime {
         message: "composable invoke: entered wind record is gone".into(),
     })?;
-    state.execution.push_wind(record);
+    (state.execution).push_carried_wind(&state.heap.borrow(), record);
 
     match next {
-        Some(next) => push_invoke_step(state, cont, value, dst, index + 1, next.before, window),
+        Some(next) => push_invoke_step(state, cont, value, dst, index + 1, next, window),
         None => finish_delimited_invoke(state, cont, &dc, value, dst),
     }
 }
@@ -4484,7 +4483,7 @@ fn resume_wind_jump_step(
                     message: "continuation jump: entered wind record is gone".into(),
                 }
             })?;
-        state.execution.push_wind(record);
+        state.execution.push_entered_wind(record);
     }
 
     // An abort's travel is a transfer at every step. This loop cleared
