@@ -89,9 +89,9 @@
 ;; **#1296 added one row that failed before it**, on both backends, after those
 ;; of #1508. Gauche and chibi answer it as asserted.
 ;;
-;; **#1448 added six rows**, those under "A keyword that an expansion defines at
-;; top level". Five failed before it on both backends, and the last on the VM.
-;; Gauche answers all six as asserted, and chibi five (below).
+;; **#1448 added seven rows**, those under "A keyword that an expansion defines
+;; at top level". Six failed before it on both backends, and the last on the VM.
+;; Gauche answers all seven as asserted, and chibi six (below).
 ;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
@@ -99,7 +99,7 @@
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all eighty-eight rows as
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all eighty-nine rows as
 ;; asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
@@ -110,7 +110,7 @@
 ;; #887 and #1394, and the whole file again, 2026-12-26; the rows of #1406,
 ;; and the whole file again, 2026-12-27; those of #1508, then that of #1296,
 ;; then those of #1448, and the whole file again each time, 2026-12-29). It
-;; agrees on seventy-six of the eighty-eight. The twelve it does not are seven
+;; agrees on seventy-seven of the eighty-nine. The twelve it does not are seven
 ;; of the nine rows on a keyword an expansion introduces under its library's
 ;; private spelling, the generated definer's row, the row on a
 ;; definer's keyword beside an earlier generated macro, the two of
@@ -1786,6 +1786,47 @@
 (test-equal "and a variable's name is held so too" '(yes no no no)
   (list (kl-ask-variable kl-test-variable) (kl-ask-variable kl-test)
         (kl-test-variable kl-name) (kl-test-variable 5)))
+
+;; The definer's library has the name too, and another library runs the definer.
+;; The literal in that library then has what the name was relinked to beside the
+;; definition that its scopes select, and the definition is what it means. Every
+;; answer was `no` before.
+(define-library (probe keywordtop named)
+  (import (scheme base))
+  (export kn-define kn-define-variable kn-own)
+  (begin
+    (define (kn-name) 'the-librarys)
+    (define-syntax kn-own (syntax-rules () ((_ m) (m kn-name))))
+    (define-syntax kn-define
+      (syntax-rules ()
+        ((_ test ask)
+         (begin
+           (define-syntax kn-name (syntax-rules () ((_ x) x)))
+           (define-syntax test (syntax-rules (kn-name) ((_ kn-name) 'yes) ((_ x) 'no)))
+           (define-syntax ask (syntax-rules () ((_ m) (m kn-name))))))))
+    (define-syntax kn-define-variable
+      (syntax-rules ()
+        ((_ test ask)
+         (begin
+           (define kn-name 5)
+           (define-syntax test (syntax-rules (kn-name) ((_ kn-name) 'yes) ((_ x) 'no)))
+           (define-syntax ask (syntax-rules () ((_ m) (m kn-name))))))))))
+
+(define-library (probe keywordtop named user)
+  (import (scheme base) (probe keywordtop named))
+  (export kn-test kn-ask kn-test-variable kn-ask-variable)
+  (begin
+    (kn-define kn-test kn-ask)
+    (kn-define-variable kn-test-variable kn-ask-variable)))
+
+(import (probe keywordtop named) (probe keywordtop named user))
+
+(test-equal "and where the definer's library has the name, and another runs the definer"
+  '((yes no no) (no yes no) no)
+  (list (list (kn-ask kn-test) (kn-ask-variable kn-test) (kn-own kn-test))
+        (list (kn-ask kn-test-variable) (kn-ask-variable kn-test-variable)
+              (kn-own kn-test-variable))
+        (kn-test kn-name)))
 
 ;; A variable that the expansion defines after the keyword takes its place, for
 ;; the library's importers too. On the VM this was right before for the

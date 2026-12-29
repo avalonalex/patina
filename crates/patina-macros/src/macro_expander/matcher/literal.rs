@@ -41,7 +41,9 @@ use patina_runtime::{ScopeId, ScopeSet};
 /// top-level definition that a library's macro introduced. The library's own
 /// literal reaches it by its scopes, and a name from another place by its
 /// record. The two are spelled otherwise, and match by the definition
-/// ([`is_binding`]).
+/// ([`is_binding`]). The literal can have a record as well, where its
+/// template defines a name that the template's library has too. Its scopes
+/// come first there as they do for a reference.
 ///
 /// [`RelinkedNames`]: crate::macro_expander::RelinkedNames
 ///
@@ -83,7 +85,8 @@ pub fn matches_literal<'gc>(
         || local_binding(input_name, scopes_of(input, cx), macro_scope, use_site, cx);
     // What relinking gave each side, asked with the identifier's own
     // scopes. Nothing is computed for a site with no relinked names, which
-    // is every site of a form that relinked nothing.
+    // is every site of a form that relinked nothing. It is what the
+    // identifier means only where its scopes select no binding.
     let lit_relinked = || relinked_binding(lit, lit_name, definition, cx);
     let input_relinked = || relinked_binding(input, input_name, use_site, cx);
 
@@ -103,23 +106,17 @@ pub fn matches_literal<'gc>(
     // imported under a rename, or one binding two expansions relinked.
     // A binding that scopes select is another one, unless the other side was
     // relinked to it.
-    match (lit_relinked(), input_relinked()) {
+    let lit_relinked = lit_relinked().filter(|_| lit_binding().is_none());
+    let input_relinked = input_relinked().filter(|_| input_binding().is_none());
+    match (lit_relinked, input_relinked) {
         (None, None) => {
             denotes_same_binding(lit_name, input_name, definition, use_site, cx)
                 && lit_binding().is_none()
                 && input_binding().is_none()
         }
-        (Some(lit), Some(input)) => {
-            one_relinked_binding(&lit, &input, cx)
-                && lit_binding().is_none()
-                && input_binding().is_none()
-        }
-        (Some(lit), None) => {
-            lit_binding().is_none() && is_binding(&lit, input_name, input_binding(), use_site, cx)
-        }
-        (None, Some(input)) => {
-            input_binding().is_none() && is_binding(&input, lit_name, lit_binding(), definition, cx)
-        }
+        (Some(lit), Some(input)) => one_relinked_binding(&lit, &input, cx),
+        (Some(lit), None) => is_binding(&lit, input_name, input_binding(), use_site, cx),
+        (None, Some(input)) => is_binding(&input, lit_name, lit_binding(), definition, cx),
     }
 }
 
@@ -151,9 +148,10 @@ fn one_relinked_binding<'gc>(
     lit.0 == input.0 || one_keyword(lit.1, input.1, cx)
 }
 
-/// Whether an identifier that was not relinked, spelled otherwise than one
-/// that was, is the binding `relinked` means. `scopes` is what its own scopes
-/// select in `site`; without that it is what the name `name` means there.
+/// Whether an identifier spelled otherwise than one that was relinked is the
+/// binding `relinked` means. `scopes` is what its own scopes select in
+/// `site`; without that it was not relinked itself, and is what the name
+/// `name` means there.
 ///
 /// The library's own mention of a definition that one of its macros
 /// introduced, as in a literal of a macro that the same expansion defines,
@@ -717,6 +715,7 @@ mod relinked_tests {
             ("alias", 5, shared),
             ("count", 3, zero),
             ("count", 4, zero),
+            ("both", 8, mac()),
         ] {
             library.define_with_scopes(&heap, name, one(scope), value);
         }
@@ -734,8 +733,28 @@ mod relinked_tests {
             ("k.1", "helper", 3),
             ("c.1", "count", 3),
             ("s.1", "state", 3),
+            ("b.1", "both", 8),
+            ("both", "count", 3),
         ];
         let names = Introduced(&library, &names);
+        // Whether two identifiers match, each spelled and with one scope: the
+        // first as the literal and the second as the input, and then the
+        // other way round.
+        let match_each_way = |pair: [(&str, usize); 2]| {
+            NoGcScope::with_cx(&heap, |cx| {
+                let [a, b] = pair.map(|(name, scope)| {
+                    let (name, scopes) = (Rc::from(name), one(scope));
+                    cx.alloc_identifier(name, scopes)
+                });
+                let site = Some(Site {
+                    env: &frame,
+                    scopes: &ScopeSet::new(),
+                    relinked: Some(&names as &dyn RelinkedNames),
+                });
+                let matches = |lit, input| matches_literal(lit, input, cx, site, site, None);
+                [matches(a, b), matches(b, a)]
+            })
+        };
         for (relinked, name, scope, expected, what) in [
             ("k.1", "helper", 3, true, "the keyword"),
             (
@@ -757,6 +776,21 @@ mod relinked_tests {
                 false,
                 "another that holds the same number",
             ),
+            (
+                "b.1",
+                "both",
+                8,
+                true,
+                "a name that was relinked, and that its scopes select since",
+            ),
+            (
+                "c.1",
+                "both",
+                8,
+                false,
+                "the same, for what it was relinked to",
+            ),
+            ("c.1", "both", 9, true, "that name where no scope binds it"),
             ("s.1", "state", 3, true, "the variable, a renamed global"),
             (
                 "s.1",
@@ -766,19 +800,14 @@ mod relinked_tests {
                 "one that is not, and holds the same",
             ),
         ] {
-            NoGcScope::with_cx(&heap, |cx| {
-                let relinked = cx.alloc_identifier(Rc::from(relinked), one(7));
-                let name = cx.alloc_identifier(Rc::from(name), one(scope));
-                let site = Some(Site {
-                    env: &frame,
-                    scopes: &ScopeSet::new(),
-                    relinked: Some(&names as &dyn RelinkedNames),
-                });
-                let matches = |lit, input| matches_literal(lit, input, cx, site, site, None);
-                assert_eq!(matches(name, relinked), expected, "a literal, {what}");
-                assert_eq!(matches(relinked, name), expected, "an input, {what}");
-            });
+            let matched = match_each_way([(relinked, 7), (name, scope)]);
+            assert_eq!(matched, [expected; 2], "{what}");
         }
+        let matched = match_each_way([("both", 8), ("count", 3)]);
+        assert_eq!(
+            matched, [false; 2],
+            "a name by its scopes, for the variable it was relinked to"
+        );
     }
 
     /// Two names spelled differently, neither relinked: the same rule, each

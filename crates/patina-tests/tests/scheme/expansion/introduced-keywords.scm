@@ -17,10 +17,10 @@
 ;;
 ;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15) ─────────────────────────
 ;;
-;;   patina VM / tree-walker   26 pass
-;;   chibi                     24 pass, 2 fail: a use after the program has a
+;;   patina VM / tree-walker   27 pass
+;;   chibi                     25 pass, 2 fail: a use after the program has a
 ;;                             macro of the name takes that macro's place
-;;   Gauche                    26 pass
+;;   Gauche                    27 pass
 ;;
 ;; Both differences are recorded in DIVERGENCES.tsv.
 
@@ -308,8 +308,9 @@
 ;; ── A variable of the same name, from the same expansion ────────────────────
 ;;
 ;; The name has one meaning in an expansion, and the later definition gives it,
-;; as when a program defines one name twice. These were right before the repair.
-;; They hold the VM to removing the keyword: it files the two in two places.
+;; as when a program defines one name twice. The first two rows were right
+;; before the repair. The first holds the VM to removing the keyword: it files
+;; the two in two places.
 
 (define-syntax define-keyword-then-variable
   (syntax-rules ()
@@ -336,6 +337,17 @@
 (define-keyword-again again)
 
 (test-equal "and so does a second keyword" 'second (again))
+
+(define-syntax define-variable-then-keyword
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define redefined 'variable)
+       (define-syntax redefined (syntax-rules () ((_) 'keyword)))
+       (define (name) (redefined))))))
+(define-variable-then-keyword via-variable)
+
+(test-equal "or a keyword after the variable" 'keyword (via-variable))
 
 ;; ── Where else a definition stands at top level ─────────────────────────────
 

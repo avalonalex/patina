@@ -908,7 +908,10 @@ rules above are not used:
   top-level definition that a macro introduced. The library that holds the
   definition reaches it so, as in a literal of a macro that the same expansion
   defines, and a mention of it from another place is relinked to it. The two
-  match if they mean the same definition (`is_binding`, #1448).
+  match if they mean the same definition (`is_binding`, #1448). The first can
+  have a record too: a definer whose own library has a binding of the name,
+  run in another library, has its names relinked there. Its scopes still come
+  first, and the record is not asked.
 
 A site whose form has relinked nothing passes no table, and pays nothing.
 
