@@ -1521,7 +1521,7 @@ in kept.scm
 # a-library-goes-on-with-its-next-form
 In a library, what stands after a call that goes back is for the next time, and in Patina there is no next time.
 in kept.scm
-- (if before? (left-for-ever! these))
+- (if (and before? (not (and loads? (pair? kept-elsewhere)))) (left-for-ever! these))
 + (if (and before? (not loads?)) (left-for-ever! these))
 == a.sld
 (define-library (a) (export f)

@@ -112,7 +112,7 @@
     (case (tag t) ((fn) (not (mentions? 'fn (cdr t)))) ((both) (every? first-order? (cdr t))) (else #f)))
   (define (simple? f)
     (and (assq f standard-procedures) (standard? f f sc) (first-order? (type-in-table f))
-         (not (memq f '(force eval load exit emergency-exit raise raise-continuable)))))
+         (not (memq f '(force eval load environment exit emergency-exit raise raise-continuable)))))
   (not (or (not (pair? e))
            (form-of? e 'quote 'lambda 'case-lambda 'delay 'delay-force)
            (and (list? e)
@@ -148,15 +148,17 @@
           (for-each (lambda (i) (if (pair? (item-names i)) (set-item-again! i 'never)))
                     (if ((kind? 'expression) (car left)) (cdr left) left)))))
   (if (and (pair? kept) (or loads? (not groups))) (mark-from! (from takes? items) 'again))
-  ;; who goes back to a place outside of a library leaves all of it
-  (if (and loads? (pair? kept-elsewhere)) (left-for-ever! items))
+  ;; who goes back to a place outside of a library leaves all of it, and nobody gets what it exports: not
+  ;; what stands before the call either, and no macro
+  (if (and loads? (pair? kept-elsewhere))
+      (let ((left (from calls? items))) (if (pair? left) (set-item-again! (car left) 'outside))))
   (if (and (pair? kept) groups)
       (let next ((gs groups) (before? (pair? kept-elsewhere)))
         (if (pair? gs)
             (let* ((these (filter (lambda (i) (memq (item-form i) (car gs))) items))
                    (taken (from takes? these)))
               (mark-from! taken 'again)
-              (if before? (left-for-ever! these))
+              (if (and before? (not (and loads? (pair? kept-elsewhere)))) (left-for-ever! these))
               (next (cdr gs) (or before? (pair? taken))))))))
 ;; In a body nobody knows who calls the procedure, and what it gets from there: the code that keeps a
 ;; continuation can come later, in another form or another file.  So it is always looked at as if somebody
@@ -239,10 +241,14 @@
   (define (comes-back . line)
     (wrong (append '("a continuation can come back to a place before this, and then") line) (where)))
   (cond ((not (item-again i)))
+        ((eq? 'outside (item-again i))
+         (wrong (list "this can call a continuation that goes back to a place outside of this library, and then the"
+                      "library is never loaded to its end: nobody gets what it exports")
+                (where) "do not call anything that can do this while the library is loaded"))
         ((eq? 'never (item-again i))
-         (wrong (list "a continuation can leave this" (if loads? "library" "form") "for ever, and"
+         (wrong (list "a continuation can leave this form for ever, and"
                       (list-of-names (item-names i)) "has no value then: a system goes on with the next form of the"
-                      (if loads? "library or the program" "file"))
+                      (if loads? "library" "file"))
                 (where)
                 (if loads? "do not call anything that can do this while the library is loaded"
                     "put this and all that needs it into one (let () ...)")))

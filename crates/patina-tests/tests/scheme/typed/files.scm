@@ -1763,14 +1763,49 @@
       ("b.sld" "(define-library (b) (export z) (import (scheme base) (a) (patina typed notation))" " (begin (go) (define z 7)))")
       ("main.scm" "(import (scheme base) (scheme write) (a))" "(import (b))" "(write (+ z 1))"))
      "a.sld (a): accepted; 1 procedure with a type line"
-     "b.sld:2:14: z: in (define z 7)"
-     "   a continuation can leave this library for ever, and z has no value then: a system goes on with the next form of the library or the program"
+     "b.sld:2:9: in (go)"
+     "   this can call a continuation that goes back to a place outside of this library, and then the library is never loaded to its end: nobody gets what it exports"
      "   it is kept by other code that was checked"
      "   do not call anything that can do this while the library is loaded"
      "b.sld (b): refused, 1 complaint"
      "main.scm:2:9: in (b)"
      "   (b) was refused, so nobody looks at what imports it"
      "main.scm: refused, 1 complaint")
+  (refused "what it exports is lost too, if it stands before the call" ("main.scm")
+     (("a.sld" "(define-library (a) (export go) (import (scheme base) (patina typed notation))"
+       " (begin (: back (U #f (-> Integer Nothing))) (define back #f)"
+       "  (: x Integer) (define x (call/cc (lambda (k) (set! back k) 1)))"
+       "  (: go (-> Void)) (define (go) (let ((k back)) (set! back #f) (if k (k 5))))))")
+      ("b.sld" "(define-library (b) (export z) (import (scheme base) (a) (patina typed notation))" " (begin (define z 7) (go)))")
+      ("main.scm" "(import (scheme base) (scheme write) (a))" "(import (b))" "(write (+ z 1))"))
+     "a.sld (a): accepted; 1 procedure with a type line"
+     "b.sld:2:22: in (go)"
+     "   this can call a continuation that goes back to a place outside of this library, and then the library is never loaded to its end: nobody gets what it exports"
+     "   it is kept by other code that was checked"
+     "   do not call anything that can do this while the library is loaded"
+     "b.sld (b): refused, 1 complaint"
+     "main.scm:2:9: in (b)"
+     "   (b) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "a library that is loaded in the middle of a procedure" ("main.scm" "b.sld")
+     (("c.sld" "(define-library (c) (export hook set-hook) (import (scheme base) (patina typed notation))"
+       " (begin (: h (-> Any)) (define h (lambda () 0)) (: hook (-> Any)) (define (hook) (h))"
+       "  (: set-hook (-> (-> Any) Void)) (define (set-hook f) (set! h f))))")
+      ("b.sld" "(define-library (b) (export x) (import (scheme base) (c) (patina typed notation))"
+       " (begin (: back (U #f (-> Integer Nothing))) (define back #f)"
+       "  (: x Integer) (define x (call/cc (lambda (k) (set! back k) 1)))"
+       "  (set-hook (lambda () (let ((k back)) (set! back #f) (if k (k 5) 0))))))")
+      ("main.scm" "(import (scheme base) (scheme write) (scheme eval) (c) (patina typed notation))"
+       "(: first? Boolean) (define first? #t)" "(: later (-> Any)) (define later (lambda () 0))"
+       "(: p (-> Any))" "(define (p)" "  (define e (environment '(b)))" "  (define y (if first? \"tea\" 5))"
+       "  (if (string? y) (set! later (lambda () (string-length y))))"
+       "  (if first? (begin (set! first? #f) (hook)))" "  (later))" "(write (p))"))
+     "c.sld (c): accepted; 3 procedures with type lines"
+     "main.scm:8:42: p: in (string-length y)"
+     "   y can be Natural and has to be String"
+     "   a continuation can come back and give y another value, so a test does not tell what it is later: give the value a name with let, and test that"
+     "main.scm: refused, 1 complaint; 2 procedures with type lines"
+     "b.sld (b): accepted")
   (refused "two libraries that know nothing of each other" ("main.scm")
      (("c.sld" "(define-library (c) (export hook set-hook) (import (scheme base) (patina typed notation))"
        " (begin (: h (-> Any)) (define h (lambda () 0)) (: hook (-> Any)) (define (hook) (h))"
@@ -1819,7 +1854,7 @@
        "  (: f (-> Integer)) (define (f) (+ z 1))))")
       ("main.scm" "(import (scheme base) (scheme write) (a))" "(write (f))"))
      "a.sld:4:17: z: in (define z (let ((k back)) (set! back #f) (if k (k 5) 7)))"
-     "   a continuation can leave this library for ever, and z has no value then: a system goes on with the next form of the library or the program"
+     "   a continuation can leave this form for ever, and z has no value then: a system goes on with the next form of the library"
      "   it is kept by (call/cc (lambda (k) (set! back k) 1))"
      "   do not call anything that can do this while the library is loaded"
      "a.sld (a): refused, 1 complaint; 1 procedure with a type line"

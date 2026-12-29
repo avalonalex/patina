@@ -279,7 +279,7 @@ A chapter comes with the stage that its last example needs.
 4,900 lines, and there were 5,201. After T6, with 6,649, there are types that mention values. T7 and T8 were
 planned as small ones, and neither needs the other. After T7 there were 7,268, after T8 8,208,
 the repairs of B1 made it 8,417, and what comes back twice
-([#1490](https://github.com/avalonalex/patina/issues/1490)) 8,698.
+([#1490](https://github.com/avalonalex/patina/issues/1490)) 8,703.
 
 **The lines are those of whole files,** and the files do not come apart exactly where the stages do. What was tried is
 to switch the numbers off ([D0](#d0) (b)). No other stage was built alone. As it stands, T1 needs 180 lines of

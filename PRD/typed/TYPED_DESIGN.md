@@ -1726,9 +1726,13 @@ belongs together helps.
 
 In a library the systems do not agree. In chibi and Gauche all the rest of the library runs again, and Patina goes on
 with the next form as in a program. So there the checker asks for both: no definition that would get another value, and
-none that would be left without one. And if one library keeps a continuation, another one calls something while it is
-loaded, and both use a third, then the second can be left in the middle. Neither of the two can know that, so the
-checker says it to the program that imports both.
+none that would be left without one.
+
+And a library can be left in the middle, if it calls the continuation of another one while it is loaded. In chibi and
+Gauche it is then never loaded to its end, and nobody gets what it exports, not even what stands before the call. So a
+library that uses one which keeps a continuation may call nothing unknown while it is loaded. Two libraries can also
+meet in a third: one puts a procedure there that calls its continuation, the other calls it. Neither of the two can
+know that, so the checker says it to the program that imports both.
 
 **Try it.**
 
@@ -5128,6 +5132,7 @@ of a `typed` is in `islands.scm` and `again.scm` next to them, and what it says 
 | `x is assigned somewhere, so a test does not tell what it is later` | between the test and the use somebody may write into `x` | `(let ((y x)) ...)`, and test `y` |
 | `a continuation can come back and give x another value`, or `a continuation can come back to a place before this` | the program keeps the `k` of a `call/cc`, and when it calls it, all that comes after runs once more ([chapter 7](#a-definition-that-happens-twice)) | a type line, and `(let ((y x)) ...)` as above. Or do not keep `k`: only call it, inside of the `call/cc` |
 | `a continuation can leave this form for ever` | the same in a file. There a system goes on with the next form that it has not read, and never finishes this one | `(let () ...)` around all that belongs together |
+| `this can call a continuation that goes back to a place outside of this library` | the library may never be loaded to its end, and then nobody gets what it exports | call it in a procedure that is exported, and not while the library is loaded |
 | `each reading can give another value` | the same, for a field that can be changed or an element of a vector | the same |
 | `each call can give another value` | the same, for what a procedure gives | the same |
 | `if the vector is to hold this too, say so ...` | a vector holds what it was made with | say it where it is made, `(ann (vector 1 2) (Vectorof (U Integer String)))`, or in the type line that the vector comes from |
@@ -5299,7 +5304,7 @@ of files 600. In this order the files are easiest to read:
 | `guesses.scm` | 82 | what could stay true in every round of a loop | 8, 11 |
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 381 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
-| `kept.scm` | 244 | does the program keep a continuation, and what can happen twice then | 7 |
+| `kept.scm` | 249 | does the program keep a continuation, and what can happen twice then | 7 |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
 | `steady.scm` | 482 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
