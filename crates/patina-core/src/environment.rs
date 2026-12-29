@@ -6,7 +6,8 @@ use crate::introduced::{Defined, IntroducedGlobals, Recorded};
 use crate::placeholder_store::{PlaceholderHandle, PlaceholderStore, StoreKind};
 use crate::scope::{ScopeId, ScopeSet};
 use crate::scope_index::{FRAME_INDEX_ABOVE, INDEX_ABOVE, ScopeIndex};
-use crate::scope_resolve::AmbiguousReference;
+use crate::scope_resolve::Choice;
+use crate::scope_trace::{Op, Outcome};
 use crate::tagged_value::TaggedValue;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -149,85 +150,30 @@ impl std::ops::DerefMut for ScopedTable {
     }
 }
 
-/// Why a scoped assignment did not happen.
-///
-/// Two outcomes, kept apart because they call for different diagnostics and
-/// because collapsing them is how an ambiguous `set!` came to be reported as
-/// an undefined variable. `Undefined` means no binding of the name is
-/// reachable; `Ambiguous` means two are and set-of-scopes resolution does not
-/// determine which, so nothing was written.
-#[derive(Debug)]
-pub enum ScopedSetError {
-    /// No binding of this name was reachable. Carries the name.
-    Undefined(String),
-    /// The reference names two bindings, neither containing the other. No cell
-    /// was changed.
-    Ambiguous(Box<AmbiguousReference>),
-}
-
-impl std::fmt::Display for ScopedSetError {
-    /// Both arms render a sentence. `Undefined` used to render the bare name,
-    /// which reads as a diagnostic only to a caller that already knows what
-    /// the string is — and the caller that matches the variant, rather than
-    /// formatting it, does not need it at all.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ScopedSetError::Undefined(name) => write!(f, "undefined variable: {name}"),
-            ScopedSetError::Ambiguous(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for ScopedSetError {
-    /// The ambiguity is a real error in its own right and is reported
-    /// verbatim by [`Display`], so it is also the source. `Undefined` carries
-    /// a name rather than an error and has none.
-    ///
-    /// [`Display`]: std::fmt::Display
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            ScopedSetError::Undefined(_) => None,
-            ScopedSetError::Ambiguous(e) => Some(e.as_ref()),
-        }
-    }
-}
-
 /// Visit each of `items`, a list of bindings in the order they were made,
-/// that can be a candidate for `reference`: newest first, which is the order
-/// [`resolve_index`] wants within one environment, with its position and
-/// whether it is one.
+/// that can capture `reference`, with its position: newest first, which is the
+/// order a [`Choice`] wants within one environment.
 ///
 /// Without an index that is every item. With one, it is the items
-/// [`ScopeIndex::candidates`] names, which include every candidate, so a
-/// caller that keeps the candidates keeps the same ones in the same order
-/// either way, and every answer the rule gives — which binding wins, a tie,
-/// an ambiguity and the order its rivals are reported in — is the same.
-///
-/// [`resolve_index`]: crate::scope_resolve::resolve_index
+/// [`ScopeIndex::candidates`] names, which include every one that captures the
+/// reference, so a caller that asks [`ScopeSet::binds`] of what it is shown
+/// gets the same ones in the same order either way.
 pub(crate) fn visit_candidates<T>(
     items: &[T],
-    scopes: impl Fn(&T) -> &ScopeSet,
     index: Option<&ScopeIndex>,
     reference: &ScopeSet,
-    mut f: impl FnMut(usize, &T, bool),
+    mut f: impl FnMut(usize, &T),
 ) {
-    let mut visit = |position: usize| {
-        let item = &items[position];
-        f(
-            position,
-            item,
-            crate::scope_resolve::is_candidate(scopes(item), reference),
-        );
-    };
     match index {
         Some(index) => {
             for position in index.candidates(reference) {
-                visit(position as usize);
+                let position = position as usize;
+                f(position, &items[position]);
             }
         }
         None => {
-            for position in (0..items.len()).rev() {
-                visit(position);
+            for (position, item) in items.iter().enumerate().rev() {
+                f(position, item);
             }
         }
     }
@@ -1128,18 +1074,18 @@ fn fresh_env_id() -> u64 {
 ///
 /// ## Hygiene Support
 ///
-/// Uses Racket-style scope sets hygiene (based on "Binding as Sets of Scopes", Flatt 2016):
+/// By scope sets (`scope.rs`), with the one lookup rule of `scope_resolve.rs`:
 ///
 /// - `bindings`: Simple name → value mapping for top-level bindings (built-ins, global defines)
 /// - `scoped_bindings`: name → Vec<ScopedBinding> mapping for hygienic bindings
 ///   - Each binding has an associated scope set
-///   - Lookup finds binding where `binding.scopes ⊆ reference.scopes`
-///   - Most specific (largest) matching scope set wins
+///   - It captures a reference that carries its newest scope, if both carry
+///     the same expansions' scopes up to that one ([`ScopeSet::binds`])
+///   - Of those that do, the one whose newest scope is newest wins
 ///
 /// Lookup order for `get_with_scopes(name, scopes)`:
-/// 1. Collect all bindings where `binding.scopes ⊆ scopes`
-/// 2. Return the binding with the largest scope set (most specific)
-/// 3. Fall back by name — to simple bindings, and to the name-only view of
+/// 1. The scoped binding that the rule chooses.
+/// 2. With none, by name — to simple bindings, and to the name-only view of
 ///    a scoped definition **only when this resolution did not just reject
 ///    it**. A binding the rule refused stays refused; the fallback
 ///    answering it anyway was triage family 36.
@@ -3488,23 +3434,17 @@ impl Environment {
     }
 
     /// Visit each of `bindings`, this environment's scoped bindings of
-    /// `name`, that can be a candidate for `reference`, newest first, through
-    /// the spelling's index when it has one ([`visit_candidates`]).
+    /// `name`, that can capture `reference`, newest first, through the
+    /// spelling's index when it has one ([`visit_candidates`]).
     fn visit_scoped_candidates(
         &self,
         name: &str,
         bindings: &[ScopedBinding],
         reference: &ScopeSet,
-        f: impl FnMut(usize, &ScopedBinding, bool),
+        f: impl FnMut(usize, &ScopedBinding),
     ) {
         let index = self.scoped_index(name, bindings.len());
-        visit_candidates(
-            bindings,
-            |binding| &binding.scopes,
-            index.as_deref(),
-            reference,
-            f,
-        );
+        visit_candidates(bindings, index.as_deref(), reference, f);
     }
 
     /// The location of the scoped definition of `name` whose identity is
@@ -3613,7 +3553,7 @@ impl Environment {
         name: &str,
         scopes: &ScopeSet,
     ) -> Option<IntroducedDefinition> {
-        let chosen = self.scoped_binding_of(heap, name, scopes).ok()??;
+        let chosen = self.scoped_binding_of(heap, name, scopes)?;
         // Walked by reference: `root` clones an `Rc` per frame.
         let mut root = self;
         while let Some(parent) = root.parent.as_deref() {
@@ -3702,15 +3642,10 @@ impl Environment {
     /// reference, and with the same scan of the scoped table it made `n`
     /// expansions of one macro cost time quadratic in `n` (#613).
     ///
-    /// Newest first, as `resolve_index` wants each environment's candidates.
-    /// No resolution depends on that: each scope set is recorded once, and of
-    /// two candidates for one reference [`crate::scope_resolve::resolve_index`]
-    /// takes the one that contains the other, or refuses both as ambiguous,
-    /// rather than settling them by position. What the order does decide is
-    /// how an ambiguity is reported: which binding it names as the pick (the
-    /// first of the largest), and so which rivals it lists (those the pick
-    /// does not contain), and in what order. Before #613 that followed the
-    /// identities map's unspecified order.
+    /// Newest first, as a [`Choice`] wants each environment's bindings. No
+    /// resolution depends on that: each scope set is recorded once, and an
+    /// expansion's template writes one identifier of a name at one set, so two
+    /// definitions of one name differ in their newest scope.
     ///
     /// Parents are not walked: a caller that resolves through a chain, as
     /// the VM's alpha-renaming does for a host namespace and the global one
@@ -4232,143 +4167,75 @@ impl Environment {
     }
 
     /// Assign through a scoped reference, resolving exactly as [`get_with_scopes`]
-    /// does: every candidate on the chain, one call to the shared rule, and the
-    /// binding it names.
+    /// does: every scoped binding on the chain, shown to one [`Choice`], and
+    /// the binding it chooses.
     ///
     /// The two must agree on *which* binding a reference denotes, or a
-    /// reference can read one cell and write another. Three ways they did not,
-    /// all fixed by resolving here the way the read already did — this used to
-    /// walk one environment at a time with an inline copy of the rule:
+    /// reference can read one cell and write another. So both walk the chain
+    /// by [`show_scoped`], and the write keeps where the binding is instead of
+    /// what it holds. This used to walk one environment at a time with an
+    /// inline copy of the rule, and differed in two ways:
     ///
-    /// - an **ambiguous** reference was settled by scope-set size and written,
-    ///   where the read refuses it (#289);
     /// - the walk **stopped at the first frame** holding any candidate, so a
-    ///   more specific binding in a parent lost to a less specific one in a
-    ///   child (#290);
+    ///   better binding in a parent lost to a worse one in a child (#290);
     /// - the fallback began **at the root**, so a plain binding in between was
     ///   unreachable and a global of the same spelling was written instead
     ///   (#291).
     ///
-    /// Nothing is written unless the rule names a binding: an ambiguous
-    /// reference leaves every cell as it was, which is what makes the refusal
-    /// worth anything.
-    ///
     /// The binding it writes, in a namespace, is written at that
-    /// namespace's step, under a borrow of `heap` (#834); the
-    /// resolution reads scope sets only, and takes none.
+    /// namespace's step, under a borrow of `heap` (#834).
+    ///
+    /// `Err` carries the name, which nothing binds. Nothing was written then.
     ///
     /// [`get_with_scopes`]: Self::get_with_scopes
+    /// [`show_scoped`]: Self::show_scoped
     pub fn set_with_scopes(
         &self,
         heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
         value: TaggedValue,
-    ) -> Result<(), ScopedSetError> {
+    ) -> Result<(), String> {
         if scopes.is_empty() {
             // Empty scopes - use simple lookup
-            return self
-                .set(heap, name, value)
-                .map_err(ScopedSetError::Undefined);
+            return self.set(heap, name, value);
         }
 
-        /// Every candidate binding of `name` on this chain, paired with where
-        /// to write it. The read collects values; a write needs the cell, so
-        /// this carries the environment and the index instead.
-        ///
-        /// The order is the read's, and must stay so: latest binding first
-        /// within a frame, innermost frame first. That is what
-        /// [`crate::scope_resolve::resolve_index`] documents, and the read and
-        /// the write have to break a tie the same way or they part company on
-        /// exactly the shapes nobody tests.
-        fn collect<'a>(
-            env: &'a Environment,
-            name: &str,
-            ref_scopes: &ScopeSet,
-            out: &mut Vec<(ScopeSet, (&'a Environment, usize))>,
-        ) {
-            {
-                let scoped = env.scoped_bindings.borrow();
-                if let Some(bindings) = scoped.get(name) {
-                    env.visit_scoped_candidates(
-                        name,
-                        bindings,
-                        ref_scopes,
-                        |index, binding, candidate| {
-                            if candidate {
-                                out.push((binding.scopes.clone(), (env, index)));
-                            }
-                        },
-                    );
-                }
-            }
-            if let Some(parent) = &env.parent {
-                collect(parent, name, ref_scopes, out);
-            }
-        }
+        let mut choice = Choice::new(scopes);
+        self.show_scoped(heap, name, &mut choice, |env, _, position, _| {
+            (env, position)
+        });
+        // One record for the whole resolution, as the read writes one.
+        choice.record(name, Op::Set, Outcome::ByName);
 
-        let mut candidates: Vec<(ScopeSet, (&Environment, usize))> = Vec::new();
-        collect(self, name, scopes, &mut candidates);
-        let chosen = crate::scope_resolve::resolve_index(name, scopes, &candidates);
-
-        // One record for the whole resolution, as the read writes one. It used
-        // to be one per environment, because the walk was per environment —
-        // and a trace you cannot compare against the read's is a trace that
-        // cannot answer the question it exists for.
-        if crate::scope_trace::enabled() {
-            use crate::scope_trace::{Op, Outcome};
-            let (picked, outcome) = match &chosen {
-                Ok(Some(i)) => (Some(candidates[*i].0.clone()), Outcome::Scoped),
-                Ok(None) => (None, Outcome::ByName),
-                Err(_) => (None, Outcome::Ambiguous),
-            };
-            crate::scope_trace::resolve(
+        let Some((env, position)) = choice.chosen() else {
+            let landed = self.set_scoped_fallback(heap, name, scopes, value);
+            crate::scope_trace::wrote(
                 name,
                 scopes,
-                candidates.len(),
-                picked.as_ref(),
-                Op::Set,
-                outcome,
+                if landed.is_ok() {
+                    "byname"
+                } else {
+                    "undefined"
+                },
             );
-        }
-
-        match chosen {
-            Err(ambiguous) => {
-                crate::scope_trace::wrote(name, scopes, "ambiguous");
-                Err(ScopedSetError::Ambiguous(ambiguous))
+            return landed;
+        };
+        let step = env.step(heap);
+        let mut scoped = env.scoped_bindings.borrow_mut();
+        match scoped.get_mut(name).and_then(|bs| bs.get_mut(position)) {
+            Some(binding) => {
+                write_entry(step.as_deref(), binding, value, Site::EnvSetScoped, false);
+                drop(scoped);
+                crate::scope_trace::wrote(name, scopes, "scoped");
+                Ok(())
             }
-            Ok(Some(index)) => {
-                let (env, position) = candidates[index].1;
-                let step = env.step(heap);
-                let mut scoped = env.scoped_bindings.borrow_mut();
-                match scoped.get_mut(name).and_then(|bs| bs.get_mut(position)) {
-                    Some(binding) => {
-                        write_entry(step.as_deref(), binding, value, Site::EnvSetScoped, false);
-                        drop(scoped);
-                        crate::scope_trace::wrote(name, scopes, "scoped");
-                        Ok(())
-                    }
-                    // The table cannot shrink between collecting and writing —
-                    // nothing removes a scoped binding — so this is
-                    // unreachable rather than merely unlikely. Reported as
-                    // undefined instead of panicking because a wrong answer
-                    // here is a lost assignment, not a corrupt one.
-                    None => Err(ScopedSetError::Undefined(name.to_string())),
-                }
-            }
-            Ok(None) => {
-                let landed = self.set_scoped_fallback(heap, name, scopes, value);
-                crate::scope_trace::wrote(
-                    name,
-                    scopes,
-                    if landed.is_ok() {
-                        "byname"
-                    } else {
-                        "undefined"
-                    },
-                );
-                landed.map_err(ScopedSetError::Undefined)
-            }
+            // The table cannot shrink between choosing and writing —
+            // nothing removes a scoped binding — so this is
+            // unreachable rather than merely unlikely. Reported as
+            // undefined instead of panicking because a wrong answer
+            // here is a lost assignment, not a corrupt one.
+            None => Err(name.to_string()),
         }
     }
 
@@ -4414,14 +4281,14 @@ impl Environment {
                     // Provably dead on this path, and asserted rather than pruned
                     // for the reason `get_scoped_fallback` gives for its twin: the
                     // fallback runs only after resolution rejected every scoped
-                    // binding on this chain, so a candidate showing up here means
-                    // the rule changed underneath and family 36 is back.
+                    // binding on this chain, so one that captures the reference
+                    // here means the rule changed underneath and family 36 is back.
                     debug_assert!(
-                        !crate::scope_resolve::is_candidate(&binding.scopes, scopes),
-                        "set_scoped_fallback reached a binding of `{name}` that is a \
-                         candidate for {scopes} — resolution should have written it"
+                        !binding.scopes.binds(scopes),
+                        "set_scoped_fallback reached a binding of `{name}` that captures \
+                         {scopes} — resolution should have written it"
                     );
-                    if crate::scope_resolve::is_candidate(&binding.scopes, scopes) {
+                    if binding.scopes.binds(scopes) {
                         drop(table);
                         let step = env.step(heap);
                         let mut table = env.scoped_bindings.borrow_mut();
@@ -4445,41 +4312,32 @@ impl Environment {
     /// Get a value with scope sets (for hygienic lookup)
     ///
     /// This is the key lookup algorithm for scope-based hygiene:
-    /// 1. Collect all bindings for this name where `binding.scopes ⊆ reference.scopes`
-    /// 2. Return the binding with the largest scope set (most specific match)
-    /// 3. Fall back by name via [`get_scoped_fallback`] — which answers from
-    ///    plain bindings freely, but never from the name-only
+    /// 1. Of the bindings of this name on this chain, choose the one the
+    ///    reference names by the rule of `scope_resolve.rs`.
+    /// 2. With none, fall back by name via [`get_scoped_fallback`] — which
+    ///    answers from plain bindings freely, but never from the name-only
     ///    view of a scoped binding this resolution rejected in step 1. So a
     ///    scoped reference can come back `None` for a name a plain [`get`]
     ///    would answer; that refusal is the fix for triage family 36, and it
     ///    is what chibi answers for the same shapes.
     ///
-    /// The "most specific" rule ensures that inner bindings shadow outer ones
-    /// when their scopes are a subset of the reference's scopes.
+    /// Each namespace's hit is read at its step, under a shared borrow of
+    /// `heap` (#834).
     ///
     /// [`get_scoped_fallback`]: Self::get_scoped_fallback
     /// [`get`]: Self::get
-    ///
-    /// `Err` when step 2 has no most specific match to return: two candidates
-    /// neither of which contains the other. The caller reports it — a
-    /// `DesugarError` in the desugarer, an `EvalError` here at runtime — since
-    /// no answer would be better than a guess. See [`AmbiguousReference`].
-    ///
-    /// Each namespace's hit is read at its step, under a shared borrow of
-    /// `heap` (#834).
     pub fn get_with_scopes(
         &self,
         heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
-    ) -> Result<Option<TaggedValue>, Box<AmbiguousReference>> {
-        self.resolve_with_scopes(heap, name, scopes)
-            .map(|(value, _)| value)
+    ) -> Option<TaggedValue> {
+        self.resolve_with_scopes(heap, name, scopes).0
     }
 
     /// [`get_with_scopes`], also saying **how** the read ended: `true` when a
     /// binding's scopes selected it, `false` when it was answered by the
-    /// name — step 3 — or by nothing.
+    /// name — step 2 — or by nothing.
     ///
     /// For a caller that has to know whether a reference is *headed for the
     /// by-name view* without resolving it a second time: the desugarer
@@ -4495,7 +4353,7 @@ impl Environment {
         heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
-    ) -> Result<(Option<TaggedValue>, bool), Box<AmbiguousReference>> {
+    ) -> (Option<TaggedValue>, bool) {
         use crate::macro_debug;
 
         let debug = macro_debug::is_enabled();
@@ -4516,22 +4374,11 @@ impl Environment {
                     None => println!("[ENV]   Result: NOT FOUND"),
                 }
             }
-            return Ok((result, false));
+            return (result, false);
         }
 
-        // Every binding of this name in this environment and its parents,
-        // in the order `resolve_scoped` wants them.
-        let mut candidates: Vec<(ScopeSet, TaggedValue)> = Vec::new();
-        self.collect_scoped_candidates(heap, name, scopes, &mut candidates, debug);
-
-        // One rule, shared with the VM's renamer: see
-        // `crate::scope_resolve::resolve_scoped`. `None` means no candidate
-        // was a subset, and the unmarked binding answers instead.
-        // The rule hands back *which* candidate won, so the trace names the
-        // binding it actually chose. Searching `candidates` for the winning
-        // value instead named whichever came first when two held the same one
-        // — and at `phase=desugar` every binder is the same placeholder.
-        let chosen = crate::scope_resolve::resolve_index(name, scopes, &candidates);
+        let choice = self.choose(heap, name, scopes, |_, value| value);
+        let selected = choice.is_scoped();
         // The fallback runs before the trace record is written, so the record
         // can say how the whole read ended, not how it was about to continue.
         // `via=byname` used to cover both "spelling answered" and "nothing
@@ -4539,32 +4386,17 @@ impl Environment {
         // that skips a rejected name-visible binding and finds nothing else
         // traces `via=unbound`, where the old label asserted the opposite of
         // what happened on the path being debugged.
-        let result = match &chosen {
-            Ok(Some(i)) => Some(candidates[*i].1),
-            Ok(None) => self.get_scoped_fallback(heap, name, scopes),
-            Err(_) => None,
+        let by_name = if selected {
+            None
+        } else {
+            self.get_scoped_fallback(heap, name, scopes)
         };
-        if crate::scope_trace::enabled() {
-            use crate::scope_trace::{Op, Outcome};
-            let (picked, outcome) = match &chosen {
-                Ok(Some(i)) => (Some(candidates[*i].0.clone()), Outcome::Scoped),
-                Ok(None) if result.is_some() => (None, Outcome::ByName),
-                Ok(None) => (None, Outcome::Unbound),
-                // Recorded before it propagates: an ambiguous reference is the
-                // most interesting thing that can happen here and used to leave
-                // no record at all, the `?` having carried it away.
-                Err(_) => (None, Outcome::Ambiguous),
-            };
-            crate::scope_trace::resolve(
-                name,
-                scopes,
-                candidates.len(),
-                picked.as_ref(),
-                Op::Get,
-                outcome,
-            );
-        }
-        let selected = chosen?.is_some();
+        let otherwise = match by_name {
+            Some(_) => Outcome::ByName,
+            None => Outcome::Unbound,
+        };
+        choice.record(name, Op::Get, otherwise);
+        let result = choice.chosen().or(by_name);
 
         if debug {
             match &result {
@@ -4573,7 +4405,7 @@ impl Environment {
             }
         }
 
-        Ok((result, selected))
+        (result, selected)
     }
 
     /// The by-name fallback for a scoped reference no scoped binding answered.
@@ -4587,10 +4419,10 @@ impl Environment {
     /// plain binding was never a candidate for anything, so falling back to
     /// one is the fallback doing its job rather than overriding a decision.
     ///
-    /// The predicate is stated with `is_candidate` rather than as "skip every
-    /// visible binding": equivalent on this path, since the resolution that
-    /// fell back here saw every scoped binding on this chain. What told the
-    /// two apart was a macro-expansion alias, which jumped into another
+    /// The predicate is stated with [`ScopeSet::binds`] rather than as "skip
+    /// every visible binding": equivalent on this path, since the resolution
+    /// that fell back here saw every scoped binding on this chain. What told
+    /// the two apart was a macro-expansion alias, which jumped into another
     /// environment chain this resolution never looked at; #837's second PR
     /// removed it.
     ///
@@ -4617,19 +4449,19 @@ impl Environment {
                 // shared walk is Track Q's Q7.3; until then they mirror by hand.
                 if let Some(binding) = table.get(name).and_then(|bs| bs.get(i)) {
                     // Provably dead on this path today: the fallback only runs
-                    // after `resolve_index` returned no candidate over this same
-                    // chain, so every scoped binding here already failed
-                    // `is_candidate`. Kept as a live arm rather than pruned, with
-                    // the invariant asserted, so a future change to the rule (a
-                    // visibility filter, an ambiguity-policy change) fails a
-                    // debug test loudly instead of silently resurrecting a
-                    // rejected binding — which would be family 36 again.
+                    // after the choice took no binding of this same chain, so
+                    // every scoped binding here already failed to capture the
+                    // reference. Kept as a live arm rather than pruned, with
+                    // the invariant asserted, so a future change to the rule
+                    // fails a debug test loudly instead of silently
+                    // resurrecting a rejected binding — which would be family
+                    // 36 again.
                     debug_assert!(
-                        !crate::scope_resolve::is_candidate(&binding.scopes, scopes),
-                        "get_scoped_fallback reached a binding of `{name}` that is a \
-                         candidate for {scopes} — resolution should have chosen it"
+                        !binding.scopes.binds(scopes),
+                        "get_scoped_fallback reached a binding of `{name}` that captures \
+                         {scopes} — resolution should have chosen it"
                     );
-                    if crate::scope_resolve::is_candidate(&binding.scopes, scopes) {
+                    if binding.scopes.binds(scopes) {
                         return Some(resolve(step.as_deref(), binding.tagged_value));
                     }
                 }
@@ -4658,10 +4490,9 @@ impl Environment {
     /// so all of them break that tie the same way.
     ///
     /// The walk and the rule are [`get_with_scopes`]'s, so the binding named
-    /// here is the one a read of the same reference reaches, and an ambiguous
-    /// reference is refused here as it is there. No `scope_trace` record: this
-    /// resolves a reference without reading it, and a record of a read that
-    /// did not happen would make the trace disagree with the program.
+    /// here is the one a read of the same reference reaches. No `scope_trace`
+    /// record: this resolves a reference without reading it, and a record of a
+    /// read that did not happen would make the trace disagree with the program.
     ///
     /// Borrows `heap` as [`get_with_scopes`] does, since its walk is that
     /// read's.
@@ -4672,14 +4503,12 @@ impl Environment {
         heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
-    ) -> Result<Option<ScopeSet>, Box<AmbiguousReference>> {
+    ) -> Option<ScopeSet> {
         if scopes.is_empty() {
-            return Ok(None);
+            return None;
         }
-        let mut candidates: Vec<(ScopeSet, TaggedValue)> = Vec::new();
-        self.collect_scoped_candidates(heap, name, scopes, &mut candidates, false);
-        let chosen = crate::scope_resolve::resolve_index(name, scopes, &candidates)?;
-        Ok(chosen.map(|index| candidates.swap_remove(index).0))
+        self.choose(heap, name, scopes, |scopes, _| scopes.clone())
+            .chosen()
     }
 
     /// Locate a scoped macro's binding for a transformer that escapes its
@@ -4695,7 +4524,7 @@ impl Environment {
         name: &str,
         scopes: &ScopeSet,
     ) -> Option<(Rc<Self>, ScopeSet)> {
-        let identity = self.scoped_binding_of(heap, name, scopes).ok()??;
+        let identity = self.scoped_binding_of(heap, name, scopes)?;
         let mut home = self.clone();
         loop {
             if let Some(value) = home.scoped_definition_value(heap, name, &identity) {
@@ -4729,51 +4558,43 @@ impl Environment {
     /// takes the same walk. A name-visible scoped definition is, when it is
     /// the one resolution chose.
     ///
-    /// `Err` as [`scoped_binding_of`] gives it: an ambiguous reference
-    /// denotes no binding.
-    ///
     /// Borrows `heap` as [`scoped_binding_of`] does; its own walk reads no
     /// value.
     ///
     /// [`get`]: Self::get
     /// [`get_scoped_fallback`]: Self::get_scoped_fallback
     /// [`scoped_binding_of`]: Self::scoped_binding_of
-    pub fn name_reaches_binding_of(
-        &self,
-        heap: &HeapCell,
-        name: &str,
-        scopes: &ScopeSet,
-    ) -> Result<bool, Box<AmbiguousReference>> {
+    pub fn name_reaches_binding_of(&self, heap: &HeapCell, name: &str, scopes: &ScopeSet) -> bool {
         if scopes.is_empty() {
             // The reference *is* the name-only view.
-            return Ok(true);
+            return true;
         }
-        let chosen = self.scoped_binding_of(heap, name, scopes)?;
+        let chosen = self.scoped_binding_of(heap, name, scopes);
         let mut env = self;
         loop {
             if env.bindings.borrow().slot_of(name).is_some() {
-                return Ok(chosen.is_none());
+                return chosen.is_none();
             }
             if let Some(i) = env.visible_scoped_index(name) {
                 let table = env.scoped_bindings.borrow();
                 let visible = table.get(name).and_then(|bindings| bindings.get(i));
-                return Ok(match (visible, &chosen) {
+                return match (visible, &chosen) {
                     (Some(binding), Some(chosen)) => binding.scopes == *chosen,
                     _ => false,
-                });
+                };
             }
             match env.parent.as_deref() {
                 Some(parent) => env = parent,
                 // Unbound by name.
-                None => return Ok(false),
+                None => return false,
             }
         }
     }
 
-    /// Every scoped binding of `name` on this chain that is a candidate for a
-    /// reference at `ref_scopes`: latest first within a frame, innermost frame
-    /// first — the order `resolve_scoped` documents — and, at the root, the
-    /// macro-introduced top-level definitions the VM renamed.
+    /// Which binding of `name` a reference at `scopes` names, of all on this
+    /// chain, keeping what `keep` makes of its scopes and its value: the scoped
+    /// ones ([`show_scoped`]) and, at the root, the macro-introduced top-level
+    /// definitions the VM renamed.
     ///
     /// Those last are the same kind of binding as a scoped definition, kept in
     /// a different table. The tree-walker files a macro-introduced top-level
@@ -4787,76 +4608,90 @@ impl Environment {
     /// which is also where `RenameEnv::resolve` puts them. The tree-walker
     /// never records one, so its per-read walk pays an empty-map check.
     ///
-    /// Candidacy is tested with the rule's own `is_candidate`, so this is a
-    /// filter and not a second copy of the rule; a binding that fails it is
-    /// shown neither to the resolver nor to the check, so cloning its scope
-    /// set would be waste on a path the tree-walker takes per variable read.
-    ///
     /// [`define_introduced_global`]: Self::define_introduced_global
-    fn collect_scoped_candidates(
+    /// [`show_scoped`]: Self::show_scoped
+    fn choose<'r, T>(
         &self,
         heap: &HeapCell,
         name: &str,
-        ref_scopes: &ScopeSet,
-        candidates: &mut Vec<(ScopeSet, TaggedValue)>,
-        debug: bool,
-    ) {
+        scopes: &'r ScopeSet,
+        keep: impl Fn(&ScopeSet, TaggedValue) -> T,
+    ) -> Choice<'r, T> {
+        let mut choice = Choice::new(scopes);
+        // Each binding's value is read at the namespace's step, through its
+        // record (#834).
+        let root = self.show_scoped(heap, name, &mut choice, |_, step, _, binding| {
+            keep(&binding.scopes, resolve(step, binding.tagged_value))
+        });
+        if let Some(root) = root {
+            root.show_introduced_globals(heap, name, &mut choice, &keep);
+        }
+        choice
+    }
+
+    /// Show `choice` the scoped bindings of `name` on this chain that can
+    /// capture its reference: latest first within an environment, innermost
+    /// environment first, the order a [`Choice`] wants them in. The one walk of
+    /// a read and of an assignment, which have to choose the same binding.
+    ///
+    /// `keep` is handed the environment, its step, and the binding with its
+    /// place in the spelling's list, when that one is the best so far.
+    ///
+    /// Answers the root, unless the choice was settled before it: then nothing
+    /// further out can win.
+    fn show_scoped<'e, T>(
+        &'e self,
+        heap: &HeapCell,
+        name: &str,
+        choice: &mut Choice<'_, T>,
+        keep: impl Fn(&'e Environment, Option<&Heap>, usize, &ScopedBinding) -> T,
+    ) -> Option<&'e Environment> {
+        let debug = crate::macro_debug::is_enabled();
+        let reference = choice.reference();
         let mut env = self;
         loop {
             let scoped = env.scoped_bindings.borrow();
             if let Some(bindings) = scoped.get(name) {
-                // Each candidate's value is read at the namespace's step,
-                // through its record (#834).
                 let step = env.step(heap);
                 // A spelling's index shows only the bindings filed under the
                 // reference's scopes, so with one the debug trace lists those.
-                env.visit_scoped_candidates(
-                    name,
-                    bindings,
-                    ref_scopes,
-                    |_, binding, is_candidate| {
-                        if debug {
-                            println!(
-                                "[ENV]   Candidate {} ⊆ {} : {}",
-                                binding.scopes,
-                                ref_scopes,
-                                if is_candidate { "YES" } else { "NO" }
-                            );
-                        }
-                        if is_candidate {
-                            candidates.push((
-                                binding.scopes.clone(),
-                                resolve(step.as_deref(), binding.tagged_value),
-                            ));
-                        }
-                    },
-                );
+                env.visit_scoped_candidates(name, bindings, reference, |position, binding| {
+                    let captures = choice.show(&binding.scopes, || {
+                        keep(env, step.as_deref(), position, binding)
+                    });
+                    if debug {
+                        println!(
+                            "[ENV]   Candidate {} for {} : {}",
+                            binding.scopes,
+                            reference,
+                            if captures { "YES" } else { "NO" }
+                        );
+                    }
+                });
             }
             drop(scoped);
-            match &env.parent {
+            if choice.is_settled() {
+                return None;
+            }
+            match env.parent.as_deref() {
                 Some(parent) => env = parent,
-                None => {
-                    return env
-                        .collect_introduced_globals(heap, name, ref_scopes, candidates, debug);
-                }
+                None => return Some(env),
             }
         }
     }
 
-    /// The root's share of [`collect_scoped_candidates`]: each macro-introduced
-    /// top-level definition of `name` the VM renamed, paired with the value its
-    /// renamed global holds. One that is recorded but not yet bound — its
-    /// defining form was compiled and has not run — is not a binding yet, and
-    /// is not a candidate.
+    /// The root's share of [`choose`]: each macro-introduced top-level
+    /// definition of `name` the VM renamed, with the value its renamed global
+    /// holds. One that is recorded but not yet bound — its defining form was
+    /// compiled and has not run — is not a binding yet, and is not shown.
     ///
-    /// [`collect_scoped_candidates`]: Self::collect_scoped_candidates
-    fn collect_introduced_globals(
+    /// [`choose`]: Self::choose
+    fn show_introduced_globals<T>(
         &self,
         heap: &HeapCell,
         name: &str,
-        ref_scopes: &ScopeSet,
-        candidates: &mut Vec<(ScopeSet, TaggedValue)>,
-        debug: bool,
+        choice: &mut Choice<'_, T>,
+        keep: &impl Fn(&ScopeSet, TaggedValue) -> T,
     ) {
         // The tree-walker's case, on every scoped read: nothing recorded, so
         // return before `for_each_introduced_candidate` hashes the name.
@@ -4867,10 +4702,12 @@ impl Environment {
         {
             return;
         }
+        let debug = crate::macro_debug::is_enabled();
+        let reference = choice.reference();
         // Collected before any value is read, so no borrow of the identity
         // table is held across a read of the bindings.
         let mut found: Vec<(ScopeSet, Rc<str>)> = Vec::new();
-        self.for_each_introduced_candidate(name, ref_scopes, |scopes, renamed_to| {
+        self.for_each_introduced_candidate(name, reference, |scopes, renamed_to| {
             found.push((scopes.clone(), renamed_to.clone()));
         });
         for (scopes, renamed_to) in found {
@@ -4881,10 +4718,10 @@ impl Environment {
             };
             if debug {
                 println!(
-                    "[ENV]   Introduced global {} as {} ⊆ {} : {}",
+                    "[ENV]   Introduced global {} as {} for {} : {}",
                     name,
                     renamed_to,
-                    ref_scopes,
+                    reference,
                     if value.is_some() {
                         "YES"
                     } else {
@@ -4893,7 +4730,7 @@ impl Environment {
                 );
             }
             if let Some(value) = value {
-                candidates.push((scopes, value));
+                choice.show(&scopes, || keep(&scopes, value));
             }
         }
     }
@@ -5104,7 +4941,7 @@ impl Environment {
     /// went pushed onto `gone`.
     ///
     /// Not a change of meaning: a reference reaches a definition by its link
-    /// or by carrying every scope of its set, and nothing live does either.
+    /// or by carrying its introducing scope, and nothing live does either.
     pub(crate) fn release_introduced(
         &self,
         live: &mut dyn FnMut(TaggedValue) -> bool,

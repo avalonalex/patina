@@ -1642,11 +1642,11 @@ impl Heap {
     ///
     /// **Why a compiled template's own sets cannot hide an expansion
     /// scope.** A reference reaches a binder by its scopes only if it
-    /// carries every scope of the binder (`scope_resolve::is_candidate`); an
-    /// introduced top-level binder carries the scope of the expansion that
-    /// introduced it (the expander's flip puts it on every identifier the
-    /// template introduced, and only a splicing `let-syntax`'s own scope is
-    /// stripped from a definition); and a template's own sets are binding
+    /// carries the binder's newest one ([`ScopeSet::binds`]); an introduced
+    /// top-level binder's is that of the expansion that introduced it (the
+    /// expander's flip puts it on every identifier the template introduced,
+    /// and only a splicing `let-syntax`'s own scope is stripped from a
+    /// definition); and a template's own sets are binding
     /// scopes, which the desugarer mints (its `current_scopes`, which only a
     /// lambda's body, a `define` shorthand's body, a `let-syntax` and a
     /// `letrec-syntax` extend, each by a scope of its own), while
@@ -1656,6 +1656,8 @@ impl Heap {
     /// whose set the table holds. The template's own sets are counted
     /// anyway (decision 19), so the report stays conservative whatever the
     /// compiler puts in them.
+    ///
+    /// [`ScopeSet::binds`]: crate::scope::ScopeSet::binds
     pub fn scope_is_carried(&self, scope: crate::scope::ScopeId) -> bool {
         self.scope_sets.with(|table| table.carries(scope))
     }

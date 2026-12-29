@@ -138,11 +138,6 @@ fn expand_macro_core_tagged<'gc>(
 
                 return Ok(expanded);
             }
-            // Not a failed match: the literal comparison has no answer, and
-            // trying the next rule would give it one by rule order.
-            Err(MatchError::AmbiguousLiteral(message)) => {
-                return Err(crate::error::MacroError::AmbiguousReference(message));
-            }
             Err(e) => {
                 // This rule didn't match, try next one
                 debug_ctx.log_match_failure(&e);
@@ -402,7 +397,7 @@ pub fn expand_macro_at_sites<'gc>(
     MacroTracer::enter_expansion();
 
     // Create a fresh macro scope for this expansion (Racket-style hygiene)
-    let macro_scope = patina_runtime::ScopeId::fresh();
+    let macro_scope = patina_runtime::ScopeId::fresh_expansion();
 
     // Step 1: Flip input scopes
     let flipped_args = flip_scope_on_tagged(args, macro_scope, cx);
@@ -463,12 +458,10 @@ pub(crate) fn test_macro_object<'gc>(cx: &mut Cx<'gc>, literals: Vec<Value<'gc>>
     cx.alloc_macro(std::rc::Rc::new(body), literals)
 }
 
-/// A literal comparison the set-of-scopes rule cannot decide stops the
-/// expansion and is reported as an ambiguous reference, rather than failing
-/// the rule and letting a later one decide it by order; a comparison it can
-/// decide picks a rule as usual.
+/// A literal matches an input of its name unless the input means a binding of
+/// the use site, which the lookup rule decides (`patina_core::scope_resolve`).
 #[cfg(test)]
-mod ambiguous_literal_tests {
+mod local_literal_tests {
     use super::*;
     use patina_core::TaggedValue;
     use patina_runtime::{Environment, ScopeId, ScopeSet};
@@ -537,32 +530,42 @@ mod ambiguous_literal_tests {
         })
     }
 
+    /// Two forms around the input bind `else`, neither inside a scope of the
+    /// other: until #1447 no rule was taken, and the input was "ambiguous".
     #[test]
-    fn an_undecidable_literal_stops_the_expansion_as_an_ambiguous_reference() {
+    fn an_else_that_two_forms_bind_takes_the_fallback_rule() {
         let (s1, s2) = (ScopeId::fresh(), ScopeId::fresh());
-        let result = expand_against_local_elses(
+        let form = expand_against_local_elses(
             &[ScopeSet::singleton(s1), ScopeSet::singleton(s2)],
             ScopeSet::singleton(s1).with_scope(s2),
-        );
-        match result {
-            Err(crate::error::MacroError::AmbiguousReference(message)) => {
-                assert!(message.contains("ambiguous"), "{message}");
-            }
-            other => panic!(
-                "expected an ambiguous reference, with the fallback rule never tried: {other:?}"
-            ),
-        }
+        )
+        .expect("expands");
+        assert!(form.contains("fallback"), "{form}");
     }
 
     #[test]
-    fn a_local_else_the_rule_decides_takes_the_fallback_rule() {
+    fn a_local_else_takes_the_fallback_rule() {
         let (s1, s2) = (ScopeId::fresh(), ScopeId::fresh());
         let form = expand_against_local_elses(
             &[ScopeSet::singleton(s1)],
             ScopeSet::singleton(s1).with_scope(s2),
         )
-        .expect("one candidate is not ambiguous");
+        .expect("expands");
         assert!(form.contains("fallback"), "{form}");
+    }
+
+    /// The input stands in a form that binds `else`, but came out of an
+    /// expansion that the form's `else` had not: it is another name.
+    #[test]
+    fn a_local_else_of_another_expansion_leaves_the_literal_rule() {
+        let expansion = ScopeId::fresh_expansion();
+        let form_scope = ScopeId::fresh();
+        let form = expand_against_local_elses(
+            &[ScopeSet::singleton(form_scope)],
+            ScopeSet::singleton(expansion).with_scope(form_scope),
+        )
+        .expect("expands");
+        assert!(form.contains("literal"), "{form}");
     }
 
     #[test]

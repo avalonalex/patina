@@ -200,8 +200,7 @@ impl<'a, 'gc> Matcher<'a, 'gc> {
                     self.definition,
                     self.use_site,
                     self.macro_scope,
-                )
-                .map_err(MatchError::AmbiguousLiteral)?;
+                );
                 if matched {
                     Ok(())
                 } else {

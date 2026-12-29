@@ -61,13 +61,13 @@
 //! - `byname` — [`crate::environment::ScopedBinding`]'s `visible_by_name`:
 //!   whether a name-only lookup may also reach it. The difference between a
 //!   parameter and a definition, and the mechanism behind family 36's capture.
-//! - `cands` — how many bindings **passed** `is_candidate`, at every site, so
-//!   the number means one thing and the two backends can be compared.
+//! - `cands` — how many bindings captured the reference (`ScopeSet::binds`), at
+//!   every site, so the number means one thing and the two backends can be
+//!   compared.
 //! - `picked` / `via` — which binding the rule chose and how it ended:
 //!   `scoped` (the rule decided), `byname` (it declined and the caller fell
 //!   back to spelling), `unbound` (it declined and nothing answered),
-//!   `ambiguous` (two candidates, neither more specific — an error rather
-//!   than an answer), `early-link` (the desugarer bound a library macro's
+//!   `early-link` (the desugarer bound a library macro's
 //!   reference to the binding its macro means, which no backend resolves
 //!   after unless the same form's settling takes the link back, when a
 //!   backend's record follows: `phase=desugar`, #837), or `relink` (the
@@ -101,9 +101,12 @@
 //! RELINK  phase=desugar name="secret" spelling="secret.3" guard=S140 target=byname record=linked
 //! ```
 //!
-//! Records are **not** deduplicated, unlike [`crate::scope_resolve`]'s
-//! ambiguity log: order and repetition are the signal, since the question is
-//! usually which of two things happened first.
+//! Records are **not** deduplicated: order and repetition are the signal,
+//! since the question is usually which of two things happened first.
+//!
+//! A scope's number says which kind it is, and when it was made: an
+//! expansion's is odd, a binding form's even, and a later one's is larger
+//! ([`ScopeId`]).
 //!
 //! # What it does not see
 //!
@@ -209,8 +212,6 @@ pub enum Outcome {
     /// *is* the family-36 refusal doing its job. Runtime (`phase=run`) only;
     /// the compile phase cannot know.
     Unbound,
-    /// Two candidates and neither more specific: an error, not an answer.
-    Ambiguous,
     /// The desugarer bound a library macro's reference early (#438): it
     /// links the binding record the macro's environment finds for the name,
     /// which both backends read in place of the spelling, and neither
@@ -238,7 +239,6 @@ impl Outcome {
             Outcome::Scoped => "scoped",
             Outcome::ByName => "byname",
             Outcome::Unbound => "unbound",
-            Outcome::Ambiguous => "ambiguous",
             Outcome::EarlyLink => "early-link",
             Outcome::Relink => "relink",
         }
@@ -252,7 +252,7 @@ fn sink() -> Option<&'static Mutex<Sink>> {
     SINK.get_or_init(|| {
         // An empty value is what a shell script makes of an unset variable;
         // treating it as a path opens nothing and would make a broken trace
-        // look like a clean one. Same guard `gc.rs` and `scope_resolve.rs` use.
+        // look like a clean one. Same guard `gc.rs` uses.
         let path = std::env::var("PATINA_SCOPE_TRACE")
             .ok()
             .filter(|v| !v.is_empty() && v != "0")?;
@@ -297,8 +297,8 @@ fn emit(record: String) {
     // One `write_all`, not `writeln!`: `O_APPEND` makes each syscall atomic,
     // never each `write!` fragment, and the corpus harness runs up to eight
     // patina processes at once. Written a fragment at a time their records
-    // shred each other — measured at six mangled lines per corpus sweep on the
-    // ambiguity log before it was fixed the same way.
+    // shred each other — measured at six mangled lines per corpus sweep on
+    // another log of this kind.
     let _ = sink.0.write_all(record.as_bytes());
 }
 
@@ -353,10 +353,10 @@ fn bind_record(phase: &str, name: &str, scopes: &ScopeSet, visible_by_name: bool
 
 /// Record a scoped resolution and how it was answered.
 ///
-/// `candidates` is always the number that **passed** `is_candidate` — the
-/// field means one thing at every site. Counting all bindings of the name at
-/// one site and the visible ones at another made `cands` incomparable across
-/// backends, which is the comparison the field exists for.
+/// `candidates` is always the number of bindings that captured the reference —
+/// the field means one thing at every site. Counting all bindings of the name
+/// at one site and the visible ones at another made `cands` incomparable
+/// across backends, which is the comparison the field exists for.
 pub fn resolve(
     name: &str,
     reference: &ScopeSet,
@@ -636,7 +636,6 @@ mod tests {
                 Outcome::Scoped,
                 Outcome::ByName,
                 Outcome::Unbound,
-                Outcome::Ambiguous,
                 Outcome::EarlyLink,
                 Outcome::Relink
             ]
@@ -645,7 +644,6 @@ mod tests {
                 "scoped",
                 "byname",
                 "unbound",
-                "ambiguous",
                 "early-link",
                 "relink"
             ]

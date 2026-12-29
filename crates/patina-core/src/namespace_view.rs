@@ -67,7 +67,6 @@ use crate::environment::{BindingLocation, Environment, IntroducedDefinition};
 use crate::heap::{Heap, HeapCell};
 use crate::procedure::{Arity, Procedure};
 use crate::scope::ScopeSet;
-use crate::scope_resolve::AmbiguousReference;
 use crate::tagged_value::TaggedValue;
 use std::rc::Rc;
 
@@ -178,7 +177,7 @@ impl<'e> NamespaceView<'e> {
         heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
-    ) -> Result<Option<ScopeSet>, Box<AmbiguousReference>> {
+    ) -> Option<ScopeSet> {
         self.env.scoped_binding_of(heap, name, scopes)
     }
 
@@ -191,7 +190,7 @@ impl<'e> NamespaceView<'e> {
         heap: &HeapCell,
         name: &str,
         scopes: &ScopeSet,
-    ) -> Result<bool, Box<AmbiguousReference>> {
+    ) -> bool {
         self.env.name_reaches_binding_of(heap, name, scopes)
     }
 

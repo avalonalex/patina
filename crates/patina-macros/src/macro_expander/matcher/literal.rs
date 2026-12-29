@@ -48,9 +48,6 @@ use patina_runtime::{ScopeId, ScopeSet};
 /// literal arm; the same template passing the user's own `token` — the outer
 /// one, and so the literal's binding — was refused. Triage family 41; chibi and
 /// Gauche answer both by binding, and so does this.
-///
-/// `Err` is an ambiguous resolution. It is refused rather than treated as a
-/// mismatch, which would hand the reference to the next rule to decide.
 pub fn matches_literal<'gc>(
     lit: Value<'gc>,
     input: Value<'gc>,
@@ -58,18 +55,19 @@ pub fn matches_literal<'gc>(
     definition: Option<Site<'_>>,
     use_site: Option<Site<'_>>,
     macro_scope: Option<ScopeId>,
-) -> Result<bool, String> {
+) -> bool {
     let Some(lit_name) = cx.get_symbol_or_identifier_name(lit) else {
-        return Ok(cx.tagged_values_equal(lit, input));
+        return cx.tagged_values_equal(lit, input);
     };
     let Some(input_name) = cx.get_symbol_or_identifier_name(input) else {
-        return Ok(false);
+        return false;
     };
     let (lit_name, input_name) = (lit_name, input_name);
     // The expansion flipped its own scope onto the input, so an input
     // identifier carrying nothing else was written at the use site. The scope
-    // can stay in the set it is resolved with: it was minted after every
-    // binding that exists, so no candidate carries it.
+    // can stay in the set it is resolved with: it was made after every binding
+    // that exists, and a binding is asked only for what is older than its own
+    // newest scope (`ScopeSet::binds`).
     //
     // Each question below reads bindings through `cx`, whose namespace steps
     // borrow the heap shared, beside the two names' borrows above: a read
@@ -84,16 +82,16 @@ pub fn matches_literal<'gc>(
     let input_relinked = || relinked_binding(input, input_name, use_site, cx);
 
     if lit_name == input_name {
-        let (lit_local, input_local) = (lit_binding()?, input_binding()?);
+        let (lit_local, input_local) = (lit_binding(), input_binding());
         if lit_local.is_some() || input_local.is_some() {
-            return Ok(lit_local == input_local);
+            return lit_local == input_local;
         }
-        return Ok(match (lit_relinked(), input_relinked()) {
+        return match (lit_relinked(), input_relinked()) {
             (None, None) => !distinct_globals(lit_name, definition, use_site, cx),
             (Some(lit), Some(input)) => one_relinked_binding(&lit, &input, cx),
             (Some(lit), None) => is_named_by(&lit, input_name, use_site, false, cx),
             (None, Some(input)) => is_named_by(&input, lit_name, definition, false, cx),
-        });
+        };
     }
     // Spelled differently, the two can still be one binding — a global
     // imported under a rename, or one binding two expansions relinked.
@@ -108,7 +106,7 @@ pub fn matches_literal<'gc>(
         (Some(lit), None) => is_named_by(&lit, input_name, use_site, true, cx),
         (None, Some(input)) => is_named_by(&input, lit_name, definition, true, cx),
     };
-    Ok(same && lit_binding()?.is_none() && input_binding()?.is_none())
+    same && lit_binding().is_none() && input_binding().is_none()
 }
 
 /// What a relinked identifier means: where its record's cell is, and what
@@ -182,17 +180,14 @@ fn local_binding(
     ignoring: Option<ScopeId>,
     site: Option<Site<'_>>,
     cx: &Cx<'_>,
-) -> Result<Option<ScopeSet>, String> {
-    let Some(site) = site else {
-        return Ok(None);
-    };
+) -> Option<ScopeSet> {
+    let site = site?;
     let scopes = if own.iter().all(|scope| Some(*scope) == ignoring) {
         site.scopes
     } else {
         &own
     };
     cx.scoped_binding_of(NamespaceView::of(site.env), name, scopes)
-        .map_err(|ambiguous| ambiguous.to_string())
 }
 
 /// Whether `name` is a global on both sides, and a different one on each.
@@ -425,7 +420,6 @@ mod relinked_tests {
                 })
             };
             matches_literal(lit, input, cx, site(definition), site(use_site), None)
-                .expect("no ambiguity")
         })
     }
 

@@ -10,7 +10,7 @@ use super::types::ContEnv;
 use crate::eval::error::EvalError;
 use patina_core::cps_expr::{CpsExpr, CpsExprKind, LambdaShape};
 use patina_core::tagged_value::TaggedValue;
-use patina_core::{BindingLink, Environment, ScopeSet, ScopedSetError};
+use patina_core::{BindingLink, Environment, ScopeSet};
 use std::rc::Rc;
 
 /// What [`CpsEvaluator::step_linked`] did: read a linked reference, or
@@ -90,17 +90,11 @@ impl<'a> CpsEvaluator<'a> {
             env.get(&self.evaluator.heap, name)
                 .ok_or_else(|| EvalError::UndefinedVariable(name.to_string()))
         } else {
-            // Scope-based lookup for hygienic macros.
-            //
-            // The desugarer resolves the same reference through the same
-            // rule and reports an ambiguous one as a `DesugarError` before
-            // execution starts, so this arm is a backstop: it fires where the
-            // runtime environment disagrees with the one desugaring built.
-            // The tree-walker is the backend that can — it carries scope sets
-            // to runtime and re-resolves per read, where the VM resolves once
-            // and is done.
+            // Scope-based lookup for hygienic macros, by the rule that the
+            // desugarer resolved the same reference with. The tree-walker
+            // carries scope sets to runtime and resolves at each read, where
+            // the VM resolves once and is done.
             env.get_with_scopes(&self.evaluator.heap, name, scopes)
-                .map_err(|e| EvalError::InvalidSyntax(e.to_string()))?
                 .ok_or_else(|| EvalError::UndefinedVariable(name.to_string()))
         }
     }
@@ -182,23 +176,9 @@ impl<'a> CpsEvaluator<'a> {
         value: TaggedValue,
         env: &Rc<Environment>,
     ) -> Result<(), EvalError> {
-        // Use scoped set if scopes are present (for hygienic macros)
-        if scopes.is_empty() {
-            env.set(&self.evaluator.heap, name, value)
-                .map_err(|_| EvalError::UndefinedVariable(name.to_string()))
-        } else {
-            // Scope-based set for hygienic macros. The two failures are
-            // reported apart, and as the *read* reports them: an ambiguous
-            // reference is a syntax error naming both bindings, not an
-            // undefined variable. Collapsing them told a programmer their
-            // variable did not exist when the problem was that it existed
-            // twice.
-            env.set_with_scopes(&self.evaluator.heap, name, scopes, value)
-                .map_err(|e| match e {
-                    ScopedSetError::Undefined(name) => EvalError::UndefinedVariable(name),
-                    ScopedSetError::Ambiguous(e) => EvalError::InvalidSyntax(e.to_string()),
-                })
-        }
+        // Scope-based for hygienic macros: without scopes this is `set`.
+        env.set_with_scopes(&self.evaluator.heap, name, scopes, value)
+            .map_err(EvalError::UndefinedVariable)
     }
 
     /// Create a CPS closure as TaggedValue

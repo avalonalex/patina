@@ -141,7 +141,7 @@ fn compile_pipeline(
     let alpha_rename::Renamed {
         expr: renamed,
         introduced_globals,
-    } = alpha_rename::alpha_rename(expr, resolver.map(|(_, env, _)| env))?;
+    } = alpha_rename::alpha_rename(expr, resolver.map(|(_, env, _)| env));
 
     let analysis = pass1_analysis::Pass1Analysis::run(&renamed);
     let closed = pass2_closure::Pass2Closure::run(&renamed, &analysis, literals);

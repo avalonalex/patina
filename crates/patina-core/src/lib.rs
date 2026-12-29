@@ -110,7 +110,7 @@ pub use core_syntax::{ALL_CORE_FORMS, CoreForm};
 pub use cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive};
 pub use environment::{
     BindingLocation, Environment, IntroducedDefinition, IntroducedRecord, RelinkTarget,
-    ScopedBinding, ScopedSetError,
+    ScopedBinding,
 };
 pub use error::{ErrorDetail, ErrorKind, ExceptionKind, ExceptionObject, SourceLocation};
 pub use heap::PromiseState;

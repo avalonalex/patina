@@ -12,17 +12,16 @@
 //!
 //! Resolution:
 //! - `Var { scopes: {} }` → simple lookup: innermost non-macro binding
-//! - `Var { scopes: {S...} }` → scoped lookup: most specific `binding.scopes ⊆ ref_scopes`
-//!   with fallback to simple bindings
+//! - `Var { scopes: {S...} }` → scoped lookup by the rule of
+//!   `patina_core::scope_resolve`; with no binding chosen the name stays, and
+//!   is a global's
 
 use crate::compiler::for_each_define;
-use crate::error::CompileError;
 use patina_core::core_expr::{CoreExpr, CoreExprKind, Formals, QuasiTemplate, ScopedParam, Symbol};
 use patina_core::environment::Environment;
 use patina_core::scope::ScopeSet;
-use patina_core::scope_resolve::AmbiguousReference;
+use patina_core::scope_resolve::Choice;
 use patina_core::scope_trace;
-use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A binding in the rename environment.
@@ -65,28 +64,6 @@ struct RenameEnv {
     /// walk rather than an argument to one function: `begin` is reached
     /// through `rename_expr`, which would otherwise have to carry it too.
     at_top_level: bool,
-    /// The first reference resolution could not determine, if any.
-    ///
-    /// Recorded rather than raised because [`resolve`] is called from sixteen
-    /// places inside a `&mut self` tree walk that returns a `CoreExpr`, and
-    /// making all of them fallible to carry a diagnostic that ends the
-    /// compilation anyway would be churn for nothing. The pass finishes, its
-    /// output is thrown away, and [`alpha_rename`] returns this instead.
-    ///
-    /// First and not all of them: a later name may resolve against a binding
-    /// this one would have renamed, so anything after the first is suspect.
-    ///
-    /// A backstop rather than the first line of defence. The desugarer
-    /// resolves every head and every value-position name through the same
-    /// rule before the VM compiler runs, and it reports an ambiguous one as a
-    /// `DesugarError`; measured, it catches the shapes reachable today. This
-    /// arm fires only where the frames built here disagree with the
-    /// environment built there about which bindings are visible — which is
-    /// the kind of drift two tables of one fact acquire, and the reason to
-    /// keep it.
-    ///
-    /// [`resolve`]: RenameEnv::resolve
-    ambiguous: RefCell<Option<Box<AmbiguousReference>>>,
     /// The environment this unit will run in, when there is one.
     ///
     /// Consulted by [`resolve`] for the macro-introduced globals *earlier*
@@ -105,7 +82,6 @@ impl RenameEnv {
             counter: 0,
             introduced_globals: Vec::new(),
             at_top_level: true,
-            ambiguous: RefCell::new(None),
             global_env,
         }
     }
@@ -121,8 +97,9 @@ impl RenameEnv {
     /// Resolve a variable reference.
     ///
     /// - Empty ref_scopes → simple lookup: innermost `is_simple` binding
-    /// - Non-empty ref_scopes → scoped lookup: most specific subset match,
-    ///   falling back to simple bindings
+    /// - Non-empty ref_scopes → scoped lookup: the binding that the rule of
+    ///   `patina_core::scope_resolve` chooses, or `None`, and the caller goes by
+    ///   the bare name
     fn resolve(&self, name: &str, ref_scopes: &ScopeSet, op: scope_trace::Op) -> Option<Symbol> {
         if ref_scopes.is_empty() {
             // Simple lookup: find innermost binding visible to simple lookups
@@ -137,20 +114,14 @@ impl RenameEnv {
         }
 
         // Scoped lookup. The rule lives in `patina_core::scope_resolve`, and
-        // the tree-walker's `Environment::get_with_scopes` calls the same
-        // function: this used to be a second copy, which disagreed with that
-        // one about which binding wins a tie and which the ambiguity check
-        // could not see at all — so a VM run reported nothing no matter how
-        // it resolved. Collecting is the only work left here, and the order
-        // is the one `resolve_scoped` documents: most recent first.
-        let mut candidates: Vec<(ScopeSet, Symbol)> = Vec::new();
-        for frame in self.frames.iter().rev() {
-            for binding in frame.iter().rev() {
-                if binding.name.as_ref() == name
-                    && patina_core::scope_resolve::is_candidate(&binding.scopes, ref_scopes)
-                {
-                    candidates.push((binding.scopes.clone(), binding.unique_name.clone()));
-                }
+        // the tree-walker's `Environment::get_with_scopes` shows its bindings
+        // to the same `Choice`: this used to be a second copy, which disagreed
+        // with that one about which binding wins a tie. The order is the one
+        // it asks for: most recent first.
+        let mut choice = Choice::new(ref_scopes);
+        for binding in self.frames.iter().rev().flat_map(|frame| frame.iter().rev()) {
+            if binding.name.as_ref() == name {
+                choice.show(&binding.scopes, || binding.unique_name.clone());
             }
         }
         // Last, because they are the oldest: everything above came from the
@@ -167,46 +138,18 @@ impl RenameEnv {
         let mut chain = self.global_env.as_deref();
         while let Some(env) = chain {
             env.for_each_introduced_candidate(name, ref_scopes, |scopes, unique_name| {
-                candidates.push((scopes.clone(), unique_name.clone()));
+                choice.show(scopes, || unique_name.clone());
             });
             chain = env.parent().map(|parent| &**parent);
         }
         // The VM's last sight of scopes: past this a reference is a unique name
         // and the sets are gone, so a VM hygiene question has to be asked at
-        // `phase=compile`. Resolved once, by index, and the caller says what
-        // the occurrence was for — this function serves a read, a `set!`
-        // target and a binding occurrence alike, and recording all three as
-        // reads meant a VM trace could never show a write.
-        let chosen = patina_core::scope_resolve::resolve_index(name, ref_scopes, &candidates);
-        if scope_trace::enabled() {
-            use scope_trace::Outcome;
-            let (picked, outcome) = match &chosen {
-                Ok(Some(i)) => (Some(candidates[*i].0.clone()), Outcome::Scoped),
-                Ok(None) => (None, Outcome::ByName),
-                Err(_) => (None, Outcome::Ambiguous),
-            };
-            scope_trace::resolve(
-                name,
-                ref_scopes,
-                candidates.len(),
-                picked.as_ref(),
-                op,
-                outcome,
-            );
-        }
-        match chosen.map(|i| i.map(|i| candidates[i].1.clone())) {
-            Ok(found) => found,
-            Err(e) => {
-                let mut slot = self.ambiguous.borrow_mut();
-                if slot.is_none() {
-                    *slot = Some(e);
-                }
-                // No answer is right, so the walk continues with the one that
-                // changes least: leave the name alone. Whatever it produces is
-                // discarded when `alpha_rename` reports the error.
-                None
-            }
-        }
+        // `phase=compile`. The caller says what the occurrence was for — this
+        // function serves a read, a `set!` target and a binding occurrence
+        // alike, and recording all three as reads meant a VM trace could never
+        // show a write.
+        choice.record(name, op, scope_trace::Outcome::ByName);
+        choice.chosen()
     }
 
     /// A name for a *local*, unique within this compilation unit.
@@ -273,7 +216,7 @@ pub(crate) struct Renamed {
 pub(crate) fn alpha_rename(
     expr: &CoreExpr,
     global_env: Option<&Rc<Environment>>,
-) -> Result<Renamed, CompileError> {
+) -> Renamed {
     let _phase = scope_trace::enter(scope_trace::Phase::Compile);
     let mut env = RenameEnv::new(global_env.cloned());
 
@@ -289,14 +232,10 @@ pub(crate) fn alpha_rename(
     } else {
         CoreExpr::new(CoreExprKind::Begin(out))
     };
-    // Checked after the walk, not during it: see `RenameEnv::ambiguous`.
-    if let Some(e) = env.ambiguous.into_inner() {
-        return Err(CompileError::AmbiguousReference(e.to_string()));
-    }
-    Ok(Renamed {
+    Renamed {
         expr,
         introduced_globals: env.introduced_globals,
-    })
+    }
 }
 
 /// Bindings for the *top-level* definitions `exprs` contributes: the
@@ -410,8 +349,8 @@ fn each_unquoted(template: &QuasiTemplate, f: &mut impl FnMut(&Symbol, &ScopeSet
 /// invisible to simple lookups; one written in source binds at the scopes it
 /// stands in — the body's `binding_scopes` — and is visible to both. Leaving
 /// a source-written define at its datum's *empty* set did not make a narrow
-/// binding but a universal candidate: `is_candidate({}, r)` holds for every
-/// reference `r`, so an internal define captured every macro-introduced
+/// binding but a universal one: the empty set captures every reference
+/// (`ScopeSet::binds`), so an internal define captured every macro-introduced
 /// reference of its spelling, in both directions (triage family 36's
 /// internal-define half).
 fn body_define_bindings(
