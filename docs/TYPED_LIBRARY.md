@@ -5415,17 +5415,17 @@ order the files are easiest to read:
 | `inside.scm` | 243 | is every value of this type in that one? Also what `A` is, at a call | 2, 5, 6 |
 | `notation.scm` | 525 | types as people write them, and back | 19 |
 | `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
-| `complain.scm` | 102 | complaints; and it counts the work, so that there always is an answer | 19 |
+| `complain.scm` | 104 | complaints; and it counts the work, so that there always is an answer | 19 |
 | `facts.scm` | 445 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
 | `look.scm` | 243 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 115 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 272 | `if`, `cond`, `let` and the other forms | 4 |
+| `forms.scm` | 296 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 367 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 100 | procedures, held against their type lines | 5 |
-| `calls.scm` | 305 | calls, and what `A` is at each of them | 5, 6 |
+| `calls.scm` | 310 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 343 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 82 | what could stay true in every round of a loop | 11 |
-| `cells.scm` | 131 | what can change: variables that somebody assigns, and new vectors | 7 |
+| `cells.scm` | 132 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 385 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `kept.scm` | 262 | does the program keep a continuation, and what can happen twice then | 7 |
 | `records.scm` | 132 | what a `define-record-type` defines | 7 |
@@ -5433,7 +5433,7 @@ order the files are easiest to read:
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 878 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 552 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `shapes.scm`, `table.scm`, `front.scm` | 565 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 455 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
@@ -5668,14 +5668,14 @@ computing time on a laptop (an Apple M4 Pro), from a cold start:
 
 | | lines | Patina | Patina `--tree-walker` | chibi | Gauche |
 |---|---|---|---|---|---|
-| loading `(patina typed)` | 8,100 | 0.5 | 0.8 | 0.6 | 0.4 |
-| and a `typed` around 50 small procedures | 250 | 0.8 | 2.5 | 1.4 | 1.0 |
-| and around 200 of them | 1,000 | 1.8 | 8.6 | 4.8 | 3.0 |
-| loading `(patina typed files)` | 8,600 | 0.5 | 0.8 | 0.5 | 0.4 |
-| and a heap sort and an insertion sort, with their types | 180 | 1.1 | 19 | 2.8 | 1.7 |
-| and the sudoku solver with 5 type lines | 170 | 1.9 | 41 | 5.5 | 3.4 |
-| and the same solver with 21 type lines | 185 | 0.7 | 6.8 | 1.3 | 0.9 |
-| and the ten libraries that have types | 1,600 | 2.0 | 44 | 8.9 | 3.6 |
+| loading `(patina typed)` | 8,200 | 0.5 | 0.7 | 0.5 | 0.4 |
+| and a `typed` around 50 small procedures | 250 | 0.8 | 2.3 | 1.3 | 1.0 |
+| and around 200 of them | 1,000 | 1.7 | 8.0 | 4.3 | 2.9 |
+| loading `(patina typed files)` | 8,700 | 0.5 | 0.8 | 0.5 | 0.4 |
+| and a heap sort and an insertion sort, with their types | 180 | 0.9 | 19 | 2.7 | 1.7 |
+| and the sudoku solver with 5 type lines | 170 | 1.4 | 40 | 5.3 | 3.6 |
+| and the same solver with 21 type lines | 185 | 0.7 | 6.7 | 1.3 | 0.9 |
+| and the ten libraries that have types | 1,600 | 1.6 | 49 | 10 | 3.9 |
 | `(patina typed notation)`, which has the words and no checker | 42 | 0.01 | 0.01 | 0.1 | 0.1 |
 
 The half second for loading is the price that one pays most often. With a faster start, for example by keeping the
@@ -5764,7 +5764,7 @@ With a type line each procedure is read once, and the twenty take no time at all
 This is the rule for large programs: a type line is a wall, and what is behind it is read once. The table shows it for
 the sudoku solver. It is accepted with five type lines. But then the other 16 procedures are read where they are
 called, again for each call, and in each round of a loop. With a line for each of them, which are [16 more
-lines](../examples/typed/sudoku-all.types), the check takes 0.2 seconds in place of 1.4, without the loading. And with
+lines](../examples/typed/sudoku-all.types), the check takes 0.2 seconds in place of 0.9, without the loading. And with
 type lines at the borders of files, a change in one file has effects in this file only.
 
 ### Measure first
@@ -5781,9 +5781,9 @@ took eight lines, and 0.6 seconds were left.
 
 The second version keeps old answers too, and one thing more. If the sums can all be true, the method finds numbers
 for which they are. The next question is often about nearly the same sums, and then the old numbers are an answer to
-it as well. To try that is a matter of adding them up. For the sudoku solver 6,167 questions are asked. 1,506 times it
-is an old one, 3,232 times the old numbers will do, and only for the other 1,429 the method has to work. With both,
-the check takes 1.5 seconds, and without them 2.8.
+it as well. To try that is a matter of adding them up. For the sudoku solver 6,167 questions were asked. 1,506 times
+it was an old one, 3,232 times the old numbers did, and only for the other 1,429 the method had to work. With both,
+the check took 1.5 seconds, and without them 2.8.
 
 There are two things in this for any program. Before you make something faster, count how often it is done, and how
 often in vain. And the memory for old answers was easy to add, because the answer to a question about sums depends on
