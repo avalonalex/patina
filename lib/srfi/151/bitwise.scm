@@ -5,7 +5,9 @@
 ;;; bitwise-ior, bitwise-xor and bitwise-not are Rust primitives here rather
 ;;; than being folded up from binary operators in Scheme, so the reference's
 ;;; `make-nary` / `bitwise-complement` scaffolding is gone and the operators
-;;; below call the n-ary primitives directly.
+;;; below call the n-ary primitives directly.  Two procedures differ at the
+;;; edges (#1495): `bit-field-rotate` takes an empty field, and `bitwise-fold`
+;;; comes to an end for a negative integer.
 
 ;; Folded pairwise as in the reference implementation. N-ary eqv is NOT
 ;; (bitwise-not (bitwise-xor -1 args ...)): complementing once at the end
@@ -76,15 +78,17 @@
   (bitwise-ior n (range start end)))
 
 (define (bit-field-rotate n count start end)
-  (let* ((width (- end start))
-         (count (modulo count width))
-         (m (bitwise-not (arithmetic-shift -1 width)))
-         (n^ (bitwise-and m (arithmetic-shift n (- start)))))
-    (bitwise-ior (arithmetic-shift
-                  (bitwise-ior (bitwise-and m (arithmetic-shift n^ count))
-                               (arithmetic-shift n^ (- count width)))
-                  start)
-                 (bitwise-and (bitwise-not (arithmetic-shift m start)) n))))
+  (if (= start end)
+      n
+      (let* ((width (- end start))
+             (count (modulo count width))
+             (m (bitwise-not (arithmetic-shift -1 width)))
+             (n^ (bitwise-and m (arithmetic-shift n (- start)))))
+        (bitwise-ior (arithmetic-shift
+                      (bitwise-ior (bitwise-and m (arithmetic-shift n^ count))
+                                   (arithmetic-shift n^ (- count width)))
+                      start)
+                     (bitwise-and (bitwise-not (arithmetic-shift m start)) n)))))
 
 (define (bit-reverse n len)
   (let lp ((n n) (i 1) (res 0))
@@ -124,11 +128,13 @@
 (define (bits->list n . o) (vector->list (apply bits->vector n o)))
 (define (bits . o) (list->bits o))
 
+;; The bits below (integer-length i): a negative integer has ones without end
+;; above them, and shifting it to the right stops at -1, never at 0.
 (define (bitwise-fold kons knil i)
-  (let lp ((i i) (acc knil))
-    (if (zero? i)
+  (let lp ((left (integer-length i)) (i i) (acc knil))
+    (if (zero? left)
         acc
-        (lp (arithmetic-shift i -1) (kons (odd? i) acc)))))
+        (lp (- left 1) (arithmetic-shift i -1) (kons (odd? i) acc)))))
 
 (define (bitwise-for-each proc i)
   (bitwise-fold (lambda (b acc) (proc b)) #f i))
