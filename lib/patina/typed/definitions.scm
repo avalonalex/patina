@@ -11,11 +11,12 @@
 ;;; `value`, `procedure`, `values` (of define-values), `record`, `type`, `belief` and `line`, a type
 ;;; line.
 (define-record-type item
-  (new-item kind form names expression number) item?
+  (new-item kind form names expression number again) item?
   (kind item-kind) (form item-form) (names item-names)
   (expression item-expression set-item-expression!)     ; #f for a procedure that is only believed, or a lemma
-  (number item-number set-item-number!))
-(define (make-item kind form names expression) (new-item kind form names expression 0))
+  (number item-number set-item-number!)
+  (again item-again set-item-again!))   ; can it run again?  See kept.scm
+(define (make-item kind form names expression) (new-item kind form names expression 0 #f))
 (define (kind? . kinds) (lambda (i) (memq (item-kind i) kinds)))
 (define (items-of forms)
   (append-map
@@ -111,6 +112,17 @@
                   vs (append-map (lambda (i) (definitions-of i b types)) forms))
         (if top? (set-home-scope! home-now (scope-names sc)))
         b))
+    (if top? (set! kept (append (append-map (lambda (i) (find-kept (item-expression i) sc)) items)
+                                (map (lambda (k) (cons 'elsewhere (cdr k))) kept-elsewhere))))
+    (if (pair? kept)
+        (begin
+          (mark-those-that-run-again! items top? sc)
+          (for-each (lambda (e v)
+                      (if (and (any? (lambda (i) (and (eq? (fourth e) (item-form i)) (item-again i)
+                                                      ((kind? 'value 'values) i))) forms)
+                               (not (variable-holds v)))
+                          (set-variable-holds! v none)))
+                    entries vs)))
     (if top? (set-home-names! home-now (scope-names sc)))
     (let number ((l items) (n 1))
       (if (pair? l) (begin (set-item-number! (car l) n) (number (cdr l) (+ n 1)))))
@@ -219,6 +231,7 @@
   (let ((sc (block-scope b)) (e (item-expression i)))
     (if (and (block-top? b) (not (quiet? e sc)))
         (set! first-that-runs (min (item-number i) (or first-that-runs (item-number i)))))
+    (if (item-again i) (parameterize ((place (item-form i))) (look-at-the-mark! i b)))
     (set-block-keeps! b (if ((kind? 'value) i) (cons (item-form i) (keeps e sc)) '()))
     ;; a complaint about the value of a body names the whole body, as if there were no definitions
     (parameterize ((place (if (and ((kind? 'expression) i) (not (block-top? b))) (place)

@@ -123,7 +123,7 @@
     (and (not exports)
          (any? (lambda (k) (and (eq? x (thing-name k)) (thing-relied? k) (not (eq? text (thing-text k))))) known)))
   (no-rule-runs!) (set! libraries home) (set! runs-in-a-body? (and exports #t))
-  (set! called-by-others? relied-on?)
+  (set! called-by-others? relied-on?) (set! kept-elsewhere kept-in-a-form)
   (parameterize ((current-output-port (current-error-port)))
     (let ((fine?
            (listen
@@ -155,6 +155,7 @@
                                 running)))))
             text)))
       (set! libraries '()) (set! runs-in-a-body? #f) (set! called-by-others? (lambda (x) #f))
+      (set! kept-elsewhere '())
       (and (as-asked-before asked-before (lambda () fine?))
            (let ((old (assq text running)))
              (for-each (lambda (new)
@@ -175,6 +176,7 @@
                    (append (filter (lambda (x) (not (memq x relied-on))) standard) relied-on))
              (set! running (cons (list text (+ 1 (if old (second old) 0)) replaced things)
                                  (filter (lambda (r) (not (eq? r old))) running)))
+             (if (in-a-procedure? kept) (set! kept-in-a-form '((elsewhere . #t))))
              (set! records-known (filter (lambda (r) (not (eq? text (car r)))) records-known))
              (list things text records))))))
 (define (defined? x) (assq x (frame-names program-frame)))

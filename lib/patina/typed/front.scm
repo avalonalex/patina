@@ -29,6 +29,7 @@
   (let ((new (expand-program forms (lambda () (set! sc (see!))))))
     (and new
          (let ((items (as-lines (items-of new))))
+           (if groups (set! groups (map (lambda (form) (map item-form (items-of (list form)))) new)))
            (check-lines! items sc) (begin-sources! items sc)
            (let ((names (append (types-of-program items sc) (scope-names sc))))
              (look-at-block items
