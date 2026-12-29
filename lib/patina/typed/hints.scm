@@ -14,8 +14,9 @@
      ((and (eq? want 'void) (not (fits? t 'void)))
       "if nobody needs the value, write Any in the place of Void")
      ((and some-fit? v (variable-holds v))
-      (list (code e) "is assigned somewhere, so a test does not tell what it is later: give the"
-            "value a name with let, and test that"))
+      (append (if (only-again? e sc) (list "a continuation can come back and give" (code e) "another value,")
+                  (list (code e) "is assigned somewhere,"))
+              '("so a test does not tell what it is later: give the value a name with let, and test that")))
      ((and (eq? rest 'void) (else-missing? e))
       "it does not always give a value: an else is missing")
      ((none? want) (and (not (nothing-is-written?)) no-value-fits))

@@ -954,4 +954,35 @@
     (believe hook-14 (-> (-> Integer Integer))) (define waited-14 (hook-14))
     (: f-14 (-> Integer Integer)) (define (f-14 x) (+ x w-14)) (define w-14 (waited-14 1))))
 
+(test-group "back into another form"                                          ; #1490
+  ;; One form comes back into another, and the one after it runs a second time, although it has not come to its end.
+  (test-equal "back into another form"
+    '("typed: this program is refused, and was not run"
+      "in (define y-16)"
+      "   code that was checked before relies on what this was: (: y-16 (U Integer String)) and it is never assigned"
+      "   give the new one another name")
+    (run '(begin
+              (typed (: back-16 (U #f (-> Integer Nothing))) (define back-16 #f)
+                     (: later-16 (-> Any)) (define later-16 (lambda () 0))
+                     (: x-16 Integer) (define x-16 (call/cc (lambda (k) (set! back-16 k) 1)))
+                     (: get-16 (-> Integer)) (define (get-16) x-16)
+                     (: keep-16 (-> (-> Any) Void)) (define (keep-16 f) (set! later-16 f))
+                     (: go-16 (-> Any)) (define (go-16) (let ((k back-16)) (set! back-16 #f) (if k (k 5) (later-16)))))
+              (typed (use get-16 keep-16 go-16)
+                     (: y-16 (U Integer String)) (define y-16 (if (= (get-16) 1) "tea" 5))
+                     (if (string? y-16) (keep-16 (lambda () (string-length y-16))))
+                     (go-16) (go-16))))))
+(test-group "a form that keeps a continuation"                                  ; #1490
+  (fine (: back-15 (-> Any Any)) (define back-15 (lambda (v) 0))
+        (: go-15 (-> Any Any)) (define (go-15 v) (back-15 v))
+        (: ask-15 (-> Any)) (define (ask-15) (call/cc (lambda (k) (set! back-15 (lambda (v) (k v))) 0))))
+  (says ("y-15: in (define y-15 (ask-15))"
+         "   a continuation can come back to a place before this, and then y-15 gets another value: needs a type line, such as (: y-15 ...)"
+         "   it is kept by other code that was checked")
+    (use ask-15) (define y-15 (ask-15)))
+  (fine (use ask-15) (: z-15 Any) (define z-15 (ask-15)) (define six 6) (define (seven) (+ six 1)))
+  (says ("in (use z-15)"
+         "   z-15 gets other values, and only the form that defines it sees when: define a procedure there that gives its value")
+    (use z-15) z-15))
+
 (test-end "typed-again")

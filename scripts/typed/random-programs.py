@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted] [--small]
+"""random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted] [--small] [--again]
                           [--library=FOLDER] [--out=FILE] [--keep=FILE] [--ask=FILE [--about=WORDS]]
 
 Looks for programs that the checker accepts and that fail all the same.
@@ -25,6 +25,9 @@ program that changes a constant is left out, because the checker does not look f
 --planted         makes one change to a right program: a mistake, such as (car 5), before an expression
 --small           changes no programs of the tests, but small ones that it makes itself: a value of which the type
                   does not say all, a test of it, and something that needs to know the answer
+--again           changes no programs, but makes small ones in which a continuation comes back to a place before
+                  some definitions: then a variable has another value, and what was found out about the first one is
+                  not true any more
 --library=FOLDER  the checker is patina/typed.sld in this folder (default: lib of this checkout)
 --out=FILE        gets what was found, each time a whole program that can be run again
 --keep=FILE       gets programs that this checker refuses and that do fail, a few for each kind of
@@ -516,6 +519,63 @@ def small_program(rnd):
          [':', 'f', ['->', 'box', 'Any']],
          ['define', ['f', 'b'], ['let', [['it', ['in', 'b']]], ['if', test, *renamed(answers, 'it', ['in', 'b'])]]],
          ['f', ['box', value[1]]]]])
+
+# What gets k, and gives a value.  With all of these somebody can call it later through (back v).
+KEEPS = [read(way)[0] for way in """
+    (begin (set! back (lambda (v) (k v))) 0)   (let ((j k)) (set! back (lambda (v) (j v))) 0)
+    (begin (set! back k) 0)   (let loop ((v 0)) (set! back loop) (if (eqv? v 0) 0 (k v)))
+    (begin (define (h v) (k v)) (set! back h) 0)   (begin (for-each (lambda (x) (set! back (lambda (v) (k x)))) '(1)) 0)
+    (begin (set! back (car (list k))) 0)   (begin (keep! k) 0)   (do ((i 0 (+ i 1))) ((= i 1) 0) (set! back k))
+    (call/cc (lambda (j) (set! back (lambda (v) (k v))) (j 0)))   (guard (e (#t (set! back k) 0)) (raise 1))
+    (with-exception-handler (lambda (e) (set! back k) 0) (lambda () (raise-continuable 1)))
+    (dynamic-wind (lambda () 0) (lambda () (set! back k) 0) (lambda () 0))
+    (let ((p (delay (begin (set! back k) 0)))) (force p))   (call-with-values (lambda () (values k 0)) (lambda (j n) (set! back j) n))
+    (parameterize ((p k)) (set! back (p)) 0)   (cond (k => (lambda (j) (set! back j) 0)) (else 0))""".strip().replace('   ', '\n').split('\n') if way.strip()]
+
+def comes_back(rnd):
+    """Something is defined, tested and used, and then it is defined once more by a continuation."""
+    values, tests, uses = rnd.choice(TOGETHER)
+    one, two = rnd.choice(values), rnd.choice(values)
+    test, use, how = rnd.choice(tests), rnd.choice(uses), rnd.choice(KEEPS)
+    t = one[2] if one[2] == two[2] else ['U', one[2], two[2]]
+    take = ['call/cc', ['lambda', ['k'], ['ann', 'k', ['->', 'Any', 'Nothing']], how]]
+    if rnd.random() < .1: take = ['let', [['cc', 'call/cc']], ['cc', take[1]]]
+    take, at_the_top = ['ann', take, 'Any'], rnd.random() < .4
+    line = lambda x, t: [[':', x, t]] if rnd.random() < .8 else []
+    before = [[':', 'back', ['->', 'Any', 'Any']], ['define', 'back', ['lambda', ['v'], '0']],
+              [':', 'keep!', ['->', ['->', 'Any', 'Any'], 'Any']], ['define', ['keep!', 'f'], ['set!', 'back', 'f']],
+              [':', 'p', ['Parameterof', ['->', 'Any', 'Any']]], ['define', 'p', ['make-parameter', ['lambda', ['v'], '0']]],
+              [':', 'later', ['->', 'Any']], ['define', 'later', ['lambda', [], '0']],
+              [':', 'round', 'Integer'], ['define', 'round', '0']]
+    if rnd.random() < .5:
+        before += [[':', 'ask', ['->', 'Any']], ['define', ['ask'], take]]
+        take = ['ask']
+    first = rnd.choice([[[':', 'start', 'Any'], ['define', 'start', take[1] if take[0] == 'ann' else take]],
+                        [take] if at_the_top else [['define', 'start', take]],
+                        [*line('start', 'Any'), *line('other', 'Any'),
+                         ['define-values', ['start', 'other'], ['values', take, '1']]]])
+    value = ['if', ['=', 'round', '0'], one[1], two[1]]
+    if rnd.random() < .2: first, value = [], ['begin', ['ann', take, 'Any'], value]
+    then = [*line('it', t), ['define', 'it', value]]
+    if rnd.random() < .2: then = [*line('it', t), *line('it2', t), ['define-values', ['it', 'it2'], ['values', value, value]]]
+    used = rnd.choice([
+        [['if', test, ['set!', 'later', ['lambda', [], use]]]],
+        [*line('f', ['->', 'Any']), ['define', 'f', ['if', test, ['lambda', [], use], ['lambda', [], '0']]],
+         ['if', ['=', 'round', '0'], ['set!', 'later', 'f']]],
+        [[':', 'ok?', ['->', 'Boolean']], ['define', ['ok?'], ['if', test, '#t', '#f']],
+         ['if', ['ok?'], ['set!', 'later', ['lambda', [], use]]]],
+        [['let', [['it', 'it']], ['if', test, ['set!', 'later', ['lambda', [], use]]]]]])
+    end = [['if', ['=', 'round', '0'], ['begin', ['set!', 'round', '1'], ['back', rnd.choice(['0', '1'])]]], ['later']]
+    parts = first + then + used + end
+    where = 'again: %s %s %s' % (show(how), show(test), show(use))
+    if at_the_top: return where, before + parts
+    if rnd.random() < .5: return where, before + [['let', [], *parts]]
+    if rnd.random() < .5:               # here nothing says that a continuation is kept, where the body is looked at
+        parts = [['define', 'start', ['take']]] + then + used + end
+        return where, before[:-2 if take[0] == 'ask' else None] + [
+            [':', 'whole', ['->', ['->', 'Any'], 'Any']], ['define', ['whole', 'take'], *parts],
+            *(before[-2:] if take[0] == 'ask' else []), ['whole', ['lambda', [], take]]]
+    return where, before + [[':', 'whole', ['->', 'Any']], ['define', ['whole'], *parts], ['whole']]
 
 def changed(program, rnd, others=(), planted=False):
     """The program after one, two or three changes.  others: where a form can come from."""
@@ -1106,8 +1166,8 @@ def stop_all():
 Finding = collections.namedtuple('Finding', 'kind number where program call message')
 
 class Search:
-    def __init__(self, seed, library, folder, right, planted=False, small=False):
-        self.small = small
+    def __init__(self, seed, library, folder, right, planted=False, small=False, again=False):
+        self.small, self.again = small, again
         self.planted, self.seed, self.library, self.folder, self.lock = planted, seed, library, folder, threading.Lock()
         self.starts, self.seen, self.made = list(programs_of_the_tests(right)), set(), 0
         # The longer a program is, the more time it takes, and the less often it comes.
@@ -1141,8 +1201,9 @@ class Search:
         while len(batch) < BATCH:
             self.made += 1
             rnd = random.Random('%d, program %d' % (self.seed, self.made))
-            where, program = small_program(rnd) if self.small else rnd.choices(self.starts, self.weights)[0]
-            if not self.small or rnd.random() < .7: program = changed(program, rnd, self.starts, self.planted)
+            where, program = (comes_back(rnd) if self.again else small_program(rnd) if self.small else
+                              rnd.choices(self.starts, self.weights)[0])
+            if not self.again and (not self.small or rnd.random() < .7): program = changed(program, rnd, self.starts, self.planted)
             if show(program) not in self.seen: batch.append((self.made, where, program))
             self.seen.add(show(program))
         return batch
@@ -1185,7 +1246,7 @@ class Search:
     def run(self, program, number):
         """Runs an accepted program and calls its procedures: what happens, how many calls there
         are, and if something fails, a message and the call."""
-        try: calls = Types(program, random.Random('%d, calls %d' % (self.seed, number))).calls()
+        try: calls = [] if self.again else Types(program, random.Random('%d, calls %d' % (self.seed, number))).calls()
         except NO_SENSE: calls = []
         thunks = [['let*', bindings, ['and'] + conditions + [['lambda', [], body]]]
                   for bindings, conditions, body in calls]
@@ -1212,7 +1273,7 @@ class Search:
     def session(self, program, number, where):
         """Runs an accepted program as typed forms: (message, text) if something fails."""
         rnd = random.Random('%d, session %d' % (self.seed, number))
-        if rnd.random() < .5 and not self.keep: return None       # a session takes as long as ten other programs
+        if self.again or rnd.random() < .5 and not self.keep: return None       # a session takes as long as ten other programs
         try: forms = session(program, rnd, self.starts)
         except NO_SENSE: forms = None
         if not forms: return None
@@ -1308,6 +1369,7 @@ def main():
     parser.add_argument('--right', action='store_true')
     parser.add_argument('--planted', action='store_true')
     parser.add_argument('--small', action='store_true')
+    parser.add_argument('--again', action='store_true')
     parser.add_argument('--library', type=pathlib.Path, default=root / 'lib')
     parser.add_argument('--out', type=pathlib.Path)
     parser.add_argument('--keep', type=pathlib.Path)
@@ -1318,7 +1380,7 @@ def main():
     interrupted = False
     with tempfile.TemporaryDirectory() as folder:
         search = Search(options.seed, options.library.resolve(), pathlib.Path(folder).resolve(),
-                        options.right or options.planted, options.planted, options.small)
+                        options.right or options.planted, options.planted, options.small, options.again)
         search.keep = bool(options.keep)
         if options.ask:
             kept = nearest_first(json.loads(options.ask.read_text()), options.about)
