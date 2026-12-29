@@ -19,6 +19,9 @@
 ;;   - #1321: the `eq?` comparator hashes by identity, and so does the `eqv?`
 ;;     comparator, except for numbers.
 ;;
+;; What #1206 has added stands before the comparator that uses it (#1315), as
+;; the checker of `(patina typed)` wants it: see `128.types`.
+;;
 ;; `bundled_provenance.rs` pins both files with these edits.
 ;;
 ;; SRFI 162's bindings are exported from here rather than from a library of

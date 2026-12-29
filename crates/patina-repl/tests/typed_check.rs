@@ -1,13 +1,16 @@
 //! `scripts/typed/check.scm`, the checker of `(patina typed)` for files
 //! (#1310): its exit status, and what it says to real code that is not
 //! written for it. What it says to each kind of file is in
-//! `crates/patina-tests/tests/scheme/typed/files.scm`, on every backend.
+//! `crates/patina-tests/tests/scheme/typed/files.scm`, on every backend, and
+//! what it says to the libraries of `lib/` that have types is in
+//! `scripts/typed/libraries.txt`.
 
 mod common;
 
 use common::{BOTH_BACKENDS, patina_command, repo_root};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The exit status and what is written, both streams together.
 fn check(cwd: &Path, backend: &[&str], files: &[&str]) -> (Option<i32>, String) {
@@ -83,6 +86,35 @@ fn the_exit_status_says_whether_everything_was_accepted() {
     }
 }
 
+/// `bin/patina` with `lib/` beside `bin/` is all that is installed: the
+/// library is there without a flag, from any folder.
+#[test]
+fn an_installed_patina_has_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let (patina, work) = (dir.path().join("bin/patina"), dir.path().join("work"));
+    fs::create_dir(dir.path().join("bin")).unwrap();
+    fs::create_dir(&work).unwrap();
+    let built = env!("CARGO_BIN_EXE_patina");
+    // Not a symbolic link, as that would lead back into this checkout.
+    if fs::hard_link(built, &patina).is_err() {
+        fs::copy(built, &patina).unwrap();
+    }
+    std::os::unix::fs::symlink(repo_root().join("lib"), dir.path().join("lib")).unwrap();
+    let program = "(import (scheme base) (scheme write) (patina typed))\n\
+                   (typed (: twice (-> Integer Integer)) (define (twice x) (* 2 x)))\n\
+                   (display (twice 21))\n(typed (use twice) (twice \"21\"))\n";
+    fs::write(work.join("main.scm"), program).unwrap();
+    let output = Command::new(&patina)
+        .arg("main.scm")
+        .current_dir(&work)
+        .env_clear()
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{said}");
+    assert_eq!(said, "42in (twice \"21\")\n   \"21\" has to be Integer\n");
+}
+
 /// Code of others, as it is in `lib/` and `examples/`, with type lines in
 /// files of their own.
 #[test]
@@ -90,11 +122,7 @@ fn real_code_is_accepted_with_a_file_of_types() {
     let root = repo_root();
     let fixture = |name: &str| fixtures().join(name).to_str().unwrap().to_string();
     let files = [
-        fixture("lists.sld"),
         fixture("sorts.sld"),
-        fixture("vector-edit.sld"),
-        "lib/patina/bitvector.sld".to_string(),
-        fixture("bitvector.types"),
         "examples/sudoku.scm".to_string(),
         fixture("sudoku.types"),
         // It imports (srfi 115), which asks for (srfi 130), in two files.
@@ -104,19 +132,16 @@ fn real_code_is_accepted_with_a_file_of_types() {
     let verdicts: Vec<_> = said.lines().filter(|l| l.contains(": accepted")).collect();
     assert_eq!(status, Some(0), "{said}");
     for (verdict, expected) in verdicts.iter().zip([
-        "(lists): accepted; 14 procedures with type lines; 1 without",
-        "(sorts): accepted; 7 procedures with type lines; 2 without",
-        "(vector-edit): accepted; 3 procedures with type lines",
-        "(patina bitvector): accepted; 6 procedures with type lines; 2 without",
+        "(sorts): accepted; 13 procedures with type lines",
         "examples/sudoku.scm: accepted; 4 procedures with type lines; 16 without",
         "lib/scheme/regex.sld (scheme regex): accepted; 21 exported names that nobody has checked",
     ]) {
         assert!(verdict.ends_with(expected), "{said}");
     }
-    assert_eq!(verdicts.len(), 6, "{said}");
+    assert_eq!(verdicts.len(), 3, "{said}");
     // What was only believed is there, with its place.
     assert!(said.contains("sudoku.types:12:1: (believe digit-value (-> Char Digit))"));
-    assert_eq!(said.matches("(believe ").count(), 12, "{said}");
+    assert_eq!(said.matches("(believe ").count(), 4, "{said}");
 }
 
 /// The same code with one mistake in it, `mutants.txt`: each is refused, and
@@ -126,7 +151,7 @@ fn wrong_versions_of_real_code_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let list = fs::read_to_string(fixtures().join("mutants.txt")).unwrap();
     let entries: Vec<_> = list.split("\nin ").skip(1).collect();
-    assert_eq!(entries.len(), 59);
+    assert_eq!(entries.len(), 27);
     let wrong: Vec<_> = entries
         .iter()
         .enumerate()
@@ -168,19 +193,13 @@ fn wrong_version(folder: &Path, entry: &str) -> WrongVersion {
     let types = copy(fixtures().join(format!("{library}.types")));
     let files = match library {
         "sudoku" => vec![copy(root.join(name)), types],
-        "bitvector" => {
-            copy(root.join(name));
-            vec![copy(root.join("lib/patina/bitvector.sld")), types]
-        }
         _ => {
             // It includes files of `lib/`, one of them the changed one.
             let own = copy(fixtures().join(format!("{library}.sld")));
-            let mut text = fs::read_to_string(&own).unwrap();
-            if let Some(file) = name.strip_prefix("lib/") {
-                let old = format!("../../../../../lib/{file}");
-                assert!(text.contains(&old), "{own} does not include {name}");
-                text = text.replace(&old, &copy(root.join(name)));
-            }
+            let text = fs::read_to_string(&own).unwrap();
+            let old = format!("../../../../../{name}");
+            assert!(text.contains(&old), "{own} does not include {name}");
+            let text = text.replace(&old, &copy(root.join(name)));
             let lib = root.join("lib");
             let text = text.replace("../../../../../lib", lib.to_str().unwrap());
             fs::write(&own, text).unwrap();

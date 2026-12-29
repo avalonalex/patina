@@ -598,6 +598,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: Build release
       run: cargo build --release
+    - name: The libraries that have types, their uses, and wrong versions of them
+      run: python3 -B scripts/typed/libraries.py
     - name: Every place that refuses has a reason
       run: python3 -B scripts/typed/refusals.py --quick
     - name: Every weakened checker accepts a program that fails

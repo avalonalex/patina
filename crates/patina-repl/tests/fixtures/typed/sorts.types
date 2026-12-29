@@ -1,15 +1,32 @@
 ;; For lib/srfi/132: vector-util.scm, visort.scm and vhsort.scm.
-;; vector-start+end takes its numbers out of a list, and gives other ones if they are not there.  Nobody
-;; tests that they fit, as the file says itself, so what these two give is only believed.
-(: vector-portion-copy
-   (All (A) (-> (vec : (Vectorof A)) (start : Natural)
-                (end : Natural where (<= start end) (<= end (vector-length vec)))
-                (new : (Vectorof Any) where (= (vector-length new) (- end start))))))
-(: vector-portion-copy!
-   (All (A) (-> (target : (Vectorof A)) (src : (Vectorof A)) (start : Natural)
-                (end : Natural where (<= start end) (<= end (vector-length src))
-                                     (<= (- end start) (vector-length target)))
-                Void)))
+;; Where to start and where to end can be left out, so each of the four has three cases.
+(: vector-insert-sort!
+   (All (A) (case-> (-> (-> A A Any) (Vectorof A) Void)
+                    (-> (-> A A Any) (v : (Vectorof A)) (start : Natural where (<= start (vector-length v))) Void)
+                    (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
+                        (end : Natural where (<= start end) (<= end (vector-length v))) Void))))
+(: vector-heap-sort!
+   (All (A) (case-> (-> (-> A A Any) (Vectorof A) Void)
+                    (-> (-> A A Any) (v : (Vectorof A)) (start : Natural where (<= start (vector-length v))) Void)
+                    (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
+                        (end : Natural where (<= start end) (<= end (vector-length v))) Void))))
+(: vector-insert-sort
+   (All (A) (case-> (-> (-> A A Any) (v : (Vectorof A))
+                        (r : (Vectorof A) where (= (vector-length r) (vector-length v))))
+                    (-> (-> A A Any) (v : (Vectorof A)) (start : Natural where (<= start (vector-length v)))
+                        (r : (Vectorof A) where (= (vector-length r) (- (vector-length v) start))))
+                    (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
+                        (end : Natural where (<= start end) (<= end (vector-length v)))
+                        (r : (Vectorof A) where (= (vector-length r) (- end start)))))))
+(: vector-heap-sort
+   (All (A) (case-> (-> (-> A A Any) (v : (Vectorof A))
+                        (r : (Vectorof A) where (= (vector-length r) (vector-length v))))
+                    (-> (-> A A Any) (v : (Vectorof A)) (start : Natural where (<= start (vector-length v)))
+                        (r : (Vectorof A) where (= (vector-length r) (- (vector-length v) start))))
+                    (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
+                        (end : Natural where (<= start end) (<= end (vector-length v)))
+                        (r : (Vectorof A) where (= (vector-length r) (- end start)))))))
+;; The procedures inside.
 (: %vector-insert-sort!
    (All (A) (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
                 (end : Natural where (<= end (vector-length v)))
@@ -18,13 +35,30 @@
    (All (A) (-> (-> A A Any) (v : (Vectorof A)) (start : Natural)
                 (end : Natural where (<= start end) (<= end (vector-length v)))
                 Void)))
-;; Where to start and where to end comes last, in any number of arguments, and nobody compares it with
-;; the size of the vector: (vector-heap-sort! < v 0 100) reads behind the end of a short one.  So these
-;; four are refused as they are, and rightly.
-(: vector-copy (All (A) (-> (Vectorof A) Vector)))
-(: vector-start+end (-> Vector (Listof Integer) (Values Integer Integer)))
-(: vectors-start+end-2 (-> Vector Vector (Listof Integer) (Values Integer Integer Integer Integer)))
-(believe vector-insert-sort! (All (A) (-> (-> A A Any) (Vectorof A) Natural * Void)))
-(believe vector-insert-sort (All (A) (-> (-> A A Any) (Vectorof A) Natural * (Vectorof A))))
-(believe vector-heap-sort! (All (A) (-> (-> A A Any) (Vectorof A) Natural * Void)))
-(believe vector-heap-sort (All (A) (-> (-> A A Any) (Vectorof A) Natural * (Vectorof A))))
+(: vector-copy (All (A) (-> (Vectorof A) (Vectorof A))))
+(: vector-portion-copy!
+   (All (A) (-> (target : (Vectorof A)) (src : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length src))
+                                     (<= (- end start) (vector-length target)))
+                Void)))
+;; Every place of the new vector is filled from vec.  The checker does not see that, so the type line,
+;; which is checked, says nothing of what is in there, and the elements are believed.
+(: vector-portion-copy
+   (-> (vec : Vector) (start : Natural) (end : Natural where (<= start end) (<= end (vector-length vec)))
+       (new : Vector where (= (vector-length new) (- end start)))))
+(believe vector-portion-copy
+   (All (A) (-> (vec : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length vec)))
+                (new : (Vectorof A) where (= (vector-length new) (- end start))))))
+;; The two numbers are those of the list, or others if they are not there.  It walks through the list to
+;; find them, and the checker does not see that what it brings from there is (car l).
+(: has-element (-> (Listof Any) Natural (Values Boolean Any)))
+(: list-ref-or-default (-> (Listof Any) Natural Any Any))
+(: vector-start+end (-> Vector (Listof Any) (Values Any Any)))
+(believe vector-start+end
+   (case-> (-> (v : Vector) '() (Values (s : Natural where (= s 0)) (e : Natural where (= e (vector-length v)))))
+           (-> (v : Vector) (l : (List Natural))
+               (Values (s : Natural where (= s (car l))) (e : Natural where (= e (vector-length v)))))
+           (-> Vector (l : (List Natural Natural))
+               (Values (s : Natural where (= s (car l))) (e : Natural where (= e (cadr l)))))))
+(: vectors-start+end-2 (-> Vector Vector (Listof Any) (Values Any Any Any Any)))

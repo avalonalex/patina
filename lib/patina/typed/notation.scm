@@ -262,12 +262,23 @@
 (define sizes '((length . (use Listof any)) (vector-length . vector) (string-length . string)
                 (bytevector-length . bytes)))
 (define (size? o) (and (pair? o) (assq (car o) sizes) #t))
+;; car, cadr and all the others: the letters between c and r say what to take, the last one first.
+(define names-of-paths
+  '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
+    caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
+    cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))
+(define (steps-of name)
+  (define (step c) (if (char=? c #\a) 'car 'cdr))
+  (map step (cdr (reverse (cdr (string->list (symbol->string name)))))))
 (define (term-in e t names sc)          ; the object that e is; it has to be a t
   (define (part i t) (term-in (list-ref e i) t names sc))
   (define (sum e) (->sum (term-in e 'int names sc)))
   (define (takes least most)
     (if (not (<= least (length (cdr e)) most)) (wrong e "the number of arguments is not right:")))
   (define (plus k) (lambda (e s) (combine 1 s k (sum e))))
+  (define (path steps)
+    (define (pair step t) (if (eq? step 'car) (list 'pair t 'any) (list 'pair 'any t)))
+    (fold list (part 1 (fold pair 'any (reverse steps))) steps))
   (define o
     (cond ((whole? e) (cons 'sum (fixed e)))
           ((symbol? e)
@@ -296,10 +307,10 @@
                            (let ((t (sum x)))
                              (or (multiply s t) (wrong e "this product is too large for a type:"))))
                          (fixed 1) (cdr e))))
-             ((car cdr) (takes 1 1) (list (car e) (part 1 '(pair any any))))
-             (else (let ((size (assq (car e) sizes)))
-                     (if (not size) (wrong e "this cannot stand in a type:"))
-                     (takes 1 1) (list (car e) (part 1 (cdr size)))))))))
+             (else (let ((size (assq (car e) sizes)) (path? (memq (car e) names-of-paths)))
+                     (if (not (or size path?)) (wrong e "this cannot stand in a type:"))
+                     (takes 1 1)
+                     (if path? (path (steps-of (car e))) (list (car e) (part 1 (cdr size))))))))))
   (if (or (eq? t 'any) (prove (list 'is o t) sc)) o
       (begin
         (if (not (not-read-yet? e o names sc)) (wrong e "in a condition this has to be " (show t) ":"))

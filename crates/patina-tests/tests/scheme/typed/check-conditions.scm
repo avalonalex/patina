@@ -814,6 +814,30 @@
    "   this cannot stand in a type: (vector-ref v 0)")
   (: f (-> (v : (Vectorof Integer) where (< (vector-ref v 0) 1)) Integer))
   (define (f v) 1))
+;; The parts of a list have the names that they have in a program.
+(good "the second element"
+  (: half (-> (l : (List Integer Integer) where (< 0 (cadr l))) (r : Integer where (= r (cadr l)))))
+  (define (half l) (if (< (quotient (car l) (cadr l)) 0) (car (cdr l)) (cadr l)))
+  (half '(5 2))
+  2)
+(good "an element of an element"
+  (: rate (-> (l : (List (List Integer) Integer) where (not (= 0 (caar l)))) Integer))
+  (define (rate l) (quotient (cadr l) (car (car l))))
+  (rate '((5) 11))
+  2)
+(bad "the second element is 0"
+  (: rate (-> (l : (List Integer Integer) where (not (= 0 (cadr l)))) Integer))
+  (define (rate l) (quotient (car l) (cadr l)))
+  (rate '(5 0)))
+(bad "the second is good, and the first divides"
+  (: rate (-> (l : (List Integer Integer) where (not (= 0 (cadr l)))) Integer))
+  (define (rate l) (quotient (cadr l) (car l)))
+  (rate '(0 5)))
+(says "the second element of a list that need not have one"
+  ("f: in (: f (-> (l : (Listof Integer) where (< 0 (cadr l))) Integer))"
+   "   in a condition this has to be (Pairof Any (Pairof Any Any)): l")
+  (: f (-> (l : (Listof Integer) where (< 0 (cadr l))) Integer))
+  (define (f l) 1))
 (says "a string where a number has to be"
   ("f: in (: f (-> (v : String where (< v 1)) Integer))"
    "   in a condition this has to be Real: v")

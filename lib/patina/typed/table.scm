@@ -301,10 +301,6 @@
     '((features) (-> (Listof Symbol))) '((current-second) (-> Float))
     '((current-jiffy) (-> Integer)) '((jiffies-per-second) (-> Natural))
     '((eof-object) (-> Eof))))
-;; car, cadr and all the others: the letters between c and r say what to take, the last one first.
-(define (path-of name)
-  (define (step c) (if (char=? c #\a) 'car 'cdr))
-  (map step (cdr (reverse (cdr (string->list (symbol->string name)))))))
 (define (type-of-path steps)
   (let next ((steps steps) (ids '()) (wrap (lambda (t) t)))
     (let* ((id (fresh 'A)) (v (list 'var id)) (ids (cons id ids)))
@@ -344,10 +340,6 @@
              ((pair? (car after)) (with-part before (car after) (last after)))
              (else (map (lambda (n) (append before (first-ones (cdr after) n) (list (last after))))
                         (numbers-below (length (cdr after))))))))))
-(define names-of-paths
-  '(car cdr caar cadr cdar cddr caaar caadr cadar caddr cdaar cdadr cddar cdddr
-    caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
-    cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))
 (define standard-procedures             ; ((name standard type rule) ...)
   (append
    (append-map (lambda (l)
@@ -357,7 +349,7 @@
                    (map (lambda (name) (list name 'standard type (rule name))) (first l))))
                standard-types-of-procedures)
    (map (lambda (name)
-          (list name 'standard (type-of-path (path-of name)) (apply path (path-of name))))
+          (list name 'standard (type-of-path (steps-of name)) (apply path (steps-of name))))
         names-of-paths)))
 (define standard-procedures-for-later '(interaction-environment load))
 ;; (standard-type 'string-ref) is (-> String Integer Char).  It is #f for what is no procedure of
