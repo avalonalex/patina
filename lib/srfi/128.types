@@ -59,15 +59,26 @@
                  (comparator (Listof A)))
              (-> (comparator A) (-> Any Any : (U E P)) (-> (U E P) Any : E) (-> P A) (-> P (U E P))
                  (comparator (U E P))))))
-;; The same for vectors, and for all else that has a length and numbers its elements.
+;; The same for vectors, and for all else that has a length and numbers its elements.  The checker knows
+;; no way to say that ref takes what is below the length that another argument gives.  So the type line,
+;; which is checked, is for a ref that takes any number.  For those of standard Scheme that these procedures
+;; stay below the length is believed.
+(: make-vector-comparator
+   (All (A V) (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (comparator V))))
 (define-type VectorLength (-> (v : Vector) (n : Natural where (<= n (vector-length v)))))
 (define-type VectorRef
   (case-> (All (X) (-> (v : (Vectorof X)) (i : Natural where (< i (vector-length v))) X))
           (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any)))
+(define-type StringLength (-> (s : String) (n : Natural where (<= n (string-length s)))))
+(define-type StringRef (-> (s : String) (i : Natural where (< i (string-length s))) Char))
+(define-type BytesLength (-> (b : Bytevector) (n : Natural where (<= n (bytevector-length b)))))
+(define-type BytesRef (-> (b : Bytevector) (i : Natural where (< i (bytevector-length b))) Byte))
 (believe make-vector-comparator
    (All (A V)
      (case-> (-> (comparator Any) (-> Any Any : Vector) VectorLength VectorRef (comparator Vector))
              (-> (comparator A) (-> Any Any : Vector) VectorLength VectorRef (comparator (Vectorof A)))
+             (-> (comparator Char) (-> Any Any : String) StringLength StringRef (comparator String))
+             (-> (comparator Byte) (-> Any Any : Bytevector) BytesLength BytesRef (comparator Bytevector))
              (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (comparator V)))))
 (: make-vector-type-test
    (All (A V) (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (-> Any Any))))

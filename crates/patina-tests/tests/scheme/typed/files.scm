@@ -1717,6 +1717,80 @@
      "  nobody has checked this:"
      "    b.types:1:1: (believe f (-> Integer))"))
 
+(test-group "a type line that is checked, and more that is believed"
+  ;; The checker does not see that every place of the new vector is filled.  It sees that no index is wrong.
+  (accepted "both for one procedure" ("main.scm")
+     (("a.sld" "(define-library (a) (export turned) (import (scheme base))"
+       "  (begin (define (turned v)"
+       "           (let* ((n (vector-length v)) (new (make-vector n)))"
+       "             (do ((i 0 (+ i 1))) ((= i n) new) (vector-set! new i (vector-ref v (- n i 1))))))))")
+      ("a.types" "(: turned (-> (v : Vector) (r : Vector where (= (vector-length r) (vector-length v)))))"
+       "(believe turned (All (A) (-> (v : (Vectorof A)) (r : (Vectorof A) where (= (vector-length r) (vector-length v))))))")
+      ("main.scm" "(import (scheme base) (a))" "(+ 1 (vector-ref (turned (vector 1 2 3)) 2))"))
+     "a.sld (a): accepted; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    a.types:2:1: (believe turned (All (A) (-> (v : (Vectorof A)) (r : (Vectorof ...) ...))))"
+     "main.scm: accepted")
+  (refused "the type line is wrong" ("a.sld")
+     (("a.sld" "(define-library (a) (export turned) (import (scheme base))"
+       "  (begin (define (turned v)"
+       "           (let* ((n (vector-length v)) (new (make-vector n)))"
+       "             (do ((i 0 (+ i 1))) ((= i n) new) (vector-set! new i (vector-ref v (- n i))))))))")
+      ("a.types" "(: turned (-> (v : Vector) (r : Vector where (= (vector-length r) (vector-length v)))))"
+       "(believe turned (All (A) (-> (v : (Vectorof A)) (r : (Vectorof A) where (= (vector-length r) (vector-length v))))))"))
+     "a.sld:4:67: turned: in (vector-ref v (- n i))"
+     "   I cannot see that (< 0 i)"
+     "   it is not so if (= i 0)"
+     "a.sld (a): refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    a.types:2:1: (believe turned (All (A) (-> (v : (Vectorof A)) (r : (Vectorof ...) ...))))")
+  (refused "it calls itself by what is believed, and others call it so too" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (down n) (if (= n 0) 0 (down (- n 1))))"
+       "(string-append \"a\" (down 3))"
+       "(down 'three)")
+      ("main.types" "(: down (-> Natural Any))" "(believe down (-> Natural Natural))"))
+     "main.scm:3:1: in (string-append \"a\" (down 3))"
+     "   (down 3) is Natural and has to be String"
+     "main.scm:4:1: in (down 'three)"
+     "   'three has to be Natural"
+     "main.scm: refused, 2 complaints; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe down (-> Natural Natural))")
+  (refused "it assigns, and one can see that" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define v 1)" "(define (f) (set! v \"s\") #t)" "(define (g) (f) (+ 1 v))" "(g)")
+      ("main.types" "(: f (-> Any))" "(believe f (-> Boolean))"))
+     "main.scm:2:1: v: in (define v 1)"
+     "   v is assigned somewhere, and so it needs a type line here: (: v ...)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line; 1 without"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Boolean))")
+  (refused "and what it needs further down" ("main.scm")
+     (("main.scm" "(import (scheme base))" "(define (f) (g))" "(define (g) v)" "(f)" "(define v 1)")
+      ("main.types" "(: f (-> Any))" "(believe f (-> Number))"))
+     "main.scm:2:13: g: in (g)"
+     "   (f) can get here, and then v has no value yet"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line; 1 without"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Number))")
+  (refused "two type lines are one too many" ("main.scm")
+     (("main.scm" "(import (scheme base))" "(define (f) 1)" "(f)")
+      ("main.types" "(: f (-> Any))" "(: f (-> Integer))" "(believe f (-> Natural))"))
+     "main.types:3:1: in (believe f (-> Natural))"
+     "   f has a type line already"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:3:1: (believe f (-> Natural))")
+  (refused "a type line that is no type" ("main.scm")
+     (("main.scm" "(import (scheme base))" "(define (f) 1)" "(f)")
+      ("main.types" "(: f (-> Something))" "(believe f (-> Natural))"))
+     "main.types:1:1: f: in (: f (-> Something))"
+     "   there is no type with this name: Something"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Natural))"))
+
 (test-group "a continuation that is kept, in files"                             ; #1490
   ;; The system goes on with the next form, and x has no value.
   (refused "a form that is left for ever" ("main.scm")

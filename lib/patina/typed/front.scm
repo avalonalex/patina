@@ -38,9 +38,13 @@
                             (fold believe-in (with-names names sc) (filter (kind? 'belief) items))
                             #f #t))))))
 ;; What is only believed of a procedure of this program is its type line, and then nobody looks at it.
+;; Or it has a type line too: then that is checked, and nobody else needs it.
 (define (as-lines items)
   (define believed '())
+  (define checked '())
   (define (defines? i j) (and (memq (car (item-names i)) (item-names j)) (not ((kind? 'line 'belief) j))))
+  (define (line-of i)
+    (any? (lambda (j) (and ((kind? 'line) j) (eq? (car (item-names i)) (car (item-names j))) j)) items))
   (define new (map-in-order (lambda (i)
          (let ((d (and ((kind? 'belief) i) (any? (lambda (j) (and (defines? i j) j)) items))))
            (cond ((not d) i)
@@ -50,12 +54,13 @@
                  ((not ((kind? 'procedure) d))
                   (parameterize ((place (item-form i)))
                     (wrong "this is defined here, and it is no procedure: give it a type line")))
-                 (else (parameterize ((place (item-form i))) (check-believed! d items))
-                       (set! believed (cons d believed))
+                 (else (cond ((line-of i) => (lambda (line) (set-item-line! d line) (set! checked (cons line checked))))
+                             (else (parameterize ((place (item-form i))) (check-believed! d items))
+                                   (set! believed (cons d believed))))
                        (make-item 'line (item-form i) (item-names i) (item-expression i))))))
        items))
   (for-each (lambda (d) (set-item-expression! d #f)) believed)
-  new)
+  (filter (lambda (i) (not (memq i checked))) new))
 ;; Nobody will look at the procedure of the item d.  So it may not do what the rest has to know: give
 ;; another value to a variable, or need one that is not there yet when somebody calls it.
 (define (check-believed! d items)

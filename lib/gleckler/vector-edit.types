@@ -1,7 +1,14 @@
-;; For lib/gleckler/vector-edit.scm.
-(: vector-without
-   (-> (v : (Vectorof Any)) (start : Natural)
-       (end : Natural where (<= start end) (<= end (vector-length v)))
-       (r : (Vectorof Any) where (= (vector-length r) (- (vector-length v) (- end start))))))
+;; For lib/gleckler/vector-edit.scm.  There is a macro too, vector-edit: that is checked where a program
+;; uses it.
 (: vector-replace-one
-   (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) A (Vectorof A))))
+   (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) A
+                (r : (Vectorof A) where (= (vector-length r) (vector-length v))))))
+;; Every place of the new vector is filled from v.  The checker does not see that, so the type line,
+;; which is checked, says nothing of what is in there, and the elements are believed.
+(: vector-without
+   (-> (v : Vector) (start : Natural) (end : Natural where (<= start end) (<= end (vector-length v)))
+       (r : Vector where (= (vector-length r) (- (vector-length v) (- end start))))))
+(believe vector-without
+   (All (A) (-> (v : (Vectorof A)) (start : Natural)
+                (end : Natural where (<= start end) (<= end (vector-length v)))
+                (r : (Vectorof A) where (= (vector-length r) (- (vector-length v) (- end start)))))))

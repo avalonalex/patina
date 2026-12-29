@@ -11,12 +11,14 @@
 ;;; `value`, `procedure`, `values` (of define-values), `record`, `type`, `belief` and `line`, a type
 ;;; line.
 (define-record-type item
-  (new-item kind form names expression number again) item?
+  (new-item kind form names expression number again line) item?
   (kind item-kind) (form item-form) (names item-names)
   (expression item-expression set-item-expression!)     ; #f for a procedure that is only believed, or a lemma
   (number item-number set-item-number!)
-  (again item-again set-item-again!))   ; can it run again?  See kept.scm
-(define (make-item kind form names expression) (new-item kind form names expression 0 #f))
+  (again item-again set-item-again!)    ; can it run again?  See kept.scm
+  (line item-line set-item-line!))      ; of a procedure: the item of its type line, if that is only
+                                        ; what it is checked against, and all others believe more
+(define (make-item kind form names expression) (new-item kind form names expression 0 #f #f))
 (define (kind? . kinds) (lambda (i) (memq (item-kind i) kinds)))
 (define (items-of forms)
   (append-map
@@ -320,9 +322,12 @@
                 (alone b (definition-item d)
                        (lambda ()
                          (look-at-procedure (definition-item d) (block-scope b)
-                                            (definition-line d)))))
+                                            (line-to-check (definition-item d) (definition-line d) (block-scope b))))))
               ds)
     (if (pair? ds) (look-at-called! b))))
+(define (line-to-check i line sc)
+  (let ((i (item-line i)))
+    (if i (parameterize ((place (item-form i))) (type-written (item-expression i) sc)) line)))
 (define (look-at-the-rest! b items)     ; nobody has called these yet, but now everything is there
   (set-block-now! b #f)
   (for-each (lambda (i)
