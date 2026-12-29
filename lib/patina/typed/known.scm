@@ -346,8 +346,10 @@
           now)))
 (define (has-a-value? k new)
   (let ((now (values-now (thing-thunk new))))
-    (and (pair? now)
-         (not (and (memv (car now) seems-empty)
+    (if (null? now)
+        ;; nobody can see what a macro has defined
+        (and (not (thing-thunk new)) (pair? kept-in-a-form) (not (eq? 'macro (thing-kind new))))
+        (not (and (memv (car now) seems-empty)
                    (or (null? kept-in-a-form) (not (fits? 'void (thing-type k)))))))))
 (define (was-read? k) (or (eq? 'read (thing-new? k)) (asked-for? k)))
 (define (asked-for? k)                  ; by a type, or by a test that a type asks for

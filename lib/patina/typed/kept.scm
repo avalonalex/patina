@@ -16,7 +16,9 @@
                                         ; code does that was checked, and that this program can call
 (define kept-elsewhere '())             ; the same for that code
 (define kept-in-a-form '())             ; and for all forms that `typed` has accepted
-(define keepers '())                    ; ((library . kept) ...), also for what these import
+(define loaded '())                     ; for each library that was checked: (library those-that-it-imports
+                                        ; kept calls?).  All of them, also what these import
+(define calls-at-the-top? #f)           ; does this program call something of which nobody knows what it does?
 (define (in-a-procedure? kept) (any? cdr kept))
 (define groups #f)                      ; of a program in a file: the items of each of its forms.  Of a
                                         ; library all of them together, and of a typed form this is #f
@@ -53,7 +55,8 @@
     (with-names (append (map (lambda (x) (list x 'own)) (append-map item-names items)) (scope-names sc)) sc))
   (set! kept (append (append-map (lambda (i) (find-kept (item-expression i) inside)) items)
                      (map (lambda (k) (cons 'elsewhere (cdr k))) kept-elsewhere)))
-  (mark-those-that-run-again! items #t inside))
+  (set! calls-at-the-top? (any? (calling-items items inside) items))
+  (mark-at-the-top! items inside))
 ;; Is each k of ks only called in e, and this before e is over?  What stands in a lambda is for later, but
 ;; not if it goes to a procedure that calls it now.  A loop that calls k is like k itself.
 (define (only-called-in? ks body sc)    ; an (ann k T) that is not the last of it is only a line about k
@@ -129,24 +132,18 @@
 ;;; Those items of a block that can run again are marked.  Of a program in a file, only the one form comes
 ;;; back in which the continuation was taken: the system reads one form after the other, and goes on
 ;;; with the first that it has not read.  So the one that has called the continuation is never finished.
-(define (mark-those-that-run-again! items top? sc)
-  (define makers (map (lambda (i) (maker-of (item-form i))) (filter (kind? 'record) items)))
-  (define (calls? i)
-    (and ((kind? 'expression 'value 'values) i) (calls-something? (item-expression i) makers sc)))
+(define (mark-at-the-top! items sc)
+  (define calls? (calling-items items sc))
   (define (takes? i)                    ; can a continuation be taken here that is kept?
     (if (in-a-procedure? kept) (calls? i)
         (and ((kind? 'expression 'value 'values) i) (pair? (find-kept (item-expression i) sc)))))
-  (define (always-the-same? i)
-    (let ((e (item-expression i)))
-      (and ((kind? 'value) i) (or (form-of? e 'quote) (not (or (pair? e) (symbol? e)))))))
   (define (mark-from! items how)
     (for-each (lambda (i)
-                (if (and ((kind? 'value 'values 'record) i) (not (always-the-same? i)))
+                (if (and ((kind? 'value 'values 'record) i) (not (same-each-time? i)))
                     (set-item-again! i how)))
               items))
-  (define (from p items) (cond ((null? items) '()) ((p (car items)) items) (else (from p (cdr items)))))
-  (if (and (pair? kept) (not (and top? groups))) (mark-from! (from takes? items) 'again))
-  (if (and (pair? kept) top? groups)
+  (if (and (pair? kept) (not groups)) (mark-from! (from takes? items) 'again))
+  (if (and (pair? kept) groups)
       (let next ((gs groups) (before? (pair? kept-elsewhere)))
         (if (pair? gs)
             (let* ((these (filter (lambda (i) (memq (item-form i) (car gs))) items))
@@ -156,14 +153,79 @@
                   (for-each (lambda (i) (if (pair? (item-names i)) (set-item-again! i 'never)))
                             (if ((kind? 'expression) (car left)) (cdr left) left)))
               (next (cdr gs) (or before? (pair? taken))))))))
+;; In a body nobody knows who calls the procedure, and what it gets from there: the code that keeps a
+;; continuation can come later, in another form or another file.  So it is always looked at as if somebody
+;; did.  But the second value of x does no harm if x is only read before something else is called.  Then
+;; all that was found out about the first value is found out again.
+(define (mark-in-a-body! items sc)
+  (define calls? (calling-items items sc))
+  (define makers (makers-in items))
+  (define (elsewhere? x later)          ; in a procedure above, or in its own definition?
+    (any? (lambda (j) (and (not (memq j later)) (mentions? x (item-expression j)))) items))
+  (let next ((l (from calls? items)))
+    (if (pair? l)
+        (let ((i (car l)))
+          (if (or ((kind? 'record) i)
+                  (and ((kind? 'value 'values) i) (not (same-each-time? i))
+                       (any? (lambda (x) (or (elsewhere? x (cdr l))
+                                             (read-later? x (map item-expression (cdr l)) makers sc)))
+                             (item-names i))))
+              (set-item-again! i 'again))
+          (next (cdr l))))))
+;; Can one of these expressions, which run one after the other, read x when something was called before?
+(define (read-later? x es makers sc)
+  (define (mentioned? e) (mentions? x e))
+  (define (calls? e) (calls-something? e makers sc))
+  (define (all es called?)              ; #f if x is read too late, or else: has something been called?
+    (cond ((null? es) (if called? 'called 'nothing))
+          ((not (pair? es)) #f)
+          (else (let ((r (one (car es) called?))) (and r (all (cdr es) (eq? r 'called)))))))
+  (define (each-of ess called?)         ; one of these runs
+    (let ((rs (map (lambda (es) (all es called?)) ess)))
+      (and (every? (lambda (r) r) rs) (if (memq 'called rs) 'called 'nothing))))
+  (define (one e called?)
+    (cond ((not (mentioned? e)) (if (or called? (calls? e)) 'called 'nothing))
+          (called? #f)
+          ((eq? x e) 'nothing)
+          ((not (list? e)) #f)
+          ((form-of? e 'if)
+           (let ((r (one (second e) #f))) (and r (each-of (map list (cddr e)) (eq? r 'called)))))
+          ((form-of? e 'begin 'and 'or 'when 'unless) (all (cdr e) #f))
+          ((form-of? e 'cond) (clauses (cdr e) #f))
+          ((form-of? e 'ann 'trust) (one (second e) #f))
+          ((form-of? e 'define) (if (pair? (second e)) #f (one (third e) #f)))
+          ((and (form-of? e 'let 'let*) (not (symbol? (second e))))
+           (all (append (map second (second e)) (cddr e)) #f))
+          ((or (not (symbol? (car e))) (eq? 'word (car (or (lookup (car e) sc) '(#f))))) #f)
+          (else                         ; the arguments come in any order, and the call comes after them
+           (and (not (any? calls? (cdr e))) (every? (lambda (a) (one a #f)) (cdr e))
+                (if (calls? e) 'called 'nothing)))))
+  (define (clauses cs called?)
+    (cond ((null? cs) (if called? 'called 'nothing))
+          ((or (not (list? (car cs))) (null? (car cs)) (memq '=> (car cs))) #f)
+          ((eq? 'else (caar cs)) (all (cdar cs) called?))
+          (else (let ((r (one (caar cs) called?)))
+                  (and r
+                       (let ((this (all (cdar cs) (eq? r 'called))) (rest (clauses (cdr cs) (eq? r 'called))))
+                         (and this rest (if (memq 'called (list this rest)) 'called 'nothing))))))))
+  (not (all es #f)))
+(define (from p items) (cond ((null? items) '()) ((p (car items)) items) (else (from p (cdr items)))))
+(define (makers-in items) (map (lambda (i) (maker-of (item-form i))) (filter (kind? 'record) items)))
+(define (calling-items items sc)
+  (define makers (makers-in items))
+  (lambda (i) (and ((kind? 'expression 'value 'values) i) (calls-something? (item-expression i) makers sc))))
+(define (same-each-time? i)
+  (let ((e (item-expression i)))
+    (and ((kind? 'value) i) (or (form-of? e 'quote) (not (or (pair? e) (symbol? e)))))))
 (define (gets-another-value? i) (and (item-again i) ((kind? 'value 'values) i)))
 ;; What is wrong with an item that was marked, if it stands at the top or makes a record type.
 (define (look-at-the-mark! i b)
   (define x (if (pair? (item-names i)) (car (item-names i)) #f))
   (define (where)
-    (let ((k (or (any? (lambda (k) (and (cdr k) k)) kept) (car kept))))
-      (if (eq? 'elsewhere (car k)) "it is kept by other code that was checked"
-          (list "it is kept by" (code (car k))))))
+    (let ((k (or (any? (lambda (k) (and (cdr k) k)) kept) (and (pair? kept) (car kept)))))
+      (cond ((not k) "nobody knows who keeps one, and what is called here")
+            ((eq? 'elsewhere (car k)) "it is kept by other code that was checked")
+            (else (list "it is kept by" (code (car k)))))))
   (define (comes-back . line)
     (wrong (append '("a continuation can come back to a place before this, and then") line) (where)))
   (cond ((not (item-again i)))
@@ -184,3 +246,31 @@
 (define (only-again? x sc)
   (let ((d (defined-in-program x sc)))
     (and d (item-again (definition-item d)) (not (any? (lambda (p) (eq? x (cdr p))) assigned)))))
+
+;;; Libraries.  While b is loaded it calls a procedure of c, and a has put something into c that calls the
+;;; continuation which a keeps.  Then b is left, and never loaded to its end.  Neither a nor b can know
+;;; that, but who imports both can.
+(define (note-loaded! library imported)
+  (define own (filter (lambda (l) (assq l loaded)) imported))
+  (set! loaded
+        (cons (list library (once-each-item (append own (append-map (lambda (l) (second (assq l loaded))) own)))
+                    kept (and (null? kept) calls-at-the-top?))
+              loaded)))
+(define (look-at-loading! imported)
+  (define all
+    (once-each-item (append-map (lambda (l) (let ((e (assq l loaded))) (if e (cons l (second e)) '()))) imported)))
+  (define (uses a) (second (assq a loaded)))
+  (define (bad? a b)                    ; what have the two in common?
+    (and (pair? (third (assq a loaded))) (fourth (assq b loaded))
+         (not (memq b (uses a))) (not (memq a (uses b)))
+         (any? (lambda (c) (and (memq c (uses b)) c)) (uses a))))
+  (for-each (lambda (b)
+              (any? (lambda (a)
+                      (let ((c (bad? a b)))
+                        (if c (complain (list (code (library-name a)) "keeps a continuation, and" (code (library-name b))
+                                              "calls something while it is loaded.  Both use" (code (library-name c))
+                                              "so it can happen that" (code (library-name b)) "is left for ever")
+                                        "do not call anything in a library while it is loaded"))
+                        c))
+                    all))
+            all))

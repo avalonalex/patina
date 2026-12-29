@@ -355,6 +355,8 @@ kept.scm: a continuation can come back to a place before this, and the
     gallery the-record-type-is-made-again
 kept.scm: a continuation can leave this
     gallery a-form-that-is-left-for-ever
+kept.scm: keeps a continuation, and
+    systems
 known.scm: nothing has this type
     unknown
 known.scm: has no value here

@@ -21,7 +21,7 @@
   (let ((new (own-name x))) (set! names-of-others names-made) new))
 (define (begin-files! home)             ; home: ((library name ...) ...), of standard Scheme
   (set! libraries home) (set! names-of-others 0) (set! not-known '()) (set! unchecked '())
-  (set! keepers '())
+  (set! loaded '())
   (set! nothing-there '())
   (set! places '()))
 (define (end-files!) (begin-files! '()))
@@ -194,15 +194,17 @@
 ;;; that was only believed.
 (define (look-at-part name sets exports lines forms find k)
   (set! only-believed '()) (set! kept-elsewhere '()) (set! loads? (pair? name)) (set! groups '())
-  (let* ((new #f) (with 0) (without 0)
+  (let* ((new #f) (imported-now '()) (with 0) (without 0)
          (n (complaints-of
              (lambda ()
                (let* ((found (import-all sets find))
                       (imported (map (lambda (s)
                                        (let ((l (find (library-in s))))
-                                         (if (assq l keepers) (set! kept-elsewhere (append (cdr (assq l keepers)) kept-elsewhere)))
+                                         (if (assq l loaded) (set! kept-elsewhere (append (third (assq l loaded)) kept-elsewhere)))
                                          l))
                                      sets))
+                      (noted (set! imported-now imported))
+                      (loading (parameterize ((place (cons 'import sets))) (look-at-loading! imported)))
                       (sc (look-at-program (append lines forms)
                                            (lambda ()
                                              (see-imports! found imported (letters-in (append lines forms)))))))
@@ -220,7 +222,7 @@
                      (set! new (part-as-library name exports sc found imported forms lines)))))
              forms)))
     (set! names-of-others (max names-made names-of-others))
-    (if (and (pair? kept) new) (set! keepers (cons (cons new kept) keepers)))
+    (if new (note-loaded! new imported-now))
     (set! kept-elsewhere '()) (set! groups #f)
     (k (and (= n 0) new) n with without
        (if (and (= n 0) new) (length (filter nobody-knows? (map cdr (library-exports new)))) 0)

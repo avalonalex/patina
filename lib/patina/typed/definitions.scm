@@ -112,7 +112,7 @@
                   vs (append-map (lambda (i) (definitions-of i b types)) forms))
         (if top? (set-home-scope! home-now (scope-names sc)))
         b))
-    (if (not top?) (mark-those-that-run-again! items #f sc))
+    (if (not top?) (mark-in-a-body! items sc))
     (for-each (lambda (e v)
                 (if (and (any? (lambda (i) (and (memq (car e) (item-names i)) (gets-another-value? i))) forms)
                          (not (variable-holds v)))

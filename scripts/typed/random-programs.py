@@ -570,6 +570,11 @@ def comes_back(rnd):
     where = 'again: %s %s %s' % (show(how), show(test), show(use))
     if at_the_top: return where, before + parts
     if rnd.random() < .5: return where, before + [['let', [], *parts]]
+    if rnd.random() < .5:               # here nothing says that a continuation is kept, where the body is looked at
+        parts = [['define', 'start', ['take']]] + then + used + end
+        return where, before[:-2 if take[0] == 'ask' else None] + [
+            [':', 'whole', ['->', ['->', 'Any'], 'Any']], ['define', ['whole', 'take'], *parts],
+            *(before[-2:] if take[0] == 'ask' else []), ['whole', ['lambda', [], take]]]
     return where, before + [[':', 'whole', ['->', 'Any']], ['define', ['whole'], *parts], ['whole']]
 
 def changed(program, rnd, others=(), planted=False):

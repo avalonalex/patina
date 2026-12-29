@@ -1422,20 +1422,28 @@ A loop is no procedure, also when somebody stores it: so a call/cc in it is take
 in kept.scm
 - (append (look (third e) #f) (each (cdr (cddr e)) #t)))
 + (append (look (third e) #f) (each (cdr (cddr e)) #f)))
-(: back (U #f (-> Any Nothing))) (define back #f)
+(import (scheme base) (scheme write) (patina typed))
+(typed
+  (: back (-> Any Any)) (define back (lambda (v) 0))
+  (: go (-> Any Any)) (define (go v) (back v))
   (: f (-> Integer Any)) (define f (lambda (i) 1))
-  (: old (-> Any)) (define old (lambda () 0))
-  (: p (-> Any))
-  (define (p)
-    (: y Any) (define y (f 1))
-    (if (string? y) (set! old (lambda () (string-length y))))
-    (let ((k back)) (set! back #f) (if k (k 5)))
-    (old))
+  (: ask (-> Any)) (define (ask) (f 1))
+  (: later (-> Integer)) (define later (lambda () 0))
+  (: later! (-> (-> Integer) Void)) (define (later! f) (set! later f))
+  (: run (-> Integer)) (define (run) (later))
+  (: count Integer) (define count 0)
+  (: more (-> Integer)) (define (more) (set! count (+ count 1)) count)
   (let loop ((i 0))
     (: loop (-> Integer Any))
     (set! f loop)
-    (if (= i 0) 1 (call/cc (lambda (k) (set! back k) "tea"))))
-  (p)
+    (if (= i 0) 1 (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)))))
+(typed
+  (use ask more later!)
+  (: y Any) (define y (ask))
+  (: x (U Integer String)) (define x (if (= 1 (more)) 5 "a"))
+  (if (integer? x) (later! (lambda () (+ x 1)))))
+(typed (use go more) (if (< (more) 3) (go 1)))
+(typed (use run) (write (run)))
 
 # a-form-that-has-not-come-to-its-end
 A form runs once more and has not come to its end before, so its variables are taken for new ones.
@@ -1457,3 +1465,55 @@ in known.scm
     (if (string? y) (keep (lambda () (string-length y))))
     (go)
     (write (go))))
+
+# who-knows-what-it-calls
+A procedure calls what somebody gives it, and nobody asks whether a continuation is taken there and comes back.
+in definitions.scm
+- (if (not top?) (mark-in-a-body! items sc))
++ (if #f #f)
+(: old (-> Any)) (define old (lambda () 0))
+  (: first? Boolean) (define first? #t)
+  (: size-of (-> (-> Any) (-> Any) Any))
+  (define (size-of ask again)
+    (define y (ask))
+    (if (string? y) (set! old (lambda () (string-length y))))
+    (if first? (begin (set! first? #f) (again)))
+    (old))
+  (: back (-> Any Any)) (define back (lambda (v) 0))
+  (size-of (lambda () (ann (call/cc (lambda (k) (set! back k) "tea")) Any)) (lambda () (back 5)))
+
+# it-is-read-before-and-not-after
+A variable is read after something was called, and that is taken for as good as before.
+in kept.scm
+- (called? #f)
++ (#f #f)
+(: first? Boolean) (define first? #t)
+  (: size-of (-> (-> Any) (-> Any) Any))
+  (define (size-of ask again)
+    (define y (ask))
+    (if (string? y) (begin (again) (string-length y)) 0))
+  (: back (-> Any Any)) (define back (lambda (v) 0))
+  (: on (-> Any Any)) (define on (lambda (v) 0))
+  (size-of (lambda () (ann (call/cc (lambda (k) (set! back k) "tea")) Any))
+           (lambda ()
+             (ann (call/cc (lambda (k) (set! on k) 0)) Any)
+             (if first? (begin (set! first? #f) (back 5)))))
+  (on 0)
+
+# a-procedure-above-reads-it
+A procedure that is defined before a variable reads it, and only what comes after is looked at.
+in kept.scm
+- (any? (lambda (x) (or (elsewhere? x (cdr l))
+-                       (read-later? x (map item-expression (cdr l)) makers sc)))
++ (any? (lambda (x) (read-later? x (map item-expression (cdr l)) makers sc))
+(: old (-> Any)) (define old (lambda () 0))
+  (: first? Boolean) (define first? #t)
+  (: size-of (-> (-> Any) (-> Any) Any))
+  (define (size-of ask again)
+    (define (note) (if (string? y) (set! old (lambda () (string-length y)))))
+    (define y (ask))
+    (note)
+    (if first? (begin (set! first? #f) (again)))
+    (old))
+  (: back (-> Any Any)) (define back (lambda (v) 0))
+  (size-of (lambda () (ann (call/cc (lambda (k) (set! back k) "tea")) Any)) (lambda () (back 5)))

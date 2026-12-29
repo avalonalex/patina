@@ -1771,6 +1771,24 @@
      "main.scm:2:9: in (b)"
      "   (b) was refused, so nobody looks at what imports it"
      "main.scm: refused, 1 complaint")
+  (refused "two libraries that know nothing of each other" ("main.scm")
+     (("c.sld" "(define-library (c) (export hook set-hook) (import (scheme base) (patina typed notation))"
+       " (begin (: h (-> Any)) (define h (lambda () 0)) (: hook (-> Any)) (define (hook) (h))"
+       "  (: set-hook (-> (-> Any) Void)) (define (set-hook f) (set! h f))))")
+      ("a.sld" "(define-library (a) (export) (import (scheme base) (c) (patina typed notation))"
+       " (begin (: back (U #f (-> Integer Nothing))) (define back #f)"
+       "  (: x Integer) (define x (call/cc (lambda (k) (set! back k) 1)))"
+       "  (set-hook (lambda () (let ((k back)) (set! back #f) (if k (k 5) 0))))))")
+      ("b.sld" "(define-library (b) (export z) (import (scheme base) (c) (patina typed notation))"
+       " (begin (hook) (define z 7)))")
+      ("main.scm" "(import (scheme base) (scheme write) (a) (b))" "(write (+ z 1))"))
+     "c.sld (c): accepted; 3 procedures with type lines"
+     "a.sld (a): accepted"
+     "b.sld (b): accepted"
+     "main.scm:1:9: in (import (scheme base) (scheme write) (a) (b))"
+     "   (a) keeps a continuation, and (b) calls something while it is loaded.  Both use (c) so it can happen that (b) is left for ever"
+     "   do not call anything in a library while it is loaded"
+     "main.scm: refused, 1 complaint")
   (refused "a believed procedure keeps it" ("b.scm" "b.types")
      (("b.scm" "(import (scheme base))" "(define back #f)"
        "(define (ask) (call/cc (lambda (k) (vector-set! kept 0 k) 1)))" "(define kept (vector #f))" "(define x (ask))")
