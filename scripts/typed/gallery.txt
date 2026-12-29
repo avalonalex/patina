@@ -1606,8 +1606,8 @@ in steady.scm
 # a-quote-in-a-template-of-a-believed-procedure
 What stands behind a quote is data, also in a template.  But there it can have code in it.
 in front.scm
-- ((form-of? e 'quasiquote) (code-in e))
-+ (#f #f)
+- ((form-of? e 'quasiquote 'case) (code-in e))
++ ((form-of? e 'case) (code-in e))
 == b.types
 (believe f (-> Integer))
 == b.scm
