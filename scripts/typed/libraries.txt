@@ -2,7 +2,7 @@ The code of lib/ and examples/ that has a file of types, and what the types find
 this.
 
 # r6rs/lists
-accepted; 14 procedures with type lines; 1 without.  4 believed.  Passed on by rnrs/lists.
+accepted; 14 procedures with type lines; 1 without.  5 believed.  Passed on by rnrs/lists.
 right
 (define words '(1 "one" 2 "two"))
 (apply string-append (filter string? words)) => "onetwo"
@@ -18,6 +18,13 @@ right
 (list (member "b" '("a" "b")) (memv 3 '(1 3)) (memq 'c '(a b)) (assoc "x" '(("x" 1))) (assv 2 '((1 a) (2 b))) (assq 'b '((a 1) (b 2)))) => (("b") (3) #f ("x" 1) (2 b) (b 2))
 (list (cons* 1) (cons* 1 '(2)) (cons* 1 2 '(3 4)) (cons* 1 2 3 '(4)) (cons* 1 "a" 'b)) => (1 (1 2) (1 2 3 4) (1 2 3 4) (1 "a" . b))
 (+ (car (cons* 1 "a" 'b '())) (string-length (cadr (cons* 1 "a" 'b '())))) => 2
+(+ (car (cons* 1 2 3 4 5 6 '(7))) (length (apply list (cdr (list 1 2 3))))) => 3
+(: joined (-> (Listof Any) Any))
+(define (joined l) (if (pair? l) (apply cons* l) l))
+(list (cons* 1 2 3 4 5 6 '(7)) (joined '(1 2 (3)))) => ((1 2 3 4 5 6 7) (1 2 3))
+(list (for-all < '(1 2) '(3 4) '(5 6)) (exists (lambda (a s n) (= a (string-length s) n)) '(1 2) '("a" "b") '(2 2))) => (#t #f)
+(fold-left (lambda (sum price n s) (+ sum (* price n) (string-length s))) 0 '(3 5) '(2 1) '("a" "bc")) => 14
+(fold-right (lambda (x y z rest) (cons (+ x y z) rest)) '() '(1 2) '(10 20) '(100 200)) => (111 222)
 (map even? (filter number? words)) => (#f #t)
 wrong
 (string-append "a" (find string? '(1 2))) => (find string? '(1 2)) is #f and has to be String
@@ -31,6 +38,8 @@ wrong
 (for-all string-length '(1 2)) => string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> (U 1 2) Any)
 (for-all even? 5) => 5 has to be (Listof Integer)
 (for-all < '(1 2) '(3)) => I cannot see that (<= (length '(1 2)) (length '(3)))
+(for-all < '(1 2) '(3 4) '(5)) => I cannot see that (<= (length '(1 2)) (length '(5)))
+(string-append "a" (cons* 1 2 3 4 5 '(6))) => (cons* 1 2 3 4 5 '(6)) is (Pairof 1 Any) and has to be String
 (fold-left (lambda (sum price n) (+ sum (* price n))) 0 '(3 5) '(2)) => I cannot see that (<= (length '(3 5)) (length '(2)))
 (remp 5 '(1 2)) => 5 has to be (-> (U 1 2) Any)
 (vector-ref (vector 1 2) (length (cons* 1 '(2)))) => I cannot see that
@@ -283,7 +292,7 @@ in srfi/60.sld
 = nobody knows how many elements bools has, and this does not take any number of Any
 
 # srfi/128
-accepted; 51 procedures with type lines; 5 without.  15 believed.  Passed on by scheme/comparator.
+accepted; 49 procedures with type lines; 5 without.  17 believed.  Passed on by scheme/comparator.
 right
 (define-record-type point (make-point x y) point? (x point-x) (y point-y))
 (: make-point (-> Real Real point))

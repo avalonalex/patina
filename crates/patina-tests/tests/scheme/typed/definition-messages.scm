@@ -583,6 +583,25 @@
     (define-record-type b (make-b) b?)
     (a-it (make-b))))
 
+(test-group "one mistake, and one complaint"
+  (says ("x: in (: x Foo)" "   there is no type with this name: Foo")
+    (: x Foo) (define x 1) (set! x 2))
+  ;; what was counted for a look that has ended in the middle does not count for the rest
+  (says ("g: in (string-length 5)" "   5 has to be String")
+    (: run (case-> (-> (-> Integer Any) Any) (-> (-> String Any) Any) (-> (-> Symbol Any) Any)))
+    (define (run f) #f)
+    (define-syntax many
+      (syntax-rules ()
+        ((_ e) (begin (many e e) (many e e) (many e e) (many e e) (many e e) (many e e)))
+        ((_ e f) (begin (many e f e) (many e f e) (many e f e) (many e f e) (many e f e) (many e f e)))
+        ((_ e f g) (begin e f g e f g e f g e f g e f g e f g))))
+    (: g (-> Integer))
+    (define (g)
+      (let ((x 1))
+        (run (lambda (q) (string-length 5) (set! x "s")))
+        (many (string-append "a" "b"))
+        5))))
+
 ;; Many procedures without type lines, and each calls the next one.  Then the looks at them are
 ;; inside one another, and this has to end somewhere.  A type line ends it too.
 (test-group "long programs"

@@ -271,6 +271,8 @@ files.scm: in #2
     unknown
 forms.scm: one of these has a type line already
     form
+forms.scm: is
+    test
 forms.scm: is the name of a loop, and cannot be assigned
     careful
 forms.scm: does not always give the same number of values
@@ -279,7 +281,7 @@ forms.scm: has to be a parameter object
     gallery a-parameter-that-is-none
 front.scm: a typed form exports this, so it needs its type line there
     unknown
-front.scm: this is defined here, and it is no procedure: give it a type
+front.scm: more than its type line says can be believed only of a proce
     careful
 front.scm: nobody looks at
     gallery believed-and-assigned

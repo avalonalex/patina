@@ -133,6 +133,34 @@
      "    a.types:1:1: (believe v String)"
      "main.scm:1:23: in (a)"
      "   (a) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "nor more than the type line of a variable says" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define f (let ((n 1)) (lambda (x) (if (integer? x) (+ x n) 0))))"
+       "(f 1)")
+      ("main.types" "(: f (-> Integer Integer))"
+       "(believe f (-> Any Integer))"))
+     "main.types:2:1: in (believe f (-> Any Integer))"
+     "   more than its type line says can be believed only of a procedure, and this is none"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Any Integer))")
+  (refused "it cannot give another value to what it imports" ("main.scm")
+     (("data.sld" "(define-library (data) (export l) (import (scheme base)) (begin (define l (list 1 2))))")
+      ("data.types" "(: l (Listof Integer))")
+      ("a.sld" "(define-library (a) (export f) (import (scheme base) (data))"
+       "  (begin (define (f x) (set! l '()) x)))")
+      ("a.types" "(believe f (-> Integer Integer))")
+      ("main.scm" "(import (scheme base) (data) (a))"
+       "(if (pair? l) (begin (f 1) (car l)))"))
+     "data.sld (data): accepted"
+     "a.sld:2:24: f: in (set! l '())"
+     "   l is defined outside, and cannot be assigned here"
+     "a.sld (a): refused, 1 complaint"
+     "  nobody has checked this:"
+     "    a.types:1:1: (believe f (-> Integer Integer))"
+     "main.scm:1:30: in (a)"
+     "   (a) was refused, so nobody looks at what imports it"
      "main.scm: refused, 1 complaint"))
 
 (test-group "what a library lets others see"

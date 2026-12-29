@@ -40,13 +40,14 @@
   '("the type of this grows and grows: give it a name with define-type, and say it with ann or a"
     "type line"))
 
+(define (not-from-here! x b)            ; b: what is known of it
+  (wrong (if b (list (code x) "is defined outside, and cannot be assigned here")
+             (list "I know no variable" (code x)))
+         (and (not b) (about-unknown x))))
 (define (look-at-set! e sc want)
   (let* ((x (second e)) (b (lookup x sc)) (v (and b (eq? 'variable (car b)) (second b)))
          (d (and v (variable-definition v))) (type (and d (definition-line d))))
-    (if (not v)
-        (wrong (if b (list (code x) "is defined outside, and cannot be assigned here")
-                   (list "I know no variable" (code x)))
-               (and (not b) (about-unknown x))))
+    (if (not v) (not-from-here! x b))
     (if d (use! x d))
     (let* ((r (one-value-of (third e) (new-value v type (third e) sc))) (sc (learn r sc)))
       (if (not (good? r (variable-holds v) sc))

@@ -3944,7 +3944,8 @@ should be. But it learned of an assignment only by looking at one. So it took `l
 assigns, and in the whole program it relied on the 5 that stands in its definition. And somewhere else there was a
 `(trust f (-> Any Integer))`. That was true, since `f` gives a number for everything. It brought a string into that
 branch, and `(quotient 10 limit)` divided by 0. Now all assignments are noted before anything else happens, wherever
-they stand.
+they stand. And a `trust` can say more about what a procedure gives, but no longer that it takes more than its type
+says. What it would do with that, nobody has seen.
 
 **A rule stands in two places, and in one of them something is missing.** `(max)` was refused, since `max` needs a
 number. `(apply max l)` was accepted, also if `l` can be empty. A direct call was looked at by a rule of its own, and
@@ -4394,7 +4395,7 @@ program for most of them, which is accepted and fails:
 | Untyped code calls what no guard protects | what a plain `(typed ...)` defines can be called from outside with anything. So can the maker of its records: `(make-span 10 3)` gives a span that typed code could not make ([chapter 9](#two-fields-that-belong-together)), and then the guard of an exported `width` only asks `span?`. If the maker is exported too, its arguments are looked at |
 | Untyped code gives one vector to typed code twice, as two things, or a record that can be changed | one exported procedure keeps a vector of integers for later, and another one, with the type `(-> (Vectorof Any) Void)`, fills any vector with `'()`. Typed code cannot give the same vector to both ([chapter 7](#7-things-that-change)). The outside can, and no guard finds anything wrong |
 | A procedure gets out where no guard looks | it is thrown with `raise`, lies in a list that goes out as `Any`, or is given to a procedure from outside that `believe` names, or to `eval`. Then the outside can call it with anything. And with how many arguments a procedure from outside may be called, no guard can see |
-| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. If they let a procedure take more than its type line says, nobody has looked at what it does with that. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
+| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. In a file of types, a `believe` can let a procedure take more than its type line says, and nobody has looked at what it does with that. A `trust` can do so only with a value of which nothing is known, as one with the type `Any`. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
 | A program changes a constant, such as a string that stands in it, or one that `symbol->string` has returned | standard Scheme does not allow it, and not every system notices |
 | Untyped code gives a name another value | with `set!`, or by defining it again. What came through `use` keeps its type, and what was checked in a plain `(typed ...)` calls the new one. (A typed form that does this is refused, and what stands in a `(typed (export ...) ...)` cannot be reached from outside) |
 | An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant |
@@ -4671,7 +4672,7 @@ And this is good to know before one begins:
 | `(: name type)` | the type of `name`. It stands before or after the definition. At the start of the body of a loop, or of a `letrec`, it can also be about one of its variables |
 | `(define-type name type)` | a name for a type. With `(define-type (name A B) type)` it takes types. Without a `type`, nothing but the name is known of it, as for [the values of a library that has no types](#the-other-way-round) |
 | `(ann e type)` | the value of `e`. *The checker* has to see that it is in this type. What it knows of the value already it does not forget. If a new vector is to hold more later, the type goes around the whole: `(ann (make-vector 2 #f) (Vectorof (U #f Integer)))` |
-| `(trust e type)` | the value of `e`. *You* say that it is in this type. If it is a procedure, you also say that all is right inside of it, with everything that it may be given then. The file checker counts it in its summary |
+| `(trust e type)` | the value of `e`. *You* say that it is in this type. Of a procedure you can say what it gives, but not that it takes more than its own type says. If nothing is known of the value, as in `(trust x (-> Integer Integer))` for an `x` with the type `Any`, then there is only your word. The file checker counts it in its summary |
 | `(assert test)` | *the program* looks, when it runs, and stops with an error if it is not so. After it the checker knows the test. It costs what the test costs, each time |
 | `(believe name type)` | the type of something that is defined elsewhere, in code that nobody has checked. The file checker counts it too. With `by rule` at its end, the type is computed for each call ([chapter 13](#13-types-that-are-computed)) |
 | `(define-lemma name type by theorem)` | [chapter 15](#15-a-proof-where-the-machine-gives-up). It needs `(patina typed proof)` as well |
@@ -4794,7 +4795,7 @@ This is a list that a test keeps, in
 procedure with values from the borders of its types, on every system: with 0 and with a very large number, the empty
 list, the last character, a port that is closed. What comes out has to be in the type of the result. If a call fails,
 there has to be a row for it in this list, and the row says for exactly which arguments. And if a row is never needed,
-that is an error too. If you give a type to a procedure of your own, with `trust`, the same question helps: which
+that is an error too. If you give a type to a procedure from elsewhere, with `believe`, the same question helps: which
 values of this type does it *not* take?
 
 What the types say depends on the procedure:
@@ -4965,9 +4966,10 @@ the new vector is, has been seen. That its elements come from the old one is bel
 
 The second line can also let in more than the first one. Say the first is for an `Integer` and the second for `Any`,
 and the procedure begins with `(if (string? x) ...)`. By the first line nothing gets into that branch, so nobody looks
-at it. By the second line something does. So the second line says that this branch is right, too, and the same goes
-for a `trust` that lets a procedure take more than its type line says. Of such a branch the checker knows only one
-thing: which variables it assigns. They need a type line, like all others that are assigned.
+at it. By the second line something does. So the second line says that this branch is right, too. Of such a branch the
+checker knows only one thing: which variables it assigns. They need a type line, like all others that are assigned.
+Only a file of types can do this. In a program, a `trust` that lets a procedure take more than its type says is
+refused.
 
 **What it refuses.** It has the same rule as everywhere: if the systems do not agree, the answer is no. For files that
 is above all:
@@ -5112,12 +5114,12 @@ Ten of the libraries that Patina ships have a file of types beside them, and fiv
 
 | library | what it is for | type lines | believed |
 |---|---|---|---|
-| `(r6rs lists)`, also as `(rnrs lists)` | `find`, `filter`, `partition`, `fold-left` and others | 14 | 4 |
+| `(r6rs lists)`, also as `(rnrs lists)` | `find`, `filter`, `partition`, `fold-left` and others | 14 | 5 |
 | `(srfi 33)`, `(srfi 60)` | the bits of a number, in two older ways | 10 | 0 |
-| `(srfi 128)`, also as `(scheme comparator)` | comparing and hashing | 69 | 15 |
+| `(srfi 128)`, also as `(scheme comparator)` | comparing and hashing | 67 | 17 |
 | `(srfi 141)`, also as `(scheme division)` | the many ways to divide whole numbers | 16 | 0 |
 | `(srfi 142)`, `(srfi 151)`, also as `(scheme bitwise)` | the bits of a number | 35 | 8 |
-| `(srfi 143)`, also as `(scheme fixnum)` | small whole numbers | 27 | 1 |
+| `(srfi 143)`, also as `(scheme fixnum)` | small whole numbers | 28 | 1 |
 | `(gleckler vector-edit)` | taking parts out of vectors | 2 | 1 |
 | `(patina bitvector)` | vectors of bits | 9 | 3 |
 
@@ -5145,10 +5147,11 @@ folder by itself. In Scheme one has to say where the libraries are:
 ```text
 lib/r6rs/lists.sld (r6rs lists): accepted; 14 procedures with type lines; 1 without
   nobody has checked this:
-    lib/r6rs/lists.types:23:1: (believe for-all (All (A B) (case-> (-> (-> A Any) (Listof A) ...) ...)))
-    lib/r6rs/lists.types:26:1: (believe exists (All (A B) (case-> (-> (-> A Any) (Listof A) ...) ...)))
-    lib/r6rs/lists.types:29:1: (believe fold-left (All (A B C) (case-> (-> (-> B A B) B (Listof ...) ...) ...)))
-    lib/r6rs/lists.types:32:1: (believe fold-right (All (A B C) (case-> (-> (-> A B B) B (Listof ...) ...) ...)))
+    lib/r6rs/lists.types:18:1: (believe cons* (All (A B C D E) (case-> (-> A A) (-> A B (Pairof ...)) ...)))
+    lib/r6rs/lists.types:30:1: (believe for-all (All (A B C) (case-> (-> (-> A Any) (Listof ...) ...) ...)))
+    lib/r6rs/lists.types:36:1: (believe exists (All (A B C) (case-> (-> (-> A Any) (Listof A) ...) ...)))
+    lib/r6rs/lists.types:42:1: (believe fold-left (All (A B C D) (case-> (-> (-> B A B) B (Listof ...) ...) ...)))
+    lib/r6rs/lists.types:48:1: (believe fold-right (All (A B C D) (case-> (-> (-> A B B) B (...) ...) ...)))
 lib/rnrs/lists.sld (rnrs lists): accepted
 examples/typed/first-number.scm:8:10: in (+ 10 (find number? mixed))
    (find number? mixed) can be #f and has to be Number
@@ -5160,18 +5163,22 @@ Both procedures look for something. That `filter` gives nothing but strings here
 `string?`, and so `string-append` may have them. And `find` may find nothing. In this list there is a number, but
 nobody has looked.
 
-**What is believed?** Each of the 32 lines with `believe` is one more thing that can be wrong, so it is good to know
-where they come from. For 18 the procedure is written in Rust, and the checker cannot read that. For 7 there is a type
-line beside it, as above. And 7 stand for something that these types cannot say. For example, a comparator for
+**What is believed?** Each of the 35 lines with `believe` is one more thing that can be wrong, so it is good to know
+where they come from. For 18 the procedure is written in Rust, and the checker cannot read that. For 8 there is a type
+line beside it, as above. And 9 stand for something that these types cannot say. For example, a comparator for
 everything gives each kind of value a number, and chooses the procedure for a kind by that number.
 
-Nobody checks these lines, so they are asked. [`lines.scm`](../scripts/typed/lines.scm) calls each procedure that a
-library exports a few thousand times, with random values that its line allows, and looks whether the line tells the
-truth. On its first day it found two mistakes. `fold-left` and its relatives take two lists, and their lines did not
-say that these have to be of the same length. And a comparator for strings asks a procedure for the length of each.
-Its line allowed one that gives less than the real length, and so also one that gives another number each time. With
-that one the comparison looks for a letter that is not there. The lines ask for more now. **A line that is only
-believed can be wrong like any other, and nobody tells you. So ask.**
+Nobody checks these lines, so they are asked. [`lines.scm`](../scripts/typed/lines.scm) calls each of the procedures a
+few thousand times, with random values that its line allows, and looks whether the line tells the truth. On its first
+day it found two mistakes. `fold-left` and its relatives take two lists, and their lines did not say that these have
+to be of the same length. And a comparator for strings asks a procedure for the length of each. Its line allowed one
+that gives less than the real length, and so also one that gives another number each time. With that one the
+comparison looks for a letter that is not there. The lines ask for more now.
+
+But it asked only what a library exports. Somebody who then read all lines found five more that were false. One of
+them said that every value has a record type, and that is so for records only. These five were about procedures that
+are used only inside of their library, and there nobody called them with anything that they do not take. Now they are
+asked too. **A line that is only believed can be wrong like any other, and nobody tells you. So ask.**
 
 And if a line and a procedure do not agree, the line may be the one that is right. `bit-set?` asks for one bit of a
 number, and its line allows every position. Somebody who was looking for a wrong line tried `(bit-set? (expt 2 60)
@@ -5257,6 +5264,7 @@ chapters 12, 13 and 15 in `check-own-tests.scm`, `check-computed.scm` and `check
 | `this takes 1 argument and gets 2` | the number is wrong. With `by its type` before it: the procedure could take two, and its type line does not say so | correct the call, or the type line |
 | `what is called here is Any and nobody knows what it takes` | it may be no procedure. And if it is one, nobody has said what one may give it | say it where it comes from: `(-> Integer Integer)` in the place of `Any` or `Procedure` |
 | `car is (All (A B) (-> (Pairof A B) A)) and has to be (-> Integer B)` | a procedure is given to somebody who will call it with something that it does not take. A letter such as `A` stands for a type that is chosen at each call ([chapter 6](#6-for-every-a)) | is it the right procedure? Is what it will be called with right, for example the list in a `map`? |
+| `f is (-> Integer Integer) and a trust cannot let it take more than that` | what `f` does with anything else, nobody has looked at | the `trust` goes around what `f` is given. Or a type line says that `f` takes more, and then its text is checked for that |
 | `no value fits here` | the checker had to find out what an `A` stands for, from a procedure of which nobody has said what it takes. And it found nothing that fits | say it: `(ann (lambda (n) ...) (-> Integer Integer))` |
 
 **About things that change:**
@@ -5271,6 +5279,7 @@ chapters 12, 13 and 15 in `check-own-tests.scm`, `check-computed.scm` and `check
 | `each call can give another value` | the same, for what a procedure gives | the same |
 | `if the vector is to hold this too, say so ...` | a vector holds what it was made with | say it where it is made, `(ann (vector 1 2) (Vectorof (U Integer String)))`, or in the type line that the vector comes from |
 | `who gets it can write into it` | for reading, this vector would do. But the one who gets it may write a `Real` into it, and you still take it for a vector of `Integer`s. The same goes for a record with a modifier | the type line of the vector says what it may hold: `(Vectorof Real)` |
+| `count is defined outside, and cannot be assigned here` | another form or a library has defined `count`, or it belongs to Scheme. All that uses it was checked without knowing of this | a procedure that does it, where `count` is defined |
 | `here a pair never changes` | typed code has no `set-car!` | a new list. Or a vector, or a record with a modifier |
 
 **What it wants to know:**
@@ -5291,6 +5300,13 @@ chapters 12, 13 and 15 in `check-own-tests.scm`, `check-computed.scm` and `check
 
 If something is wrong inside of what a macro has made, the complaint has two lines before it says what:
 
+```scheme
+(typed
+  (define-syntax add1
+    (syntax-rules () ((_ n) (+ n 1))))
+  (: f (-> String Any))
+  (define (f s) (add1 s)))
+```
 ```text
 f: in (add1 s)
    this stands for (+ s 1)
@@ -5343,6 +5359,7 @@ The first is what the program says, and the second what the macro has made of it
 | `(a b) was refused, so nobody looks at what imports it` | the complaints above this are about `(a b)` | correct these first |
 | `nobody looks at all of f then, and it needs n which comes further down` | there is a `believe` for `f`, so its text is not read, or only for what its type line lets in ([two lines for one procedure](#a-checker-for-files)). And something above the definition of `n` could call it | put `f` below `n` |
 | `nobody looks at f then, and it gives other values to n` | the same. But who reads the rest has to know what is put into `n` | a type line in place of the `believe`, and a `trust` inside, at the place where it is needed |
+| `more than its type line says can be believed only of a procedure, and this is none` | in the file of types, a variable has a type line and a `believe` | one of the two |
 | `this is exported, so it needs a type line` | others will use it, and they see only its type | `(: f (-> ...))`. If it is for nobody, take it out of the exports |
 | `it gets other values, and only its own library sees when` | an exported variable that is assigned | export a procedure that gives its value |
 | `car is imported, and the systems do not agree what it is if it is defined here too` | the program defines a name that it imports | `(except (scheme base) car)` in the import |
@@ -5613,8 +5630,8 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 
 | what | how many | |
 |---|---|---|
-| libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 137 right uses and 95 wrong ones |
-| type lines of these libraries, each asked with random values | 160 | that [found two mistakes](#libraries-that-have-types) |
+| libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 144 right uses and 97 wrong ones |
+| type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 138 | [chapter 17](#a-program-for-every-rule) |
 | places that say no, each with its reason | 296 | the same |
@@ -5632,8 +5649,7 @@ checker gave another answer there. Now it is written in another way. It happened
 
 ```bash
 scripts/typed/check-document.py --all-hosts       # this document, on all four
-scripts/typed/libraries.py                        # the libraries that have types
-find lib -name '*.types' | xargs target/release/patina scripts/typed/lines.scm 2    # is each of their lines true?
+scripts/typed/libraries.py                        # the libraries that have types, and whether each line is true
 scripts/typed/refusals.py --quick                 # does each place that says no have a reason?
 scripts/typed/gallery.py                          # the weakened checkers
 scripts/typed/random-programs.py 60               # changed programs, for 60 seconds
@@ -5659,7 +5675,7 @@ computing time on a laptop (an Apple M4 Pro), from a cold start:
 | and a heap sort and an insertion sort, with their types | 180 | 1.1 | 19 | 2.8 | 1.7 |
 | and the sudoku solver with 5 type lines | 170 | 1.9 | 41 | 5.5 | 3.4 |
 | and the same solver with 21 type lines | 185 | 0.7 | 6.8 | 1.3 | 0.9 |
-| and the ten libraries that have types | 1,520 | 2.0 | 44 | 8.9 | 3.6 |
+| and the ten libraries that have types | 1,600 | 2.0 | 44 | 8.9 | 3.6 |
 | `(patina typed notation)`, which has the words and no checker | 42 | 0.01 | 0.01 | 0.1 | 0.1 |
 
 The half second for loading is the price that one pays most often. With a faster start, for example by keeping the

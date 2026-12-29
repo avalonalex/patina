@@ -10,6 +10,7 @@ In the document:
   ```text              right after a scheme block: what that block prints, values included.  A long line may
                        be broken: what is indented by more than the line before goes on it.
   ```text Patina       the same, but the message is Patina's own: other systems are not asked.
+  ```text -            text that no block prints, with a reason beside it
   ```scheme FILE       code: this stands in FILE, but for line breaks.  FILE is a path in the
                        repository, or the name of a file in examples/typed/.  "..." alone on a
                        line stands for lines left out.  Lines that are the same are indented in
@@ -19,6 +20,7 @@ In the document:
 
 A refused (typed ...) ends with an error that says so; that line is left out here.
 Links are checked too: to a heading of the document, and to a file of the repository.
+The table of the libraries that have types has to give the numbers of lines in their files.
 And the checker of chapter 3, which is in a file for the reader, has to be the same in its test.
 PATINA is the binary (default: target/release/patina of this checkout).  --hosts also runs the
 sessions on Patina's tree-walker, and on chibi and Gauche if they are there; with --all-hosts a
@@ -32,6 +34,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PATINA = os.environ.get('PATINA', str(ROOT / 'target/release/patina'))
 FORTY_LINES = ('examples/typed/forty-lines.scm', 'crates/patina-tests/tests/scheme/typed/forty-lines.scm')
 MARK = '=-=-= block '
+OPTIONS = '--hosts --all-hosts --update --chapter --document --part'.split()
 QUIET = ''': define define-record-type define-syntax define-values define-type define-lemma believe trust import
            check-file check-files watch-loops! type-rule! set-prover! theorem def
            inductive axiom example check print reduce display newline for-each set! vector-set! begin'''.split()
@@ -79,9 +82,10 @@ def blocks_of(lines):
         elif line.startswith('```'): block.end = i; out.append(block); block = None
         else: block.lines.append(line)
     if block is not None: sys.exit('line %d: a block that never ends' % (block.start + 1))
-    for a, b in zip(out, out[1:]):
-        if a.runs and b.lang == 'text':
-            if not [l for l in lines[a.end + 1:b.start] if l.strip()]: a.text = b
+    for a, b in zip([Block('', '', 0), *out], out):
+        if b.lang != 'text' or b.arg == '-': continue
+        if a.runs and not [l for l in lines[a.end + 1:b.start] if l.strip()]: a.text = b
+        else: sys.exit('line %d: no block prints this' % (b.start + 1))
     return out
 
 def forms(source):
@@ -167,8 +171,22 @@ def bad_links(document, lines):
         elif heading and heading not in headings(path): out.append((m, 'there is no such heading'))
     return [(text.count('\n', 0, m.start()) + 1, m.group(1), why) for m, why in out]
 
+def wrong_numbers(lines):
+    """The rows of the table of libraries that do not say how many lines their files of types have."""
+    files = {f.with_suffix(''): [len(re.findall(r'(?m)^\(%s ' % word, f.read_text(encoding='utf-8'))) for word in (':', 'believe')]
+             for f in (ROOT / 'lib').rglob('*.types')}
+    start = lines.index('| library | what it is for | type lines | believed |') + 2
+    for i in range(start, len(lines)):
+        cells = [c.strip() for c in lines[i].split('|')[1:-1]]
+        if not cells: break
+        names = [ROOT / 'lib' / n.replace(' ', '/') for n in re.findall(r'`\(([^()]*)\)`', cells[0])]
+        counts = [files.pop(n) for n in names if n in files]
+        if [int(c) for c in cells[2:]] != [sum(c) for c in zip(*counts)]: yield i + 1, cells[0]
+    for name in files: yield start - 1, '%s is not in the table' % name.relative_to(ROOT / 'lib')
+
 def main():
     options = dict(a.partition('=')[::2] for a in sys.argv[1:])
+    if set(options) - set(OPTIONS): sys.exit('it knows ' + ' '.join(OPTIONS))
     document = pathlib.Path(options.get('--document', ROOT / 'docs/TYPED_LIBRARY.md'))
     lines = document.read_text(encoding='utf-8').split('\n')
     blocks, bad, updates = blocks_of(lines), 0, []
@@ -178,7 +196,10 @@ def main():
         for form in first:
             if form not in second: print('%s has nothing like this: %s' % (FORTY_LINES[1], form[:70])); bad += 1
         if '`(import %s)`' % PROMPT not in unbroken('\n'.join(lines)): print('the reader is told to import something else'); bad += 1
-    if '--chapter' in options: blocks = [b for b in blocks if options['--chapter'].lower() in b.chapter.lower()]
+        for line, name in wrong_numbers(lines): print('line %d: %s: these are not the numbers of its lines' % (line, name)); bad += 1
+    if '--chapter' in options:
+        blocks = [b for b in blocks if options['--chapter'].lower() in b.chapter.lower()]
+        if not blocks: sys.exit('no chapter with examples has this in its name: ' + options['--chapter'])
     hosts = [('Patina', [PATINA])]
     with tempfile.TemporaryDirectory() as only:         # what chibi and Gauche find of lib/, and nothing else
         os.mkdir(only + '/patina')

@@ -95,6 +95,15 @@
   (gives 10 (up-to 10))
   (blames "typed: argument 1 of up-to has to be (n : Integer where (: limit Integer) (<= n limit)), and it is" 11 (up-to 11)))
 
+(test-group "in a form that exports something, nothing is at the top"        ; see #1508
+  (typed (export four)
+    (define-syntax defm
+      (syntax-rules ()
+        ((_ f) (begin (define k "s") (: f (-> Integer))
+                      (define (f) (define-syntax k (syntax-rules () ((_) 4))) (k))))))
+    (defm four))
+  (gives 4 (four)))
+
 (test-group "a procedure is looked at when it is called"
   (typed (export twice tabulate compose keep choose run-twice)
     (: twice (-> (-> Integer Integer) (-> Integer Integer)))

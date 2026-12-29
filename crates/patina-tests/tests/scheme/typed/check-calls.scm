@@ -507,6 +507,28 @@
   (strict (define (f g) (g (values 1 (lambda (x) x)))) (f (lambda (x) 5)) 5)
   (good (define (f x) (x 5)) (f (values (lambda (x) x))) 5))
 
+;; B could be anything that number->string takes.  But exact-integer? finds only the Integers.
+(test-group "the largest type is not good for all"
+  (good (: map-those (All (A B C) (-> (-> A Any : B) (-> B C) (Listof A) (Listof C))))
+        (define (map-those p f l)
+          (cond ((null? l) '())
+                ((p (car l)) (cons (f (car l)) (map-those p f (cdr l))))
+                (else (map-those p f (cdr l)))))
+        (: go (-> (Listof Any) (Listof Any)))
+        (define (go l) (map-those exact-integer? number->string l))
+        (go (list 1 "b"))
+        ("1")))
+
+;; Each of these is looked at for more than one A, and with it all that is inside of it.
+(test-group "seven in each other"
+  (good (: l (Listof Integer)) (define l (list 1 2))
+        (: sel (All (A) (-> (-> A Any) (-> A Any) (Listof A) (-> A Any))))
+        (define (sel f g l) f)
+        (define-syntax in
+          (syntax-rules () ((_ e) (sel (lambda (x) (e 0)) (lambda (z) (integer? z)) l))))
+        ((in (in (in (in (in (in (in (lambda (x) 3)))))))) 1)
+        3))
+
 ;; Without type lines, what each of these gives was looked for again at each call: this took more
 ;; than 20 seconds (#1314, #1489).
 (test-group "clauses that call each other twice"

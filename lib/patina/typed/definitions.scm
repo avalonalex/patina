@@ -130,7 +130,7 @@
     (if ((kind? 'record) i) (wrong (list (code x) "belongs to a record type, and cannot be assigned")))
     (if (assq (definition-rule d) computed-rules)
         (wrong (list (code x) "has a type that a rule computes, and it is assigned somewhere")))
-    (if (and top? (not (definition-line d)))
+    (if (and top? (not (definition-line d)) (not (eq? 'broken (definition-state d))))     ; or its line is wrong
         (wrong (list (code x) "is assigned somewhere, and so it needs a type line here:"
                      (code (list ': x '...))))))
   (parameterize ((place (item-form i)) (whose (if top? (whose-item i) (whose))))

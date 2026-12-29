@@ -30,6 +30,7 @@
          (let ((read (items-of new)))
            (if groups (set! groups (map (lambda (form) (map item-form (items-of (list form)))) new)))
            (look-for-kept! read sc)     ; also where nobody else looks, because it is believed
+           (check-assigned! read sc)    ; and where by the types nobody gets
            (let* ((items (as-lines read)) (names '()))
              (check-lines! items sc) (begin-sources! items sc)
              (set! names (append (types-of-program items sc) (scope-names sc)))
@@ -52,7 +53,10 @@
                     (wrong "a typed form exports this, so it needs its type line there")))
                  ((not ((kind? 'procedure) d))
                   (parameterize ((place (item-form i)))
-                    (wrong "this is defined here, and it is no procedure: give it a type line")))
+                    (wrong (if (line-of i)
+                               '("more than its type line says can be believed only of a procedure, and this"
+                                 "is none")
+                               "this is defined here, and it is no procedure: give it a type line"))))
                  (else (parameterize ((place (item-form i))) (check-believed! d (line-of i) items))
                        (cond ((line-of i) => (lambda (line) (set-item-line! d line) (set! checked (cons line checked))))
                              (else (set! believed (cons d believed))))
@@ -83,9 +87,18 @@
           (next (cdr l) (or runs? (not (or ((kind? 'procedure 'line 'type 'belief 'record) (car l))
                                              (and ((kind? 'value) (car l))
                                                   (not (pair? (item-expression (car l)))))))))))))
+(define (check-assigned! items sc)      ; what is assigned here has to be defined here
+  (define (outside? x)
+    (and (not (defined-by x items)) (or (lookup x sc) (memq x hidden) (eq? x (without-number x)))))
+  (define (look e)
+    (if (and (form-of? e 'set!) (outside? (second e)))
+        (parameterize ((place e)) (catch (lambda () (not-from-here! (second e) (lookup (second e) sc))) report)))
+    (for-each look (code-parts e)))
+  (if (any? outside? assigned)
+      (for-each (lambda (i) (parameterize ((whose (whose-item i))) (look (item-expression i)))) items)))
 (define (code-parts e)                  ; all but what is data for sure
   (define (as-list e) (cond ((pair? e) (cons (car e) (as-list (cdr e)))) ((null? e) '()) (else (list e))))
-  (cond ((form-of? e 'quote) '()) ((form-of? e 'quasiquote) (code-in e)) (else (as-list (if (pair? e) e '())))))
+  (cond ((form-of? e 'quote) '()) ((form-of? e 'quasiquote 'case) (code-in e)) (else (as-list (if (pair? e) e '())))))
 (define (defined-by x items)
   (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) items))
 (define (needed-by i items)             ; the definitions of all that it mentions, and of what these do

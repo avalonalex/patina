@@ -6,10 +6,14 @@
 ;;; only as the line says.  For a line that is only believed, nobody else asks this.  For the others it
 ;;; is a test of the checker with real code.
 ;;;
-;;;     find lib -name '*.types' | xargs patina scripts/typed/lines.scm 2
+;;;     patina scripts/typed/lines.scm 2 lib/srfi/151.types
+;;;
+;;; This sees only what the library exports.  libraries.py makes copies that export all that has a line,
+;;; and runs this on them.
 ;;;
 ;;; What a type means is written down once more here, and nothing here knows how the checker works.  A
-;;; new kind of record needs an entry in `records`.  The exit status is 1 if a line is not true.
+;;; new kind of record needs an entry in `records`.  The exit status is 1 if a line is not true, or never
+;;; gave an answer.
 (import (scheme base) (scheme char) (scheme cxr) (scheme eval) (scheme file) (scheme process-context)
         (scheme read) (scheme time) (scheme write))
 
@@ -36,8 +40,13 @@
 (define (of name) (eval name library))
 (define (bound? name) (guard (e (#t #f)) (of name) #t))
 
-;;; An error with one of these texts is allowed.  Here no machine has room for the result.
-(define allowed '("exceeds the supported maximum"))
+;;; An error with one of these texts is allowed, for all procedures or for one.  No machine has room for the
+;;; result; SRFI 128 does not say which of two procedures, or of two records, comes first; and the last one
+;;; is there to stop a program.
+(define allowed '(("exceeds the supported maximum") ("has no order for these objects")
+                  ("index out of range" %check-index)))
+;;; This one changes what the others do.  They never end if the default comparator is registered in itself.
+(define not-asked '(comparator-register-default!))
 
 ;;; Values.  A number can be a size, or the number of places to shift.  So few integers are large, and
 ;;; no Natural is.
@@ -49,7 +58,8 @@
              (else (a-size)))))
     (if (= 0 (random 2)) n (- n))))
 (define anything '(Integer Real Boolean Symbol String Char Null Vector Bytevector (Listof Integer)
-                           (Pairof Symbol Integer) (Listof Any)))
+                           (Pairof Symbol Integer) (Listof Any) Record (-> Any Any)))
+(define-record-type point (make-point x) point? (x point-x))
 (define kinds                           ; a name, its test, and how to make one
   (list (list 'Any (lambda (v) #t) (lambda () (make (pick anything) '())))
         (list 'Integer exact-integer? a-number)
@@ -79,17 +89,26 @@
 ;;; Records: the name, the name of its test, how to make one, and what one is good for.  The last two
 ;;; get the types after the name, as in (comparator String).
 (define records
-  (list (list '<u1vector> 'u1vector?
-              (lambda () (apply (of 'u1vector) (make '(Listof (U 0 1)) '())))
+  (list (list 'Record '%record? (lambda () (make-point (a-size))) (lambda (v) #t))
+        (list 'RecordType '%record-type? (lambda () ((of '%record-type-of) (make-point 1))) (lambda (v) #t))
+        (list '<u1vector> 'u1vector?
+              (lambda ()
+                (apply (of 'u1vector)
+                       (let next ((n (a-size))) (if (= n 0) '() (cons (random 2) (next (- n 1)))))))
               (lambda (v) #t))
         (list 'comparator 'comparator?
-              (lambda types
+              (lambda types             ; what it gets has to have the type
+                (define type (if (pair? types) (car types) 'Any))
                 (define (text x) (let ((p (open-output-string))) (write x p) (get-output-string p)))
+                (define (checked f)
+                  (lambda args
+                    (if (not (every? (lambda (x) (in? x type '())) args)) (broken! (list 'comparator type) args))
+                    (apply f args)))
                 (if (= 0 (random 3))
                     (of 'default-comparator)
-                    ((of 'make-comparator) (lambda (x) (in? x (if (pair? types) (car types) 'Any) '())) equal?
-                                           (lambda (a b) (string<? (text a) (text b)))
-                                           (lambda (x) (string-length (text x))))))
+                    ((of 'make-comparator) (lambda (x) (in? x type '())) (checked equal?)
+                                           (checked (lambda (a b) (string<? (text a) (text b))))
+                                           (checked (lambda (x) (string-length (text x)))))))
               (lambda (c . types)
                 (define (one) (make (if (pair? types) (car types) 'Any) '()))
                 ((of 'comparator-test-type) c (one))
@@ -181,9 +200,10 @@
 
 ;;; A procedure for the library.  It looks at what it gets, and gives anything that its type allows.
 (define broken #f)                      ; how the library has called it, if not as its type says
+(define (broken! t args) (set! broken (list t "with" args)) (raise 'broken))
 (define calls 0)                        ; it could go on for ever
 (define (procedure-for t vs)
-  (define (wrong args) (set! broken (list t "with" args)) (raise 'broken))
+  (define (wrong args) (broken! t args))
   (let ((ps (map parts-of (if (eq? (car t) 'case->) (cdr t) (list t)))))
     (lambda args
       (set! calls (+ calls 1))
@@ -243,7 +263,9 @@
   (guard (e ((memq e '(no-value enough)) e)
             (broken (false! (list "called with" question) (cons "it calls" broken)))
             ((not (error-object? e)) (false! (list "called with" question) (list "raises" e)))
-            ((any? (lambda (text) (has? (error-object-message e) text)) allowed) 'allowed)
+            ((any? (lambda (a) (and (has? (error-object-message e) (car a)) (or (null? (cdr a)) (memq name (cdr a)))))
+                   allowed)
+             'allowed)
             (else (false! (list "called with" question) (list "fails:" (error-object-message e)))))
     (or (if (memq (name-of (meaning t)) '(-> case-> All)) (keeps? (of name) t '()) (in? (of name) t '()))
         (false! (list "called with" question) (cons "gives" answer)))))
@@ -261,25 +283,34 @@
     (call-with-input-file file
       (lambda (p) (let next ((x (read p))) (if (eof-object? x) '() (cons x (next (read p))))))))
   (define lines (filter (lambda (f) (memq (car f) '(: believe))) forms))
+  (define (for-nobody? l)               ; no value has the type Nothing
+    (let ((t (caddr l))) (and (pair? t) (eq? '-> (car t)) (memq 'Nothing (cdr t)) #t)))
+  (define (left-out? l) (memq (cadr l) not-asked))
   (define asked-lines '())
   (define all 0)
+  (define (say n words) (if (> n 0) (for-each display (list "; " n words))))
   (set! library (environment (library-of file)))
   (set! conditions (environment '(scheme base) '(scheme cxr) (library-of file)))
   (set! asked '())
   (set! types (map (lambda (f) (list (name-of (cadr f)) (rest-of-type (cadr f)) (caddr f)))
-                   (filter (lambda (f) (eq? 'define-type (car f))) forms)))
-  (set! asked-lines (filter (lambda (l) (bound? (cadr l))) lines))
+                   (filter (lambda (f) (and (eq? 'define-type (car f)) (pair? (cddr f)))) forms)))
+  (set! asked-lines (filter (lambda (l) (and (bound? (cadr l)) (not (for-nobody? l)) (not (left-out? l)))) lines))
   (for-each
    (lambda (l)
      (define end (+ (now) (/ seconds (length asked-lines))))
      (let next ((n 0) (good 0))
        (let ((r (and (< n 5000) (or (< n 20) (< (now) end)) (apply ask l))))
          (cond (r (next (+ n 1) (if (eq? r #t) (+ good 1) good)))
-               ((= good 0) (display "  never an answer: ") (write (cadr l)) (newline)))
+               ((= good 0)
+                (set! failures (+ failures 1))
+                (display "  never an answer: ") (write (cadr l)) (newline)))
          (set! all (+ all (if r 1 0))))))
    asked-lines)
-  (for-each display (list file ": " (length asked-lines) " lines asked, " all " calls; "
-                          (- (length lines) (length asked-lines)) " lines are for what is not exported"))
+  (for-each display (list file ": " (length asked-lines) " lines asked, " all " calls"))
+  (say (length (filter (lambda (l) (not (bound? (cadr l)))) lines)) " for what is not exported")
+  (say (length (filter for-nobody? lines)) " for what nobody may call")
+  (say (length (filter left-out? lines)) " that changes the others")
+  (if (null? asked-lines) (set! failures (+ failures 1)))
   (newline))
 
 (define-values (numbers files)
@@ -287,6 +318,7 @@
     (if (and (pair? l) (string->number (car l)))
         (next (cdr l) (cons (string->number (car l)) numbers))
         (values (reverse numbers) l))))
+(if (null? files) (error "lines.scm wants the names of files of types"))
 (if (> (length numbers) 1) (set! seed (cadr numbers)))
 (for-each (lambda (file) (ask-file file (if (pair? numbers) (car numbers) 2))) files)
 (display (if (= failures 0) "each line says what is so" "not every line is true"))

@@ -2,6 +2,7 @@
 ;; Most of these are only other names for procedures that take all numbers, and any number of them.  The
 ;; types say what the document of SRFI 143 allows, and so a call that leaves the fixnums is found.
 (believe fixnum? (-> Any Boolean : Integer / Nothing))
+(: fx-width (w : Integer where (< 0 w)))
 ;; For two numbers, a yes and a no say what those of < and so on say.  A loop with an index needs that.
 (: fx=? (case-> (-> (a : Integer) (b : Integer) (r : Boolean where (if r (= a b) (not (= a b)))))
                 (-> Integer Integer Integer * Boolean)))

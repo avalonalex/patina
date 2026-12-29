@@ -103,18 +103,21 @@
   (let ((before (work-so-far)))
     (begin-work!)
     (let ((x (thunk))) (begin-work!) (set! work before) (set! all-work (- all-work before)) x)))
-(define (with-little-time thunk)        ; for an extra look, that nobody has to wait long for
-  (let ((less (- work-limit 20000)))
-    (set! work (+ work less))
-    (let ((x (thunk))) (set! work (- work less)) x)))
+;; For an extra look, that nobody has to wait long for.  It can be left in the middle, see `once-more`.
+(define (with-little-time thunk) (with-steps 20000 thunk))
+(define (with-steps n thunk)
+  (let ((less (- work-limit n)))
+    (dynamic-wind (lambda () (set! work (+ work less))) thunk (lambda () (set! work (- work less))))))
 (define work-aside 0)
 (define (aside thunk)                   ; the same, if it only helps to say what is wrong: nobody counts it.
-  (if (> work-aside 50000) #f           ; But if very much is wrong, there is no such help for the rest
+  (if (> work-aside 15000) #f           ; But if very much is wrong, there is no such help for the rest
       (let ((counted all-work) (before (work-so-far)))
-        (begin-work!)
-        (let ((x (with-little-time thunk)))
-          (set! work-aside (+ work-aside (work-so-far)))
-          (begin-work!) (set! work before) (set! all-work counted) x))))
+        (dynamic-wind
+         begin-work!
+         (lambda () (with-steps 5000 thunk))
+         (lambda ()
+           (set! work-aside (+ work-aside (work-so-far)))
+           (begin-work!) (set! work before) (set! all-work counted))))))
 (define (too-long)
   (wrong (list "this takes too long: type lines for the procedures that it uses will help, or"
                (code 'ann) "around a" (code 'lambda))))

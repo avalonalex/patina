@@ -14,21 +14,40 @@
      (case-> (-> A A) (-> A B (Pairof A B)) (-> A B C (Pairof A (Pairof B C)))
              (-> A B C D (Pairof A (Pairof B (Pairof C D))))
              (-> A B C D E (Pairof A (Pairof B (Pairof C (Pairof D E))))))))
+;; What it does with more than five is believed, and also with (apply cons* l), where nobody counts them.
+(believe cons*
+   (All (A B C D E)
+     (case-> (-> A A) (-> A B (Pairof A B)) (-> A B C (Pairof A (Pairof B C)))
+             (-> A B C D (Pairof A (Pairof B (Pairof C D))))
+             (-> A B C D E (Pairof A (Pairof B (Pairof C (Pairof D E)))))
+             (-> A Any Any * (Pairof A Any)) (-> Any Any * Any))))
 ;; These take any number of lists, all of the same length.  They are checked for one, and what they do
-;; with two is believed.
+;; with two and three is believed.
 (: for-all (All (A) (-> (-> A Any) (Listof A) Any)))
 (: exists (All (A) (-> (-> A Any) (Listof A) Any)))
 (: fold-left (All (A B) (-> (-> B A B) B (Listof A) B)))
 (: fold-right (All (A B) (-> (-> A B B) B (Listof A) B)))
 (believe for-all
-   (All (A B) (case-> (-> (-> A Any) (Listof A) Any)
-                      (-> (-> A B Any) (l : (Listof A)) (m : (Listof B) where (= (length m) (length l))) Any))))
+   (All (A B C)
+     (case-> (-> (-> A Any) (Listof A) Any)
+             (-> (-> A B Any) (l : (Listof A)) (m : (Listof B) where (= (length m) (length l))) Any)
+             (-> (-> A B C Any) (l : (Listof A)) (m : (Listof B) where (= (length m) (length l)))
+                 (n : (Listof C) where (= (length n) (length l))) Any))))
 (believe exists
-   (All (A B) (case-> (-> (-> A Any) (Listof A) Any)
-                      (-> (-> A B Any) (l : (Listof A)) (m : (Listof B) where (= (length m) (length l))) Any))))
+   (All (A B C)
+     (case-> (-> (-> A Any) (Listof A) Any)
+             (-> (-> A B Any) (l : (Listof A)) (m : (Listof B) where (= (length m) (length l))) Any)
+             (-> (-> A B C Any) (l : (Listof A)) (m : (Listof B) where (= (length m) (length l)))
+                 (n : (Listof C) where (= (length n) (length l))) Any))))
 (believe fold-left
-   (All (A B C) (case-> (-> (-> B A B) B (Listof A) B)
-                        (-> (-> B A C B) B (l : (Listof A)) (m : (Listof C) where (= (length m) (length l))) B))))
+   (All (A B C D)
+     (case-> (-> (-> B A B) B (Listof A) B)
+             (-> (-> B A C B) B (l : (Listof A)) (m : (Listof C) where (= (length m) (length l))) B)
+             (-> (-> B A C D B) B (l : (Listof A)) (m : (Listof C) where (= (length m) (length l)))
+                 (n : (Listof D) where (= (length n) (length l))) B))))
 (believe fold-right
-   (All (A B C) (case-> (-> (-> A B B) B (Listof A) B)
-                        (-> (-> A C B B) B (l : (Listof A)) (m : (Listof C) where (= (length m) (length l))) B))))
+   (All (A B C D)
+     (case-> (-> (-> A B B) B (Listof A) B)
+             (-> (-> A C B B) B (l : (Listof A)) (m : (Listof C) where (= (length m) (length l))) B)
+             (-> (-> A C D B B) B (l : (Listof A)) (m : (Listof C) where (= (length m) (length l)))
+                 (n : (Listof D) where (= (length n) (length l))) B))))

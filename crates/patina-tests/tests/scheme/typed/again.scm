@@ -49,6 +49,12 @@
 
 (test-begin "typed-again")
 
+(test-group "another form cannot give it a value, also where nobody looks" ; #1509
+  (fine (: pair (Listof Integer)) (define pair (list 1 2)))
+  (says ("change: in (set! pair '())" "   pair is defined outside, and cannot be assigned here")
+    (use pair) (: change (-> Integer Integer)) (define (change x) (if (string? x) (begin (set! pair '()) 1) 1)))
+  (gives 1 (typed (use pair) (if (pair? pair) (car pair) 0))))
+
 (test-group "a procedure that is defined again"
   (gives 2 (typed (: next (-> Integer Integer)) (define (next n) (+ n 1)) (next 1)))
   (gives 3 (typed (use next) (: later (-> Integer Integer)) (define (later n) (next (next n)))

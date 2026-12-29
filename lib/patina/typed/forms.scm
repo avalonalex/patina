@@ -255,7 +255,34 @@
 (define (look-at-trust e sc want)       ; (trust e type): nobody looks whether it is so
   (let ((x (second e)) (t (type-written (third e) sc)))
     (if (and (symbol? x) (not (lookup x sc))) (value t)         ; of what is not in the table
-        (also (result-after (look x sc #f)) (value t)))))
+        (let* ((r (look x sc #f)) (now (type-now r sc)))
+          (if (not (or (not (has-inside? t '(fn both))) (fits? now t) (fits? (if-believed now) t)))
+              (complain (list (code x) "is" (code (show now)) "and a trust cannot let it take more than that")
+                        "put the trust around what it is given, or say with a type line or a believe what it takes"))
+          (also (result-after r) (value t))))))
+;; Whatever a value gives can be believed.  But if a procedure gets something that its type does not let
+;; in, then it does what nobody has looked at.  So here is what is left of the type t when all is believed
+;; that such a value gives: what it takes.
+(define (if-believed t)
+  (let next ((t t) (gives? #t) (path '()))      ; gives?: does this come from the value, or is it for it?
+    (define (same t) (next t gives? path))
+    (define (other t) (and t (next t (not gives?) path)))
+    (define (procedures ts) (filter (lambda (t) (tagged? t 'fn 'both)) ts))
+    (cond ((not (has-inside? t '(fn both))) (if gives? none t))
+          ((tagged? t 'fn)
+           (make-fn (fn-vars t) (map other (fn-params t)) (other (fn-rest t)) (same (fn-result t))
+                    (if gives? (list none 'any) (fn-test t)) (fn-names t)))
+          ((tagged? t 'both 'pair) (cons (car t) (map same (cdr t))))
+          ((list-type? t) (list 'use 'Listof (same (third t))))
+          ((tagged? t 'or)
+           (let* ((ts (map same (cdr t))) (fs (procedures ts)))
+             (if (and gives? (pair? fs) (pair? (cdr fs)))       ; it is one of them
+                 (cons 'or (cons (cons 'both fs) (filter (lambda (t) (not (memq t fs))) ts)))
+                 (cons 'or ts))))
+          ((and (tagged? t 'such) gives?) (same (third t)))
+          ((and (tagged? t 'use) (not (member t path)))
+           (next (cons 'or (parts (unfold t))) gives? (cons t path)))
+          (else t))))
 ;; A template: `(a ,b ,@c) has the symbol a, the value of b, and the elements of c.
 (define (look-at-quasiquote e sc want)
   (define facts yes)

@@ -4,9 +4,12 @@
 (believe promise? (-> Any Boolean))
 (believe ephemeron? (-> Any Boolean))
 (believe continuation-prompt-tag? (-> Any Boolean))
-(believe %record? (-> Any Boolean))
-(believe %record-type? (-> Any Boolean))
-(believe %record-type-of (-> Any Any))
+(believe %record? (-> Any Boolean : Record))
+;; There is no type for a record type, so here it gets a name.
+(define-type RecordType)
+(believe %record-type? (-> Any Boolean : RecordType))
+(believe %record-type-of (-> Record RecordType))
+(believe %record-type-name (-> RecordType Symbol))
 (define-type Hash Integer)
 (define-type (Test2 A) (-> A A Any))
 (: %salt% (Parameterof Integer))
@@ -53,7 +56,8 @@
 (: make-pair-hash (All (A B) (-> (comparator A) (comparator B) (-> (Pairof A B) Hash))))
 ;; A list is empty, or it has a head and a tail.  The first type is for lists, and there head and tail have to
 ;; fit all lists: the test for the type looks at things of which nobody knows yet that A is in them.  The
-;; second is for all else that is empty, E, or has a head and a tail, P.
+;; second is for all else that is empty, E, or has a head and a tail, P.  Vectors can be compared in this
+;; way too, but no type tells the empty ones from the others, and so that is refused.
 (: make-list-comparator
    (All (A E P)
      (case-> (-> (comparator A) (-> Any Any : (Listof Any) / Nothing) (-> Any Any : '())
@@ -91,24 +95,25 @@
    (All (A V) (-> (comparator A) (-> Any Any : V / Nothing) (-> V Natural) (-> V Natural A) (Test2 V))))
 (: make-vector-hash
    (All (A V) (-> (comparator A) (-> Any Any : V / Nothing) (-> V Natural) (-> V Natural A) (-> V Hash))))
-;; What is no number, list, string and so on has a number for its kind, or a record type.  Only such kinds
-;; are compared here, but there is no type for a record type: so nobody may call %record-type-name.
+;; What is no number, list, string and so on has a number for its kind, or a record type.  That a record
+;; type is no number is believed.
+(define-type Kind (U Natural RecordType))
 (: unknown-object-comparator (comparator Any))
-(: unknown-object-type (-> Any Any))
-(believe %record-type-name (-> Nothing Symbol))
-(believe unknown-object-type<? (-> Any Any Any))
+(: unknown-object-type (-> Any Kind))
+(believe unknown-object-type<? (-> Kind Kind Boolean))
 (: *next-comparator-index* Integer)
 (: *registered-comparators* (Listof (comparator Any)))
 (: comparator-register-default! (-> (comparator Any) Void))
 (: object-type (-> Any Natural))
 (: registered-index (-> Any Natural))
-;; Here a number stands for the type of a and b, and no type can say so.
-(believe registered-comparator (-> Natural (comparator Any)))
-(believe dispatch-equality (-> Natural Any Any Any))
-(believe dispatch-ordering (-> Natural Any Any Any))
+;; Here a number stands for the type of a and b, and no type can say so.  So by their types nobody may call
+;; the first three, and of those who do it is believed that they give the right number.
+(believe registered-comparator (-> Nothing (comparator Any)))
+(believe dispatch-equality (-> Nothing Any Any Any))
+(believe dispatch-ordering (-> Nothing Any Any Any))
 (believe default-hash (-> Any Hash))
-(: default-ordering (Test2 Any))
-(: default-equality (Test2 Any))
+(believe default-ordering (Test2 Any))
+(believe default-equality (Test2 Any))
 (: comparator-max-in-list (All (A) (-> (comparator A) (Pairof A (Listof A)) A)))
 (: comparator-min-in-list (All (A) (-> (comparator A) (Pairof A (Listof A)) A)))
 (: comparator-max (All (A) (-> (comparator A) A A * A)))

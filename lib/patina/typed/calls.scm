@@ -217,13 +217,18 @@
                   (fit (join* (map (lambda (t) (with-parameters-of p t)) (parts (result-type r))))
                        p s))))
           s)))
-  (define (fine? id t s)                ; are those that make a procedure good for t in the place of id?
-    (every? (lambda (p)
-              (let ((a (car p)) (new (substitute (list (cons id t)) (cdr p))))
-                (or (equal? new (cdr p))
-                    (attempt (lambda ()
-                               (look (argument-expression a) (argument-scope a) (wanted-so-far new s open?)))))))
-            lambdas))
+  (define (fine? id t s)                ; are the arguments good for t in the place of id?
+    (define (changed ps)                ; those for whom this makes a difference
+      (append-map (lambda (p)
+                    (let ((new (substitute (list (cons id t)) (cdr p))))
+                      (if (equal? new (cdr p)) '() (list (cons (car p) new)))))
+                  ps))
+    (and (asked (changed known) s #f)
+         (every? (lambda (p)            ; those that make a procedure are read once more
+                   (let ((a (car p)))
+                     (define (again) (look (argument-expression a) (argument-scope a) (wanted-so-far (cdr p) s open?)))
+                     (let ((r (attempt again))) (if r (set-argument-guessed! a r)) r)))
+                 (changed lambdas))))
   ;; What passes a test was a value before.  So number? finds the Integers in a (U Integer String).
   ;; But something else may give the variable b too, and that has to fit as before.
   (define (passed pair guess)
@@ -311,14 +316,14 @@
 ;; The type that says most about the result.  That is the smallest one, if the result only gives
 ;; such values, and the largest one, if it only takes them.  If it does both, as a vector does, then
 ;; it may be given other values soon.  And if nothing is known, what is wanted may say more.
-;; fine? asks the arguments that make a procedure: they have been read with the smallest one only.
+;; fine? asks the arguments: they have been read with the smallest one only.
 (define (best id result s fine?)
   (let* ((least (solution-now (list 'var id) s)) (signs (signs id result)) (uppers (uppers-of id s))
          (most (fold (lambda (u t) (meet (solution-now u s) t)) 'any uppers)))
     (cond ((and (pair? uppers) (or (none? least) (and (null? signs) (fine? most)))) most)
           ((not (memq '- signs)) least)
           ((not (memq '+ signs))
-           (or (any? (lambda (t) (and (or (none? least) (and (fits? t most) (fine? t))) t))
+           (or (any? (lambda (t) (and (or (none? least) (and (fits? t most) (not (equal? t least)) (fine? t))) t))
                      (list most (general-type least)))
                least))
           ((or (pair? uppers) (exactly?)) least)

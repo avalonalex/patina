@@ -15,6 +15,8 @@ libraries pass its names on.  Then come programs:
             its right uses are refused with the words after =.  Or all is accepted, and there it
             says why.  The FILE is in lib/, or it begins with examples/
 
+And lines.scm asks each line of a file of types in lib/ with random values whether it is so.
+
 So who changes a library changes its types too, and sees what the types find.  A new file of types
 needs an entry.  PATINA is the binary (default: target/release/patina of this checkout); JOBS runs
 at a time (default 4)."""
@@ -38,7 +40,9 @@ class Entry:
         self.exports = set()
         if name.suffix == '.sld':
             text = re.sub(r';.*', '', (root / name).read_text())
-            self.exports = set(' '.join(re.findall(r'\(export\b([^()]*)\)', text)).split())
+            found = re.findall(r'\(export\b((?:[^()]|\([^()]*\))*)\)', text)
+            if not found: sys.exit('%s: I see no names that it exports' % self.name)
+            self.exports = set(re.sub(r'\(\s*rename\s+\S+\s+(\S+?)\s*\)', r'\1', ' '.join(found)).split())
         head, *parts = re.split(r'(?m)^(right|wrong|strict|in .*)\n', rest)
         said = re.fullmatch(r'(accepted.*?)\. +(\d+) believed\.(?: +Passed on by (.*)\.)?', ' '.join(head.split()))
         if not said: sys.exit('%s: it does not say what the checker answers' % self.name)
@@ -47,10 +51,14 @@ class Entry:
         for kind, text in zip(parts[::2], parts[1::2]):
             if kind[:3] == 'in ':
                 part = lambda c: '\n'.join(l[2:] for l in text.split('\n') if l[:1] == c)
+                if not part('='): sys.exit('%s: a wrong version without the words after =' % self.name)
                 self.versions.append((place(kind[3:]), part('-'), part('+'), part('=')))
             else:                                   # a line that is indented goes on
                 uses = [l.strip() for l in re.split(r'\n(?!\s)', text) if l.strip()]
                 setattr(self, kind, [re.split(r'\s=>\s+', l) for l in uses])
+                for l in getattr(self, kind):
+                    if len(l) not in ((1, 2) if kind == 'right' else (2,)):
+                        sys.exit('%s: one => is wanted: %s' % (self.name, ' => '.join(l)))
         self.definitions = [l for l in self.right if len(l) == 1]
     def program(self, folder, name, forms):
         file = folder / name
@@ -90,6 +98,15 @@ def the_library(e, folder):
         file = root / place(other + '.sld')
         said = check(e, file)
         if verdict(said, file) != 'accepted': yield said
+def the_lines(e, folder):
+    """The answer of lines.scm for a copy of the library that exports all that has a line."""
+    sld, new = root / e.files[0], folder / 'lib/opened' / pathlib.PurePath(e.files[0]).relative_to('lib')
+    copy_of(sld.parent, new.parent, [sld])
+    names = re.findall(r'(?m)^\((?::|believe)\s+(\S+)', (root / e.types[0]).read_text())
+    head = r'\(define-library \(opened \1) (export %s)' % ' '.join(sorted({*names} - e.exports)).replace('\\', r'\\')
+    new.write_text(re.sub(r'\(define-library\s+\((.*?)\)', head.replace(r'\(', '('), sld.read_text(), count=1))
+    said = run('-I', folder / 'lib', root / 'scripts/typed/lines.scm', 2, new.with_suffix('.types'))
+    if 'each line says what is so' not in said or 'for what is not exported' in said: yield said
 def right_uses(e, folder):
     words = set(re.findall(r'[^\s()"\';`,]+', re.sub(r'"[^"]*"', '', '\n'.join(l[0] for l in e.right))))
     if e.exports - words: yield 'nobody uses ' + ' '.join(sorted(e.exports - words))
@@ -137,8 +154,9 @@ def main(names):
     bad = [(file, 'it has no entry in libraries.txt' if file in typed else 'there is no such file')
            for file in sorted(typed ^ known) if not names]
     entries = [e for e in entries if not names or e.name in names]
-    work = [(e, part) for e in entries for part in [the_library] + [right_uses, wrong_uses] * bool(e.right) +
-            [lambda e, folder, v=v: version(e, folder, v) for v in e.versions]]
+    work = [(e, part) for e in entries for part in
+            [the_library] + [the_lines] * e.files[0].startswith('lib/') + [right_uses] * bool(e.right or e.exports) +
+            [wrong_uses] * bool(e.wrong or e.strict) + [lambda e, folder, v=v: version(e, folder, v) for v in e.versions]]
     def do(job):
         with tempfile.TemporaryDirectory() as folder:
             return [(job[0].name, m) for m in job[1](job[0], pathlib.Path(folder).resolve())]

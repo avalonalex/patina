@@ -282,11 +282,41 @@ A variable gets another value where nobody looks, because a type line says that 
 in definitions.scm
 - (if (memq (car e) assigned) (can-be-assigned! (car e) d))
 + #t
-(define n 1)
+== b.types
 (: f (-> Integer Integer))
+(believe f (-> Any Integer))
+== b.scm
+(import (scheme base))
+(define n 1)
 (define (f x) (if (string? x) (set! n x)) 5)
-((trust f (-> Any Integer)) "a")
+(f "a")
 (+ n 1)
+
+# a-standard-name-assigned-where-nobody-looks
+The same, and what gets another value there is a procedure of Scheme.
+in front.scm
+- (check-assigned! read sc)
++ #t
+== b.types
+(: f (-> Integer Integer))
+(believe f (-> Any Integer))
+== b.scm
+(import (scheme base))
+(define (f x) (if (string? x) (set! max min)) 5)
+(f "a")
+(vector-ref (vector 1 2 3) (max 0 -1))
+
+# a-trust-that-lets-in-more
+A trust can let a procedure take more than its type says.  Nobody has looked at what it does with that.
+in forms.scm
+- (if (not (or (not (has-inside? t '(fn both))) (fits? now t) (fits? (if-believed now) t)))
++ (if #f
+(: v (Vectorof Integer))
+(define v (vector 1 2 3))
+(: f (-> Integer Integer))
+(define (f x) (if (string? x) (vector-set! v 0 x)) 5)
+((trust f (-> Any Integer)) "a")
+(+ 1 (vector-ref v 0))
 
 # the-value-goes-into-any-variable
 A variable that is assigned gets whatever it is given.
