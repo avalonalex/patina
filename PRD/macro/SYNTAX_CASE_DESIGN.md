@@ -1074,7 +1074,8 @@ half of [#1296] that is about the macros of a body. Their tests hold for the new
 expander too. The last four repaired how today's desugarer looks ahead in a body
 for its definitions, which the order in [A body](#a-body) replaces. And on
 2026-12-29 the lookup rule itself, [#1447], with [#771], [#888] and [#1381], and
-after it the other half of [#1296], about the macros of a `letrec-syntax`.
+after it the other half of [#1296], about the macros of a `letrec-syntax`, and
+the private keywords, [#1448], with [#874] and [#890].
 
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
@@ -1102,7 +1103,6 @@ and so do the rules, though not the code.
 | Fix | Size | Waits for |
 |---|---|---|
 | [#1286] | a few lines in the desugarer | nothing |
-| [#1448]: [#874] with [#890] | 120 to 180 lines in five files, the literal matcher among them | nothing, since [#1447] is in |
 | The engine's repairs | not sized | their issues |
 
 ### Other tracks and risks
@@ -1250,11 +1250,12 @@ Today's way is a standard too: SRFI 149, which is final, asks for it in
 that neither way is clearly better. The other choice is the draft's way in
 `syntax` and today's in `syntax-rules`, with both in one engine.
 
-**6. Private keywords.** *Decided 2026-12-27: yes, as [#1448].* The draft asks
-for it. After `(def-k)`, which expands into `(define-syntax k …)`, a program can
-write `(k)` in Patina alone, and that stops working. chibi, Gauche, Chez and
-Racket also keep the keywords of two uses apart, and Guile does not. With a no,
-[#874] and [#890] stay, and keywords need an exception from the filing rule.
+**6. Private keywords.** *Decided 2026-12-27: yes, as [#1448]. Built
+2026-12-29.* The draft asks for it. After `(def-k)`, which expands into
+`(define-syntax k …)`, a program could write `(k)` in Patina alone, and that has
+stopped working. chibi, Gauche, Chez and Racket also keep the keywords of two
+uses apart, and Guile does not. With a no, [#874] and [#890] would have stayed,
+and keywords would have needed an exception from the filing rule.
 
 **7. Second definitions.** *Decided 2026-12-27: as proposed.* The Procedural
 Fascicle forbids them in a body, in a library and in a program (2.3). In a body
@@ -1326,8 +1327,8 @@ meaning or get the right one. All of the following comes with stage 1 at the
 latest, but for the last four rows: three come with the engine's repairs, and
 syntax errors with stage 3. What is cheap comes earlier, in [today's
 expander](#issues-that-this-closes): what the rows say of [#887], [#1285] and
-[#1295] is so since 2026-12-26, and what they say of [#771], [#888], [#1296] and
-`sum-from` since 2026-12-29.
+[#1295] is so since 2026-12-26, and what they say of [#771], [#874], [#888],
+[#890], [#1296] and `sum-from` since 2026-12-29.
 
 | What | Today | Then |
 |---|---|---|
@@ -1414,8 +1415,8 @@ the expansion of a form. This design does not include one.
 *(A record, kept because other documents cite it. It describes today's expander.
 In the new one, [home](#scopes-marks-and-ribs) replaces relinking. "Prerequisite
 1" and "2" are the numbered points of
-[Resolve Once](#resolve-once-before-the-backends). V4 was still open on
-2026-12-25, as [#874] and [#890].)*
+[Resolve Once](#resolve-once-before-the-backends). V4 was open until
+2026-12-29, as [#874] and [#890]: [#1448] closed it.)*
 
 **Body-definition update (2026-09-26, #269):** V2 is removed; V3 is scope-only
 for introduced body definitions, with name visibility recorded before CPS

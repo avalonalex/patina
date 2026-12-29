@@ -3985,7 +3985,7 @@ away, and see that something breaks. A rule for which nothing breaks is either n
 it.
 
 But who says that no rule has been forgotten? A small program does. It looks for all the places in the
-checker where it can say no. There are 294. Then it compares them with
+checker where it can say no. There are 293. Then it compares them with
 [a list](../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
 is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
 Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
@@ -4320,13 +4320,13 @@ tests were put to the second one, more than a thousand programs. One that has to
 ```text
 in (define-k)
    this stands for (define-syntax k (syntax-rules () ((_) 5)))
-   the template has the name k for this macro from nobody, and Patina takes every other k in the program for it
-   give the name to the template, where that is used
+   outside there is a macro k too, and with both of them the systems do not agree: give this one another name
 ```
 
 The two macros called `k` are different ones, because nobody has given the second name to `define-k`. The checker knew
-that, and so do chibi and Gauche in most cases. But at the top of a program, Patina gives the new macro to everybody
-who says `k`. Five rounds of attackers had walked past this place. **Old tests are worth keeping, also those of a
+that, and so does Gauche. But at the top of a program, Patina gave the new macro to everybody who said `k`, until this
+[was repaired](https://github.com/avalonalex/patina/issues/1448). Chibi still does it, if there is a macro with that
+name already. Five rounds of attackers had walked past this place. **Old tests are worth keeping, also those of a
 program that is gone.**
 
 The last one until now came up while a test for something else was written. A `` ` `` before a list makes a template:
@@ -5324,7 +5324,7 @@ The first is what the program says, and the second what the macro has made of it
 | it says | it means | what helps |
 |---|---|---|
 | `no rule of this macro fits here.  It has rules for: ...` | the use does not have the form of any of its patterns | the line shows the patterns |
-| `outside there is a macro m too, and with both of them the systems do not agree` | a macro in a body has the name of one outside | another name |
+| `outside there is a macro m too, and with both of them the systems do not agree` | a macro in a body has the name of one outside, or a macro that a template has named has the name of another one. Chibi can take the two for one | another name |
 | `a macro that comes from a macro mentions a and where it is used there is another a that Gauche takes for it` | a template has `(let ((a 1)) (define-syntax t (syntax-rules () ((_) a))) (let ((a 2)) (t)))` in it. The `a` that `t` mentions is the first one, and Gauche takes the second | another name for one of the two |
 | `a macro looks for x here, and finds another x that comes from a macro` | `x` is a literal of the one macro, and another macro has made a variable `x`. They are two, but [not always in Patina](https://github.com/avalonalex/patina/issues/1389) | another name for that variable |
 | `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
@@ -5436,7 +5436,7 @@ order the files are easiest to read:
 | `steady.scm` | 484 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 853 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `macros.scm`, `expand.scm` | 849 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 565 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 455 | what is remembered of the forms before, `use`, and what is defined again | 16 |
@@ -5604,8 +5604,8 @@ mistake, and with the rest the systems do not agree, or might not.
 
 Some of what it found was not about the checker, because the systems often disagree about macros. Patina took two
 variables for one, if their names were the same and a macro had bound only one of them. That
-[has been repaired](https://github.com/avalonalex/patina/issues/1447). In chibi, a body that a macro has made can
-change a macro of the whole program, when it defines one with the same name. In Gauche, a symbol quoted by a macro can
+[has been repaired](https://github.com/avalonalex/patina/issues/1447). In chibi, what a macro has made can change a
+macro of the whole program, when it defines one with the same name. In Gauche, a symbol quoted by a macro can
 be different from the same symbol written by hand, and a macro that comes from a macro can take the wrong one of two
 variables. Each time the standard says what is right. But the promise of the checker is about programs that run, on
 systems as they are. So it refuses these programs, and says why.
@@ -5639,7 +5639,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 140 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 294 | the same |
+| places that say no, each with its reason | 293 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 

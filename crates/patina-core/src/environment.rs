@@ -30,8 +30,10 @@ pub struct ScopedBinding {
     /// explained.
     pub(crate) visible_by_name: bool,
     /// Whether the environment's trace holds the binding weakly (5c.9,
-    /// #1055): a namespace's binding that only scopes reach, a definition a
-    /// macro introduced or a splicing keyword. A collection drops it once no
+    /// #1055): a namespace's binding that only scopes reach. That is a
+    /// definition a macro introduced, a keyword (#1448) and, on the
+    /// tree-walker, a variable, or a splicing keyword. A collection drops it
+    /// once no
     /// link names its record and nothing live carries its introducing scope
     /// (`introduced.rs`, whose rule for the VM's renamed globals this is).
     /// Never set in a frame, whose bindings live as long as it does, nor on a
@@ -796,8 +798,9 @@ fn flagged_record_in_a_slot(name: &str) -> ! {
 /// handle and for the same reason.
 ///
 /// **What it counts** (#834): `records`, every binding record the namespace
-/// holds — one per slot, per scoped entry (the splicing `let-syntax`
-/// keywords filed at top level among them), and per read-through record
+/// holds — one per slot, per scoped entry (the keywords that a macro
+/// introduced and those of a splicing `let-syntax` filed at top level among
+/// them), and per read-through record
 /// of a host namespace's,
 /// which is in no slot until a define or an import adopts it (#835); and
 /// `cells`, the cells of its own its records name now. Its weak entries
@@ -3605,8 +3608,13 @@ impl Environment {
     /// n = 12000. A repeated identical `(name, scopes)` overwrites, which
     /// happens when one expansion is compiled twice.
     ///
+    /// A scope set names one definition. If the expansion defined `name` as a
+    /// keyword too, the keyword goes: it is a scoped entry, which every lookup
+    /// would find before the global. On the tree-walker the variable's own
+    /// `define` writes over that entry.
     pub fn define_introduced_global(&self, name: Rc<str>, scopes: ScopeSet, renamed_to: Rc<str>) {
         debug_assert!(self.is_namespace(), "an introduced global is a namespace's");
+        self.drop_scoped(&name, &scopes);
         let grew = {
             let mut table = self
                 .rare
@@ -3823,8 +3831,9 @@ impl Environment {
     /// [`insert_scoped`](Self::insert_scoped) in a namespace, under its
     /// step (#834): every scoped entry a namespace holds is a
     /// record over a cell of its own, the tree-walker's introduced
-    /// definitions, the splicing `let-syntax` keywords the desugarer files
-    /// at top level and a visible definition alike, so that one invariant
+    /// definitions, the keywords the desugarer files at top level (one that a
+    /// macro introduced, a splicing `let-syntax`'s) and a visible definition
+    /// alike, so that one invariant
     /// covers the table and an overwrite never changes what an entry is.
     ///
     /// A vacant spelling, or a scope set the spelling has no entry at, gets
@@ -4821,7 +4830,7 @@ impl Environment {
     /// holds a record for (#834): the VM's (the renamed global's, once its
     /// `Define` ran, `introduced.rs`) and the tree-walker's (the
     /// scoped list's entries that are not name-visible and hold no macro,
-    /// which leaves the splicing keywords out). Empty for a frame. Reads at
+    /// which leaves the keywords out). Empty for a frame. Reads at
     /// the namespace's step. Raw, for 5c and the tests.
     pub fn introduced_records(&self, heap: &HeapCell, name: &str) -> Vec<IntroducedRecord> {
         let Some(step) = self.step(heap) else {
@@ -4969,8 +4978,8 @@ impl Environment {
     }
 
     /// [`release_introduced`](Self::release_introduced) for the scoped
-    /// entries: the tree-walker's introduced definitions, and the splicing
-    /// `let-syntax` and relinked keywords of either backend. Answers how many
+    /// entries: the tree-walker's introduced variables, and on either backend
+    /// the introduced keywords and a splicing `let-syntax`'s. Answers how many
     /// went.
     fn release_scoped(
         &self,
@@ -5007,6 +5016,31 @@ impl Environment {
             table.shrink_to(kept * 2);
         }
         released
+    }
+
+    /// Take the scoped binding of `name` at exactly `scopes` out of this
+    /// namespace, if it holds one.
+    fn drop_scoped(&self, name: &str, scopes: &ScopeSet) {
+        let mut table = self.scoped_bindings.borrow_mut();
+        let Some(list) = table.get_mut(name) else {
+            return;
+        };
+        let Some(position) = self.scoped_position(name, list, scopes) else {
+            return;
+        };
+        let before = list_bytes(list);
+        list.remove(position);
+        list.shrink_to_fit();
+        self.charge_entries(before, list_bytes(list));
+        self.index_again(name, list);
+        if list.is_empty() {
+            table.remove(name);
+        }
+        drop(table);
+        if let Some(charge) = self.rare.get().and_then(|rare| rare.namespace.as_ref()) {
+            charge.let_go(1, 1);
+            self.settle_charge(charge);
+        }
     }
 
     /// Index `bindings`, the scoped bindings of `name`, again after some
@@ -7848,6 +7882,37 @@ mod namespace_charge_tests {
 
         drop(env);
         assert_eq!(external(&heap), 0);
+    }
+
+    /// A renamed global takes the place of a keyword of its name and scopes
+    /// (#1448), be it the spelling's only scoped binding, one of a few or one
+    /// of an indexed list. The namespace counts and charges the keyword no
+    /// more, and still finds the others.
+    #[test]
+    fn a_keyword_that_a_renamed_global_replaces_is_charged_no_more() {
+        for others in [0, 3, 2 * INDEX_ABOVE] {
+            let heap = new_shared_heap();
+            let env = Rc::new(Environment::with_heap(&heap));
+            let read = |i: usize| env.get_with_scopes(&heap, "h", &one_scope(100 + i));
+            for i in 0..=others {
+                env.define_with_scopes(&heap, "h", one_scope(100 + i), n(i as i64));
+            }
+            let replaced = others / 2;
+            env.define_introduced_global("h".into(), one_scope(100 + replaced), "h #".into());
+            for i in 0..=others {
+                let want = (i != replaced).then(|| n(i as i64));
+                assert_eq!(read(i), want, "binding {i} beside {others} others");
+            }
+            assert_eq!(env.counted(), (others, others));
+            assert_eq!(env.counted(), env.recount(&heap.borrow()));
+            assert_eq!(entries(&env), walked(&env));
+            let charge = env.rare.get().and_then(|rare| rare.namespace.as_ref());
+            let now = env.table_bytes(charge.expect("an account"));
+            assert_eq!(env.charged_bytes(), Some(now));
+
+            env.define(&heap, "h #", n(-1));
+            assert_eq!(read(replaced), Some(n(-1)));
+        }
     }
 
     /// The running sum is what a walk of the spellings finds, and the

@@ -3621,28 +3621,26 @@ impl<'a> Desugarer<'a> {
         Ok(CoreExpr::new(CoreExprKind::Literal(Lit::UNSPECIFIED)))
     }
 
-    /// Both written body forms and expanded `define-syntax` forms bind the
-    /// keyword at its own scopes (#269). A caller-supplied name with no
-    /// scopes stands in the body's context, just like a source reference.
-    /// Top-level keywords keep their existing name visibility; #427 changes
-    /// introduced variables only.
+    /// Bind a keyword at the scopes of its binder. A binder that has none was
+    /// written by the program, or given to a macro by it, and stands in the
+    /// scopes around it: in a body those of the body, and at top level none,
+    /// where the keyword is bound by its name.
     ///
-    /// **Except a binder relinking renamed** (#837), which is bound at its
-    /// scopes at top level too. A template that defines a keyword spelled
-    /// as its library's private one has its binder renamed with its
-    /// references, and the references are answered by the form's table
-    /// where no binding's scopes select them (`resolve_reference`): bound
-    /// by name, the keyword the expansion itself introduced would be passed
-    /// over for the library's. Bound at the binder's scopes it is selected,
-    /// in the expansion that defined it and in every later expansion of a
-    /// macro generated there, whose identifiers carry those scopes; and two
-    /// runs of one definer keep two keywords, each under its own scopes.
-    /// Nothing else is bound by name for a spelling relinking gave: an
-    /// introduced `define` is declared at its scopes (#427), and the local
-    /// syntax forms bind in a frame at scopes. The VM's compiler departs
-    /// from that in one shape: it binds a definition a template places in
-    /// an expression position inside a procedure body by its bare spelling,
-    /// as a global, a relinked spelling like any other (#885).
+    /// So a keyword that a macro's expansion defines and that its template
+    /// names is private to that use of the macro, as a variable is (#427): two
+    /// uses have two, the program reaches neither by its name, and its own
+    /// macro or procedure of that name stays (#269 in a body, #1448 at top
+    /// level). References of the same expansion have the binder's scopes. A
+    /// macro that the expansion defines carries them into later forms, and to
+    /// the importers of a library. Nothing else can name the keyword, so a
+    /// collection drops it once no such macro is left (`docs/GC_DESIGN.md`
+    /// §9.10), and a library cannot export it by its name.
+    ///
+    /// This holds for a name that relinking renamed too (#837). A template that
+    /// defines a keyword spelled as one of its library's has its binder renamed
+    /// with its references, and the table of the form answers those where no
+    /// binding's scopes select them (`resolve_reference`). It has to be bound
+    /// at its scopes, or the library's keyword would be taken for it.
     ///
     /// Written through `cx`, whose heap a namespace's step borrows (#834).
     fn define_syntax_binding<'gc>(
@@ -3657,29 +3655,14 @@ impl<'a> Desugarer<'a> {
             Some(context) => (context.env.as_ref(), &context.scopes),
             None => (env, &self.current_scopes),
         };
-        // Asked before a splice's scopes are stripped: the table answers
-        // the identifier as the expansion left it.
-        let relinked_binder = self.written_spelling(&name, &binder_scopes).is_some();
-        let as_written = binder_scopes;
-        let binder_scopes = self.spliced_definition_scopes(as_written.clone());
-        if current_scopes.is_empty() && !relinked_binder {
-            debug_assert!(
-                self.written_spelling(&name, &as_written).is_none(),
-                "a relinked binder `{name}` bound by name"
-            );
-            self.declarations
-                .borrow_mut()
-                .forget(env, &name, &ScopeSet::new());
-            cx.define(NamespaceView::of(env), name, value);
+        let binder_scopes = self.spliced_definition_scopes(binder_scopes);
+        let scopes = if binder_scopes.is_empty() {
+            current_scopes.clone()
         } else {
-            let scopes = if binder_scopes.is_empty() {
-                current_scopes.clone()
-            } else {
-                binder_scopes
-            };
-            self.declarations.borrow_mut().forget(env, &name, &scopes);
-            cx.define_with_scopes(NamespaceView::of(env), name, scopes, value);
-        }
+            binder_scopes
+        };
+        self.declarations.borrow_mut().forget(env, &name, &scopes);
+        cx.define_with_scopes(NamespaceView::of(env), name, scopes, value);
     }
 
     fn spliced_definition_scopes(&self, mut scopes: ScopeSet) -> ScopeSet {

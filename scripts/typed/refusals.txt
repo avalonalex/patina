@@ -83,8 +83,6 @@ expand.scm: is a word of the language, and cannot be defined
     systems
 expand.scm: outside there is a macro
     test
-expand.scm: the template has the name
-    gallery a-macro-that-nobody-has-named
 expand.scm: (wrong (cdr l))
     form
 expand.scm: is used before this, and there it is something else
