@@ -1,16 +1,10 @@
-;; For lib/r6rs/lists.body.scm.  If what is asked about each element is a test of a type, as string? is, then
-;; the elements that pass it have this type.
-(: find (All (A B) (case-> (-> (-> A Any : B) (Listof A) (U B #f)) (-> (-> A Any) (Listof A) (U A #f)))))
-(: filter (All (A B) (case-> (-> (-> A Any : B) (Listof A) (Listof B)) (-> (-> A Any) (Listof A) (Listof A)))))
-(: partition
-   (All (A B) (case-> (-> (-> A Any : B) (Listof A) (Values (Listof B) (Listof A)))
-                      (-> (-> A Any) (Listof A) (Values (Listof A) (Listof A))))))
-(: memp
-   (All (A B) (case-> (-> (-> A Any : B) (Listof A) (U (Pairof B (Listof A)) #f))
-                      (-> (-> A Any) (Listof A) (U (Pairof A (Listof A)) #f)))))
-(: assp
-   (All (A B C) (case-> (-> (-> A Any : C) (Listof (Pairof A B)) (U (Pairof C B) #f))
-                        (-> (-> A Any) (Listof (Pairof A B)) (U (Pairof A B) #f)))))
+;; For lib/r6rs/lists.body.scm.  What an element is that passes a test, the test can say: B is String for
+;; string?, and for even? it is A.
+(: find (All (A B) (-> (-> A Any : B / Nothing) (Listof A) (U B #f))))
+(: filter (All (A B) (-> (-> A Any : B / Nothing) (Listof A) (Listof B))))
+(: partition (All (A B) (-> (-> A Any : B / Nothing) (Listof A) (Values (Listof B) (Listof A)))))
+(: memp (All (A B) (-> (-> A Any : B / Nothing) (Listof A) (U (Pairof B (Listof A)) #f))))
+(: assp (All (A B C) (-> (-> A Any : C / Nothing) (Listof (Pairof A B)) (U (Pairof C B) #f))))
 (: remp (All (A) (-> (-> A Any) (Listof A) (Listof A))))
 (: remove (All (A) (-> Any (Listof A) (Listof A))))
 (: remv (All (A) (-> Any (Listof A) (Listof A))))

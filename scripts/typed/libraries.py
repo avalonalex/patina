@@ -10,7 +10,8 @@ believed, and which libraries pass its names on.  Then come programs:
   strict    the same, but here the system gives a value: only the document of the library, or the
             type, does not allow it
   in FILE   a wrong version of the library: with the lines after + in the place of those after -,
-            it is refused with the words after =.  Or it is accepted, and there it says why
+            it or the right uses are refused with the words after =.  Or all is accepted, and there
+            it says why
 
 So who changes a library changes its types too, and sees what the types find.  A new file of types
 needs an entry.  PATINA is the binary (default: target/release/patina of this checkout); JOBS runs
@@ -39,21 +40,30 @@ class Entry:
                 uses = [l.strip() for l in re.split(r'\n(?!\s)', text) if l.strip()]
                 setattr(self, kind, [re.split(r'\s=>\s+', l) for l in uses])
         self.library = '(%s)' % self.name.replace('/', ' ')
-        self.definitions = [l[0] for l in self.right if len(l) == 1]
+        self.definitions = [l for l in self.right if len(l) == 1]
         text = re.sub(r';.*', '', (lib / (self.name + '.sld')).read_text())
         exported = ' '.join(re.findall(r'\(export\b([^()]*)\)', text))
         self.exports = set(exported.split())
     def program(self, folder, name, forms):
         file = folder / name
+        lines = ['(write %s) (newline)' % f[0] if len(f) == 2 else f[0] for f in forms]
         file.write_text('(import (scheme base) (scheme write) (patina typed notation) %s)\n%s\n' % (
-            self.library, '\n'.join(forms)))
+            self.library, '\n'.join(lines)))
         return file
 
 def run(*args):
     env = {k: v for k, v in os.environ.items() if k != 'PATINA_LIBRARY_PATH'}
     r = subprocess.run([patina, *map(str, args)], capture_output=True, text=True, cwd=root, timeout=300, env=env)
     return r.stdout + r.stderr
-def check(file): return run(here / 'check.scm', file)
+def check(*files, scripts=here): return run(scripts / 'check.scm', *files)
+def copy_of(old, new, changing):
+    """A folder like old, of links, where these files are copies."""
+    new.mkdir(parents=True)
+    for f in old.iterdir():
+        within = [c for c in changing if f in [c, *c.parents]]
+        if not within: (new / f.name).symlink_to(f)
+        elif f.is_dir(): copy_of(f, new / f.name, within)
+        else: shutil.copy(f, new / f.name)
 def verdict(said, file):
     found = re.findall(r'(?m)^%s(?: \(.*?\))?: ((?:accepted|refused).*)$' % re.escape(str(file)), said)
     return found[-1] if found else 'no answer'
@@ -73,7 +83,7 @@ def the_library(e, folder):
 def right_uses(e, folder):
     words = set(re.findall(r'[^\s()"\';`,]+', re.sub(r'"[^"]*"', '', '\n'.join(l[0] for l in e.right))))
     if e.exports - words: yield 'nobody uses ' + ' '.join(sorted(e.exports - words))
-    file = e.program(folder, 'right.scm', ['(write %s) (newline)' % l[0] if len(l) == 2 else l[0] for l in e.right])
+    file = e.program(folder, 'right.scm', e.right)
     said = check(file)
     if not verdict(said, file).startswith('accepted'): yield said
     values = [l for l in e.right if len(l) == 2]
@@ -82,7 +92,7 @@ def right_uses(e, folder):
         if not same(value, got): yield '%s gives %s, and not %s' % (code, got, value)
 def wrong_uses(e, folder):
     uses = [(code, words, True) for code, words in e.wrong] + [(code, words, False) for code, words in e.strict]
-    file = e.program(folder, 'wrong.scm', e.definitions + ['#;"use %d" %s' % (i, u[0]) for i, u in enumerate(uses)])
+    file = e.program(folder, 'wrong.scm', e.definitions + [['#;"use %d" %s' % (i, u[0])] for i, u in enumerate(uses)])
     lines, found = file.read_text().split('\n'), {}
     for complaint in re.split(r'\n(?=\S)', check(file)):    # by the use where it is, or None
         m = re.match(re.escape(str(file)) + r':(\d+):', complaint)
@@ -91,23 +101,21 @@ def wrong_uses(e, folder):
             found.setdefault(max([int(a[1]) for a in at if a], default=None), []).append(complaint)
     for complaint in found.get(None, []): yield complaint
     file = e.program(folder, 'run.scm', e.definitions + [
-        '(write (guard (e (#t (quote an-error))) %s (quote a-value))) (newline)' % u[0] for u in uses])
+        ['(guard (e (#t (quote an-error))) %s (quote a-value))' % u[0], ''] for u in uses])
     for i, ((code, words, stops), got) in enumerate(zip(uses, run(file).split('\n') + ['nothing'] * len(uses))):
         if not any(words in c for c in found.get(i, [])):
             yield '%s has to be refused with "%s": %s' % (code, words, '\n'.join(found.get(i, ['it is accepted'])))
         if got != ('an-error' if stops else 'a-value'): yield '%s gives %s when it runs' % (code, got)
 def version(e, folder, v):
     file, old, new, words = v
-    names = [e.name + '.sld', e.name + '.types']
-    include = re.findall(r'"([^"]*\.scm)"', (lib / names[0]).read_text())
-    for name in names + [str(pathlib.Path(e.name).parent / f) for f in include]:
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(lib / name, folder / name)
-    text = (folder / file).read_text()
+    copy_of(here, folder / 'scripts/typed', [])
+    copy_of(lib, folder / 'lib', [lib / file])
+    text = (folder / 'lib' / file).read_text()
     if old not in text: yield '%s has no %s' % (file, old); return
-    (folder / file).write_text(text.replace(old, new, 1))
-    said = check(folder / names[0])
-    accepted = verdict(said, folder / names[0]).startswith('accepted')
+    (folder / 'lib' / file).write_text(text.replace(old, new, 1))
+    files = [folder / 'lib' / (e.name + '.sld'), e.program(folder, 'right.scm', e.right)]
+    said = check(*files, scripts=folder / 'scripts/typed')
+    accepted = all(verdict(said, f).startswith('accepted') for f in files)
     if accepted != words.startswith('accepted: ') or not (accepted or words in said):
         yield 'in %s\n+ %s\nhas to be: %s\nand it is: %s' % (file, new, words, said)
 

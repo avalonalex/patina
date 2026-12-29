@@ -281,7 +281,7 @@
 (define (best id result s)
   (let* ((least (solution-now (list 'var id) s)) (signs (signs id result)) (uppers (uppers-of id s))
          (most (fold (lambda (u t) (meet (solution-now u s) t)) 'any uppers)))
-    (cond ((and (none? least) (pair? uppers)) most)
+    (cond ((and (pair? uppers) (or (none? least) (null? signs))) most)
           ((not (memq '- signs)) least)
           ((not (memq '+ signs)) most)
           ((or (pair? uppers) (exactly?)) least)

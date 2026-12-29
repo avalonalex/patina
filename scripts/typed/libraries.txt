@@ -20,8 +20,8 @@ wrong
 (string-append "a" (find string? '(1 2))) => (find string? '(1 2)) can be #f and has to be String
 (+ 1 (car (filter number? '("a" "b")))) => (filter number? '("a" "b")) can be '() and has to be (Pairof Any Any)
 (map string-length (filter number? words)) => string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> Number B)
-(memp even? '("a")) => even? is (-> Integer Boolean) and has to be (-> "a" Any)
-(assp even? '(1 2)) => '(1 2) is (List 1 2) and has to be (Listof (Pairof Integer B))
+(memp even? '("a")) => even? is (-> Integer Boolean) and has to be (-> "a" Any : B / Nothing)
+(assp even? '(1 2)) => '(1 2) is (List 1 2) and has to be (Listof (Pairof A B))
 (fold-left (lambda (sum s) (+ sum (string-length s))) 0 '(1 2)) => s is (U 1 2) and has to be String
 (fold-left (lambda (s sum) (+ sum (string-length s))) 0 '("a" "b")) => s is Number and has to be String
 (fold-right (lambda (x y rest) (cons (+ x y) rest)) '() '(1 2)) => this has to take 2 arguments, and does not.  The type for it is (-> (U 1 2) Any Any)
@@ -30,6 +30,66 @@ wrong
 (remp 5 '(1 2)) => 5 has to be (-> (U 1 2) Any)
 strict
 (cons* 1 2 3) => 3 has to be (Listof (U 1 2))
+in r6rs/lists.body.scm
+- (cons car positives)
++ (cons rest positives)
+= (reverse positives) is (Listof (Pairof B (Listof A))) and has to be (Listof B)
+in r6rs/lists.body.scm
+- (values (reverse positives) (reverse negatives))
++ (values (reverse positives) (length negatives))
+= (values (reverse positives) (length negatives)) is (Values (r : '() where (= (length r) (length positives))) Natural) and has to be (Values (Listof B) (Listof A))
+in r6rs/lists.body.scm
+- (loop (apply combine acc (car list1) (map car lists))
++ (loop (apply combine (car list1) acc (map car lists))
+= (car list1) is A and has to be B
+in r6rs/lists.body.scm
+- (append (map car lists) (list acc))
++ (cons acc (map car lists))
+= accepted: for one list this is the same, and the type line speaks about one list
+in r6rs/lists.body.scm
+- (append (map car lists) (list acc))
++ (append (map car lists) acc)
+= acc is B and has to be (Listof A)
+in r6rs/lists.body.scm
+- (loop (car cdr1) (map car cdrs)
++ (loop (cdr cdr1) (map car cdrs)
+= car1 can be (Listof A) and has to be A
+in r6rs/lists.body.scm
+- (if (null? cdr1)
++ (if (pair? cdr1)
+= cdr1 is '() and has to be (Pairof Any Any)
+in r6rs/lists.body.scm
+- (if (pred (car rest))
+-             rest
++ (if (pred (car rest))
++             (car rest)
+= (car rest) is B and has to be (U (Pairof B (Listof A)) #f)
+in r6rs/lists.body.scm
+- (if (pred (car entry))
++ (if (pred entry)
+= entry is (Pairof A B) and has to be A
+in r6rs/lists.body.scm
+- (cons (car objs) (apply cons* (cdr objs)))
++ (cons (cdr objs) (apply cons* (cdr objs)))
+= (cons (cdr objs) (apply cons* (cdr objs))) is
+in r6rs/lists.body.scm
+-     ((obj)
+-      obj)
+-
++
+= by its type this does not take 0 arguments
+in r6rs/lists.body.scm
+- (define-remover remv eqv?)
++ (define-remover remv zero?)
+= by its type this takes 1 argument and gets 2
+in r6rs/lists.types
+- (Listof A) (U B #f))))
++ (Listof A) B)))
+= #f has to be B
+in r6rs/lists.types
+- (U (Pairof B (Listof A)) #f)
++ (Pairof B (Listof A))
+= #f has to be (Pairof B (Listof A))
 
 # gleckler/vector-edit
 accepted; 2 procedures with type lines.  1 believed.
@@ -38,6 +98,11 @@ right
 (vector-edit letters (add 1 'x) (drop 2 1)) => #(a x b d)
 (vector-edit (vector 1 2 3) (drop 0 2) (add 2 'end)) => #(end 3)
 (list (vector-replace-one letters 0 'z) (vector-without letters 1 3) letters) => (#(z b c d) #(a d) #(a b c d))
+(: moved
+   (-> (v : (Vectorof Any)) (i : Natural) (j : Natural where (<= i j) (<= (+ j 2) (vector-length v)))
+       (r : (Vectorof Any) where (= (vector-length r) (vector-length v)))))
+(define (moved v i j) (vector-edit v (add i 'new) (drop j 2) (add (vector-length v) 'end)))
+(moved (vector 1 2 3 4) 1 2) => #(1 new 2 end)
 (+ 1 (vector-ref (vector-without (vector 1 2 3) 0 2) 0)) => 4
 (let ((v (vector-replace-one (vector "a" "b") 1 "c"))) (string-append (vector-ref v 0) (vector-ref v 1))) => "ac"
 wrong
@@ -51,6 +116,46 @@ wrong
 strict
 (vector-replace-one letters 0 "a") => "a" has to be Symbol
 (vector-without letters 3 1) => 1 has to be (end : Natural where (< 2 end) (<= end (vector-length letters)))
+in gleckler/vector-edit.scm
+- (vector-edit-total-skew (+ s 1) . rest)
++ (vector-edit-total-skew s . rest)
+= I cannot see that (< index (vector-length result))
+in gleckler/vector-edit.scm
+- (vector-edit-total-skew (- s c) . rest)
++ (vector-edit-total-skew (- s c 1) . rest)
+= I cannot see that (<= (vector-length v) (vector-length result))
+in gleckler/vector-edit.scm
+- (vector-set! r (+ s index) e)
++ (vector-set! r (+ s index 1) e)
+= I cannot see that (< (vector-length v) (vector-length result))
+in gleckler/vector-edit.scm
+- (let ((skew (+ s 1)))
++ (let ((skew (+ s 2)))
+= I cannot see that (< (vector-length v) (vector-length result))
+in gleckler/vector-edit.scm
+- (offset (+ index dropped))
++ (offset (+ index dropped 1))
+= I cannot see that (< (+ index 2) (vector-length v))
+in gleckler/vector-edit.scm
+- (new-size (- size gap-size))
++ (new-size (- size gap-size 1))
+= I cannot see that (<= start (vector-length result))
+in gleckler/vector-edit.scm
+- (vector-copy! result start v end size)
++ (vector-copy! result end v end size)
+= I cannot see that (<= (vector-length v) (vector-length result))
+in gleckler/vector-edit.scm
+- (vector-copy! result start v end size)
++ (vector-copy! result start v start (- size gap-size))
+= accepted: the wrong elements, but as many as there is room for
+in gleckler/vector-edit.types
+- (<= start end) (<= end (vector-length v))
++ (<= end (vector-length v))
+= I cannot see that (<= start (vector-length v))
+in gleckler/vector-edit.types
+- (= (vector-length r) (vector-length v))
++ (= (vector-length r) (+ 1 (vector-length v)))
+= I cannot see that (< (vector-length v) (vector-length result))
 
 # patina/bitvector
 accepted; 8 procedures with type lines.  3 believed.
@@ -71,6 +176,42 @@ wrong
 (make-u1vector -1) => -1 has to be Natural
 (u1vector-ref (bytevector 1 2) 0) => (bytevector 1 2) is Bytevector and has to be <u1vector>
 (let loop ((i 0)) (if (<= i (u1vector-length seen)) (begin (u1vector-set! seen i 0) (loop (+ i 1))))) => I cannot see that (< i (u1vector-length seen))
+in patina/bitvector.scm
+- (%make-u1vector n (make-bytevector (%byte-count n) (if (= bit 0) 0 255)))
++ (%make-u1vector (make-bytevector (%byte-count n) (if (= bit 0) 0 255)) n)
+= (make-bytevector (%byte-count n) (if (= bit 0) 0 255)) is Bytevector and has to be Natural
+in patina/bitvector.scm
+- (if (= bit 0) 0 255)
++ (if (= bit 0) 0 256)
+= (if (= bit 0) 0 256) can be 256 and has to be Byte
+in patina/bitvector.scm
+- (and (exact-integer? n) (>= n 0))
++ (exact-integer? n)
+= accepted: n is Natural by its type line, so the test is for callers that nobody has checked
+in patina/bitvector.scm
+- (if (pair? fill) (car fill) 0)
++ (if fill (car fill) 0)
+= fill is '() and has to be (Pairof Any Any)
+in patina/bitvector.scm
+- (or (= x 0) (= x 1))
++ (or (= x 0) (= x 2))
+= this can say yes, and I cannot see that x is Bit then
+in patina/bitvector.scm
+- (make-u1vector (%bit-list-length bits))
++ (make-u1vector (cdr bits))
+= bits can be '() and has to be (Pairof Any Any)
+in patina/bitvector.scm
+- (cons (u1vector-ref v i) acc)
++ (cons (u1vector-ref i v) acc)
+= i is Integer and has to be <u1vector>
+in patina/bitvector.scm
+- (loop (cdr rest) (+ n 1))
++ (loop (car rest) (+ n 1))
+= I cannot see that (<= n (length bits))
+in patina/bitvector.scm
+- (loop (- i 1) (cons
++ (loop (+ i 1) (cons
+= I cannot see that (< i (u1vector-length v))
 
 # srfi/33
 accepted; 6 procedures with type lines.  0 believed.
@@ -130,8 +271,8 @@ right
 (comparator-register-default! (make-comparator point? (lambda (a b) (and (point? a) (point? b) (eqv? (point-x a) (point-x b)))) #f #f))
 (=? default-comparator (make-point 1 2) (make-point 1 3)) => #t
 wrong
-(<? string-comparator "a" 1) => 1 has to be "a"
-(<? words '("a") '(1)) => '(1) is (List 1) and has to be (List "a")
+(<? string-comparator "a" 1) => 1 has to be String
+(<? words '("a") '(1)) => '(1) is (List 1) and has to be (Listof String)
 (string-append "a" (comparator-max real-comparator 1 2)) => (comparator-max real-comparator 1 2) is (U 1 2) and has to be String
 (comparator-max-in-list real-comparator '()) => '() has to be (Pairof Real (Listof Real))
 (<? (make-vector-comparator real-comparator vector? (lambda (v) 3) vector-ref) (vector 1) (vector 1)) => vector-ref is (case-> (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) A)) (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any)) and has to be (-> Vector Natural Real)
@@ -139,8 +280,8 @@ wrong
 (string-hash 'tea) => 'tea has to be String
 (comparator-hash real-comparator "tea") => "tea" has to be Real
 strict
-(<? (make-pair-comparator real-comparator real-comparator) '(1 . 2) '(2 . "a")) => '(2 . "a") is (Pairof 2 "a") and has to be (Pairof 1 2)
-(comparator-register-default! by-x) => by-x is (comparator Nothing) and has to be (comparator Any)
+(<? (make-pair-comparator real-comparator real-comparator) '(1 . 2) '(2 . "a")) => '(2 . "a") is (Pairof 2 "a") and has to be (Pairof Real Real)
+(comparator-register-default! by-x) => by-x is (comparator point) and has to be (comparator Any)
 
 # srfi/141
 accepted; 16 procedures with type lines; 2 without.  0 believed.  Passed on by scheme/division.
@@ -230,7 +371,7 @@ wrong
 (+ 1 (bits->list 6)) => (bits->list 6) is (Listof Boolean) and has to be Number
 (bitwise-fold (lambda (n one?) (+ n 1)) 0 7) => n is Boolean and has to be Number
 (list->bits 6) => 6 has to be (Listof Any)
-(bitwise-unfold (lambda (i) (= i 5)) even? 1 0) => 1 has to be (-> 0 0)
+(bitwise-unfold (lambda (i) (= i 5)) even? 1 0) => 1 has to be (-> Integer Integer)
 strict
 (bit-field 214 5 2) => 2 has to be (end : Natural where (< 4 end))
 (bit-field-rotate 6 1 4 0) => 0 has to be (end : Natural where (< 3 end))
