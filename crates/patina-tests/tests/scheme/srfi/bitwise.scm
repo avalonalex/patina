@@ -127,6 +127,25 @@
 
 (test-equal "bitwise-fold" 3
   (bitwise-fold (lambda (b acc) (if b (+ acc 1) acc)) 0 #b1011))
+(test-equal "bitwise-fold visits no bit of 0" 'none
+  (bitwise-fold (lambda (b acc) b) 'none 0))
+;; SRFI 151 stops at `integer-length`, which is finite for a negative integer
+;; too (#1495). chibi 0.12 shifts until the number is 0, and never ends.
+(cond-expand (chibi (test-skip 1)) (else))
+(test-equal "bitwise-fold of a negative integer ends" '((#f #f) () (#f #t))
+  (map (lambda (i) (bitwise-fold cons '() i)) '(-4 -1 -3)))
+(cond-expand (chibi (test-skip 1)) (else))
+(test-equal "bitwise-for-each of a negative integer ends" '(#f #t)
+  (let ((seen '()))
+    (bitwise-for-each (lambda (b) (set! seen (cons b seen))) -3)
+    seen))
+
+(test-equal "bit-field-rotate" '(6 5 3)
+  (list (bit-field-rotate #b110 0 0 3) (bit-field-rotate #b110 1 0 3)
+        (bit-field-rotate #b110 -1 0 3)))
+;; The other procedures take an empty field, so this one does (#1495).
+(test-equal "bit-field-rotate of an empty field" '(6 6)
+  (list (bit-field-rotate 6 1 3 3) (bit-field-rotate 6 0 0 0)))
 
 ;; R7RS-large names this `(scheme bitwise)`. Imported with a prefix, so the
 ;; row holds whether or not an implementation's two names share bindings.
