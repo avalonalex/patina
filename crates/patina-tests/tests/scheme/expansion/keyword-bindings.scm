@@ -442,6 +442,57 @@
         (syntax-rules () ((_) '()) ((_ x . rest) (cons 'one (count . rest)))))
       (count 1 2 3))))
 
+;; The keywords of a `letrec-syntax` are such a group too (R7RS §4.3.1). Its
+;; macros were compiled outside of the environment that has them, and there the
+;; reference found a macro of that name, if a body or a form around has one. That
+;; was repaired later on 2026-12-29. Before, `inner` was `outer` throughout, and
+;; the last row was refused. chibi, Gauche and Chez answer the three as asserted.
+
+(test-equal "a letrec-syntax macro means one of its form, not an outer one"
+  '(inner inner inner (inner outer))
+  (let ()
+    (define-syntax step (syntax-rules () ((_) 'outer)))
+    (list (letrec-syntax ((use (syntax-rules () ((_) (step))))
+                          (step (syntax-rules () ((_) 'inner))))
+            (use))
+          (letrec-syntax ((use (syntax-rules () ((_) (step))))
+                          (step (syntax-rules () ((_) 'inner))))
+            (let () (use)))
+          (letrec-syntax ((use (syntax-rules () ((_) (step))))
+                          (step (syntax-rules () ((_) 'inner))))
+            (let ()
+              (define-syntax step (syntax-rules () ((_) 'at-the-use)))
+              (use)))
+          (letrec-syntax ((step (syntax-rules () ((_) 'outer)))
+                          (use-outer (syntax-rules () ((_) (step)))))
+            (letrec-syntax ((use (syntax-rules () ((_) (step))))
+                            (step (syntax-rules () ((_) 'inner))))
+              (list (use) (use-outer)))))))
+
+(test-equal "and so does a macro that it defines" '(inner inner)
+  (let ()
+    (define-syntax step (syntax-rules () ((_) 'outer)))
+    (letrec-syntax ((make-use
+                     (syntax-rules ()
+                       ((_ n) (define-syntax n (syntax-rules () ((_) (step)))))))
+                    (step (syntax-rules () ((_) 'inner))))
+      (make-use here)
+      (list (here) (let () (make-use further-in) (further-in))))))
+
+(test-equal "and it can mean itself, and two of them each other"
+  '((one one one) (ping pong ping))
+  (let ()
+    (define-syntax count (syntax-rules () ((_) 'outer)))
+    (define-syntax ping (syntax-rules () ((_) 'outer)))
+    (define-syntax pong (syntax-rules () ((_) 'outer)))
+    (list (letrec-syntax
+              ((count (syntax-rules () ((_) '()) ((_ x . rest) (cons 'one (count . rest))))))
+            (count 1 2 3))
+          (letrec-syntax
+              ((ping (syntax-rules () ((_) '()) ((_ x . rest) (cons 'ping (pong . rest)))))
+               (pong (syntax-rules () ((_) '()) ((_ x . rest) (cons 'pong (ping . rest))))))
+            (ping 1 2 3)))))
+
 ;; ── Keywords travel through import sets ────────────────────────────────────
 
 ;; The keyword survives being renamed on the way in and reaching the use site

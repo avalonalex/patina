@@ -178,6 +178,19 @@
         ((collect (syntax-rules () ((_) '()) ((_ x xs ...) (cons 'x (collect xs ...))))))
       (define-syntax answer (syntax-rules () ((_) (collect a b)))))
     (answer)))
+;; #1296: a splice in an expression is an ordinary `letrec-syntax`, and its
+;; macros mean the keywords of the form. They were compiled outside of it, and
+;; took a macro of the name around it: `(outer inner other)`.
+(test-equal "a recursive splice in an expression hides an outer keyword from its macros"
+  '((inner inner same) outer)
+  (let ()
+    (define-syntax nearby (syntax-rules () ((_) 'outer)))
+    (list (splicing-letrec-syntax
+              ((use (syntax-rules () ((_) (nearby))))
+               (nearby? (syntax-rules (nearby) ((_ nearby) 'same) ((_ x) 'other)))
+               (nearby (syntax-rules () ((_) 'inner))))
+            (list (use) (nearby) (nearby? nearby)))
+          (nearby))))
 (splicing-let-syntax ((def (syntax-rules () ((_ name) (define name 58)))))
   (def top-level-spliced-value))
 (test-equal "a top-level splice defines a public variable" 58 top-level-spliced-value)

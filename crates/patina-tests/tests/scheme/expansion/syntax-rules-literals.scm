@@ -74,10 +74,10 @@
 ;; Five more (2026-12-25, #1285) for a literal and a global spelled
 ;; differently: 41 total, all passing on both Patina backends. Chibi and
 ;; Gauche pass all five.
-;; One (#1389) and four more (2026-12-29, #1296) for a literal that names a
-;; macro of the same body or `letrec-syntax`: 46 total, 45 passes and one
-;; expected failure on both Patina backends. Chibi passes all five. Gauche fails
-;; the last one, with the defect of its other row.
+;; One (#1389) and seven more (2026-12-29, #1296) for a literal that names a
+;; macro of the same body or `letrec-syntax`: 49 total, all passing on both
+;; Patina backends. Chibi passes all eight. Gauche fails the last one, with the
+;; defect of its other row.
 ;;
 ;; ── Where the rest of `hygiene.rs` went ─────────────────────────────────────
 ;;
@@ -255,14 +255,12 @@
 ;; of one keyword `k` that two expansions made: the expansions of two macros,
 ;; and then two expansions of one macro.
 ;;
-;; Patina takes the outer `k` for both, and gives each expansion's mention a
-;; location of its own, so only the keyword itself can make them one. That it
-;; takes this `k` is the open half of #1296: chibi, Gauche and Chez take the
-;; `letrec-syntax`'s. The answer is `yes` either way, but once that is repaired
-;; this row no longer needs the rule. (Until #1508 did so for a body, it had
-;; the three macros in one.) The unit test
+;; Both are the form's `k`. Until 2026-12-29 Patina took the outer one (#1296),
+;; and gave each expansion's mention a location of its own, so that only the
+;; keyword itself could make them one. The answer was `yes` even so, but the row
+;; needed that rule, and now it does not. The unit test
 ;; `two_relinked_identifiers_match_by_location_or_one_keyword`, in
-;; `patina-macros`, holds it in any case.
+;; `patina-macros`, holds the rule.
 (test-equal "two templates' mentions of one keyword are one binding" '(yes yes)
   (let-syntax ((k (syntax-rules () ((_) 'outer))))
     (letrec-syntax
@@ -694,19 +692,65 @@
             (define-syntax later (syntax-rules () ((_) 1)))
             (later? later)))))
 
-;; `letrec-syntax` still answers `(other other other)`: its macros do not see its
-;; keywords. That is the half of #1296 that is left.
-(cond-expand (patina (test-expect-fail 1)) (else))
-(test-equal "and one of the same letrec-syntax" '(same same other)
+;; The macros of a `letrec-syntax` see the keywords of the form, their own
+;; included. Their literals were looked up outside of it, so every `same` of the
+;; next two rows was `other`. That was repaired after the bodies, on 2026-12-29
+;; too. Measured then: chibi, Gauche and Chez answer the four rows down to the
+;; `let-syntax` as asserted.
+(test-equal "and one of the same letrec-syntax" '((same same other) (same other other))
+  (list (letrec-syntax
+            ((itself (syntax-rules (itself) ((_ itself) 'same) ((_ x) 'other)))
+             (later? (syntax-rules (later) ((_ later) 'same) ((_ x) 'other)))
+             (later (syntax-rules () ((_) 0))))
+          (list (itself itself) (later? later) (later? itself)))
+        (letrec-syntax
+            ((later? (syntax-rules (later) ((_ later) 'same) ((_ x) 'other)))
+             (later (syntax-rules () ((_) 0))))
+          (list (later? later)
+                (let ((later 1)) (later? later))
+                (let-syntax ((later (syntax-rules () ((_) 1)))) (later? later))))))
+
+;; One of its macros can ask another, with a name of its own or with the one that
+;; it was given.
+(test-equal "also when a macro of the form asks" '((same same) (same other))
   (letrec-syntax
+      ((ask (syntax-rules () ((_) (later? later)) ((_ x) (later? x))))
+       (later? (syntax-rules (later) ((_ later) 'same) ((_ x) 'other)))
+       (later (syntax-rules () ((_) 0))))
+    (list (list (ask) (let ((later 1)) (ask)))
+          (list (ask later) (let ((later 1)) (ask later))))))
+
+;; A template writes the form, for a name that its use gives. `mark` is that name,
+;; and the template has a name of the same spelling. The answers were the other
+;; way round, `(other same)` twice.
+(define-syntax literal-is-the-given-keyword
+  (syntax-rules ()
+    ((_ given)
+     (letrec-syntax ((given? (syntax-rules (given) ((_ given) 'same) ((_ x) 'other)))
+                     (given (syntax-rules () ((_) 0))))
+       (list (given? given) (given? mark))))))
+(define-syntax literal-is-the-templates-keyword
+  (syntax-rules ()
+    ((_ given)
+     (letrec-syntax ((mark? (syntax-rules (mark) ((_ mark) 'same) ((_ x) 'other)))
+                     (mark (syntax-rules () ((_) 0))))
+       (list (mark? mark) (mark? given))))))
+(test-equal "also where a template writes the form" '((same other) (same other))
+  (list (literal-is-the-given-keyword mark)
+        (literal-is-the-templates-keyword mark)))
+
+;; The macros of a `let-syntax` stand outside of the form, and do not see its
+;; keywords (R7RS §4.3.1).
+(test-equal "but none of the same let-syntax" '(other other)
+  (let-syntax
       ((itself (syntax-rules (itself) ((_ itself) 'same) ((_ x) 'other)))
        (later? (syntax-rules (later) ((_ later) 'same) ((_ x) 'other)))
        (later (syntax-rules () ((_) 0))))
-    (list (itself itself) (later? later) (later? itself))))
+    (list (itself itself) (later? later))))
 
 ;; The literal is the template's variable around the form. The keyword that the
 ;; form binds has the same spelling, but the use of the macro passed it in, so it
-;; is another name. That has to stay so when the row above is repaired.
+;; is another name.
 (define-syntax define-around-mark
   (syntax-rules ()
     ((_ name given)

@@ -1073,7 +1073,8 @@ it for the new expander, so the record has to come first.
 half of [#1296] that is about the macros of a body. Their tests hold for the new
 expander too. The last four repaired how today's desugarer looks ahead in a body
 for its definitions, which the order in [A body](#a-body) replaces. And on
-2026-12-29 the lookup rule itself, [#1447], with [#771], [#888] and [#1381].
+2026-12-29 the lookup rule itself, [#1447], with [#771], [#888] and [#1381], and
+after it the other half of [#1296], about the macros of a `letrec-syntax`.
 
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
@@ -1101,7 +1102,6 @@ and so do the rules, though not the code.
 | Fix | Size | Waits for |
 |---|---|---|
 | [#1286] | a few lines in the desugarer | nothing |
-| [#1296], the half that is left: `letrec-syntax` | a few lines: compile its transformers where its keywords are bound. Tried with [#1508] | nothing, since [#1447] is in. Without that, some literals became ambiguous that were right |
 | [#1448]: [#874] with [#890] | 120 to 180 lines in five files, the literal matcher among them | nothing, since [#1447] is in |
 | The engine's repairs | not sized | their issues |
 
@@ -1326,8 +1326,8 @@ meaning or get the right one. All of the following comes with stage 1 at the
 latest, but for the last four rows: three come with the engine's repairs, and
 syntax errors with stage 3. What is cheap comes earlier, in [today's
 expander](#issues-that-this-closes): what the rows say of [#887], [#1285] and
-[#1295] is so since 2026-12-26, and what they say of [#771], [#888] and `sum-from`
-since 2026-12-29 ([#1447]).
+[#1295] is so since 2026-12-26, and what they say of [#771], [#888], [#1296] and
+`sum-from` since 2026-12-29.
 
 | What | Today | Then |
 |---|---|---|

@@ -3894,6 +3894,28 @@ impl<'a> Desugarer<'a> {
         // Parse bindings: ((name transformer) ...)
         let bindings_list = utils::list_to_vec_tagged(args_vec[0], cx)?;
 
+        // The environment that the form's keywords are bound in, further down.
+        //
+        // A splice leaves definitions (including macros) in the environment
+        // around it. Keep its private keywords there too, under the fresh scope
+        // only: an escaping transformer retains access to its helpers, whereas
+        // a surrounding source reference cannot see them. A child environment
+        // would strand those scoped helpers once the splice has ended.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "[cx] binds a non-splicing `let-syntax` body's keywords to their macros for \
+                      the body's expansion, held across no re-entry: compiling a transformer \
+                      runs nothing, that body is not an import context (its `top_level` is set \
+                      false below), and expansion reaches no other safe point. A splicing body \
+                      reuses `env` and builds nothing here. Afterwards a macro lives only \
+                      through a live macro's definition environment, which the collector traces"
+        )]
+        let body_env = if splicing {
+            env.clone()
+        } else {
+            Rc::new(Environment::child_frame(env.clone()))
+        };
+
         // Determine compilation environment, and the scopes the transformers
         // are written in.
         //
@@ -3904,22 +3926,20 @@ impl<'a> Desugarer<'a> {
         // the fresh scope — and a sibling keyword is simply not in scope there.
         // Giving both forms the body's scopes is what made `let-syntax`
         // resolve a sibling, which is half of family 23.
-        // Both forms compile their transformers in the environment the form
-        // appears in. `letrec-syntax` used to get a fresh child here, but the
-        // keywords are installed into `body_env` below and never into this one,
-        // so the child was empty and looked up identically to its parent — the
-        // sibling visibility that distinguishes `letrec-syntax` comes from
-        // set-of-scopes resolution against `body_env`, which is why
-        // `rec-scope` in `let_syntax_body_definitions_and_transformer_scope`
-        // passes. Its one observable effect was that `definition_env` could
-        // never equal the use-site environment, so `link_definition_env_refs`
-        // ran its whole per-symbol loop for every `letrec-syntax` macro.
         //
-        // A `letrec-syntax` macro does need `body_env`: its literals are looked
-        // up in this environment, and do not find the form's keywords, and nor
-        // does a reference of its template where an enclosing body has a macro
-        // of that name. That is what is left of #1296.
-        let compile_env = env.clone();
+        // For `letrec-syntax` the scopes are not enough. When a macro is used,
+        // its literals and the references of its template are looked up in the
+        // environment that it was compiled in, and the form's keywords are
+        // bound only in `body_env`. Compiled outside of it, as they were until
+        // #1296, a literal did not match a keyword of the form, and a reference
+        // took a macro of that name from a body or a form around, if there was
+        // one. A `let-syntax` transformer does not have the form's scope, so it
+        // would find no keyword of the form there either.
+        //
+        // No keyword is bound yet while the transformers are compiled. Only one
+        // named `...` could tell: it does not take the ellipsis away from the
+        // others. chibi and Gauche do the same, Chez does not.
+        let compile_env = if is_letrec { &body_env } else { env };
         let transformer_scopes = if is_letrec {
             definition_scopes.clone()
         } else {
@@ -3971,14 +3991,14 @@ impl<'a> Desugarer<'a> {
                 transformer,
                 cx,
                 name.clone(),
-                &compile_env,
+                compile_env,
                 &transformer_scopes,
             )?;
 
             macro_bindings.push((name, binder_scopes, compiled_macro));
         }
 
-        // Create environment with macro bindings.
+        // Bind the macros.
         //
         // Bound *with* the body's scopes, not unscoped: a local variable is a
         // scoped binding now, so a keyword left unscoped could never outrank an
@@ -3989,25 +4009,6 @@ impl<'a> Desugarer<'a> {
         // `let-syntax` win over an outer `(let ((f …)) …)`, which is R7RS
         // §4.3.1 and what `let_syntax_body_definitions_and_transformer_scope`
         // pins.
-        // A splice leaves definitions (including macros) in this environment.
-        // Keep its private keywords here too, under the fresh scope only:
-        // an escaping transformer retains access to its helpers, whereas a
-        // surrounding source reference cannot see them. A child environment
-        // would strand those scoped helpers once the splice has ended.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "[cx] binds a non-splicing `let-syntax` body's keywords to their macros for \
-                      the body's expansion, held across no re-entry: that body is not an import \
-                      context (its `top_level` is set false below), and expansion reaches no other \
-                      safe point. A splicing body reuses `env` and builds nothing here. Afterwards \
-                      a macro lives only through a live macro's definition environment, which the \
-                      collector traces"
-        )]
-        let body_env = if splicing {
-            env.clone()
-        } else {
-            Rc::new(Environment::child_frame(env.clone()))
-        };
         for (name, binder_scopes, compiled) in macro_bindings {
             let tv = Self::alloc_compiled_macro(compiled, cx);
             // Bound at the binder's scopes *as written* plus this form's —
@@ -4107,8 +4108,8 @@ impl<'a> Desugarer<'a> {
         // its definitions bind over all of it, and have a scope of their own,
         // which the form's transformers, being outside the body, do not carry
         // (#1421). At the keywords' scope alone a definition would capture a
-        // `letrec-syntax` template's mention of its name. The environment is
-        // the keywords', which nothing else shares.
+        // `letrec-syntax` template's mention of its name: such a transformer
+        // looks its names up in this same environment, the keywords'.
         let body_scope = ScopeId::fresh();
         let (body_desugarer, body_tvs) = body_desugarer
             .with_new_env(

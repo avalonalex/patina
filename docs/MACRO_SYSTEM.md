@@ -446,9 +446,11 @@ see what the body defines (#1421).
 **The keywords of a body (#1508, #1296).** All the macros that a body defines are
 compiled and bound in one environment, the body's (`desugar_body_tagged`). So the
 templates and the literals of such a macro find the macro itself, and the ones
-that come after it. The transformers of a `letrec-syntax` are still compiled
-outside of the environment that binds its keywords (`prepare_local_syntax`), and
-do do not always find them. That half of #1296 is open.
+that come after it. The macros of a `letrec-syntax` find each other in the same
+way: they are compiled in the environment that binds the form's keywords, and
+have the form's scope (`prepare_local_syntax`). Those of a `let-syntax` must not
+see the keywords (R7RS §4.3.1). They are compiled in the environment around the
+form, and do not have its scope.
 
 A keyword that a template defines in a body gets the body's scope, as the
 variables get it that the body defines. The desugarer puts it on every identifier
