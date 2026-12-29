@@ -28,11 +28,13 @@
   (check-size! forms) (begin-work!) (set! all-work 0)
   (let ((new (expand-program forms (lambda () (set! sc (see!))))))
     (and new
-         (let ((items (as-lines (items-of new))))
-           (if groups (set! groups (map (lambda (form) (map item-form (items-of (list form)))) new)))
-           (look-for-kept! items sc)
-           (check-lines! items sc) (begin-sources! items sc)
-           (let ((names (append (types-of-program items sc) (scope-names sc))))
+         (let ((read (items-of new)))
+           (if groups (set! groups (if loads? (list (map item-form read))
+                                       (map (lambda (form) (map item-form (items-of (list form)))) new))))
+           (look-for-kept! read sc)     ; also where nobody else looks, because it is believed
+           (let* ((items (as-lines read)) (names '()))
+             (check-lines! items sc) (begin-sources! items sc)
+             (set! names (append (types-of-program items sc) (scope-names sc)))
              (look-at-block items
                             (fold believe-in (with-names names sc) (filter (kind? 'belief) items))
                             #f #t))))))

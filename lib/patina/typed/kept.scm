@@ -18,8 +18,9 @@
 (define kept-in-a-form '())             ; and for all forms that `typed` has accepted
 (define keepers '())                    ; ((library . kept) ...), also for what these import
 (define (in-a-procedure? kept) (any? cdr kept))
-(define groups #f)                      ; of a program in a file: the items of each of its forms.  For
-                                        ; all else this is #f
+(define groups #f)                      ; of a program in a file: the items of each of its forms.  Of a
+                                        ; library all of them together, and of a typed form this is #f
+(define loads? #f)                      ; is it a library, which somebody loads?
 
 ;; Here all names are different, see expand.scm, so k is this k everywhere.
 (define (find-kept e sc)
@@ -33,6 +34,10 @@
           ((and (not inside?) (or (form-of? e 'lambda 'case-lambda 'delay 'delay-force)
                                   (and (form-of? e 'define) (pair? (cdr e)) (pair? (second e)))))
            (each (cdr e) #t))
+          ;; a loop whose name goes somewhere is a procedure too
+          ((and (not inside?) (form-of? e 'let) (pair? (cdr e)) (symbol? (second e)) (pair? (cddr e))
+                (not (only-called-in? (list (second e)) (cdr (cddr e)) sc)))
+           (append (look (third e) #f) (each (cdr (cddr e)) #t)))
           ((and (call/cc? (car e)) (list? e) (= 2 (length e)) (form-of? (second e) 'lambda)
                 (list? (second (second e))) (= 1 (length (second (second e)))))
            (if (only-called-in? (second (second e)) (cddr (second e)) sc)
@@ -163,9 +168,12 @@
     (wrong (append '("a continuation can come back to a place before this, and then") line) (where)))
   (cond ((not (item-again i)))
         ((eq? 'never (item-again i))
-         (wrong (list "a continuation can leave this form for ever, and" (list-of-names (item-names i))
-                      "has no value then: a system goes on with the next form of the file")
-                (where) "put this and all that needs it into one (let () ...)"))
+         (wrong (list "a continuation can leave this" (if loads? "library" "form") "for ever, and"
+                      (list-of-names (item-names i)) "has no value then: a system goes on with the next form of the"
+                      (if loads? "program" "file"))
+                (where)
+                (if loads? "do not call anything that can do this while the library is loaded"
+                    "put this and all that needs it into one (let () ...)")))
         ((eq? 'record (item-kind i)) (comes-back "this makes another type: define it further up"))
         ((block-top? b)
          (for-each (lambda (x)

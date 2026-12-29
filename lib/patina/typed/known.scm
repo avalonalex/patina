@@ -176,7 +176,7 @@
                    (append (filter (lambda (x) (not (memq x relied-on))) standard) relied-on))
              (set! running (cons (list text (+ 1 (if old (second old) 0)) replaced things)
                                  (filter (lambda (r) (not (eq? r old))) running)))
-             (if (in-a-procedure? kept) (set! kept-in-a-form '((elsewhere . #t))))
+             (if (pair? kept) (set! kept-in-a-form (list (cons 'elsewhere (in-a-procedure? (append kept kept-in-a-form))))))
              (set! records-known (filter (lambda (r) (not (eq? text (car r)))) records-known))
              (list things text records))))))
 (define (defined? x) (assq x (frame-names program-frame)))
@@ -327,13 +327,28 @@
   (and (in-use? k new) (not (good-for? k new))
        ;; A form that runs once more defines all that it did, and in a procedure they are others.
        ;; But a continuation can go back to before a form, and then they are the same, and have
-       ;; values: what comes first is new while the rest is still old, and something can be called.
+       ;; values: what comes first is new while the rest is still old, and something can be called.  If
+       ;; the form has not come to its end nobody knows which values it had.  But a new variable has none.
        ;; A procedure that was read has this very text again, and all that the form uses of others is
        ;; still good for what was found in it.
        (not (and (eq? (thing-text k) (thing-text new))
                  (or (was-read? k)
-                     (and (null? (thing-value k))
+                     (and (null? (thing-value k)) (not (has-a-value? k new))
                           (equal? (show (thing-type k)) (show (thing-type new)))))))))
+;; In a body most systems say of a variable without a value that it holds what (if #f #f) gives, and
+;; chibi has another object for it.
+(define seems-empty
+  (cons (if #f #f)
+        (let ()
+          (define (get) x)
+          (define now (values-now get))
+          (define x (list now))
+          now)))
+(define (has-a-value? k new)
+  (let ((now (values-now (thing-thunk new))))
+    (and (pair? now)
+         (not (and (memv (car now) seems-empty)
+                   (or (null? kept-in-a-form) (not (fits? 'void (thing-type k)))))))))
 (define (was-read? k) (or (eq? 'read (thing-new? k)) (asked-for? k)))
 (define (asked-for? k)                  ; by a type, or by a test that a type asks for
   (let ((s (source-of-rule (thing-rule k)))) (and s (source-asked? s))))

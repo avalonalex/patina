@@ -353,7 +353,7 @@ imports.scm: one name is exported twice
     systems
 kept.scm: a continuation can come back to a place before this, and the
     gallery the-record-type-is-made-again
-kept.scm: a continuation can leave this form for ever, and
+kept.scm: a continuation can leave this
     gallery a-form-that-is-left-for-ever
 known.scm: nothing has this type
     unknown

@@ -193,7 +193,7 @@
 ;;; procedures with a type line and without one, how many exported names nobody has checked, and all
 ;;; that was only believed.
 (define (look-at-part name sets exports lines forms find k)
-  (set! only-believed '()) (set! kept-elsewhere '()) (set! groups (if name #f '()))
+  (set! only-believed '()) (set! kept-elsewhere '()) (set! loads? (pair? name)) (set! groups '())
   (let* ((new #f) (with 0) (without 0)
          (n (complaints-of
              (lambda ()

@@ -1380,7 +1380,7 @@ in steady.scm
 # another-form-keeps-it
 A form has a procedure that keeps its continuation, and the forms after it know nothing of that.
 in known.scm
-- (if (in-a-procedure? kept) (set! kept-in-a-form '((elsewhere . #t))))
+- (if (pair? kept) (set! kept-in-a-form (list (cons 'elsewhere (in-a-procedure? (append kept kept-in-a-form))))))
 + 
 (import (scheme base) (scheme write) (patina typed))
 (typed
@@ -1416,3 +1416,44 @@ in kept.scm
 (: x Integer)
 (define x (if first? (begin (set! first? #f) (back 1) 1) 2))
 (write (+ x 1))
+
+# a-loop-that-is-stored
+A loop is no procedure, also when somebody stores it: so a call/cc in it is taken only where the loop stands.
+in kept.scm
+- (append (look (third e) #f) (each (cdr (cddr e)) #t)))
++ (append (look (third e) #f) (each (cdr (cddr e)) #f)))
+(: back (U #f (-> Any Nothing))) (define back #f)
+  (: f (-> Integer Any)) (define f (lambda (i) 1))
+  (: old (-> Any)) (define old (lambda () 0))
+  (: p (-> Any))
+  (define (p)
+    (: y Any) (define y (f 1))
+    (if (string? y) (set! old (lambda () (string-length y))))
+    (let ((k back)) (set! back #f) (if k (k 5)))
+    (old))
+  (let loop ((i 0))
+    (: loop (-> Integer Any))
+    (set! f loop)
+    (if (= i 0) 1 (call/cc (lambda (k) (set! back k) "tea"))))
+  (p)
+
+# a-form-that-has-not-come-to-its-end
+A form runs once more and has not come to its end before, so its variables are taken for new ones.
+in known.scm
+- (and (null? (thing-value k)) (not (has-a-value? k new))
++ (and (null? (thing-value k))
+(import (scheme base) (scheme write) (patina typed))
+(begin
+  (typed
+    (: back (U #f (-> Integer Nothing))) (define back #f)
+    (: later (-> Any)) (define later (lambda () 0))
+    (: x Integer) (define x (call/cc (lambda (k) (set! back k) 1)))
+    (: get (-> Integer)) (define (get) x)
+    (: keep (-> (-> Any) Void)) (define (keep f) (set! later f))
+    (: go (-> Any)) (define (go) (let ((k back)) (set! back #f) (if k (k 5) (later)))))
+  (typed
+    (use get keep go)
+    (: y (U Integer String)) (define y (if (= (get) 1) "tea" 5))
+    (if (string? y) (keep (lambda () (string-length y))))
+    (go)
+    (write (go))))

@@ -1755,6 +1755,32 @@
      "   it is kept by other code that was checked"
      "   put this and all that needs it into one (let () ...)"
      "main.scm: refused, 1 complaint")
+  (refused "a library that is never loaded to its end" ("main.scm")
+     (("a.sld" "(define-library (a) (export go) (import (scheme base) (patina typed notation))"
+       " (begin (: back (U #f (-> Integer Nothing))) (define back #f)"
+       "  (: x Integer) (define x (call/cc (lambda (k) (set! back k) 1)))"
+       "  (: go (-> Void)) (define (go) (let ((k back)) (set! back #f) (if k (k 5))))))")
+      ("b.sld" "(define-library (b) (export z) (import (scheme base) (a) (patina typed notation))" " (begin (go) (define z 7)))")
+      ("main.scm" "(import (scheme base) (scheme write) (a))" "(import (b))" "(write (+ z 1))"))
+     "a.sld (a): accepted; 1 procedure with a type line"
+     "b.sld:2:14: z: in (define z 7)"
+     "   a continuation can leave this library for ever, and z has no value then: a system goes on with the next form of the program"
+     "   it is kept by other code that was checked"
+     "   do not call anything that can do this while the library is loaded"
+     "b.sld (b): refused, 1 complaint"
+     "main.scm:2:9: in (b)"
+     "   (b) was refused, so nobody looks at what imports it"
+     "main.scm: refused, 1 complaint")
+  (refused "a believed procedure keeps it" ("b.scm" "b.types")
+     (("b.scm" "(import (scheme base))" "(define back #f)"
+       "(define (ask) (call/cc (lambda (k) (vector-set! kept 0 k) 1)))" "(define kept (vector #f))" "(define x (ask))")
+      ("b.types" "(believe ask (-> Integer))" "(: back Any)" "(: kept Vector)"))
+     "b.scm:5:1: x: in (define x (ask))"
+     "   a continuation can come back to a place before this, and then x gets another value: needs a type line, such as (: x ...)"
+     "   it is kept by (call/cc (lambda (k) (vector-set! kept 0 k) 1))"
+     "b.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    b.types:1:1: (believe ask (-> Integer))")
   (accepted "nobody keeps it" ("main.scm")
      (("find.sld" "(define-library (find) (export find)"
        "(import (scheme base) (patina typed notation))"
