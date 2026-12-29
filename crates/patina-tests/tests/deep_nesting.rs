@@ -433,6 +433,22 @@ fn a_handler_at_the_limit_that_calls_back_is_refused_too() {
     on_small_stack(move || assert_runs(&program, "(the-outer (#t #t))", "a handler"));
 }
 
+/// A library's body runs on a call from Rust too. One loaded at the limit is
+/// refused with the same condition, and loads once there is room.
+#[test]
+fn a_library_loaded_at_the_limit_is_refused_and_loads_later() {
+    let limit = MAX_REENTRY_DEPTH;
+    let program = format!(
+        "{CALLING_BACK}
+         (import (scheme eval))
+         (define (count)
+           (eval '(vector-count odd? #(1 2 3)) (environment '(scheme base) '(srfi 133))))
+         (list (tell (lambda () (f/end {limit} count))) (count))"
+    );
+    let expected = format!("((#t \"stack exhausted\" ({limit})) 2)");
+    on_small_stack(move || assert_runs(&program, &expected, "a library"));
+}
+
 /// Uncaught, the condition ends the program as any error does, and says what it
 /// ran into. So does another error met that deep: on the VM each call it passed
 /// out of put \"Internal error: runtime error:\" before its message.

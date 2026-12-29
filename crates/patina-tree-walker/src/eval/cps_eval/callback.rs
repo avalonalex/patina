@@ -47,6 +47,8 @@ impl<'a> CallbackContext<'_, 'a, '_> {
             return self.eval_import(expr, &literals, env);
         }
         let expr = super::lower_quasiquotes_for(expr, self.cps.evaluator, &literals)?;
+        // Here, not in the call: no handler has been offered a refusal (#1520).
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Form)?;
         #[expect(
             clippy::disallowed_methods,
             reason = "[may-collect][holds-nothing] holds the lowered `expr`, not read after the \
@@ -54,6 +56,7 @@ impl<'a> CallbackContext<'_, 'a, '_> {
                       caller's stacks move into its first step"
         )]
         let value = super::eval_cps_with(
+            trampoline,
             &expr,
             literals,
             env.clone(),

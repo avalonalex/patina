@@ -380,6 +380,7 @@ impl<'a> CpsEvaluator<'a> {
     ) -> Result<TaggedValue, EvalError> {
         let literals = patina_core::LiteralPool::new(&self.evaluator.heap.borrow());
         self.eval_in_env_with(
+            types::TrampolineGuard::enter(types::TrampolineKind::Form)?,
             expr,
             literals,
             env,
@@ -389,10 +390,10 @@ impl<'a> CpsEvaluator<'a> {
         )
     }
 
-    /// Evaluate `expr`, whose literals are `literals`' entries, on a
-    /// trampoline that starts under the given dynamic environment — empty
-    /// for a top-level form, the calling step's for the `eval` primitive
-    /// (`callback.rs`).
+    /// Evaluate `expr`, whose literals are `literals`' entries, on
+    /// `trampoline`, a form's, which starts under the given dynamic
+    /// environment — empty for a top-level form, the calling step's for the
+    /// `eval` primitive (`callback.rs`).
     ///
     /// The pool is taken here and dropped once the run has returned (#869):
     /// from the transform to the run's first safe point the tree, which
@@ -407,8 +408,10 @@ impl<'a> CpsEvaluator<'a> {
                   `env` and the stacks, and the run roots `expr` for its literals at every safe \
                   point"
     )]
-    pub(super) fn eval_in_env_with(
+    #[allow(clippy::too_many_arguments)]
+    fn eval_in_env_with(
         &self,
+        trampoline: types::TrampolineGuard,
         expr: Rc<CpsExpr>,
         literals: patina_core::LiteralPool,
         env: Rc<Environment>,
@@ -416,7 +419,6 @@ impl<'a> CpsEvaluator<'a> {
         dynamic_winds: Vec<patina_core::DynamicWindRecord>,
         exception_handlers: types::HandlerChain,
     ) -> Result<TaggedValue, EvalError> {
-        let trampoline = types::TrampolineGuard::enter(types::TrampolineKind::Form)?;
         // Debug: show the CPS expression (enabled via RUST_LOG=patina_tree_walker::eval::cps_eval=debug)
         debug!(target: "patina_tree_walker::eval::cps_eval", input_expr = %expr, "CPS evaluation starting");
         let initial = StepResult::Continue {
@@ -881,6 +883,7 @@ pub fn eval_cps(
                   it is entered with, and the pool moves into it"
     )]
     let value = cps_evaluator.eval_in_env_with(
+        types::TrampolineGuard::enter(types::TrampolineKind::Form)?,
         Rc::new(cps_expr),
         literals,
         env,
@@ -891,16 +894,18 @@ pub fn eval_cps(
     value
 }
 
-/// [`eval_cps`], on a trampoline that starts under the given dynamic
-/// environment, for a form of a library's body. The pool goes with the run, as
-/// [`eval_cps`]'s does (#869).
+/// [`eval_cps`], on `trampoline`, which the caller has entered and which starts
+/// under the given dynamic environment, for a form of a library's body. The pool
+/// goes with the run, as [`eval_cps`]'s does (#869).
 #[expect(
     clippy::disallowed_methods,
     reason = "[may-collect][holds-nothing] the run may collect when it is outermost. Holds \
               `expr`, not read after the call: the CPS tree and the pool move into the run, \
               which roots the tree, and the stacks move into its first step"
 )]
-pub(super) fn eval_cps_with(
+#[allow(clippy::too_many_arguments)]
+fn eval_cps_with(
+    trampoline: types::TrampolineGuard,
     expr: &patina_core::CoreExpr,
     literals: patina_core::LiteralPool,
     env: Rc<Environment>,
@@ -931,6 +936,7 @@ pub(super) fn eval_cps_with(
     // run's first safe point: the pool goes into the run, which drops it
     // once it returns (#869).
     CpsEvaluator::new(evaluator).eval_in_env_with(
+        trampoline,
         Rc::new(cps_expr),
         literals,
         env,
@@ -1198,6 +1204,7 @@ mod tests {
 
         let answer = CpsEvaluator::new(&evaluator)
             .eval_in_env_with(
+                types::TrampolineGuard::enter(types::TrampolineKind::Form).expect("outermost"),
                 Rc::new(cps),
                 literals,
                 evaluator.global_env.clone(),
