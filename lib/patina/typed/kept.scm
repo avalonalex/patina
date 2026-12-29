@@ -63,7 +63,8 @@
 (define (look-for-kept! items sc)
   (define inside
     (with-names (append (map (lambda (x) (list x 'own)) (append-map item-names items)) (scope-names sc)) sc))
-  (set! kept (append (append-map (lambda (i) (find-kept (item-expression i) inside)) items)
+  (define with-code (filter (lambda (i) (not ((kind? 'line 'belief) i))) items))   ; the others have types
+  (set! kept (append (append-map (lambda (i) (find-kept (item-expression i) inside)) with-code)
                      (map (lambda (k) (cons 'elsewhere (cdr k))) kept-elsewhere)))
   (set! calls-at-the-top? (any? (calling-items items inside) items))
   (mark-at-the-top! items inside))
@@ -273,7 +274,7 @@
 ;; Is there no set! for the variable x, and it gets another value all the same?
 (define (only-again? x sc)
   (let ((d (defined-in-program x sc)))
-    (and d (item-again (definition-item d)) (not (any? (lambda (p) (eq? x (cdr p))) assigned)))))
+    (and d (item-again (definition-item d)) (not (memq x assigned)))))
 
 ;;; Libraries.  While b is loaded it calls a procedure of c, and a has put something into c that calls the
 ;;; continuation which a keeps.  Then b is left, and never loaded to its end.  Neither a nor b can know

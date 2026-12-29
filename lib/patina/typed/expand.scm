@@ -94,6 +94,10 @@
     (if (and (or m (alias? x)) (pair? (cdr env)) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
+    ;; Patina does not see that the macro in the body hides the other one (#1508).
+    (if (and m (alias? x) (pair? (cdr env)) (assq x (frame-names (last env))))
+        (wrong (list "the template defines" (code x) "at the top, too, and Patina takes that one here:"
+                     "give this one another name")))
     ;; At the top of a program, Patina takes each name that is written so for this macro (#1448).
     (if (and m (alias? x) (null? (cdr env)))
         (wrong (list "the template has the name" (code x) "for this macro from nobody, and Patina takes every other"
@@ -218,7 +222,10 @@
     (list 'unless (lambda (l env) (let ((test (expand (car l) env))) (cons test (in-a-row (cdr l) env)))))
     (list 'quote (lambda (l env) (quoted l env)))
     (list 'quasiquote (lambda (l env) (list (expand-template (first l) 1 env))))
-    (list 'set! (lambda (l env) (cons (as-variable (first l) env) (each (cdr l) env))))
+    (list 'set! (lambda (l env)
+                  (let ((x (as-variable (first l) env)))
+                    (set! assigned (cons x assigned))
+                    (cons x (each (cdr l) env)))))
     (list 'lambda (lambda (l env) (expand-clause l env)))
     (list 'case-lambda
           (lambda (l env) (map-in-order (lambda (c) (expand-clause c env)) l)))
@@ -731,7 +738,7 @@
   (set! reserved '()) (set! hidden '()) (set! only-believed '()) (set! guarded-in-files '())
   (set! types-behind '()) (set! believed-behind '()) (set! believed-here '()) (set! asked-in-types '()) (set! computed-here '())
   (set! proved '()) (set! names-behind '()) (set! guards-near? #f)
-  (set! called '()) (set! empty '()) (set! first-that-runs #f)
+  (set! called '()) (set! empty '()) (set! assigned '()) (set! first-that-runs #f)
   (set! program-frame (make-frame '() '() 0 #f)) (set-outside! (lambda (x) x))
   (see!)
   (let* ((f program-frame) (env (list f)) (before complaints)

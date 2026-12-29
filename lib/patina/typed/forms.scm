@@ -136,7 +136,7 @@
 (define (look-at-named-let e sc want)
   (let* ((name (second e)) (bs (third e)) (xs (map car bs)) (body-forms (list-tail e 3))
          (own? (lambda (f) (and (form-of? f ':) (memq (second f) (cons name xs)))))
-         (lines (filter own? body-forms)) (v (new-variable name e #f))
+         (lines (filter own? body-forms)) (v (new-variable name #f))
          (forms (if (null? lines) body-forms (filter (lambda (f) (not (own? f))) body-forms)))
          (ids (map (lambda (x) (cons x (fresh x))) xs))         ; the lines can mention them
          (types (map-in-order (lambda (l) (parameterize ((place l))
@@ -147,7 +147,7 @@
         (body (append (filter (lambda (l) (eq? name (second l))) lines)
                       (list (cons 'define (cons (cons name xs) forms)) (cons name (map second bs))))
               sc want)
-        (let* ((sc2 (with-name name (list 'variable v e) sc))
+        (let* ((sc2 (with-name name (list 'variable v) sc))
                (t (new-text name (list (cons xs forms)) sc2 (whose) types ids)))
           (set-variable-text! v t)
           (settled (list v)
@@ -162,7 +162,7 @@
     (if (null? bs) (body (cddr e) sc want)
         (with-values-named (list (car bs)) sc (lambda (sc) (next (cdr bs) sc))))))
 (define (with-values-named bs sc run)
-  (let ((vs (map (lambda (b) (new-variable (car b) b #f)) bs)))
+  (let ((vs (map (lambda (b) (new-variable (car b) #f)) bs)))
     (define (first-value vb sc)
       (let* ((v (car vb)) (b (cdr vb)) (e (second b))
              (r (or (text-of e sc) (one-value-of e (look e sc (contents-wanted v))))))
@@ -173,14 +173,14 @@
     (settled vs
       (lambda ()
         (let ((rs (side-by-side first-value (map cons vs bs) sc)))
-          (with-variables (map car bs) vs bs rs (map result-after rs) sc run))))))
-(define (with-variables xs vs forms rs facts sc run)    ; forms: where they begin
+          (with-variables (map car bs) vs rs (map result-after rs) sc run))))))
+(define (with-variables xs vs rs facts sc run)
   (let ((inside (fold assume sc facts)))
     (for-each give-value! vs rs)
     (also (apply conj facts)
       (if (not inside) never
           (run (fold (lambda (b sc) (with-name (car b) (cdr b) sc)) inside
-                     (map (lambda (x v form) (list x 'variable v form)) xs vs forms)))))))
+                     (map (lambda (x v) (list x 'variable v)) xs vs)))))))
 (define (look-at-let-values e sc want)
   (with-many-named (second e) sc (lambda (sc) (body (cddr e) sc want))))
 (define (look-at-let*-values e sc want)
@@ -189,14 +189,13 @@
         (with-many-named (list (car bs)) sc (lambda (sc) (next (cdr bs) sc))))))
 (define (with-many-named bs sc run)     ; bs: ((formals expression) ...)
   (let* ((all (append-map (lambda (b) (names-of (car b))) bs))
-         (forms (append-map (lambda (b) (map (lambda (x) b) (names-of (car b)))) bs))
-         (vs (map (lambda (x form) (new-variable x form #f)) all forms)))
+         (vs (map (lambda (x) (new-variable x #f)) all)))
     (settled vs
       (lambda ()
         (let* ((rs (side-by-side (lambda (b sc) (with-object 'value (look (second b) sc #f)))
                                  bs sc))
                (each (apply append (map (lambda (b r) (taken-apart (car b) r (second b))) bs rs))))
-          (with-variables all vs forms each (map result-after (append rs each)) sc run))))))
+          (with-variables all vs each (map result-after (append rs each)) sc run))))))
 (define (taken-apart formals r e)       ; a result for each name; r, the value of e, has an object
   (let ((rs (if (never? r) '() (each-value r e))))
     (define (different)
@@ -224,12 +223,12 @@
 ;;; The rest.
 (define (look-at-quote e sc want) (constant (second e) want))
 (define (look-at-guard e sc want)       ; (guard (x clause ...) form ...)
-  (let* ((x (car (second e))) (v (new-variable x e #f)) (r (body (cddr e) sc want)))
+  (let* ((x (car (second e))) (v (new-variable x #f)) (r (body (cddr e) sc want)))
     (either yes r yes
       (settled (list v)
         (lambda ()
           (let ((any (with-object x (value 'any))))
-            (with-variables (list x) (list v) (list e) (list any) (list (result-after any)) sc
+            (with-variables (list x) (list v) (list any) (list (result-after any)) sc
               (lambda (sc) (clauses (cdr (second e)) sc want (lambda (sc) never))))))))))
 (define (look-at-parameterize e sc want)
   (define (known b)                     ; what is known when this parameter has its new value

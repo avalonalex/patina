@@ -484,7 +484,7 @@
     (: make-point (-> Integer point))
     (define-record-type point (make-point x) point? (x point-x set-point-x!))
     (set-point-x! (make-point 1) 2 3))
-  (says ("in (set! point-x car)"
+  (says ("make-point: in (define-record-type point (make-point x) point? (x point-x))"
          "   point-x belongs to a record type, and cannot be assigned")
     (: make-point (-> Integer point))
     (define-record-type point (make-point x) point? (x point-x))

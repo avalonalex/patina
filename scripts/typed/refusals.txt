@@ -53,7 +53,7 @@ definitions.scm: has a type line and no definition here
     form
 definitions.scm: belongs to a record type, and cannot be assigned
     twice
-definitions.scm: has a type that a rule computes, and what is assigned here i
+definitions.scm: has a type that a rule computes, and it is assigned somewher
     careful
 definitions.scm: is assigned somewhere, and so it needs a type line here:
     unknown
@@ -82,6 +82,8 @@ expand.scm: is defined twice
 expand.scm: is a word of the language, and cannot be defined
     systems
 expand.scm: outside there is a macro
+    test
+expand.scm: the template defines
     test
 expand.scm: the template has the name
     gallery a-macro-that-nobody-has-named
@@ -281,7 +283,7 @@ front.scm: this is defined here, and it is no procedure: give it a type
     careful
 front.scm: nobody looks at
     gallery believed-and-assigned
-front.scm: nobody looks at #2
+front.scm: nobody looks at all of
     gallery believed-and-too-early
 front.scm: this is a circle, or far too long
     limit

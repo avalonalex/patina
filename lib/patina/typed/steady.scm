@@ -27,7 +27,7 @@
   (sources home-sources set-home-sources!)      ; ((name . source) ...), as far as somebody asked
   (names home-names set-home-names!)    ; what its names stand for, or #f while its types are read
   (scope home-scope set-home-scope!)    ; the same, when all has a definition
-  (assigned home-assigned set-home-assigned!))  ; the names that it assigns, or #f if nobody has looked
+  (assigned home-assigned))             ; the names that it assigns
 (define home-now #f)
 (define sources '())                    ; ((id . source) ...): those that a type has asked for
 (define rules-of-sources '())           ; ((rule . source) ...): how others know them
@@ -35,7 +35,7 @@
 (define (note-asked! x) (if (not (memq x asked-in-types)) (set! asked-in-types (cons x asked-in-types))))
 
 (define (begin-sources! items sc)       ; before the types of the program are read
-  (set! home-now (new-home items (scope-names sc) '() #f #f #f))
+  (set! home-now (new-home items (scope-names sc) '() #f #f assigned))
   (if guards-near? (set! guarded-homes (cons home-now guarded-homes)))
   (for-each (lambda (x) (let ((s (source-of x home-now))) (if s (ask-for! s)))) asked-in-types))
 (define (source-of x home)              ; of this name in that program, or #f
@@ -106,13 +106,6 @@
                     sources)
           (set-source-calls! s #f) (set-source-verdict! s #f)))))
 (define (assigned-in-home? x home)
-  (define (assigned e)
-    (cond ((vector? e) (assigned (vector->list e)))
-          ((or (not (pair? e)) (eq? 'quote (car e))) '())
-          ((and (form-of? e 'set!) (pair? (cdr e))) (cons (second e) (assigned (cddr e))))
-          (else (append (assigned (car e)) (assigned (cdr e))))))
-  (if (not (home-assigned home))
-      (set-home-assigned! home (append-map (lambda (i) (assigned (item-expression i))) (home-items home))))
   (or (memq x (home-assigned home))
       (any? (lambda (i) (and (gets-another-value? i) (memq x (item-names i)))) (home-items home))))
 

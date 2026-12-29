@@ -6,7 +6,7 @@
   (= 0 (complaints-of look forms)))
 (define (complaints-of look forms)      ; how many were there?
   (no-rule-runs!)
-  (set! complaints '()) (set! assigned '()) (set! read-already '())
+  (set! complaints '()) (set! read-already '())
   (set! for-the-end '())
   (parameterize ((place forms)) (catch look report))
   (let* ((said (in-order (once-each (reverse complaints))))
@@ -24,7 +24,7 @@
 ;; known before the program begins.
 (define (look-at-program forms see!)
   (define sc #f)
-  (check-size! forms) (begin-work!) (set! all-work 0)
+  (check-size! forms) (begin-work!) (set! all-work 0) (set! work-aside 0)
   (let ((new (expand-program forms (lambda () (set! sc (see!))))))
     (and new
          (let ((read (items-of new)))
@@ -53,22 +53,23 @@
                  ((not ((kind? 'procedure) d))
                   (parameterize ((place (item-form i)))
                     (wrong "this is defined here, and it is no procedure: give it a type line")))
-                 (else (cond ((line-of i) => (lambda (line) (set-item-line! d line) (set! checked (cons line checked))))
-                             (else (parameterize ((place (item-form i))) (check-believed! d items))
-                                   (set! believed (cons d believed))))
+                 (else (parameterize ((place (item-form i))) (check-believed! d (line-of i) items))
+                       (cond ((line-of i) => (lambda (line) (set-item-line! d line) (set! checked (cons line checked))))
+                             (else (set! believed (cons d believed))))
                        (make-item 'line (item-form i) (item-names i) (item-expression i))))))
        items))
   (for-each (lambda (d) (set-item-expression! d #f)) believed)
   (filter (lambda (i) (not (memq i checked))) new))
-;; Nobody will look at the procedure of the item d.  So it may not do what the rest has to know: give
-;; another value to a variable, or need one that is not there yet when somebody calls it.
-(define (check-believed! d items)
+;; More is believed of the procedure of the item d than its type line says, and if it has none, nobody will
+;; look at it at all.  So it may not do what the rest has to know: give another value to a variable, or
+;; need one that is not there yet when somebody calls it.
+(define (check-believed! d line items)
   (define (assigned-in e)
     (cond ((and (form-of? e 'set!) (defined-by (second e) items)) (second e))
           (else (any? assigned-in (code-parts e)))))
   (define needed (needed-by d items))
   (define x (car (item-names d)))
-  (cond ((assigned-in (item-expression d))
+  (cond ((and (not line) (assigned-in (item-expression d)))
          => (lambda (y)
               (wrong (list "nobody looks at" (code x) "then, and it gives other values to" (code y))
                      "give it a type line, and put a trust where one is needed"))))
@@ -77,14 +78,14 @@
         (begin
           (if (and (memq (car l) needed)
                    (or runs? (and ((kind? 'value 'values) (car l)) (memq d (needed-by (car l) items)))))
-              (wrong (list "nobody looks at" (code x) "then, and it needs"
+              (wrong (list "nobody looks at all of" (code x) "then, and it needs"
                            (list-of-names (item-names (car l))) "which comes further down: put it below that")))
           (next (cdr l) (or runs? (not (or ((kind? 'procedure 'line 'type 'belief 'record) (car l))
                                              (and ((kind? 'value) (car l))
                                                   (not (pair? (item-expression (car l)))))))))))))
-(define (code-parts e)                  ; in a template a list can end with a dot, and a vector has code in it
+(define (code-parts e)                  ; all but what is data for sure
   (define (as-list e) (cond ((pair? e) (cons (car e) (as-list (cdr e)))) ((null? e) '()) (else (list e))))
-  (cond ((vector? e) (vector->list e)) ((or (not (pair? e)) (eq? 'quote (car e))) '()) (else (as-list e))))
+  (cond ((form-of? e 'quote) '()) ((form-of? e 'quasiquote) (code-in e)) (else (as-list (if (pair? e) e '())))))
 (define (defined-by x items)
   (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) items))
 (define (needed-by i items)             ; the definitions of all that it mentions, and of what these do

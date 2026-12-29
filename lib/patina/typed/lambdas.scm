@@ -53,14 +53,14 @@
         (else (and (pair? params) (takes-all? (cdr formals) (cdr params) rest)))))
 
 (define (look-at-body c ts f sc)        ; c: (formals form ...), and ts the types of the names
-  (let* ((limit (fresh 'body)) (xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
+  (let* ((limit (fresh 'body)) (xs (names-of (car c)))
          (untyped? (and (not (fn-result f)) (or (name-of-clause c) (loop-of-clause c) #t)))
-         (vs (map (lambda (x) (new-variable x (cdr c) untyped?)) xs))
+         (vs (map (lambda (x) (new-variable x untyped?)) xs))
          (rs (values-given (car c) xs ts f)) (places (places-of (car c) rs f))
          (r (begin
               (settled vs
                 (lambda ()
-                  (with-variables xs vs forms rs (map result-after rs) sc
+                  (with-variables xs vs rs (map result-after rs) sc
                     (lambda (sc)
                       (body (cdr c) sc (with-objects-in-type places (fn-result f))))))))))
     (define (says)                      ; the test

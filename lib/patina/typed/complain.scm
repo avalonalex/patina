@@ -107,11 +107,14 @@
   (let ((less (- work-limit 20000)))
     (set! work (+ work less))
     (let ((x (thunk))) (set! work (- work less)) x)))
-(define (aside thunk)                   ; the same, if it only helps to say what is wrong: nobody counts it
-  (let ((counted all-work) (before (work-so-far)))
-    (begin-work!)
-    (let ((x (with-little-time thunk)))
-      (begin-work!) (set! work before) (set! all-work counted) x)))
+(define work-aside 0)
+(define (aside thunk)                   ; the same, if it only helps to say what is wrong: nobody counts it.
+  (if (> work-aside 50000) #f           ; But if very much is wrong, there is no such help for the rest
+      (let ((counted all-work) (before (work-so-far)))
+        (begin-work!)
+        (let ((x (with-little-time thunk)))
+          (set! work-aside (+ work-aside (work-so-far)))
+          (begin-work!) (set! work before) (set! all-work counted) x))))
 (define (too-long)
   (wrong (list "this takes too long: type lines for the procedures that it uses will help, or"
                (code 'ann) "around a" (code 'lambda))))

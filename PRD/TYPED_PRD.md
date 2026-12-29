@@ -365,10 +365,10 @@ these types cannot say. [`lines.scm`](../scripts/typed/lines.scm) asks each line
 in the libraries for bits to light ([#1495](https://github.com/avalonalex/patina/issues/1495),
 [#1498](https://github.com/avalonalex/patina/issues/1498), [#1504](https://github.com/avalonalex/patina/issues/1504)),
 and others in the checker ([#1499](https://github.com/avalonalex/patina/issues/1499) to
-[#1502](https://github.com/avalonalex/patina/issues/1502), [#1506](https://github.com/avalonalex/patina/issues/1506)).
-With two of these it accepted wrong programs. It also refused right ones that use these libraries
-([#1507](https://github.com/avalonalex/patina/issues/1507)). All are repaired. What is left is that somebody who has not
-seen the course reads it and does the exercises.
+[#1502](https://github.com/avalonalex/patina/issues/1502), [#1506](https://github.com/avalonalex/patina/issues/1506),
+[#1509](https://github.com/avalonalex/patina/issues/1509)). With three of these it accepted wrong programs. It also
+refused right ones that use these libraries ([#1507](https://github.com/avalonalex/patina/issues/1507)). All are
+repaired. What is left is that somebody who has not seen the course reads it and does the exercises.
 
 <a id="c1"></a>**C1. A type that looks.** A guard is a test made from a type. `(cast e T)` would use one inside a
 program, for example on what `read` returns. The same for imports: a library without types, with a guard around each

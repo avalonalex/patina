@@ -98,7 +98,8 @@
       (cond ((pair? (cdr l)) (or (attempt (lambda () (try (car l)))) (next (cdr l))))
             ((or (null? (cdr fs)) (not (list? complaints))) (try (car l)))
             (else (or (attempt (lambda () (try (car l))))
-                      (try (aside (lambda () (or (any? (lambda (f) (and (nearly? f) f)) fs) (least-wrong)))))))))))
+                      (try (or (aside (lambda () (or (any? (lambda (f) (and (nearly? f) f)) (reverse fs)) (least-wrong))))
+                               (car l)))))))))
 (define (parameters-for f n)            ; the types of n arguments, or #f: it does not take so many
   (let* ((ps (fn-params f)) (more (- n (length ps))))
     (cond ((< more 0) #f)
@@ -224,13 +225,17 @@
                                (look (argument-expression a) (argument-scope a) (wanted-so-far new s open?)))))))
             lambdas))
   ;; What passes a test was a value before.  So number? finds the Integers in a (U Integer String).
+  ;; But something else may give the variable b too, and that has to fit as before.
   (define (passed pair guess)
-    (let* ((p (cdr pair)) (test (and (tagged? p 'fn) (fn-test p))) (b (and test (first test)))
-           (r (or (argument-result (car pair)) (argument-guessed (car pair)))))
-      (if (not (and r (tagged? b 'var) (open? b) (not (memq '- (signs (second b) (fn-result f)))))) guess
-          (let* ((old (substitute guess b)) (new (meet (substitute guess (first (fn-params p))) old))
+    (let* ((p (cdr pair)) (test (and (tagged? p 'fn) (fn-test p))) (b (and test (first test))))
+      (if (not (and (tagged? b 'var) (open? b) (not (memq '- (signs (second b) (fn-result f)))))) guess
+          (let* ((new (meet (substitute guess (first (fn-params p))) (substitute guess b)))
                  (better (cons (cons (second b) new) guess)))
-            (if (and (not (equal? new old)) (fits? (result-type r) (substitute better p))) better guess)))))
+            (define (fits-still? pair)
+              (let ((r (or (argument-result (car pair)) (argument-guessed (car pair)))))
+                (or (not (memv (second b) (type-variables (cdr pair))))
+                    (and r (fits? (result-type r) (substitute better (cdr pair)))))))
+            (if (every? fits-still? pairs) better guess)))))
   (define-values (procedures others)
     (separated (lambda (p) (procedure? (car (types (car p))))) known))
   (define given                         ; the variables that say what a procedure gets
@@ -310,7 +315,7 @@
 (define (best id result s fine?)
   (let* ((least (solution-now (list 'var id) s)) (signs (signs id result)) (uppers (uppers-of id s))
          (most (fold (lambda (u t) (meet (solution-now u s) t)) 'any uppers)))
-    (cond ((and (pair? uppers) (or (none? least) (null? signs))) most)
+    (cond ((and (pair? uppers) (or (none? least) (and (null? signs) (fine? most)))) most)
           ((not (memq '- signs)) least)
           ((not (memq '+ signs))
            (or (any? (lambda (t) (and (or (none? least) (and (fits? t most) (fine? t))) t))

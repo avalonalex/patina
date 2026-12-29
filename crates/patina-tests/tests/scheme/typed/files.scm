@@ -943,7 +943,7 @@
        "(define v 1)")
       ("main.types" "(believe f (-> Number))"))
      "main.types:1:1: in (believe f (-> Number))"
-     "   nobody looks at f then, and it needs v which comes further down: put it below that"
+     "   nobody looks at all of f then, and it needs v which comes further down: put it below that"
      "main.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    main.types:1:1: (believe f (-> Number))")
@@ -1570,10 +1570,68 @@
      (("a.scm" "(import (scheme base))" "(define (f) `(1 #(,y) . 2))" "(f)" "(define y 1)")
       ("a.types" "(believe f (-> Any))"))
      "a.types:1:1: in (believe f (-> Any))"
-     "   nobody looks at f then, and it needs y which comes further down: put it below that"
+     "   nobody looks at all of f then, and it needs y which comes further down: put it below that"
      "a.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    a.types:1:1: (believe f (-> Any))"))
+
+;; The type line of f says that x is an Integer.  So nobody looks at what happens to a string, but what is
+;; believed of f lets a string in.
+(test-group "what nobody looks at can still run"        ; #1509
+  (refused "it assigns there" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define n 5)" "(define (f x) (if (string? x) (set! n 0)) 5)" "(f \"s\")" "(quotient 10 n)")
+      ("main.types" "(: f (-> Integer Integer))" "(believe f (-> Any Integer))"))
+     "main.scm:2:1: n: in (define n 5)"
+     "   n is assigned somewhere, and so it needs a type line here: (: n ...)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Any Integer))")
+  (refused "with a type line, it is a number, and may be 0" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define n 5)" "(define (f x) (if (string? x) (set! n 0)) 5)" "(f \"s\")" "(quotient 10 n)")
+      ("main.types" "(: n Integer)" "(: f (-> Integer Integer))" "(believe f (-> Any Integer))"))
+     "main.scm:5:1: in (quotient 10 n)"
+     "   I cannot see that (not (= n 0))"
+     "   it is not so if (= n 0)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:3:1: (believe f (-> Any Integer))")
+  (accepted "and to add 1 is right" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define n 5)" "(define (f x) (if (string? x) (set! n 0)) 5)" "(f \"s\")" "(+ 1 n)")
+      ("main.types" "(: n Integer)" "(: f (-> Integer Integer))" "(believe f (-> Any Integer))"))
+     "main.scm: accepted; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.types:3:1: (believe f (-> Any Integer))")
+  (refused "a procedure that the believed one calls assigns" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define n 5)" "(define (g x) (if (string? x) (set! n 0)) x)" "(g 3)" "(define (f x) (g x) 5)"
+       "(f \"s\")" "(quotient 10 n)")
+      ("main.types" "(believe f (-> Any Integer))"))
+     "main.scm:2:1: n: in (define n 5)"
+     "   n is assigned somewhere, and so it needs a type line here: (: n ...)"
+     "main.scm: refused, 1 complaint; 1 procedure without a type line"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe f (-> Any Integer))")
+  (refused "it needs what comes later" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f x) (if (string? x) (string-length later) 5))" "(define y (f \"s\"))" "(define later \"abc\")")
+      ("main.types" "(: f (-> Integer Integer))" "(believe f (-> Any Integer))"))
+     "main.types:2:1: in (believe f (-> Any Integer))"
+     "   nobody looks at all of f then, and it needs later which comes further down: put it below that"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:2:1: (believe f (-> Any Integer))")
+  (refused "a quote in a template hides nothing" ("main.scm")
+     (("main.scm" "(import (scheme base))"
+       "(define (f) (length `',later))" "(define y (f))" "(define later \"abc\")")
+      ("main.types" "(believe f (-> Integer))"))
+     "main.types:1:1: in (believe f (-> Integer))"
+     "   nobody looks at all of f then, and it needs later which comes further down: put it below that"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.types:1:1: (believe f (-> Integer))"))
 
 (test-group "one file after the other"                  ; #1501
   (refused "the first asks for a test, and that is nothing to the second" ("asks.scm" "at.scm")
@@ -1614,8 +1672,8 @@
        "(+ 1 (one 1))"
        "(set! one (lambda (x) \"s\"))")
       ("main.types" "(believe one (-> Any Any) by one-type)"))
-     "main.scm:4:1: in (set! one (lambda (x) \"s\"))"
-     "   one has a type that a rule computes, and what is assigned here is another procedure"
+     "main.scm:2:1: one: in (define (one x) 1)"
+     "   one has a type that a rule computes, and it is assigned somewhere"
      "main.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    main.types:1:1: (believe one (-> Any Any) by one-type)")
@@ -1741,7 +1799,7 @@
      (("b.scm" "(import (scheme base) (scheme write))" "(define (f) (+ n 1))" "(define n (f))" "(display n)")
       ("b.types" "(believe f (-> Integer))"))
      "b.types:1:1: in (believe f (-> Integer))"
-     "   nobody looks at f then, and it needs n which comes further down: put it below that"
+     "   nobody looks at all of f then, and it needs n which comes further down: put it below that"
      "b.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    b.types:1:1: (believe f (-> Integer))")
@@ -1804,9 +1862,9 @@
   (refused "and what it needs further down" ("main.scm")
      (("main.scm" "(import (scheme base))" "(define (f) (g))" "(define (g) v)" "(f)" "(define v 1)")
       ("main.types" "(: f (-> Any))" "(believe f (-> Number))"))
-     "main.scm:2:13: g: in (g)"
-     "   (f) can get here, and then v has no value yet"
-     "main.scm: refused, 1 complaint; 1 procedure with a type line; 1 without"
+     "main.types:2:1: in (believe f (-> Number))"
+     "   nobody looks at all of f then, and it needs v which comes further down: put it below that"
+     "main.scm: refused, 1 complaint"
      "  nobody has checked this:"
      "    main.types:2:1: (believe f (-> Number))")
   (refused "two type lines are one too many" ("main.scm")

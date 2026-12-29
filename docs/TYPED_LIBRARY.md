@@ -2237,9 +2237,9 @@ cannot be part of a library for Scheme, and its answers are harder to check.
    a negative number turns it round?
 3. Write `(rounded s)`: it divides the factors of a line by their greatest common divisor and rounds the constant
    down. Where must `impossible?` use it, so that it answers `#t` for 2x = 1? And where else, so that it also sees
-   that x = 2y and x = 2z + 1 cannot both be true? The lines for that are `(0 (x . 1) (y . -2))`, `(0 (y . 2) (x .
-   -1))`, `(-1 (x . 1) (z . -2))` and `(1 (z . 2) (x . -1))`, in this order: the unknown that stands first goes first,
-   and here that has to be `x`.
+   that x = 2y and x = 2z + 1 cannot both be true? The lines for that are `(0 (x . 1) (y . -2))`,
+   `(0 (y . 2) (x . -1))`, `(-1 (x . 1) (z . -2))` and `(1 (z . 2) (x . -1))`, in this order: the unknown that stands
+   first goes first, and here that has to be `x`.
 4. If the table is kept column by column, where is the element in column `x` and row `y`? Write the program. Which two
    facts does the checker multiply now?
 5. Ten lines bound an unknown from below, and ten from above. How many lines are there without it? And after two more
@@ -3937,6 +3937,14 @@ and the answer was the same.
 same thing. The first argument says that an `A` has to be a string. The second says that it has to be a vector. The
 checker kept what it had heard last, and `string-length` got a vector.
 
+**Where nobody looks, nobody sees anything.** By its type line, `f` gets an `Integer`. Its body begins with `(if
+(string? x) (set! limit 0) ...)`. Nothing gets into this branch, so the checker did not look at it, and that is how it
+should be. But it learned of an assignment only by looking at one. So it took `limit` for a variable that nobody
+assigns, and in the whole program it relied on the 5 that stands in its definition. And somewhere else there was a
+`(trust f (-> Any Integer))`. That was true, since `f` gives a number for everything. It brought a string into that
+branch, and `(quotient 10 limit)` divided by 0. Now all assignments are noted before anything else happens, wherever
+they stand.
+
 **A rule stands in two places, and in one of them something is missing.** `(max)` was refused, since `max` needs a
 number. `(apply max l)` was accepted, also if `l` can be empty. A direct call was looked at by a rule of its own, and
 `apply` went by the type in the table, which said less. And before the checker reads a loop, it has to know which
@@ -3970,7 +3978,7 @@ away, and see that something breaks. A rule for which nothing breaks is either n
 it.
 
 But who says that no rule has been forgotten? A small program does. It looks for all the places in the
-checker where it can say no. There are 295. Then it compares them with
+checker where it can say no. There are 296. Then it compares them with
 [a list](../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
 is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
 Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
@@ -4385,7 +4393,7 @@ program for most of them, which is accepted and fails:
 | Untyped code calls what no guard protects | what a plain `(typed ...)` defines can be called from outside with anything. So can the maker of its records: `(make-span 10 3)` gives a span that typed code could not make ([chapter 9](#two-fields-that-belong-together)), and then the guard of an exported `width` only asks `span?`. If the maker is exported too, its arguments are looked at |
 | Untyped code gives one vector to typed code twice, as two things, or a record that can be changed | one exported procedure keeps a vector of integers for later, and another one, with the type `(-> (Vectorof Any) Void)`, fills any vector with `'()`. Typed code cannot give the same vector to both ([chapter 7](#7-things-that-change)). The outside can, and no guard finds anything wrong |
 | A procedure gets out where no guard looks | it is thrown with `raise`, lies in a list that goes out as `Any`, or is given to a procedure from outside that `believe` names, or to `eval`. Then the outside can call it with anything. And with how many arguments a procedure from outside may be called, no guard can see |
-| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
+| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. If they let a procedure take more than its type line says, nobody has looked at what it does with that. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
 | A program changes a constant, such as a string that stands in it, or one that `symbol->string` has returned | standard Scheme does not allow it, and not every system notices |
 | Untyped code gives a name another value | with `set!`, or by defining it again. What came through `use` keeps its type, and what was checked in a plain `(typed ...)` calls the new one. (A typed form that does this is refused, and what stands in a `(typed (export ...) ...)` cannot be reached from outside) |
 | An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant |
@@ -4662,7 +4670,7 @@ And this is good to know before one begins:
 | `(: name type)` | the type of `name`. It stands before or after the definition. At the start of the body of a loop, or of a `letrec`, it can also be about one of its variables |
 | `(define-type name type)` | a name for a type. With `(define-type (name A B) type)` it takes types. Without a `type`, nothing but the name is known of it, as for [the values of a library that has no types](#the-other-way-round) |
 | `(ann e type)` | the value of `e`. *The checker* has to see that it is in this type. What it knows of the value already it does not forget. If a new vector is to hold more later, the type goes around the whole: `(ann (make-vector 2 #f) (Vectorof (U #f Integer)))` |
-| `(trust e type)` | the value of `e`. *You* say that it is in this type. The file checker counts it in its summary |
+| `(trust e type)` | the value of `e`. *You* say that it is in this type. If it is a procedure, you also say that all is right inside of it, with everything that it may be given then. The file checker counts it in its summary |
 | `(assert test)` | *the program* looks, when it runs, and stops with an error if it is not so. After it the checker knows the test. It costs what the test costs, each time |
 | `(believe name type)` | the type of something that is defined elsewhere, in code that nobody has checked. The file checker counts it too. With `by rule` at its end, the type is computed for each call ([chapter 13](#13-types-that-are-computed)) |
 | `(define-lemma name type by theorem)` | [chapter 15](#15-a-proof-where-the-machine-gives-up). It needs `(patina typed proof)` as well |
@@ -4953,6 +4961,12 @@ part out of a vector:
 
 The procedure is checked for the first line, and whoever uses it gets the second. That no index is wrong, and how long
 the new vector is, has been seen. That its elements come from the old one is believed.
+
+The second line can also let in more than the first one. Say the first is for an `Integer` and the second for `Any`,
+and the procedure begins with `(if (string? x) ...)`. By the first line nothing gets into that branch, so nobody looks
+at it. By the second line something does. So the second line says that this branch is right, too, and the same goes
+for a `trust` that lets a procedure take more than its type line says. Only one thing the checker knows of such a
+branch: the variables that it assigns. They need a type line like all others that are assigned.
 
 **What it refuses.** It has the same rule as everywhere: if the systems do not agree, the answer is no. For files that
 is above all:
@@ -5599,7 +5613,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | type lines of these libraries, each asked with random values | 160 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 138 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 295 | the same |
+| places that say no, each with its reason | 296 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 

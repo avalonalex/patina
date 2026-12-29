@@ -277,20 +277,16 @@ in definitions.scm
 (define x (string-append "a" "b"))
 (+ x 1)
 
-# one-look-at-a-body
-What a local procedure writes into a variable was known before.
+# an-assignment-that-nobody-looks-at
+A variable gets another value where nobody looks, because a type line says that nothing gets there.
 in definitions.scm
--     (if (block-again b) (once-more (block-again b)))
-+     #t
-(: f (-> Any))
-(define (f)
-  (: x Any)
-  (define x "abc")
-  (: change! (-> Any))
-  (define (g) (if (string? x) (begin (change!) (string-length x)) 0))
-  (define (change!) (set! x 5))
-  (g))
-(f)
+- (if (memq (car e) assigned) (can-be-assigned! (car e) d))
++ #t
+(define n 1)
+(: f (-> Integer Integer))
+(define (f x) (if (string? x) (set! n x)) 5)
+((trust f (-> Any Integer)) "a")
+(+ n 1)
 
 # the-value-goes-into-any-variable
 A variable that is assigned gets whatever it is given.
@@ -968,7 +964,7 @@ in guards.scm
 # believed-and-assigned
 A procedure that nobody looks at can give other values to a variable.
 in front.scm
-- (cond ((assigned-in (item-expression d))
+- (cond ((and (not line) (assigned-in (item-expression d)))
 + (cond (#f
 == b.types
 (: n Integer)
@@ -1565,11 +1561,11 @@ in texts.scm
   (let ((k back)) (set! back #f) (set! first? #f) (if k (k 2)))
   (later)
 
-# an-assignment-in-a-vector-of-a-template
-The same for an assignment: then a test seems to give the same answer for ever.
+# a-test-of-what-is-assigned
+A test reads a variable that gets another value, and seems to give the same answer for ever.
 in steady.scm
-- (cond ((vector? e) (assigned (vector->list e)))
-+ (cond ((vector? e) '())
+- (or (memq x (home-assigned home))
++ (or #f
 (: limit Integer) (define limit 10)
   (: small? (-> Integer Boolean)) (define (small? n) (< n limit))
   (: f (-> (n : Integer where (small? n)) Integer)) (define (f n) (if (small? n) 1 (car '())))
@@ -1577,19 +1573,19 @@ in steady.scm
   (define (g n) (if (small? n) (begin `#(,(set! limit 5)) (f n)) 0))
   (g 7)
 
-# an-assignment-in-a-vector-of-a-believed-procedure
-And for a procedure that nobody looks at: it gives a variable another value, and nobody says so.
+# a-quote-in-a-template-of-a-believed-procedure
+What stands behind a quote is data, also in a template.  But there it can have code in it.
 in front.scm
-- (cond ((vector? e) (vector->list e))
-+ (cond ((vector? e) '())
+- ((form-of? e 'quasiquote) (code-in e))
++ (#f #f)
 == b.types
-(believe f (-> Any))
+(believe f (-> Integer))
 == b.scm
 (import (scheme base) (scheme write))
-(define x 1)
-(define (f) `#(,(set! x "a")))
-(f)
-(display (+ x 1))
+(define (f) (length `',later))
+(define y (f))
+(define later 1)
+(display y)
 
 # a-comparison-says-that-both-are-whole
 A yes of (= x 0) says something about whole numbers, and x need not be one.

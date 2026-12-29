@@ -407,7 +407,7 @@ in srfi/141/division.scm
 in srfi/141/division.scm
 - (and (odd? q) (even? d) (divisible? n (quotient d 2)))
 + (and (odd? q) (even? d) (divisible? n (quotient d 3)))
-= I cannot see that (< 0 d)
+= I cannot see that (not (= d 0))
 in srfi/141/division.scm
 - (receive (q r) (ceiling+/+ n d) q r)
 + (receive (q) (ceiling+/+ n d) q)
@@ -476,7 +476,7 @@ in srfi/143/fixnum.scm
 in srfi/143/fixnum.scm
 - (define fx-modulus (expt 2 fx-width))
 + (define fx-modulus (- fx-width 61))
-= I cannot see that (< 61 fx-width)
+= I cannot see that (not (= fx-width 61))
 in srfi/143/fixnum.scm
 - (define fx<=? <=)
 + (define fx<=? <)
@@ -533,7 +533,7 @@ in srfi/151/bitwise.scm
 -       (let* (
 +   (begin
 +       (let* (
-= I cannot see that (< start end)
+= I cannot see that (not (= end start))
 in srfi/151/bitwise.scm
 -   (let lp ((left (integer-length i)) (i i) (acc knil))
 -     (if (zero? left)

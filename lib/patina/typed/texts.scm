@@ -99,15 +99,14 @@
                               (value (fold pair-type 'null
                                            (reverse (map (lambda (r) (type-now r sc)) rs)))))))))))
 (define (read-once t c given sc want)
-  (let* ((xs (names-of (car c))) (forms (map (lambda (x) (cdr c)) xs))
-         (vs (map (lambda (x) (new-variable x (cdr c) #f)) xs)))
+  (let* ((xs (names-of (car c))) (vs (map (lambda (x) (new-variable x #f)) xs)))
     (note-read! c)
     (parameterize ((whose (text-whose t)) (exactly? #f))
       (settled vs
         (lambda ()
           (let ((rs (map-in-order (lambda (l) (named-value (first l) (second l) (third l) sc))
                                   (map list vs xs (map cdr given)))))
-            (with-variables xs vs forms rs (map result-after rs)
+            (with-variables xs vs rs (map result-after rs)
               (with-names (scope-names (text-scope t)) sc)
               (lambda (sc) (body (cdr c) sc want)))))))))
 ;; The result for the variable v with the name x, that gets g, a result or a text.
