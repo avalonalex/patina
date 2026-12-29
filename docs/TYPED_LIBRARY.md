@@ -5181,10 +5181,10 @@ folder by itself. In Scheme one has to say where the libraries are:
 ```text
 lib/r6rs/lists.sld (r6rs lists): accepted; 14 procedures with type lines; 1 without
   nobody has checked this:
-    lib/r6rs/lists.types:20:1: (believe for-all (All (A B) (case-> (-> (-> A Any) (Listof A) ...) ...)))
-    lib/r6rs/lists.types:22:1: (believe exists (All (A B) (case-> (-> (-> A Any) (Listof A) ...) ...)))
-    lib/r6rs/lists.types:24:1: (believe fold-left (All (A B C) (case-> (-> (-> B A B) B (Listof ...) ...) ...)))
-    lib/r6rs/lists.types:26:1: (believe fold-right (All (A B C) (case-> (-> (-> A B B) B (Listof ...) ...) ...)))
+    lib/r6rs/lists.types:21:1: (believe for-all (All (A B) (case-> (-> (-> A Any) (Listof A) ...) ...)))
+    lib/r6rs/lists.types:24:1: (believe exists (All (A B) (case-> (-> (-> A Any) (Listof A) ...) ...)))
+    lib/r6rs/lists.types:27:1: (believe fold-left (All (A B C) (case-> (-> (-> B A B) B (Listof ...) ...) ...)))
+    lib/r6rs/lists.types:30:1: (believe fold-right (All (A B C) (case-> (-> (-> A B B) B (Listof ...) ...) ...)))
 lib/rnrs/lists.sld (rnrs lists): accepted
 examples/typed/first-number.scm:8:10: in (+ 10 (find number? mixed))
    (find number? mixed) can be #f and has to be Number
@@ -5200,6 +5200,14 @@ nobody has looked.
 where they come from. For 17 the procedure is written in Rust, and the checker cannot read that. For 7 there is a type
 line beside it, as above. And 8 stand for something that these types cannot say. For example, a comparator for
 everything gives each kind of value a number, and chooses the procedure for a kind by that number.
+
+Nobody checks these lines, so they are asked. [`lines.scm`](../scripts/typed/lines.scm) calls each procedure that a
+library exports a few thousand times, with random values that its line allows, and looks whether the line tells the
+truth. On its first day it found two mistakes. `fold-left` and its relatives take two lists, and their lines did not
+say that these have to be of the same length. And a comparator for strings asks a procedure for the length of each.
+Its line allowed one that gives less than the real length, and so also one that gives another number each time. With
+that one the comparison looks for a letter that is not there. The lines ask for more now. **A line that is only
+believed can be wrong like any other, and nobody tells you. So ask.**
 
 **And do the types find anything?** Somebody put 68 mistakes into these ten libraries, one at a time. 57 of them are
 refused. The others are of the kind for which there is no type: the wrong one of two things is called the smaller one,
@@ -5634,6 +5642,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | what | how many | |
 |---|---|---|
 | libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 115 right uses and 83 wrong ones |
+| type lines of these libraries, each asked with random values | 160 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 95 | 80 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 132 | [chapter 17](#a-program-for-every-rule) |
 | places that say no, each with its reason | 294 | the same |
@@ -5652,6 +5661,7 @@ checker gave another answer there. Now it is written in another way. It happened
 ```bash
 scripts/typed/check-document.py --all-hosts       # this document, on all four
 scripts/typed/libraries.py                        # the libraries that have types
+find lib -name '*.types' | xargs target/release/patina scripts/typed/lines.scm 2    # is each of their lines true?
 scripts/typed/refusals.py --quick                 # does each place that says no have a reason?
 scripts/typed/gallery.py                          # the weakened checkers
 scripts/typed/random-programs.py 60               # changed programs, for 60 seconds

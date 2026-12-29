@@ -12,16 +12,21 @@
 (: cons*
    (All (A) (case-> (-> A A) (-> A (Listof A) (Listof A)) (-> A A (Listof A) (Listof A))
                     (-> A A A (Listof A) (Listof A)))))
-;; These take any number of lists.  They are checked for one, and what they do with two is believed.
+;; These take any number of lists, all of the same length.  They are checked for one, and what they do
+;; with two is believed.
 (: for-all (All (A) (-> (-> A Any) (Listof A) Any)))
 (: exists (All (A) (-> (-> A Any) (Listof A) Any)))
 (: fold-left (All (A B) (-> (-> B A B) B (Listof A) B)))
 (: fold-right (All (A B) (-> (-> A B B) B (Listof A) B)))
 (believe for-all
-   (All (A B) (case-> (-> (-> A Any) (Listof A) Any) (-> (-> A B Any) (Listof A) (Listof B) Any))))
+   (All (A B) (case-> (-> (-> A Any) (Listof A) Any)
+                      (-> (-> A B Any) (l : (Listof A)) (m : (Listof B) where (= (length m) (length l))) Any))))
 (believe exists
-   (All (A B) (case-> (-> (-> A Any) (Listof A) Any) (-> (-> A B Any) (Listof A) (Listof B) Any))))
+   (All (A B) (case-> (-> (-> A Any) (Listof A) Any)
+                      (-> (-> A B Any) (l : (Listof A)) (m : (Listof B) where (= (length m) (length l))) Any))))
 (believe fold-left
-   (All (A B C) (case-> (-> (-> B A B) B (Listof A) B) (-> (-> B A C B) B (Listof A) (Listof C) B))))
+   (All (A B C) (case-> (-> (-> B A B) B (Listof A) B)
+                        (-> (-> B A C B) B (l : (Listof A)) (m : (Listof C) where (= (length m) (length l))) B))))
 (believe fold-right
-   (All (A B C) (case-> (-> (-> A B B) B (Listof A) B) (-> (-> A C B B) B (Listof A) (Listof C) B))))
+   (All (A B C) (case-> (-> (-> A B B) B (Listof A) B)
+                        (-> (-> A C B B) B (l : (Listof A)) (m : (Listof C) where (= (length m) (length l))) B))))

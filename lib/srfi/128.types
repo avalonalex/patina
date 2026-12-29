@@ -66,13 +66,13 @@
 ;; stay below the length is believed.
 (: make-vector-comparator
    (All (A V) (-> (comparator A) (-> Any Any : V) (-> V Natural) (-> V Natural A) (comparator V))))
-(define-type VectorLength (-> (v : Vector) (n : Natural where (<= n (vector-length v)))))
+(define-type VectorLength (-> (v : Vector) (n : Natural where (= n (vector-length v)))))
 (define-type VectorRef
   (case-> (All (X) (-> (v : (Vectorof X)) (i : Natural where (< i (vector-length v))) X))
           (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any)))
-(define-type StringLength (-> (s : String) (n : Natural where (<= n (string-length s)))))
+(define-type StringLength (-> (s : String) (n : Natural where (= n (string-length s)))))
 (define-type StringRef (-> (s : String) (i : Natural where (< i (string-length s))) Char))
-(define-type BytesLength (-> (b : Bytevector) (n : Natural where (<= n (bytevector-length b)))))
+(define-type BytesLength (-> (b : Bytevector) (n : Natural where (= n (bytevector-length b)))))
 (define-type BytesRef (-> (b : Bytevector) (i : Natural where (< i (bytevector-length b))) Byte))
 (believe make-vector-comparator
    (All (A V)
