@@ -5497,6 +5497,7 @@ scripts/typed/refusals.py --quick                 # does each place that says no
 scripts/typed/gallery.py                          # the weakened checkers
 scripts/typed/random-programs.py 60               # changed programs, for 60 seconds
 scripts/typed/random-programs.py 60 --planted     # right programs with one mistake put in
+scripts/typed/random-programs.py 60 --again       # a continuation comes back, and all is defined once more
 scripts/typed/gallery.py --random=600 --right     # do such programs find the weakened checkers?
 target/release/patina scripts/typed/small-world.scm 60
 ```
