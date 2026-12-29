@@ -30,8 +30,10 @@ pub struct ScopedBinding {
     /// explained.
     pub(crate) visible_by_name: bool,
     /// Whether the environment's trace holds the binding weakly (5c.9,
-    /// #1055): a namespace's binding that only scopes reach, a definition a
-    /// macro introduced or a splicing keyword. A collection drops it once no
+    /// #1055): a namespace's binding that only scopes reach. That is a
+    /// definition a macro introduced, a keyword (#1448) and, on the
+    /// tree-walker, a variable, or a splicing keyword. A collection drops it
+    /// once no
     /// link names its record and nothing live carries its introducing scope
     /// (`introduced.rs`, whose rule for the VM's renamed globals this is).
     /// Never set in a frame, whose bindings live as long as it does, nor on a
@@ -796,8 +798,9 @@ fn flagged_record_in_a_slot(name: &str) -> ! {
 /// handle and for the same reason.
 ///
 /// **What it counts** (#834): `records`, every binding record the namespace
-/// holds — one per slot, per scoped entry (the splicing `let-syntax`
-/// keywords filed at top level among them), and per read-through record
+/// holds — one per slot, per scoped entry (the keywords that a macro
+/// introduced and those of a splicing `let-syntax` filed at top level among
+/// them), and per read-through record
 /// of a host namespace's,
 /// which is in no slot until a define or an import adopts it (#835); and
 /// `cells`, the cells of its own its records name now. Its weak entries
@@ -3828,8 +3831,9 @@ impl Environment {
     /// [`insert_scoped`](Self::insert_scoped) in a namespace, under its
     /// step (#834): every scoped entry a namespace holds is a
     /// record over a cell of its own, the tree-walker's introduced
-    /// definitions, the splicing `let-syntax` keywords the desugarer files
-    /// at top level and a visible definition alike, so that one invariant
+    /// definitions, the keywords the desugarer files at top level (one that a
+    /// macro introduced, a splicing `let-syntax`'s) and a visible definition
+    /// alike, so that one invariant
     /// covers the table and an overwrite never changes what an entry is.
     ///
     /// A vacant spelling, or a scope set the spelling has no entry at, gets
@@ -4826,7 +4830,7 @@ impl Environment {
     /// holds a record for (#834): the VM's (the renamed global's, once its
     /// `Define` ran, `introduced.rs`) and the tree-walker's (the
     /// scoped list's entries that are not name-visible and hold no macro,
-    /// which leaves the splicing keywords out). Empty for a frame. Reads at
+    /// which leaves the keywords out). Empty for a frame. Reads at
     /// the namespace's step. Raw, for 5c and the tests.
     pub fn introduced_records(&self, heap: &HeapCell, name: &str) -> Vec<IntroducedRecord> {
         let Some(step) = self.step(heap) else {
@@ -4974,8 +4978,8 @@ impl Environment {
     }
 
     /// [`release_introduced`](Self::release_introduced) for the scoped
-    /// entries: the tree-walker's introduced definitions, and the splicing
-    /// `let-syntax` and relinked keywords of either backend. Answers how many
+    /// entries: the tree-walker's introduced variables, and on either backend
+    /// the introduced keywords and a splicing `let-syntax`'s. Answers how many
     /// went.
     fn release_scoped(
         &self,

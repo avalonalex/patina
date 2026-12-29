@@ -1566,16 +1566,15 @@ in kept.scm
 (write (f))
 
 # a-macro-that-nobody-has-named
-A macro that a template defines under a name of its own is nobody else's, also at the top of a program.
+A macro that a template defines at the top of a program is for everybody who says its name.
 in expand.scm
-- (if (and m (alias? x) (null? (cdr env)))
-+ (if #f
+- (define! (first l) (macro-from (second l) env) env)
++ (define! (if (null? (cdr env)) (spelled (first l)) (first l)) (macro-from (second l) env) env)
 (import (scheme base) (patina typed))
 (typed
-  (define-syntax k (syntax-rules () ((_) "s")))
   (define-syntax defm (syntax-rules () ((_) (define-syntax k (syntax-rules () ((_) 5))))))
   (defm)
-  (string-length (k)))
+  (+ 1 (k)))
 
 # a-name-in-a-vector-of-a-template
 Code can stand in a vector, if that is a part of a template.  Here nobody finds a name in it.

@@ -566,6 +566,17 @@ source and bare library exports reach it. Both views are gone. Caller-supplied
 definition names stay public, and source-written parameters and internal
 definitions retain the name visibility their source references need.
 
+**A keyword is private in the same way since #1448.** A `define-syntax` that a
+template writes at top level, under a name of its own, is bound at the binder's
+scopes on both backends (`Desugarer::define_syntax_binding`). So two uses of a
+definer have two keywords, and the macros that each use defines go on using
+theirs. The program reaches neither by its name, its own macro or procedure of
+the name stays, and a library cannot export such a keyword by its name. A name
+that the use gives is bound by name, like any that the program writes. Until
+then the plain name was bound, so the last use won. If one expansion defines a
+name first as a keyword and then as a variable, the variable takes the
+keyword's place (`Environment::define_introduced_global`).
+
 The identity has a third reader since #408: **definition-environment
 relinking across a library.** A generated macro's template can mention a
 definition its own generator introduced — `(begin (define count 0)
@@ -675,10 +686,9 @@ such name.
 - **A binder of a relinked spelling is bound at its scopes.** A template's
   own `let`, parameter or internal `define` of the name is renamed with its
   references and binds as any scoped binder does, selected before the table
-  is asked. A top-level `define-syntax` whose binder the table answers is
-  bound at the binder's scopes too (`define_syntax_binding`), where any
-  other top-level keyword is still bound by name: so a keyword an expansion
-  introduces under its library's private spelling is that expansion's own.
+  is asked. So does a top-level `define-syntax` (`define_syntax_binding`):
+  a keyword an expansion introduces under its library's private spelling is
+  that expansion's own, as one of any other name is since #1448.
   Two runs of one definer keep two keywords, and a macro generated before a
   definer runs expands the library's keyword, not the definer's: Gauche's
   answers, where chibi's top-level `define-syntax` lands on the library's
@@ -719,11 +729,10 @@ Gauche through the oracle lane and by chibi by hand.
 quasiquote are recognised by the name their template
 wrote and not by their binding (#778); a definition an expansion
 produces into a body does not shadow the library's private keyword of its
-name (#889); and a top-level `define-syntax` of a name that was *not*
-relinked is bound by name, so two uses of one definer share one keyword
-(#890, #269's remaining half). A fourth, that a binder a use passes in
-captured the template's own reference to that name at top level (#888), went
-with #1447.
+name (#889). Two more are repaired: that a binder a use passes in captured the
+template's own reference to that name at top level (#888), with #1447, and that
+a top-level `define-syntax` of a name that was *not* relinked was bound by name
+(#890, #269's remaining half), with #1448.
 
 **A template's reference to a name the use site imported is bound when it is
 expanded** (#438). Where the use site and the definition site reach one
@@ -895,7 +904,11 @@ rules above are not used:
   binding of the spelling, and no binding at all, do not match: the
   spelling is no name;
 - one relinked, the other spelled otherwise: the same, or both hold one
-  keyword.
+  keyword. Here the other can also be an identifier whose scopes select a
+  top-level definition that a macro introduced. The library that holds the
+  definition reaches it so, as in a literal of a macro that the same expansion
+  defines, and a mention of it from another place is relinked to it. The two
+  match if they mean the same definition (`is_binding`, #1448).
 
 A site whose form has relinked nothing passes no table, and pays nothing.
 

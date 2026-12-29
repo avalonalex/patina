@@ -81,16 +81,12 @@
     (if (assq x (frame-names f)) (wrong (list (code x) "is defined twice")))
     (if (memq (spelled x) all-words)
         (wrong (list (code x) "is a word of the language, and cannot be defined")))
-    ;; If a template defines it, chibi changes the other one too.  And in Patina it can happen that
-    ;; a variable is taken for it; until #1406 the other one was asked what the body defines (#1380).
-    (if (and (or m (alias? x)) (pair? (cdr env)) (names-macro? x env))
+    ;; If a template defines it, chibi changes the other one too, also at the top of a program.  And in
+    ;; the body of a procedure it can happen in Patina that a variable is taken for it; until #1406
+    ;; the other one was asked what the body defines (#1380).
+    (if (and (if (pair? (cdr env)) (or m (alias? x)) (and m (alias? x))) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
-    ;; At the top of a program, Patina takes each name that is written so for this macro (#1448).
-    (if (and m (alias? x) (null? (cdr env)))
-        (wrong (list "the template has the name" (code x) "for this macro from nobody, and Patina takes every other"
-                     (code x) "in the program for it")
-               "give the name to the template, where that is used"))
     (if global? (cond ((assq x reserved) => (lambda (l) (set! called '()) (wrong (cdr l))))))
     (if (and (memq x (frame-asked f)) (or m (not global?)))
         (wrong (list (code x) "is used before this, and there it is something else")))

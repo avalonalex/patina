@@ -9,7 +9,8 @@
 //! program that expands such a macro `n` times makes `n` of these, all but
 //! the last few of them out of its reach. The tree-walker files the same
 //! definitions as scoped entries (`ScopedBinding` in `environment.rs`),
-//! which are held and dropped by the same rule.
+//! which are held and dropped by the same rule. So are, on both backends,
+//! the keywords that a macro introduces (#1448).
 //!
 //! **Weak** (`PRD/GC_PRD.md` §11.6). A definition is reachable in two ways:
 //! - by its **record**, from the code that links it: a unit's link table, a

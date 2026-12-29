@@ -1651,8 +1651,9 @@ also refuses a stale stamp and another kind's header
   the defining code links it, until the global's `Define` runs. Until 5c.9
   it was the one in the renamed global's slot (D8). On the tree-walker it is
   the scoped entry's word; `ScopedBinding::weak` is set for every entry a
-  namespace holds that only scopes reach, on either backend, a splicing
-  `let-syntax`'s keyword among them. The scope that introduced it is
+  namespace holds that only scopes reach, on either backend, a keyword that a
+  macro introduced (#1448) and a splicing `let-syntax`'s among them. The scope
+  that introduced it is
   the identity's largest, derived and stored nowhere
   (`ScopeSet::introducing_scope`, D9), and `Environment::introduced_records`
   answers both backends' records, raw, for the tests.
@@ -5027,9 +5028,8 @@ link, for as long as that code lives (the `relink-variable` row: one
 namespace above the baseline while the procedure is held, none once it is
 dropped), and a relinked *keyword* reference by nothing at all: the
 keyword was expanded, and the code names nothing of it (`relink-keyword`:
-none at either reading). A keyword an expansion *defines* under a
-relinked spelling is a definition, which lives while something can name it
-(§9.10). So every
+none at either reading). A keyword an expansion *defines* is a definition,
+which lives while something can name it (§9.10). So every
 reading of a release is **between top-level forms**: a program that
 expands, redefines and measures inside one form reads the pool's hold on
 the tree-walker and not on the VM, and each test of a release keeps its
@@ -5770,9 +5770,10 @@ A top-level definition a macro introduces, `(define state 0)` in a template,
 is one per expansion, and a program that expands the macro again has no way
 left to name the last one. Since 5c.9 (#1055) a collection drops each that
 nothing reaches, on both backends (the owner's ruling (b) of 2026-12-22 on
-O2), and a splicing `let-syntax`'s keyword at top level, reached by its
-scopes too, by the same rule. `PRD/GC_PRD.md` §11.6 has the two ways to
-reach one:
+O2). By the same rule it drops the keywords at top level that only scopes
+reach: a splicing `let-syntax`'s, and since #1448 one that a macro introduces,
+`(define-syntax helper …)` in a template. `PRD/GC_PRD.md` §11.6 has the two
+ways to reach one:
 
 - **by its record**: a unit's link table, a macro object's carried relink, a
   linked node of the tree-walker's code. The holder's trace marks the record
@@ -5785,7 +5786,8 @@ reach one:
 
 **The rule is an ephemeron's, with the scope as key.** A namespace's trace
 does not mark the record of a definition it holds weakly (`IntroducedGlobals`
-on the VM, a `ScopedBinding` with `weak` set on the tree-walker; §4.7): it
+for the VM's variables, a `ScopedBinding` with `weak` set for a keyword and for
+the tree-walker's variables; §4.7): it
 shows it to the marking with its introducing scope (`walks::introduced`).
 The marking's watch (`ScopeWatch` in `heap/walks.rs`) marks it at once if a
 live holder of the scope was met before, and otherwise when one is, from the
@@ -5829,9 +5831,10 @@ the base libraries loaded and 2.3% with twenty-five libraries, whose code
 holds about 7,100 scoped references in 193,000 nodes (macOS arm64,
 2026-12-22); the mutator's code is untouched.
 
-**What stays.** A keyword an expansion defines at top level under its plain
-spelling is bound by that name (#427 changed variables only), in one slot
-each expansion overwrites, so the last one stays, as the program's own would.
+**What stays.** A name that the use gives to the macro, `counter` in
+`(define-counter counter)`, is bound by that name, in one slot that each such
+expansion writes over, so the last definition stays, as the program's own
+would. Until #1448 this held for a keyword under a name of the template's too.
 A renamed global, `state #12`, is in no slot, so a read by that name through
 `Environment::get` finds nothing; only code compiled in the expansion names
 it. A renamed global bound to a primitive takes no fast path, since the
