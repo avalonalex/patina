@@ -36,7 +36,9 @@
 ;; chibi 31 pass, Gauche 29 pass and the same 2 fail. With the abbreviated
 ;; sibling of family 33's row (2026-10-24, #787): both backends and chibi
 ;; 36 pass, Gauche 32 pass and 4 fail, those 2 and two later rows, all four
-;; registered.
+;; registered. Re-measured 2026-12-29, with the rows of #1421 and the one of
+;; #1508: both backends 45 pass, chibi 41 pass and 4 fail, Gauche 40 pass and
+;; 5 fail, all nine registered.
 ;;
 ;; **Gauche lets a template-generated `let-syntax` capture its own sibling.**
 ;; The two rows it fails are the generated form; the row directly beneath them,
@@ -551,6 +553,21 @@
     (letrec-syntax ((m (syntax-rules () ((_) x))))
       (define x 'inner)
       (list (m) x))))
+
+;; The same if the body defines a keyword, written by hand and by a template.
+;; The template's keyword had no scope that tells it from the name outside,
+;; and `m` found it: `((outer inner) (inner inner))` until #1508.
+(define-syntax write-keyword-body
+  (syntax-rules ()
+    ((_ k)
+     (let ()
+       (define (k) 'outer)
+       (letrec-syntax ((m (syntax-rules () ((_) (k)))))
+         (define-syntax k (syntax-rules () ((_) 'inner)))
+         (list (m) (k)))))
+    ((_) (write-keyword-body j))))
+(test-equal "nor the body's keyword" '((outer inner) (outer inner))
+  (list (write-keyword-body i) (write-keyword-body)))
 
 (test-equal "nor is a core form in a transformer the body's" '(1 3)
   (let-syntax ((m (syntax-rules () ((_ a) (if a 1 2)))))

@@ -400,6 +400,48 @@
     (define unless (lambda (x) (list 'own x)))
     (early)))
 
+;; ── The macros of a body see each other (#1296) ─────────────────────────────
+;;
+;; A syntax definition in a body is local to the body, so what a macro of the
+;; body mentions is the body's macro of that name: one that comes after it, and
+;; the macro itself. Each was bound in an environment of its own, inside the one
+;; before it, and a template's reference was looked up in the macro's own. It
+;; found a macro from outside of the body, if there was one of that name. Until
+;; 2026-12-29 the first row answered `(outer outer outer outer)`, and the second
+;; one was refused, since the outer macro takes no arguments. chibi 0.12, Gauche
+;; 0.9.15 and Chez 10.4.1 answer both as asserted.
+
+(test-equal "a body's macro means one that comes after it, not an outer one"
+  '(inner inner inner inner)
+  (let ()
+    (define-syntax step (syntax-rules () ((_) 'outer)))
+    (list (let ()
+            (define-syntax use (syntax-rules () ((_) (step))))
+            (define-syntax step (syntax-rules () ((_) 'inner)))
+            (use))
+          (let ()
+            (define-syntax use (syntax-rules () ((_) (step))))
+            (define-syntax step (syntax-rules () ((_) 'inner)))
+            (let () (use)))
+          (let-syntax ()
+            (define-syntax use (syntax-rules () ((_) (step))))
+            (define-syntax step (syntax-rules () ((_) 'inner)))
+            (use))
+          (let ()
+            (define-syntax use (syntax-rules () ((_) (step))))
+            (define-syntax step (syntax-rules () ((_) 'inner)))
+            (let ()
+              (define-syntax step (syntax-rules () ((_) 'at-the-use)))
+              (use))))))
+
+(test-equal "and itself" '(one one one)
+  (let ()
+    (define-syntax count (syntax-rules () ((_) 'outer)))
+    (let ()
+      (define-syntax count
+        (syntax-rules () ((_) '()) ((_ x . rest) (cons 'one (count . rest)))))
+      (count 1 2 3))))
+
 ;; ── Keywords travel through import sets ────────────────────────────────────
 
 ;; The keyword survives being renamed on the way in and reaching the use site

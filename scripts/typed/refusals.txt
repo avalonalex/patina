@@ -83,8 +83,6 @@ expand.scm: is a word of the language, and cannot be defined
     systems
 expand.scm: outside there is a macro
     test
-expand.scm: the template defines
-    systems
 expand.scm: the template has the name
     gallery a-macro-that-nobody-has-named
 expand.scm: (wrong (cdr l))
@@ -186,8 +184,6 @@ expand.scm: I know only macros that are made with syntax-rules
 expand.scm: a macro looks for
     gallery a-literal-behind-a-guard
 expand.scm: a macro looks for #2
-    systems
-expand.scm: a macro looks for #3
     test
 expand.scm: a macro looks for the
     systems

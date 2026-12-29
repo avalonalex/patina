@@ -208,6 +208,28 @@ pub fn add_scope_to_scoped_identifiers<'gc>(
     edit_scopes(tv, scope, ScopeEdit::AddToScoped, cx)
 }
 
+/// Add `scope` to every identifier in `tv` that is one of `identifiers`: one
+/// of the same name with the *same* scopes.
+///
+/// For the keywords a body defines (#1508), which get a scope of their own.
+/// What a template wrote as one identifier has one scope set all over the
+/// body. An identifier of that spelling with other scopes, from another
+/// expansion or from the use of the macro, is another name. It must not get
+/// the scope, unlike in [`add_scope_to_bound_names`], which goes by the
+/// spelling alone.
+pub fn add_scope_to_identifiers<'gc>(
+    tv: Value<'gc>,
+    identifiers: &SameIdentifiers,
+    scope: patina_runtime::ScopeId,
+    cx: &mut Cx<'gc>,
+) -> Value<'gc> {
+    edit_scopes(tv, scope, ScopeEdit::AddToSame(identifiers), cx)
+}
+
+/// Identifiers by name, each with its scopes, for [`add_scope_to_identifiers`].
+pub type SameIdentifiers =
+    std::collections::HashMap<std::rc::Rc<str>, Vec<patina_runtime::ScopeSet>>;
+
 /// What a scope walk does to each identifier it meets.
 #[derive(Clone, Copy)]
 enum ScopeEdit<'a> {
@@ -219,6 +241,8 @@ enum ScopeEdit<'a> {
     /// Add the scope to identifiers that already have scopes; leave
     /// empty-scoped ones as they are.
     AddToScoped,
+    /// Add the scope to identifiers that are one of these, scopes and all.
+    AddToSame(&'a SameIdentifiers),
 }
 
 impl ScopeEdit<'_> {
@@ -228,6 +252,9 @@ impl ScopeEdit<'_> {
             ScopeEdit::Flip => true,
             ScopeEdit::AddToScoped => !scopes.is_empty(),
             ScopeEdit::AddToBound(names) => !scopes.is_empty() && names.contains(name),
+            ScopeEdit::AddToSame(identifiers) => identifiers
+                .get(name)
+                .is_some_and(|sets| sets.contains(scopes)),
         }
     }
 }
@@ -247,7 +274,9 @@ fn edit_scopes<'gc>(
         |name, scopes| edit.affects(name, scopes),
         |scopes| match edit {
             ScopeEdit::Flip => scopes.flip_scope(scope),
-            ScopeEdit::AddToScoped | ScopeEdit::AddToBound(_) => scopes.with_scope(scope),
+            ScopeEdit::AddToScoped | ScopeEdit::AddToBound(_) | ScopeEdit::AddToSame(_) => {
+                scopes.with_scope(scope)
+            }
         },
     )
 }

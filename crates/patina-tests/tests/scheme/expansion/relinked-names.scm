@@ -82,14 +82,18 @@
 ;; under "A private name that a body defines". Gauche and chibi answer both as
 ;; asserted.
 ;;
+;; **#1508 added two rows that failed before it**, on both backends, after those
+;; of #1406: `(outside outside outside outside (the-librarys the-librarys))`.
+;; Gauche answers both as asserted; chibi does not (below).
+;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
 ;; Relinking applies to a macro from *another* library, so the macros are
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all seventy-nine rows
-;; as asserted.
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all eighty-one rows as
+;; asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
 ;; files and the rest of this file as the program (2026-11-16; the second
@@ -97,11 +101,13 @@
 ;; 2026-11-17; the row on a definer's keyword beside an earlier generated
 ;; macro, and the whole file again, 2026-11-20; the rows of #1285, #1295,
 ;; #887 and #1394, and the whole file again, 2026-12-26; the rows of #1406,
-;; and the whole file again, 2026-12-27). It agrees on
-;; seventy of the seventy-nine. The nine it does not are seven of the
+;; and the whole file again, 2026-12-27; those of #1508, and the whole file
+;; again, 2026-12-29). It agrees on
+;; seventy of the eighty-one. The eleven it does not are seven of the
 ;; nine rows on a keyword an expansion introduces under its library's
-;; private spelling, the generated definer's row and the row on a
-;; definer's keyword beside an earlier generated macro; the comment above
+;; private spelling, the generated definer's row, the row on a
+;; definer's keyword beside an earlier generated macro and the two of
+;; #1508; the comment above the first of
 ;; those rows counts them. chibi's top-level `define-syntax` lands on the
 ;; *library's* keyword, so the library's own macro and every earlier
 ;; generated macro expand the newest definition: `((introduced 2)
@@ -111,8 +117,11 @@
 ;; `((from-l3-again 4) (from-l3-again 5))`, for the generated definer
 ;; `(((one 1) (one 2)) ((two 3) (two 4) (two 5)))` and for the definer
 ;; beside a generated macro `((kc-tag 1) (kc-tag 2) (kc-tag 3))`, in the
-;; file's order. Gauche keeps each expansion's keyword its own, as Patina
-;; does, and it is the arbiter of these rows.
+;; file's order. A body's `define-syntax` does the same there, so the #1508
+;; rows have `(inside outside outside outside (the-librarys inside))`: right
+;; for the library's variable, and not for its keyword. Gauche keeps each
+;; expansion's keyword its own, as Patina does, and it is the arbiter of these
+;; rows.
 ;;
 ;; A row that writes the library's variable and then reads it through
 ;; another path does the two in a `let*`, never as two operands of one call:
@@ -1542,6 +1551,53 @@
   '((5 the-librarys) (6 the-librarys) (7 the-librarys) the-programs)
   (append (list (in-cond-expand) (by-body-macro) (by-quote))
           (list bd-item)))
+
+;; #1508: a template defines the private name outside of a body and as a
+;; keyword in it. Both are the expansion's own, and in the body the name means
+;; the keyword, whether the library's is a variable or a keyword.
+(define-library (probe keywordbody)
+  (import (scheme base))
+  (export def-kb-item def-kb-word read-kb)
+  (begin
+    (define kb-item 'the-librarys)
+    (define-syntax kb-word (syntax-rules () ((_) 'the-librarys)))
+    (define-syntax read-kb (syntax-rules () ((_) (list kb-item (kb-word)))))
+    (define-syntax def-kb-item
+      (syntax-rules ()
+        ((_ in out)
+         (begin
+           (define (kb-item) 'outside)
+           (define (in)
+             (define-syntax kb-item (syntax-rules () ((_) 'inside)))
+             (kb-item))
+           (define (out) (kb-item))))))
+    (define-syntax def-kb-word
+      (syntax-rules ()
+        ((_ in out)
+         (begin
+           (define (kb-word) 'outside)
+           (define (in)
+             (define-syntax kb-word (syntax-rules () ((_) 'inside)))
+             (kb-word))
+           (define (out) (kb-word))))))))
+
+(import (probe keywordbody))
+
+(def-kb-item kb-in-1 kb-out-1)
+(def-kb-word kb-in-2 kb-out-2)
+
+(test-equal "a body's keyword of a private name hides the definition outside"
+  '(inside outside inside outside (the-librarys the-librarys))
+  (list (kb-in-1) (kb-out-1) (kb-in-2) (kb-out-2) (read-kb)))
+
+(define kb-item 'the-programs)
+(define-syntax kb-word (syntax-rules () ((_) 'the-programs)))
+(def-kb-item kb-in-3 kb-out-3)
+(def-kb-word kb-in-4 kb-out-4)
+
+(test-equal "and past the program's variable and keyword of that name"
+  '(inside outside inside outside (the-librarys the-librarys) the-programs the-programs)
+  (list (kb-in-3) (kb-out-3) (kb-in-4) (kb-out-4) (read-kb) kb-item (kb-word)))
 
 ;; Last but one in the file: the program defines `else`. The generated macro's
 ;; literal is the library's `else`, which is `cond`'s; the program's is not.

@@ -3985,7 +3985,7 @@ away, and see that something breaks. A rule for which nothing breaks is either n
 it.
 
 But who says that no rule has been forgotten? A small program does. It looks for all the places in the
-checker where it can say no. There are 297. Then it compares them with
+checker where it can say no. There are 295. Then it compares them with
 [a list](../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
 is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
 Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
@@ -5330,7 +5330,6 @@ The first is what the program says, and the second what the macro has made of it
 | `a macro makes two variables here that have one name` | `(let ((p 1) (x "a")) x)` in the template, and somebody gives `x` for `p`. Again these are two, and [Patina says that this is ambiguous](https://github.com/avalonalex/patina/issues/771) | another name for the variable of the program, or two `let` in the template, one in the other |
 | `a macro looks for x here, and finds another x that comes from a macro` | `x` is a literal of the one macro, and another macro has made a variable `x`. They are two, but [not always in Patina](https://github.com/avalonalex/patina/issues/1389) | another name for that variable |
 | `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
-| `the template defines k at the top, too, and Patina takes that one here` | in a procedure that the same template makes, there is a `(define-syntax k ...)`. What is called `k` in this procedure means that one, but [not in Patina](https://github.com/avalonalex/patina/issues/1508) | another name for one of the two |
 | `a macro has a A of its own in this type, and gets another one` | the template has `(All (A) (-> A t))`, and `A` comes in for `t`. In `syntax-rules` nobody knows that types have letters. So the two would become one | another letter in the macro |
 | `macros make more and more of this, and it does not seem to come to an end` | what the macro makes has a use of the same macro in it, and so on. Or it doubles its argument each time | is there a rule in which it stops? |
 
@@ -5439,7 +5438,7 @@ order the files are easiest to read:
 | `steady.scm` | 484 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 878 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `macros.scm`, `expand.scm` | 872 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 565 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 455 | what is remembered of the forms before, `use`, and what is defined again | 16 |
@@ -5641,7 +5640,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 140 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 297 | the same |
+| places that say no, each with its reason | 295 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 

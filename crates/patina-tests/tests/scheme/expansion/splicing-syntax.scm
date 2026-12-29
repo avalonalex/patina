@@ -185,6 +185,46 @@
   (define-syntax top-level-spliced-macro (syntax-rules () ((_) (helper)))))
 (test-equal "a top-level macro retains its private helper" 59 (top-level-spliced-macro))
 
+;; #1508: a keyword that a splice defines is the surrounding body's, and no
+;; definition that its template writes outside of that body.
+(define-syntax define-beside-splices
+  (syntax-rules ()
+    ((_ name)
+     (begin
+       (define (beside-splice . x) 'outside)
+       (define (name)
+         (list (let ()
+                 (splicing-let-syntax ((m (syntax-rules () ((_) (beside-splice)))))
+                   (define-syntax beside-splice (syntax-rules () ((_) 'inside)))
+                   (define from-m (m)))
+                 (list from-m (beside-splice)))
+               (let ()
+                 (splicing-letrec-syntax
+                     ((make (syntax-rules ()
+                              ((_ n)
+                               (define-syntax n
+                                 (syntax-rules () ((_ v) (define v 'inside))))))))
+                   (make beside-splice))
+                 (beside-splice when)
+                 when)
+               (beside-splice)))))))
+(define-beside-splices hides-in-splices)
+(test-equal "a keyword a splice defines hides its template's definition outside"
+  '((inside inside) inside outside)
+  (hides-in-splices))
+
+(define-syntax splice-around-body
+  (syntax-rules ()
+    ((_ name)
+     (splicing-letrec-syntax ((m (syntax-rules () ((_) (around-body)))))
+       (define (around-body) 'outside)
+       (define (name)
+         (define-syntax around-body (syntax-rules () ((_) 'inside)))
+         (list (m) (around-body)))))))
+(splice-around-body hides-from-no-splice)
+(test-equal "but not from a macro of a splice around the body" '(outside inside)
+  (hides-from-no-splice))
+
 (test-error "a splice requires a binding list"
   (eval '(splicing-let-syntax) (environment '(scheme base) '(srfi 188))))
 (test-error "a splice requires proper bindings"
