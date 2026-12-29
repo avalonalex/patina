@@ -316,7 +316,7 @@ const REENTRY_TAGS: &[(&str, usize)] = &[
     ("cx", 20),
     ("no-driver", 12),
     ("stub-lent", 5),
-    ("test", 22),
+    ("test", 23),
 ];
 
 /// The crate-level exemptions for unit tests, each naming the lint once in a

@@ -722,6 +722,11 @@ mod relinked_tests {
         }
         library.define_introduced_global("state".into(), one(3), "state #3".into());
         library.define(&heap, "state #3", zero);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "[test] a test's frame, binding only a macro that its library holds; the \
+                      test evaluates nothing"
+        )]
         let frame = Rc::new(Environment::child_frame(Rc::clone(&library)));
         frame.define_with_scopes(&heap, "helper", one(6), shared);
 
