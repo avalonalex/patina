@@ -1,0 +1,2 @@
+;; For lib/srfi/142.sld.  All others are those of SRFI 151, and have their types from there.
+(: bitwise-if (-> Integer Integer Integer Integer))

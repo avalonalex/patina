@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """libraries.py [NAME ...]: the libraries of lib/ that have a file of types, as lib/srfi/141.types.
 
-libraries.txt says of each what the checker of (patina typed) answers, and how many of its types
-are only believed.  Then there are programs that use it:
+libraries.txt says of each what the checker of (patina typed) answers, how many of its types are only
+believed, and which libraries pass its names on.  Then come programs:
 
-  right     every procedure and macro that the library exports is used.  The checker accepts that,
-            and each line gives the value after =>
-  wrong     each line is refused, with the words after =>.  They are not run
+  right     together they use every procedure and macro that the library exports.  The checker accepts
+            them, and each line gives the value after =>
+  wrong     the checker refuses each line, with the words after =>, and it does stop with an error
+  strict    the same, but here the system gives a value: only the document of the library, or the
+            type, does not allow it
   in FILE   a wrong version of the library: with the lines after + in the place of those after -,
             it is refused with the words after =.  Or it is accepted, and there it says why
 
@@ -22,105 +24,111 @@ patina = os.environ.get('PATINA', str(root / 'target/release/patina'))
 jobs = int(os.environ.get('JOBS', 4))
 
 class Entry:
-    """One library: "# NAME", what the checker says, and the parts named above."""
     def __init__(self, block):
         self.name, rest = block.split('\n', 1)
-        head, *parts = re.split(r'(?m)^(right|wrong|in .*)\n', rest)
-        said = re.fullmatch(r'(accepted.*?)\. +(\d+) believed\.(?: +Passed on by (.*))?', ' '.join(head.split()))
+        head, *parts = re.split(r'(?m)^(right|wrong|strict|in .*)\n', rest)
+        said = re.fullmatch(r'(accepted.*?)\. +(\d+) believed\.(?: +Passed on by (.*)\.)?', ' '.join(head.split()))
         if not said: sys.exit('%s: it does not say what the checker answers' % self.name)
         self.verdict, self.believed, self.passed_on = said[1], int(said[2]), (said[3] or '').split()
-        self.right, self.wrong, self.versions = [], [], []
+        self.right, self.wrong, self.strict, self.versions = [], [], [], []
         for kind, text in zip(parts[::2], parts[1::2]):
-            if kind in ('right', 'wrong'):          # a line that is indented goes on
-                setattr(self, kind, [re.split(r'\s+=>\s+', l.strip()) for l in re.split(r'\n(?!\s)', text) if l.strip()])
-            else:
+            if kind[:3] == 'in ':
                 part = lambda c: '\n'.join(l[2:] for l in text.split('\n') if l[:1] == c)
                 self.versions.append((kind[3:], part('-'), part('+'), part('=')))
-    @property
-    def library(self): return '(%s)' % self.name.replace('/', ' ')
-    def exports(self):
+            else:                                   # a line that is indented goes on
+                uses = [l.strip() for l in re.split(r'\n(?!\s)', text) if l.strip()]
+                setattr(self, kind, [re.split(r'\s=>\s+', l) for l in uses])
+        self.library = '(%s)' % self.name.replace('/', ' ')
+        self.definitions = [l[0] for l in self.right if len(l) == 1]
         text = re.sub(r';.*', '', (lib / (self.name + '.sld')).read_text())
-        return {n for names in re.findall(r'\(export\b([^()]*)\)', text) for n in names.split()}
+        exported = ' '.join(re.findall(r'\(export\b([^()]*)\)', text))
+        self.exports = set(exported.split())
+    def program(self, folder, name, forms):
+        file = folder / name
+        file.write_text('(import (scheme base) (scheme write) (patina typed notation) %s)\n%s\n' % (
+            self.library, '\n'.join(forms)))
+        return file
 
-def run(*args, folders=()):
-    r = subprocess.run([patina, *map(str, args)], capture_output=True, text=True, cwd=root, timeout=300,
-                       env={k: v for k, v in os.environ.items() if k != 'PATINA_LIBRARY_PATH'})
+def run(*args):
+    env = {k: v for k, v in os.environ.items() if k != 'PATINA_LIBRARY_PATH'}
+    r = subprocess.run([patina, *map(str, args)], capture_output=True, text=True, cwd=root, timeout=300, env=env)
     return r.stdout + r.stderr
-def check(*files): return run(here / 'check.scm', *files)
+def check(file): return run(here / 'check.scm', file)
 def verdict(said, file):
-    lines = [l for l in said.split('\n') if l.startswith(str(file)) and re.match(r'( \(.*?\))?: (accepted|refused)', l[len(str(file)):])]
-    return re.sub(r'^( \(.*?\))?: ', '', lines[-1][len(str(file)):]) if lines else 'no answer: ' + said
-def tokens(text): return set(re.findall(r'[^\s()"\';`,]+', re.sub(r'"[^"]*"', '', text)))
+    found = re.findall(r'(?m)^%s(?: \(.*?\))?: ((?:accepted|refused).*)$' % re.escape(str(file)), said)
+    return found[-1] if found else 'no answer'
+def same(a, b): return ' '.join(a.split()) == ' '.join(b.split())
 
 def the_library(e, folder):
     """What is wrong with the answer for the library itself, and for those that pass it on."""
-    said = check(lib / (e.name + '.sld'))
-    if verdict(said, lib / (e.name + '.sld')) != e.verdict: yield said
-    n = said.count('%s.types:' % (lib / e.name))
-    if n != e.believed: yield '%d types are believed, and not %d' % (n, e.believed)
+    file = lib / (e.name + '.sld')
+    said = check(file)
+    if verdict(said, file) != e.verdict: yield said
+    believed = said.count('%s.types:' % (lib / e.name))
+    if believed != e.believed: yield '%d types are believed, and not %d' % (believed, e.believed)
     for other in e.passed_on:
-        said = check(lib / (other + '.sld'))
-        if verdict(said, lib / (other + '.sld')) != 'accepted': yield said
+        file = lib / (other + '.sld')
+        said = check(file)
+        if verdict(said, file) != 'accepted': yield said
 def right_uses(e, folder):
-    values = [l for l in e.right if len(l) == 2]
-    unused = e.exports() - tokens('\n'.join(l[0] for l in e.right))
-    if unused: yield 'nobody uses ' + ' '.join(sorted(unused))
-    file = folder / 'right.scm'
-    file.write_text('(import (scheme base) (scheme write) (patina typed notation) %s)\n' % e.library +
-                    '\n'.join('(write %s) (newline)' % l[0] if len(l) == 2 else l[0] for l in e.right) + '\n')
+    words = set(re.findall(r'[^\s()"\';`,]+', re.sub(r'"[^"]*"', '', '\n'.join(l[0] for l in e.right))))
+    if e.exports - words: yield 'nobody uses ' + ' '.join(sorted(e.exports - words))
+    file = e.program(folder, 'right.scm', ['(write %s) (newline)' % l[0] if len(l) == 2 else l[0] for l in e.right])
     said = check(file)
     if not verdict(said, file).startswith('accepted'): yield said
-    out = run(file).rstrip('\n').split('\n')
-    for (code, value), printed in zip(values, out + ['nothing'] * len(values)):
-        if ' '.join(value.split()) != printed: yield '%s gives %s, and not %s' % (code, printed, value)
+    values = [l for l in e.right if len(l) == 2]
+    printed = run(file).split('\n')
+    for (code, value), got in zip(values, printed + ['nothing'] * len(values)):
+        if not same(value, got): yield '%s gives %s, and not %s' % (code, got, value)
 def wrong_uses(e, folder):
-    before = [l[0] for l in e.right if len(l) == 1]         # its definitions
-    file, lines, at = folder / 'wrong.scm', ['(import (scheme base) (patina typed notation) %s)' % e.library], {}
-    for code in before: lines += code.split('\n')
-    for code, words in e.wrong:
-        at[len(lines) + 1] = (code, words)
-        lines += code.split('\n')
-    file.write_text('\n'.join(lines) + '\n')
-    said, found = check(file), {}
-    for complaint in re.split(r'\n(?=\S)', said):
+    uses = [(code, words, True) for code, words in e.wrong] + [(code, words, False) for code, words in e.strict]
+    file = e.program(folder, 'wrong.scm', e.definitions + ['#;"use %d" %s' % (i, u[0]) for i, u in enumerate(uses)])
+    lines, found = file.read_text().split('\n'), {}
+    for complaint in re.split(r'\n(?=\S)', check(file)):    # by the use where it is, or None
         m = re.match(re.escape(str(file)) + r':(\d+):', complaint)
-        if m: found.setdefault(max([n for n in at if n <= int(m[1])], default=0), []).append(complaint)
-    for n, (code, words) in at.items():
-        if not any(words in c for c in found.get(n, [])):
-            yield '%s has to be refused with "%s": %s' % (code, words, '\n'.join(found.get(n, ['it is not'])))
-    for complaint in found.get(0, []): yield complaint
+        if m:
+            at = [re.match(r'#;"use (\d+)"', l) for l in lines[:int(m[1])]]
+            found.setdefault(max([int(a[1]) for a in at if a], default=None), []).append(complaint)
+    for complaint in found.get(None, []): yield complaint
+    file = e.program(folder, 'run.scm', e.definitions + [
+        '(write (guard (e (#t (quote an-error))) %s (quote a-value))) (newline)' % u[0] for u in uses])
+    for i, ((code, words, stops), got) in enumerate(zip(uses, run(file).split('\n') + ['nothing'] * len(uses))):
+        if not any(words in c for c in found.get(i, [])):
+            yield '%s has to be refused with "%s": %s' % (code, words, '\n'.join(found.get(i, ['it is accepted'])))
+        if got != ('an-error' if stops else 'a-value'): yield '%s gives %s when it runs' % (code, got)
 def version(e, folder, v):
     file, old, new, words = v
     names = [e.name + '.sld', e.name + '.types']
-    names += [str(pathlib.Path(e.name).parent / f) for f in re.findall(r'"([^"]*\.scm)"', (lib / names[0]).read_text())]
-    for name in names:                      # a copy of its files, and the change
+    include = re.findall(r'"([^"]*\.scm)"', (lib / names[0]).read_text())
+    for name in names + [str(pathlib.Path(e.name).parent / f) for f in include]:
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(lib / name, folder / name)
     text = (folder / file).read_text()
-    if text.count(old) < 1: yield '%s has no %s' % (file, old); return
+    if old not in text: yield '%s has no %s' % (file, old); return
     (folder / file).write_text(text.replace(old, new, 1))
     said = check(folder / names[0])
     accepted = verdict(said, folder / names[0]).startswith('accepted')
     if accepted != words.startswith('accepted: ') or not (accepted or words in said):
-        yield 'in %s\n+ %s\nis not %s: %s' % (file, new, words, said)
+        yield 'in %s\n+ %s\nhas to be: %s\nand it is: %s' % (file, new, words, said)
 
 def main(names):
     entries = [Entry(b) for b in re.split(r'(?m)^# ', (here / 'libraries.txt').read_text())[1:]]
-    typed = {str(f.relative_to(lib))[:-6] for f in lib.rglob('*.types')}
-    known = {e.name for e in entries}
-    for name in sorted(typed ^ known): print('%s: %s' % (name, 'it has no entry' if name in typed else 'it has no file of types'))
-    unknown = set(names) - known
-    if unknown: sys.exit('no such library: ' + ' '.join(sorted(unknown)))
+    known, typed = {e.name for e in entries}, {str(f.relative_to(lib))[:-6] for f in lib.rglob('*.types')}
+    if set(names) - known: sys.exit('no such library: ' + ' '.join(sorted(set(names) - known)))
+    bad = [(name, 'it has no entry in libraries.txt' if name in typed else 'it has no file of types')
+           for name in sorted(typed ^ known) if not names]
     entries = [e for e in entries if not names or e.name in names]
-    work = [(e, what) for e in entries for what in [the_library, right_uses, wrong_uses] + [
-                lambda e, folder, v=v: version(e, folder, v) for v in e.versions]]
+    work = [(e, part) for e in entries for part in [the_library, right_uses, wrong_uses] +
+            [lambda e, folder, v=v: version(e, folder, v) for v in e.versions]]
     def do(job):
-        with tempfile.TemporaryDirectory() as folder: return job[0].name, list(job[1](job[0], pathlib.Path(folder).resolve()))
-    with concurrent.futures.ThreadPoolExecutor(jobs) as pool: found = list(pool.map(do, work))
-    bad = [(name, m) for name, ms in found for m in ms]
+        with tempfile.TemporaryDirectory() as folder:
+            return [(job[0].name, m) for m in job[1](job[0], pathlib.Path(folder).resolve())]
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        for found in pool.map(do, work): bad += found
     for name, m in bad: print('%s: %s\n' % (name, m))
+    count = lambda *kinds: sum(len(getattr(e, k)) for e in entries for k in kinds)
     print('%d libraries, %d right uses, %d wrong ones, %d wrong versions: %s' % (
-        len(entries), *(sum(len(getattr(e, k)) for e in entries) for k in ('right', 'wrong', 'versions')),
+        len(entries), count('right'), count('wrong', 'strict'), count('versions'),
         '%d mistakes' % len(bad) if bad else 'all as it says'))
-    return 1 if bad or typed != known else 0
+    return 1 if bad else 0
 if __name__ == '__main__': sys.exit(main(sys.argv[1:]))

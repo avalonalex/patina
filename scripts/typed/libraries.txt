@@ -1,31 +1,236 @@
-The libraries that have a file of types, for libraries.py, which says how this file is read.
+The libraries of lib/ that have a file of types, and what these find.  libraries.py says how to read this.
+
+# r6rs/lists
+accepted; 14 procedures with type lines; 1 without.  4 believed.  Passed on by rnrs/lists.
+right
+(define words '(1 "one" 2 "two"))
+(apply string-append (filter string? words)) => "onetwo"
+(let ((n (find number? words))) (if n (+ n 1) 0)) => 2
+(call-with-values (lambda () (partition string? words)) (lambda (texts others) (list (map string-length texts) others))) => ((3 3) (1 2))
+(call-with-values (lambda () (partition even? '(1 2 3 4))) (lambda (even odd) (+ (apply + even) (* 10 (apply + odd))))) => 46
+(let ((l (memp string? words))) (if l (string-length (car l)) 0)) => 3
+(let ((p (assp even? '((1 . "a") (2 . "b"))))) (if p (string-append (cdr p) "!") "none")) => "b!"
+(list (for-all even? '(2 4)) (for-all < '(1 2) '(3 4)) (exists odd? '(2 4)) (exists > '(1 2) '(3 1))) => (#t #t #f #t)
+(list (fold-left + 0 '(1 2 3)) (fold-left max 0 '(3 1 4)) (fold-left (lambda (sum price n) (+ sum (* price n))) 0 '(3 5) '(2 1))) => (6 4 11)
+(list (fold-right cons '() '(1 2 3)) (fold-right (lambda (x y rest) (cons (+ x y) rest)) '() '(1 2) '(10 20))) => ((1 2 3) (11 22))
+(list (remp even? '(3 1 4 1 5)) (remove "b" '("a" "b")) (remv 1 '(3 1 4 1 5)) (remq 'b '(a b c))) => ((3 1 1 5) ("a") (3 4 5) (a c))
+(list (member "b" '("a" "b")) (memv 3 '(1 3)) (memq 'c '(a b)) (assoc "x" '(("x" 1))) (assv 2 '((1 a) (2 b))) (assq 'b '((a 1) (b 2)))) => (("b") (3) #f ("x" 1) (2 b) (b 2))
+(list (cons* 1) (cons* 1 '(2)) (cons* 1 2 '(3 4)) (cons* 1 2 3 '(4))) => (1 (1 2) (1 2 3 4) (1 2 3 4))
+wrong
+(string-append "a" (find string? '(1 2))) => (find string? '(1 2)) can be #f and has to be String
+(+ 1 (car (filter number? '("a" "b")))) => (filter number? '("a" "b")) can be '() and has to be (Pairof Any Any)
+(map string-length (filter number? words)) => string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> Number B)
+(memp even? '("a")) => even? is (-> Integer Boolean) and has to be (-> "a" Any)
+(assp even? '(1 2)) => '(1 2) is (List 1 2) and has to be (Listof (Pairof Integer B))
+(fold-left (lambda (sum s) (+ sum (string-length s))) 0 '(1 2)) => s is (U 1 2) and has to be String
+(fold-left (lambda (s sum) (+ sum (string-length s))) 0 '("a" "b")) => s is Number and has to be String
+(fold-right (lambda (x y rest) (cons (+ x y) rest)) '() '(1 2)) => this has to take 2 arguments, and does not.  The type for it is (-> (U 1 2) Any Any)
+(for-all string-length '(1 2)) => string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> (U 1 2) Any)
+(for-all even? 5) => 5 has to be (Listof Integer)
+(remp 5 '(1 2)) => 5 has to be (-> (U 1 2) Any)
+strict
+(cons* 1 2 3) => 3 has to be (Listof (U 1 2))
+
+# gleckler/vector-edit
+accepted; 2 procedures with type lines.  1 believed.
+right
+(define letters (vector 'a 'b 'c 'd))
+(vector-edit letters (add 1 'x) (drop 2 1)) => #(a x b d)
+(vector-edit (vector 1 2 3) (drop 0 2) (add 2 'end)) => #(end 3)
+(list (vector-replace-one letters 0 'z) (vector-without letters 1 3) letters) => (#(z b c d) #(a d) #(a b c d))
+(+ 1 (vector-ref (vector-without (vector 1 2 3) 0 2) 0)) => 4
+(let ((v (vector-replace-one (vector "a" "b") 1 "c"))) (string-append (vector-ref v 0) (vector-ref v 1))) => "ac"
+wrong
+(vector-replace-one letters 4 'z) => I cannot see that (< 4 (vector-length letters))
+(vector-without letters 3 5) => I cannot see that (< 4 (vector-length letters))
+(vector-ref (vector-without letters 1 3) 2) => I cannot see that (< 2 (vector-length (vector-without letters 1 3)))
+(vector-edit letters (add 5 'x)) => I cannot see that (< 4 (vector-length letters))
+(vector-edit letters (drop 3 2)) => I cannot see that (< 2 (vector-length result))
+(vector-edit letters (add 3 'x) (add 1 'y)) => index is 1 and has to be (j : Natural where (< 2 j) (<= j (vector-length letters)) (< j (vector-length result)))
+(string-append "a" (vector-ref (vector-without (vector 1 2) 0 1) 0)) => (vector-ref (vector-without (vector 1 2) 0 1) 0) is Integer and has to be String
+strict
+(vector-replace-one letters 0 "a") => "a" has to be Symbol
+(vector-without letters 3 1) => 1 has to be (end : Natural where (< 2 end) (<= end (vector-length letters)))
+
+# patina/bitvector
+accepted; 8 procedures with type lines.  3 believed.
+right
+(define seen (make-u1vector 5))
+(begin (u1vector-set! seen 2 1) (list (u1vector-ref seen 2) (u1vector-ref seen 3) (u1vector-length seen))) => (1 0 5)
+(list (u1vector->list (u1vector 1 0 1)) (u1vector->list (make-u1vector 3 1)) (u1vector->list (list->u1vector '(1 1 0)))) => ((1 0 1) (1 1 1) (1 1 0))
+(list (u1vector? seen) (u1vector? "seen") (u1? 1) (u1? 2)) => (#t #f #t #f)
+(u1vector-ref (list->u1vector '(0 0 1)) 2) => 1
+(: ones (-> <u1vector> Integer))
+(define (ones v) (let loop ((i 0) (n 0)) (if (< i (u1vector-length v)) (loop (+ i 1) (+ n (u1vector-ref v i))) n)))
+(ones (u1vector 1 0 1)) => 2
+wrong
+(u1vector-ref seen 5) => I cannot see that (< 5 (u1vector-length seen))
+(u1vector-ref seen -1) => -1 has to be Natural
+(u1vector-set! seen 0 2) => 2 has to be Bit
+(list->u1vector '(1 0 2)) => '(1 0 2) is (List 1 0 2) and has to be (Listof Bit)
+(make-u1vector -1) => -1 has to be Natural
+(u1vector-ref (bytevector 1 2) 0) => (bytevector 1 2) is Bytevector and has to be <u1vector>
+(let loop ((i 0)) (if (<= i (u1vector-length seen)) (begin (u1vector-set! seen i 0) (loop (+ i 1))))) => I cannot see that (< i (u1vector-length seen))
+
+# srfi/33
+accepted; 6 procedures with type lines.  0 believed.
+right
+(list (bitwise-not 10) (bitwise-and 12 10) (bitwise-ior 12 10) (bitwise-xor 12 10) (bitwise-eqv 12 10)) => (-11 8 14 6 -7)
+(list (bitwise-nand 12 10) (bitwise-nor 12 10) (bitwise-andc1 12 10) (bitwise-andc2 12 10) (bitwise-orc1 12 10) (bitwise-orc2 12 10)) => (-9 -15 2 4 -5 -3)
+(list (arithmetic-shift 1 10) (bit-count 12) (integer-length 128) (first-set-bit 40) (bitwise-merge 3 1 8)) => (1024 2 8 3 0)
+(list (bit-set? 1 2) (any-bits-set? 3 12) (all-bits-set? 4 6)) => (#t #f #t)
+(list (extract-bit-field 3 1 255) (test-bit-field? 2 6 128) (clear-bit-field 3 1 255)) => (7 #t 241)
+(list (replace-bit-field 3 1 255 0) (copy-bit-field 3 1 0 255)) => (14 241)
+wrong
+(extract-bit-field 3 1.5 255) => 1.5 is Float and has to be Natural
+(clear-bit-field 3 1) => by its type this takes 3 arguments and gets 2
+(bit-set? -1 5) => -1 has to be Natural
+strict
+(extract-bit-field -3 1 255) => -3 has to be Natural
+
+# srfi/60
+accepted; 4 procedures with type lines.  0 believed.
+right
+(list (logand 12 10) (bitwise-and 12 10) (logior 12 10) (bitwise-ior 12 10) (logxor 12 10) (bitwise-xor 12 10)) => (8 8 14 14 6 6)
+(list (lognot 10) (bitwise-not 10) (bitwise-if 3 1 8) (bitwise-merge 3 1 8) (logtest 3 12) (any-bits-set? 3 6)) => (-11 -11 9 9 #f #t)
+(list (logcount 12) (bit-count 12) (integer-length 128) (log2-binary-factors 40) (first-set-bit 40)) => (2 2 8 3 3)
+(list (logbit? 1 2) (bit-set? 0 2) (copy-bit 2 0 #t) (bit-field 214 2 5) (copy-bit-field 864 -1 0 4)) => (#t #f 4 5 879)
+(list (ash 1 10) (arithmetic-shift 255 -3) (rotate-bit-field 4 3 0 4) (reverse-bit-field 10 0 4)) => (1024 31 2 5)
+(list (integer->list 5) (integer->list 2 4) (list->integer '(#t #t #f)) (booleans->integer #t #t #f)) => ((#t #f #t) (#f #f #t #f) 6 6)
+wrong
+(integer->list 5 -1) => -1 has to be Natural
+(logbit? -1 5) => -1 has to be Natural
+(logand 1 "2") => "2" has to be Integer
+(string-append "a" (integer->list 5)) => (integer->list 5) is (Listof Boolean) and has to be String
+strict
+(copy-bit-field 864 -1 4 0) => 0 has to be (end : Natural where (< 3 end))
+
+# srfi/128
+accepted; 51 procedures with type lines; 5 without.  15 believed.  Passed on by scheme/comparator.
+right
+(define-record-type point (make-point x y) point? (x point-x) (y point-y))
+(: make-point (-> Real Real point))
+(define by-x (make-comparator point? (lambda (a b) (= (point-x a) (point-x b))) (lambda (a b) (< (point-x a) (point-x b))) (lambda (p) (number-hash (point-x p)))))
+(define numbers (make-vector-comparator real-comparator vector? vector-length vector-ref))
+(define words (make-list-comparator string-comparator list? null? car cdr))
+(define letters (make-vector-comparator char-comparator string? string-length string-ref))
+(define prices (make-pair-comparator string-comparator real-comparator))
+(list (<? by-x (make-point 1 2) (make-point 2 2)) (=? prices '("a" . 1) '("a" . 1)) (<? numbers (vector 1 2) (vector 1 3)) (<? words '("a") '("a" "b")) (>? letters "ab" "b")) => (#t #t #t #t #t)
+(list (<=? real-comparator 1 1 2) (>=? real-comparator 1 2) (=? default-comparator 1 "one") (<? char-ci-comparator #\a #\B) (=? string-ci-comparator "Tea" "TEA")) => (#t #f #f #t #t)
+(list (comparator-max real-comparator 3 1 4) (comparator-min string-comparator "b" "a") (comparator-max-in-list real-comparator '(3 1 4)) (comparator-min-in-list char-comparator '(#\b #\a))) => (4 "a" 4 #\a)
+(list (comparator-if<=> 1 2 'less 'equal 'greater) (comparator-if<=> string-comparator "a" "a" 'less 'equal 'greater)) => (less equal)
+(list (comparator? prices) (comparator-ordered? eq-comparator) (comparator-hashable? equal-comparator)) => (#t #f #t)
+(list (comparator-test-type string-comparator 5) (comparator-check-type string-comparator "a")) => (#f #t)
+(list ((comparator-type-test-predicate char-comparator) #\a) ((comparator-equality-predicate real-comparator) 1 2) ((comparator-ordering-predicate real-comparator) 1 2)) => (#t #f #t)
+(= (comparator-hash string-comparator "tea") ((comparator-hash-function string-comparator) "tea") (string-hash "tea")) => #t
+(map exact-integer? (list (boolean-hash #t) (char-hash #\a) (symbol-hash 'a) (default-hash '(1 "a")) (hash-bound) (hash-salt))) => (#t #t #t #t #t #t)
+(list (= (char-ci-hash #\a) (char-ci-hash #\A)) (= (string-ci-hash "Tea") (string-ci-hash "tEA"))) => (#t #t)
+(list (=? (make-eq-comparator) 'a 'a) (=? (make-eqv-comparator) 2 2) (=? (make-equal-comparator) "a" "a") (<? (make-default-comparator) '(1) '(1 2))) => (#t #t #t #t)
+(list (<? boolean-comparator #f #t) (<? pair-comparator '(1 . 2) '(1 . 3)) (<? list-comparator '() '(1)) (<? vector-comparator (vector) (vector 1)) (=? eqv-comparator 1 1)) => (#t #t #t #t #t)
+(comparator-register-default! (make-comparator point? (lambda (a b) (and (point? a) (point? b) (eqv? (point-x a) (point-x b)))) #f #f))
+(=? default-comparator (make-point 1 2) (make-point 1 3)) => #t
+wrong
+(<? string-comparator "a" 1) => 1 has to be "a"
+(<? words '("a") '(1)) => '(1) is (List 1) and has to be (List "a")
+(string-append "a" (comparator-max real-comparator 1 2)) => (comparator-max real-comparator 1 2) is (U 1 2) and has to be String
+(comparator-max-in-list real-comparator '()) => '() has to be (Pairof Real (Listof Real))
+(<? (make-vector-comparator real-comparator vector? (lambda (v) 3) vector-ref) (vector 1) (vector 1)) => vector-ref is (case-> (All (A) (-> (v : (Vectorof A)) (i : Natural where (< i (vector-length v))) A)) (-> (v : Vector) (i : Natural where (< i (vector-length v))) Any)) and has to be (-> Vector Natural Real)
+(<? (make-vector-comparator string-comparator vector? vector-length vector-ref) (vector 1) (vector 2)) => (vector 1) is (Vectorof Integer) and has to be (Vectorof String)
+(string-hash 'tea) => 'tea has to be String
+(comparator-hash real-comparator "tea") => "tea" has to be Real
+strict
+(<? (make-pair-comparator real-comparator real-comparator) '(1 . 2) '(2 . "a")) => '(2 . "a") is (Pairof 2 "a") and has to be (Pairof 1 2)
+(comparator-register-default! by-x) => by-x is (comparator Nothing) and has to be (comparator Any)
 
 # srfi/141
-accepted; 16 procedures with type lines; 2 without.  0 believed.  Passed on by scheme/division
+accepted; 16 procedures with type lines; 2 without.  0 believed.  Passed on by scheme/division.
 right
 (define-syntax both (syntax-rules () ((_ e) (call-with-values (lambda () e) list))))
-(both (floor/ -5 2)) => (-3 1)
-(both (floor/ 5 -2)) => (-3 -1)
-(both (ceiling/ -5 2)) => (-2 -1)
-(both (ceiling/ 5 2)) => (3 -1)
-(both (truncate/ -5 2)) => (-2 -1)
-(both (round/ 7 2)) => (4 -1)
-(both (round/ 5 2)) => (2 1)
-(both (euclidean/ -5 2)) => (-3 1)
-(both (euclidean/ 5 -2)) => (-2 1)
-(both (balanced/ 5 2)) => (3 -1)
-(both (balanced/ -5 3)) => (-2 1)
+(list (both (floor/ -5 2)) (both (floor/ 5 -2)) (both (ceiling/ -5 2)) (both (ceiling/ 5 2)) (both (truncate/ -5 2))) => ((-3 1) (-3 -1) (-2 -1) (3 -1) (-2 -1))
+(list (both (round/ 7 2)) (both (round/ 5 2)) (both (euclidean/ -5 2)) (both (euclidean/ 5 -2)) (both (balanced/ 5 2)) (both (balanced/ -5 3))) => ((4 -1) (2 1) (-3 1) (-2 1) (3 -1) (-2 1))
 (list (floor-quotient -5 2) (ceiling-quotient -5 2) (truncate-quotient -5 2)) => (-3 -2 -2)
 (list (round-quotient -5 2) (euclidean-quotient -5 2) (balanced-quotient -5 2)) => (-2 -3 -2)
 (list (floor-remainder -5 2) (ceiling-remainder -5 2) (truncate-remainder -5 2)) => (1 -1 -1)
 (list (round-remainder -5 2) (euclidean-remainder -5 2) (balanced-remainder -5 2)) => (-1 1 -1)
-(: share (-> Integer (people : Integer where (< 0 people)) Integer))
-(define (share sweets people) (euclidean-quotient sweets people))
-(share 10 3) => 3
+(: share (-> Integer (Listof Symbol) Integer))
+(define (share sweets people) (if (null? people) 0 (euclidean-quotient sweets (length people))))
+(share 10 '(ann bob eve)) => 3
 wrong
-(ceiling/ 5 0) => 0 has to be
-(round-quotient 5 0) => I cannot see that (not (= 0 0))
+(ceiling/ 5 0) => I cannot see that (not (= 0 0))
+(let ((people '())) (balanced-quotient 10 (length people))) => I cannot see that (not (= (length people) 0))
 (euclidean-remainder "5" 2) => "5" has to be Integer
-(balanced/ 5) => 1 argument
-(ceiling-quotient 5 1.5) => 1.5 has to be
-(lambda (sweets people) (balanced-quotient 10 (length people))) => people
+(balanced/ 5) => by its type this takes 2 arguments and gets 1
+(ceiling-quotient 5 1.5) => 1.5 is Float and has to be Divisor
+(string-append "a" (round-quotient 5 2)) => (round-quotient 5 2) is Integer and has to be String
+
+# srfi/142
+accepted; 1 procedure with a type line.  0 believed.
+right
+(list (bitwise-not 10) (bitwise-and 12 10) (bitwise-ior 12 10) (bitwise-xor 12 10) (bitwise-eqv 12 10)) => (-11 8 14 6 -7)
+(list (bitwise-nand 12 10) (bitwise-nor 12 10) (bitwise-andc1 12 10) (bitwise-andc2 12 10) (bitwise-orc1 12 10) (bitwise-orc2 12 10)) => (-9 -15 2 4 -5 -3)
+(list (arithmetic-shift 1 10) (bit-count 12) (integer-length 128) (bitwise-if 3 1 8) (first-set-bit 40)) => (1024 2 8 0 3)
+(list (bit-set? 1 2) (any-bit-set? 3 12) (every-bit-set? 4 6) (copy-bit 2 0 #t) (bit-swap 0 2 4)) => (#t #f #t 4 1)
+(list (bit-field 214 2 5) (bit-field-any? 214 0 1) (bit-field-every? 214 1 3) (bit-field-clear 42 1 4) (bit-field-set 42 1 4)) => (5 #f #t 32 46)
+(list (bit-field-replace 42 2 1 4) (bit-field-replace-same 42 0 1 4) (bit-field-rotate 6 1 0 4) (bit-field-reverse 6 1 4)) => (36 32 12 12)
+(list (integer->list 6 5) (list->integer '(#f #t #t)) (integer->vector 6) (vector->integer (vector #t #f #t)) (bits #f #t #t)) => ((#f #t #t #f #f) 6 #(#f #t #t) 5 6)
+(let ((n 0)) (bitwise-for-each (lambda (b) (if b (set! n (+ n 1)))) 7) (list n (bitwise-fold cons '() 6))) => (3 (#t #t #f))
+(bitwise-unfold (lambda (i) (= i 5)) even? (lambda (i) (+ i 1)) 0) => 21
+(let ((next (make-bitwise-generator 2))) (let* ((a (next)) (b (next))) (list a b))) => (#f #t)
+wrong
+(bitwise-if 3 "1" 8) => "1" has to be Integer
+(integer->list 6 -1) => -1 has to be Natural
+
+# srfi/143
+accepted; 27 procedures with type lines.  1 believed.  Passed on by scheme/fixnum.
+right
+(list (fixnum? 5) (fixnum? 1.5) (fixnum? (* 2 (+ 1 fx-greatest))) (= fx-greatest (- (expt 2 (- fx-width 1)) 1)) (= fx-least (- -1 fx-greatest))) => (#t #f #f #t #t)
+(list (fx=? 1 1 1) (fx<? 1 2 2) (fx>? 2 1) (fx<=? 1 2 2) (fx>=? 1 2)) => (#t #f #t #t #f)
+(list (fxzero? 0) (fxpositive? -1) (fxnegative? -1) (fxodd? 3) (fxeven? 3)) => (#t #f #t #t #f)
+(list (fxmax 1 3 2) (fxmin 1 3 2) (fx+ 3 4) (fx- 3 4) (fx* 3 4) (fxneg 3) (fxabs -3) (fxsquare -3)) => (3 1 7 -1 12 -3 3 9)
+(define-syntax both (syntax-rules () ((_ e) (call-with-values (lambda () e) list))))
+(list (fxquotient -7 2) (fxremainder -7 2) (both (fxsqrt 17)) (both (fx+/carry 1 2 3)) (both (fx-/carry 1 2 3)) (both (fx*/carry 2 3 4))) => (-3 -1 (4 1) (6 0) (-4 0) (10 0))
+(call-with-values (lambda () (fx+/carry fx-greatest 1 0)) (lambda (sum carry) (list (= sum fx-least) carry))) => (#t 1)
+(list (fxnot 0) (fxand 12 10) (fxior 12 10) (fxxor 12 10) (fxif 3 1 8) (fxbit-count 7) (fxlength 8) (fxfirst-set-bit 8)) => (-1 8 14 6 9 3 4 3)
+(list (fxarithmetic-shift 1 3) (fxarithmetic-shift 8 -3) (fxarithmetic-shift-left 1 3) (fxarithmetic-shift-right 8 3)) => (8 1 8 1)
+(list (fxbit-set? 1 2) (fxcopy-bit 2 0 #t) (fxbit-field 214 2 5) (fxbit-field-rotate 6 1 0 4) (fxbit-field-reverse 6 1 4)) => (#t 4 5 12 12)
+wrong
+(fxquotient 5 0) => I cannot see that (not (= 0 0))
+(fxsqrt -4) => -4 has to be Natural
+(fxbit-set? -1 5) => -1 has to be Natural
+(fx<? 1 'two) => 'two has to be Integer
+strict
+(fx+ 1.5 1) => 1.5 is Float and has to be Integer
+(fx+ 1 2 3) => by its type this takes 2 arguments and gets 3
+(fxabs -1/2) => -1/2 is Fraction and has to be Integer
+(fxarithmetic-shift-left 8 -1) => -1 has to be Natural
+
+# srfi/151
+accepted; 34 procedures with type lines.  8 believed.  Passed on by scheme/bitwise.
+right
+(list (bitwise-not 10) (bitwise-and 12 10) (bitwise-ior 12 10) (bitwise-xor 12 10) (bitwise-eqv 12 10)) => (-11 8 14 6 -7)
+(list (bitwise-nand 12 10) (bitwise-nor 12 10) (bitwise-andc1 12 10) (bitwise-andc2 12 10) (bitwise-orc1 12 10) (bitwise-orc2 12 10)) => (-9 -15 2 4 -5 -3)
+(list (arithmetic-shift 1 10) (arithmetic-shift 255 -3) (bit-count 12) (integer-length 128) (bitwise-if 3 1 8)) => (1024 31 2 8 9)
+(list (bit-set? 1 2) (bit-set? 0 2) (copy-bit 2 0 #t) (copy-bit 2 15 #f) (bit-swap 0 2 4)) => (#t #f 4 11 1)
+(list (any-bit-set? 3 6) (any-bit-set? 3 12) (every-bit-set? 4 6) (every-bit-set? 7 6) (first-set-bit 40) (first-set-bit 0)) => (#t #f #t #f 3 -1)
+(list (bit-field 214 2 5) (bit-field-any? 214 0 1) (bit-field-every? 214 1 3) (bit-field-clear 42 1 4) (bit-field-set 42 1 4)) => (5 #f #t 32 46)
+(list (bit-field-replace 42 2 1 4) (bit-field-replace-same 42 0 1 4) (bit-field-rotate 6 1 0 4) (bit-field-reverse 6 1 4)) => (36 32 12 12)
+(list (bits->list 6) (bits->list 6 5) (list->bits '(#f #t #t)) (bits #f #t #t)) => ((#f #t #t) (#f #t #t #f #f) 6 6)
+(list (bits->vector 6) (vector->bits (vector #t #f #t)) (vector-ref (bits->vector 6 5) 4)) => (#(#f #t #t) 5 #f)
+(list (bitwise-fold cons '() 6) (bitwise-fold (lambda (one? n) (if one? (+ n 1) n)) 0 7)) => ((#t #t #f) 3)
+(let ((n 0)) (bitwise-for-each (lambda (b) (if b (set! n (+ n 1)))) 7) n) => 3
+(bitwise-unfold (lambda (i) (= i 5)) even? (lambda (i) (+ i 1)) 0) => 21
+(let ((next (make-bitwise-generator 2))) (let* ((a (next)) (b (next)) (c (next))) (list a b c))) => (#f #t #f)
+wrong
+(bit-set? -1 5) => -1 has to be Natural
+(bitwise-and 1 1.5) => 1.5 is Float and has to be Integer
+(arithmetic-shift 1 0.5) => 0.5 is Float and has to be Integer
+(bits->list 6 -1) => -1 has to be Natural
+(vector-ref (bits->vector 6 5) 5) => I cannot see that (< 5 (vector-length (bits->vector 6 5)))
+(vector-ref (bits->vector 6) 4) => I cannot see that (< 4 (vector-length (bits->vector 6)))
+(+ 1 (bits->list 6)) => (bits->list 6) is (Listof Boolean) and has to be Number
+(bitwise-fold (lambda (n one?) (+ n 1)) 0 7) => n is Boolean and has to be Number
+(list->bits 6) => 6 has to be (Listof Any)
+(bitwise-unfold (lambda (i) (= i 5)) even? 1 0) => 1 has to be (-> 0 0)
+strict
+(bit-field 214 5 2) => 2 has to be (end : Natural where (< 4 end))
+(bit-field-rotate 6 1 4 0) => 0 has to be (end : Natural where (< 3 end))
