@@ -12,11 +12,13 @@
 //! write a run of a vector's elements (addition C4); [`Fresh`] takes the
 //! initializing stores into an object no one else has seen yet.
 //!
-//! **Today it is a plain store.** The heap reports
+//! **On the default heap it is a plain store.** That heap reports
 //! [`BarrierKind::None`](crate::BarrierKind), so a store checks its holder
-//! and writes, as `Heap`'s mutators do. It is the one place stage 7's
-//! barrier and, under `threaded`, publication will go, so stores route
-//! here (#708) rather than through `Heap` or a cloned `Rc` payload.
+//! and writes, as `Heap`'s mutators do. On a generational heap, which is
+//! behind a hidden switch, the write goes past the write barrier too, in
+//! `Heap::store_word` beneath the mutators (7a, #1492). Under `threaded`,
+//! publication will go here. So stores route here (#708) rather than through
+//! `Heap` or a cloned `Rc` payload.
 //!
 //! **A store into the wrong object panics**, in every build: a slot of a
 //! holder of another kind, or an index past its end. Checking the arguments

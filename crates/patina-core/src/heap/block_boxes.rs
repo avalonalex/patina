@@ -102,7 +102,7 @@ impl Heap {
         };
         check_storable(val, "cell");
         crate::census::store(Site::MutableCell, Some(ptr), val);
-        value.store(val.to_word());
+        self.store_word(value, val);
         true
     }
 
@@ -210,7 +210,7 @@ impl Heap {
     pub(super) fn set_promise_box_state(&self, promise_box: TaggedValue, state: PromiseState) {
         let (done, value) = state.words();
         self.box_done(promise_box).store(done);
-        self.second_slot(promise_box).store(value.to_word());
+        self.store_word(self.second_slot(promise_box), value);
     }
 
     /// The one write of a promise's word, beneath the funnel's
@@ -220,7 +220,7 @@ impl Heap {
     #[track_caller]
     pub(super) fn set_promise_box_word(&self, promise: TaggedValue, promise_box: TaggedValue) {
         match self.headered_as(promise, PROMISE) {
-            Some((_, held)) => held.store(promise_box.to_word()),
+            Some((_, held)) => self.store_word(held, promise_box),
             None => unreachable!("re-pointing a promise's box on a non-promise"),
         }
     }

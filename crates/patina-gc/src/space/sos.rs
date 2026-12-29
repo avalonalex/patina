@@ -117,7 +117,7 @@ use crate::cells::Bool;
 use crate::cells::{Guarded, U16, U32, Usize};
 use crate::layout::GRANULE;
 use crate::meta::{
-    END, Epoch, MetaByte, STATE, STATE_FREE, STATE_QUARANTINED, STATE_QUARANTINED_OLD,
+    END, Epoch, LOG, MetaByte, STATE, STATE_FREE, STATE_QUARANTINED, STATE_QUARANTINED_OLD,
 };
 use crate::mutator::Mutator;
 use crate::reservation::Reservation;
@@ -127,6 +127,7 @@ use crate::space::blocks::{
     BLOCK, BlockIndex, BlockPool, DECOMMIT_AFTER, GRANULES_PER_BLOCK, MEDIUM_MAX,
     RECYCLABLE_MIN_FREE, RUN_BLOCKS, Regions, SMALL_MAX, block_state, space_id,
 };
+use crate::space::log::StoreLog;
 use crate::space::los::LargeSpace;
 use crate::word::Address;
 #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -457,6 +458,10 @@ pub struct LocalAllocator {
     /// The bytes handed out to every buffer, less the tails given back
     /// unused ([`Self::refilled`]).
     refilled: Usize,
+    /// The write barrier's store buffer ([`super::log`], 7a): empty on a heap
+    /// that is not generational. Here and not at the `Mutator`'s words for it
+    /// until compiled code logs too.
+    pub(super) log: Guarded<StoreLog>,
 }
 
 impl LocalAllocator {
@@ -640,6 +645,10 @@ pub struct Spaces {
     returns: Guarded<Returns>,
     /// The carriers bound and not yet unbound.
     bound: Usize,
+    /// What a mark writes in an object's start byte: the epoch, and `LOG` on a
+    /// generational heap (`PRD/GC_PRD.md` §9), which arms what a major marks
+    /// for the write barrier ([`super::log`], 7a).
+    marks: u8,
     /// Whether each major ends by protecting the runs whose blocks are all
     /// free ([`Self::protect_free_runs`]): set by the heap, in check builds
     /// only.
@@ -680,6 +689,7 @@ impl Spaces {
             decommitted: Usize::default(),
             returns: Guarded::new(Returns::default()),
             bound: Usize::default(),
+            marks: Epoch::FIRST.get(),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
             protect_free: Bool::default(),
             #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -735,6 +745,22 @@ impl Spaces {
         // cleared above, and `&mut` excludes another reader.
         unsafe { free_record(record) };
         self.bound.set(self.bound.get() - 1);
+    }
+
+    /// Whether the heap is generational: fixed before a carrier is bound.
+    #[inline(always)]
+    pub fn generational(&self) -> bool {
+        self.marks & LOG != 0
+    }
+
+    /// Make the heap generational, or not.
+    ///
+    /// # Panics
+    ///
+    /// If a carrier is bound: the policy is a heap's for its life.
+    pub fn set_generational(&mut self, on: bool) {
+        assert!(self.bound() == 0, "a heap's policy set once it is in use");
+        self.marks = self.epoch.get() | if on { LOG } else { 0 };
     }
 
     /// The carriers bound to these spaces and not yet unbound.
@@ -856,6 +882,8 @@ impl Spaces {
         self.paused.set(true);
         for &(buf, l) in buffers {
             self.retire(buf, l);
+            // What was logged is dropped: this major derives it all again.
+            l.log.with(StoreLog::restart);
         }
         let left = self.finish_sweep();
         self.flip();
@@ -991,6 +1019,7 @@ impl Spaces {
     /// retires and the sweep that must come first; the tests call it alone.
     pub(crate) fn flip(&mut self) {
         self.epoch = self.epoch.next();
+        self.marks = self.marks & !STATE | self.epoch.get();
         self.major = self.major.wrapping_add(1);
         self.pool.begin_cycle();
         self.caught_up.set(0);
@@ -2036,6 +2065,9 @@ impl Spaces {
     /// costs no check; validation and the mark were 15% and 23% of a pairs
     /// major in #1113's profile).
     ///
+    /// On a generational heap it arms the object for the write barrier too:
+    /// `LOG` on each of its granules ([`super::log`], 7a).
+    ///
     /// The span must be fresh: nothing may have written its start byte
     /// since validation read it. The marker keeps that by marking each span
     /// as soon as it is validated, on one thread, and a debug build asserts
@@ -2050,9 +2082,9 @@ impl Spaces {
     #[inline(always)]
     pub(crate) fn mark_span(&self, span: &crate::space::mark::ObjSpan) -> Option<u8> {
         let regions = self.regions();
-        let epoch = self.epoch.get();
+        let marks = self.marks;
         let old = span.meta;
-        if old & STATE == epoch {
+        if (old ^ marks) & STATE == 0 {
             return None;
         }
         // SAFETY: validation put the span in its block, in the data
@@ -2072,16 +2104,22 @@ impl Spaces {
         if span.granules == 1 {
             // One granule, its last too: the mark and its `END` in one
             // store, as a pair is marked (5b.5, #1054).
-            start.store(old & !STATE | epoch | END);
+            start.store(old & !STATE | marks | END);
         } else {
-            start.store(old & !STATE | epoch);
+            start.store(old & !STATE | marks);
+            if span.granules > 2 && marks & LOG != 0 {
+                self.arm(span.start, u32::from(span.granules));
+            }
             let last = Address::new(span.start.get() + (span.granules as usize - 1) * GRANULE);
             // SAFETY: the span's last granule, in its block (as above).
-            unsafe { regions.meta_in_data(last) }.fetch_or(END);
+            unsafe { regions.meta_in_data(last) }.fetch_or(END | marks & LOG);
         }
         #[cfg(feature = "threaded")]
         {
-            start.set_state(epoch);
+            start.set_state(marks & STATE);
+            if marks & LOG != 0 {
+                self.arm(span.start, u32::from(span.granules));
+            }
             let last = Address::new(span.start.get() + (span.granules as usize - 1) * GRANULE);
             // SAFETY: the span's last granule, in its block (as above).
             unsafe { regions.meta_in_data(last) }.fetch_or(END);

@@ -173,6 +173,24 @@ impl GcAttrs {
             layout,
         }
     }
+
+    /// [`Self::non_moving`], of a heap that logs the stores into its old
+    /// objects ([`crate::space::log`], 7a). No code reads the offsets of the
+    /// store buffer's words yet: compiled code runs on no heap with a barrier.
+    pub const fn generational(layout: &'static LayoutTable) -> GcAttrs {
+        GcAttrs {
+            barrier: BarrierKind::GranuleLog {
+                bias_off: Mutator::META_BIAS_OFFSET,
+                shift: 4,
+                log_bit: 6,
+                cur_off: Mutator::REMSET_CUR_OFFSET,
+                soft_off: Mutator::REMSET_SOFT_OFFSET,
+                pending_off: Mutator::PENDING_OFFSET,
+                limit_off: Mutator::REG_LIMIT_OFFSET,
+            },
+            ..Self::non_moving(layout)
+        }
+    }
 }
 
 // The shape a JIT will read (§14), pinned until stage 6 freezes it, so a

@@ -426,7 +426,7 @@ impl Heap {
             check_storable(val, "closure's free variable");
             crate::census::store(Site::ClosureFreeVar, Some(closure), val);
             let at = Address::new(start.get() + 8 * (1 + slot));
-            self.regions().word_slot(at).store(val.to_word());
+            self.store_word(self.regions().word_slot(at), val);
             return true;
         }
         if !counts.spills() {
@@ -438,6 +438,16 @@ impl Heap {
         }
         self.vector_store(Site::ClosureFreeVar, vector, slot, val);
         true
+    }
+}
+
+#[cfg(test)]
+impl Heap {
+    /// The vector that a closure of too many free variables keeps them in.
+    pub(super) fn closure_spilled(&self, closure: TaggedValue) -> Option<TaggedValue> {
+        let (code, start) = self.closure_start(closure)?;
+        let counts = self.counts_of_code(read_closure_word(closure, code));
+        counts.spills().then(|| self.closure_spill(closure, start))
     }
 }
 

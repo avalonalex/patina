@@ -187,7 +187,7 @@ impl Heap {
     pub(crate) fn set_car(&self, ptr: TaggedValue, value: TaggedValue) {
         check_storable(value, "pair");
         crate::census::store(crate::census::Site::SetCar, Some(ptr), value);
-        self.pair_slots(ptr).0.store(value.to_word());
+        self.store_word(self.pair_slots(ptr).0, value);
     }
 
     /// Set cdr of a pair (for set-cdr!)
@@ -196,7 +196,7 @@ impl Heap {
     pub(crate) fn set_cdr(&self, ptr: TaggedValue, value: TaggedValue) {
         check_storable(value, "pair");
         crate::census::store(crate::census::Site::SetCdr, Some(ptr), value);
-        self.pair_slots(ptr).1.store(value.to_word());
+        self.store_word(self.pair_slots(ptr).1, value);
     }
 }
 

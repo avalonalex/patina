@@ -865,7 +865,7 @@ impl Heap {
         let Some((_, value)) = self.headered_as(tv, PARAMETER) else {
             return false;
         };
-        value.store(val.to_word());
+        self.store_word(value, val);
         true
     }
 

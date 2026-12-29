@@ -164,7 +164,9 @@ impl Evaluator {
         mode: patina_core::GcMode,
         config: &patina_core::HeapConfig,
     ) -> Self {
-        let heap = patina_core::new_shared_heap_with(config);
+        // Never generational, whatever the configuration asks (`PRD/GC_PRD.md`
+        // §11.4).
+        let heap = patina_core::new_shared_heap_with(config.clone().generational(false));
         let global_env = Rc::new(Environment::with_heap(&heap));
         // Counterpart of the VM's, on the same seam — see that comment.
         heap.borrow().add_feature("patina-tree-walker");

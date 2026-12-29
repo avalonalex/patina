@@ -559,7 +559,7 @@ impl Heap {
         };
         check_storable(value, "vector");
         crate::census::store(site, Some(ptr), value);
-        slot.store(value.to_word());
+        self.store_word(slot, value);
         true
     }
 
@@ -591,7 +591,7 @@ impl Heap {
         for (slot, value) in self.vector_slots(ptr, start..end).iter().zip(values) {
             check_storable(value, "vector");
             crate::census::store(Site::VectorSet, Some(ptr), value);
-            slot.store(value.to_word());
+            self.store_word(slot, value);
         }
     }
 

@@ -170,11 +170,22 @@ pub(crate) struct Violation {
     pub(crate) kind: &'static str,
     /// The reference.
     pub(crate) word: TaggedValue,
-    /// What the stamps say of it.
-    pub(crate) verdict: Verdict,
+    /// What is wrong with it.
+    pub(crate) fault: Fault,
     /// The object whose field held it; `None` for a root, or a word
     /// of a structure off the heap.
     pub(crate) from: Option<TaggedValue>,
+}
+
+/// What is wrong with a reference that failed its check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fault {
+    /// It does not name the object it was made for: what the stamps say.
+    Stale(Verdict),
+    /// It names a young object, and the word of an old one that holds it is
+    /// in no granule the write barrier logged: a store missed the barrier
+    /// ([`Heap::store_word`], 7a on #1492).
+    Unlogged,
 }
 
 /// What one verification walked, and what it found.
@@ -199,7 +210,7 @@ pub(crate) fn run(
     if !verify.is_on() {
         return;
     }
-    let report = walk(heap, providers, verify.heap);
+    let report = walk(heap, providers, verify.heap, phase);
     if !report.violations.is_empty() {
         failed(phase, &report);
     }
@@ -212,7 +223,13 @@ pub(crate) fn walk(
     heap: &Heap,
     providers: &[&dyn RootProvider<CoreModel>],
     follow: bool,
+    phase: Phase,
 ) -> Report {
+    // What the write barrier logged since the last collection, which that one
+    // dropped: read before the next drops it.
+    let logged = (heap.generational && phase == Phase::Before)
+        .then(|| heap.logged_granules())
+        .flatten();
     let mut verifier = Verifier {
         heap,
         follow,
@@ -220,6 +237,7 @@ pub(crate) fn walk(
         worklist: Vec::new(),
         walks: TreeWalks::default(),
         seen_link_tables: FxHashSet::default(),
+        logged,
         from: None,
         #[cfg(any(debug_assertions, feature = "gc-check"))]
         tracing: TaggedValue::DEAD_SLOT,
@@ -248,13 +266,14 @@ fn failed(phase: Phase, report: &Report) -> ! {
         report.words
     );
     for violation in report.violations.iter().take(8) {
-        let what = match violation.verdict {
-            Verdict::Live => "live".to_string(),
-            Verdict::Freed => "names a freed object".to_string(),
-            Verdict::Reused { was, now } => {
+        let what = match violation.fault {
+            Fault::Stale(Verdict::Live) => "live".to_string(),
+            Fault::Stale(Verdict::Freed) => "names a freed object".to_string(),
+            Fault::Stale(Verdict::Reused { was, now }) => {
                 format!("names an object freed since (generation {was}, now {now})")
             }
-            Verdict::OutOfRange => "is outside the heap's data".to_string(),
+            Fault::Stale(Verdict::OutOfRange) => "is outside the heap's data".to_string(),
+            Fault::Unlogged => "is young, and its store missed the write barrier".to_string(),
         };
         let from = match violation.from {
             Some(object) => format!("a field of object {object:?}"),
@@ -270,6 +289,15 @@ fn failed(phase: Phase, report: &Report) -> ! {
     panic!("{message}")
 }
 
+impl Heap {
+    /// The granules the write barrier has logged since the last collection, by
+    /// address; `None` where the log filled up.
+    fn logged_granules(&self) -> Option<FxHashSet<usize>> {
+        let granules = self.spaces().logged_granules(&self.mutator)?;
+        Some(granules.into_iter().map(Address::get).collect())
+    }
+}
+
 /// The walk's visitor: what it has reached, what it has still to trace,
 /// and what it found.
 struct Verifier<'h> {
@@ -283,6 +311,10 @@ struct Verifier<'h> {
     walks: TreeWalks,
     /// The link tables traced, by `Rc` address, as the marker keeps them.
     seen_link_tables: FxHashSet<usize>,
+    /// The granules the write barrier logged, on a generational heap before a
+    /// collection: what an old object holds that is young is in one of them.
+    /// `None` where that is not checked.
+    logged: Option<FxHashSet<usize>>,
     /// The object being traced, for a violation's report.
     from: Option<TaggedValue>,
     /// The same object, for a check build's owner check of the payloads it
@@ -336,7 +368,7 @@ impl Verifier<'_> {
                     "object"
                 },
                 word: tv,
-                verdict,
+                fault: Fault::Stale(verdict),
                 from: self.from,
             });
             return;
@@ -345,6 +377,30 @@ impl Verifier<'_> {
             self.report.objects += 1;
             self.worklist.push(tv);
         }
+    }
+
+    /// Check that the barrier logged each store into `tv`, if it is old, of
+    /// an object that is young.
+    fn check_logged(&mut self, tv: TaggedValue) {
+        let Some(logged) = &self.logged else {
+            return;
+        };
+        let violations = &mut self.report.violations;
+        self.heap.spaces().unlogged_stores(
+            CoreModel::LAYOUT,
+            tv.to_word(),
+            &|granule| logged.contains(&granule.get()),
+            &mut |missed| {
+                violations.push(Violation {
+                    kind: "object",
+                    // SAFETY: a word of the heap that names an object of it,
+                    // as `unlogged_stores` checked.
+                    word: unsafe { TaggedValue::from_word(missed.word) },
+                    fault: Fault::Unlogged,
+                    from: Some(tv),
+                });
+            },
+        );
     }
 
     /// [`Self::check`] for a word a [`GcSlotVisitor`] report carries.
@@ -362,6 +418,7 @@ impl Verifier<'_> {
             if let Some(tv) = self.worklist.pop() {
                 self.from = Some(tv);
                 let heap = self.heap;
+                self.check_logged(tv);
                 trace_children(self, heap, tv);
             } else {
                 self.from = None;
@@ -462,6 +519,7 @@ mod tests {
     use crate::environment::Environment;
     use crate::heap::gc::{DynSlotVisitor, MajorGc, drive_collection};
     use crate::heap::walks;
+    use patina_gc::HeapConfig;
     use std::cell::Cell;
 
     /// Reports the values it holds, pinned, and the frames it holds,
@@ -505,7 +563,7 @@ mod tests {
         Violation {
             kind: "pair",
             word,
-            verdict,
+            fault: Fault::Stale(verdict),
             from,
         }
     }
@@ -521,13 +579,13 @@ mod tests {
         let string = heap.alloc_string("kept".to_string());
         let vector = heap.alloc_vector(vec![list, string]);
         let roots = Roots::of(&[vector]);
-        let report = walk(&heap, &[&roots], true);
+        let report = walk(&heap, &[&roots], true, Phase::Before);
         assert!(report.violations.is_empty(), "{report:?}");
         assert_eq!(report.objects, 5);
         // The root, the vector's two elements, two cdrs.
         assert_eq!(report.words, 5);
         // The roots alone: the one word.
-        let report = walk(&heap, &[&roots], false);
+        let report = walk(&heap, &[&roots], false, Phase::Before);
         assert_eq!((report.objects, report.words), (0, 1), "{report:?}");
         assert!(report.violations.is_empty(), "{report:?}");
     }
@@ -548,12 +606,12 @@ mod tests {
             assert!(word.is_immediate() && !CoreModel::is_reference(word.to_word()));
             let holder = Roots::of(&[heap.alloc_vector(vec![word]), word]);
             MajorGc::new().collect(&mut heap, &[&holder]);
-            let report = walk(&heap, &[&holder], true);
+            let report = walk(&heap, &[&holder], true, Phase::Before);
             assert!(report.violations.is_empty(), "{tag:04b}: {report:?}");
             assert_eq!(report.objects, 1, "{tag:04b}");
             // The walk's own control: a reference to the same object is one
             // to a dead object.
-            let report = walk(&heap, &[&Roots::of(&[hidden])], true);
+            let report = walk(&heap, &[&Roots::of(&[hidden])], true, Phase::Before);
             assert_eq!(report.violations.len(), 1, "{tag:04b}: {report:?}");
         }
     }
@@ -564,7 +622,7 @@ mod tests {
         let mut heap = Heap::new();
         let dead = freed_pair(&mut heap);
         for follow in [true, false] {
-            let report = walk(&heap, &[&Roots::of(&[dead])], follow);
+            let report = walk(&heap, &[&Roots::of(&[dead])], follow, Phase::Before);
             assert_eq!(
                 report.violations,
                 vec![violation(dead, Verdict::Freed, None)]
@@ -587,7 +645,7 @@ mod tests {
             .map(|_| heap.alloc_pair(TaggedValue::fixnum(5), TaggedValue::fixnum(6)))
             .find(|&tenant| granule(tenant) == granule(dead))
             .expect("the granule is reused");
-        let report = walk(&heap, &[&Roots::of(&[dead, tenant])], true);
+        let report = walk(&heap, &[&Roots::of(&[dead, tenant])], true, Phase::Before);
         assert_eq!(
             report.violations,
             vec![violation(
@@ -609,12 +667,16 @@ mod tests {
         let dead = freed_pair(&mut heap);
         let holder = heap.alloc_vector(vec![TaggedValue::fixnum(0), dead]);
         let roots = Roots::of(&[holder]);
-        let report = walk(&heap, &[&roots], true);
+        let report = walk(&heap, &[&roots], true, Phase::Before);
         assert_eq!(
             report.violations,
             vec![violation(dead, Verdict::Freed, Some(holder))]
         );
-        assert!(walk(&heap, &[&roots], false).violations.is_empty());
+        assert!(
+            walk(&heap, &[&roots], false, Phase::Before)
+                .violations
+                .is_empty()
+        );
     }
 
     /// A reference to an address outside the data, whatever its tag:
@@ -637,7 +699,7 @@ mod tests {
             // address to the data before it reads anything: the case under
             // test.
             let word = unsafe { TaggedValue::from_word(Word::from_raw(below | tag)) };
-            let report = walk(&heap, &[&Roots::of(&[word])], true);
+            let report = walk(&heap, &[&Roots::of(&[word])], true, Phase::Before);
             assert_eq!(
                 report.violations,
                 vec![Violation {
@@ -660,10 +722,190 @@ mod tests {
             frames: vec![frame],
             ..Roots::default()
         };
-        let report = walk(&shared.borrow(), &[&roots], false);
+        let report = walk(&shared.borrow(), &[&roots], false, Phase::Before);
         assert_eq!(
             report.violations,
             vec![violation(dead, Verdict::Freed, None)]
+        );
+    }
+
+    /// The words of `holder` that hold a young object, but those in the
+    /// granules of `logged`.
+    fn unlogged(heap: &Heap, holder: TaggedValue, logged: &FxHashSet<usize>) -> usize {
+        let mut found = 0;
+        heap.spaces().unlogged_stores(
+            CoreModel::LAYOUT,
+            holder.to_word(),
+            &|granule| logged.contains(&granule.get()),
+            &mut |_| found += 1,
+        );
+        found
+    }
+
+    /// Every kind of store into an old object logs the granule it writes, on
+    /// a generational heap (7a, #1492). A store that wrote its slot without
+    /// `Heap::store_word` would be the one young object left unlogged here;
+    /// a new kind of store joins the list.
+    #[test]
+    fn every_store_into_an_old_object_is_logged() {
+        use crate::census::Site;
+        use crate::heap::PromiseState;
+        use crate::heap::cx::funnel::{write_promise_box_state, write_promise_box_word};
+        type Make = fn(&mut Heap) -> TaggedValue;
+        type Store = fn(&Heap, TaggedValue, TaggedValue);
+        const NIL: TaggedValue = TaggedValue::NULL;
+        fn closure(heap: &mut Heap, nfree: usize) -> TaggedValue {
+            let links = crate::link_table::LinkTable::empty();
+            let code = heap.alloc_vm_code(Box::new(()), 0, Box::new([]), 1, links, nfree as u16);
+            heap.alloc_vm_closure(code, &vec![NIL; nfree])
+        }
+        fn cell(heap: &mut Heap) -> TaggedValue {
+            heap.alloc_global_cell(NIL, TaggedValue::fixnum(0))
+        }
+        let vector: Make = |h| h.alloc_vector(vec![NIL; 9]);
+        let large: Make = |h| h.alloc_vector(vec![NIL; 5000]);
+        let promise: Make = |h| h.alloc_promise(PromiseState::Delayed(NIL));
+        let cases: [(&str, Make, Store); 14] = [
+            ("set-car!", |h| h.alloc_pair(NIL, NIL), Heap::set_car),
+            ("set-cdr!", |h| h.alloc_pair(NIL, NIL), Heap::set_cdr),
+            ("vector-set!", vector, |h, to, v| h.vector_set(to, 8, v)),
+            ("a large vector", large, |h, to, v| {
+                h.vector_set(to, 4999, v)
+            }),
+            ("a range", vector, |h, to, v| {
+                h.vector_store_range(to, 3, [v, v, v, v].into_iter());
+            }),
+            (
+                "a cell",
+                |h| h.alloc_mutable_cell(NIL),
+                |h, to, v| {
+                    assert!(h.write_mutable_cell(to, v));
+                },
+            ),
+            (
+                "a record",
+                |h| {
+                    let point = h.alloc_record_type("point", &["x", "y", "z"]);
+                    h.alloc_record(point, &[NIL; 3])
+                },
+                |h, to, v| h.write_record_field(to, 2, v).unwrap(),
+            ),
+            (
+                "a free variable",
+                |h| closure(h, 3),
+                |h, to, v| {
+                    assert!(h.set_vm_closure_free_var(to, 2, v));
+                },
+            ),
+            (
+                "a parameter",
+                |h| h.alloc_parameter(NIL, None),
+                |h, to, v| {
+                    assert!(h.write_parameter(to, v));
+                },
+            ),
+            ("a promise's value", promise, |h, to, v| {
+                let state = PromiseState::Forced(v);
+                write_promise_box_state(h, to, h.promise_box(to).unwrap(), state);
+            }),
+            ("a promise's box", promise, |h, to, v| {
+                let other = h.alloc_promise(PromiseState::Delayed(v));
+                write_promise_box_word(h, to, h.promise_box(other).unwrap());
+            }),
+            ("a global's cell", cell, |h, to, v| {
+                h.store_cell(to, v, Site::EnvSetSlot);
+            }),
+            (
+                "a binding's cell",
+                |h| {
+                    let cell = cell(h);
+                    h.alloc_binding_record(cell, None, TaggedValue::fixnum(0))
+                },
+                |h, to, v| {
+                    let other = h.alloc_global_cell(v, TaggedValue::fixnum(0));
+                    h.set_record_cell(to, other);
+                },
+            ),
+            (
+                "a spilled free variable",
+                |h| closure(h, 1100),
+                |h, to, v| {
+                    assert!(h.set_vm_closure_free_var(to, 1099, v));
+                },
+            ),
+        ];
+        for (name, make, store) in cases {
+            let mut heap = Heap::with_config(HeapConfig::new().generational(true));
+            let to = make(&mut heap);
+            MajorGc::new().collect(&mut heap, &[&Roots::of(&[to])]);
+            assert_eq!(heap.logged_granules().unwrap().len(), 0, "{name}");
+            let young = heap.alloc_pair(NIL, NIL);
+            store(&heap, to, young);
+            // The object that was written: what the promise and the closure
+            // keep their words in, where that is not the object itself.
+            let holders = [Some(to), heap.promise_box(to), heap.closure_spilled(to)];
+            let left = |logged: &FxHashSet<usize>| -> usize {
+                let holders = holders.iter().flatten();
+                holders.map(|&holder| unlogged(&heap, holder, logged)).sum()
+            };
+            assert!(left(&FxHashSet::default()) > 0, "{name} stored nothing");
+            let logged = heap.logged_granules().unwrap();
+            assert_eq!(left(&logged), 0, "{name} missed the barrier");
+            let report = walk(&heap, &[&Roots::of(&[to])], true, Phase::Before);
+            assert!(report.violations.is_empty(), "{name}: {report:?}");
+            // The granule is logged once, until the next collection.
+            store(&heap, to, young);
+            assert_eq!(heap.logged_granules().unwrap(), logged, "{name}");
+            MajorGc::new().collect(&mut heap, &[&Roots::of(&[to])]);
+            store(&heap, to, heap.alloc_pair(NIL, NIL));
+            assert_eq!(heap.logged_granules().unwrap(), logged, "{name}, again");
+        }
+    }
+
+    /// What needs no log has none: a store of an immediate, one into an
+    /// object made since the last collection, and any on a heap that is not
+    /// generational.
+    #[test]
+    fn a_store_that_needs_no_log_has_none() {
+        for generational in [true, false] {
+            let mut heap = Heap::with_config(HeapConfig::new().generational(generational));
+            let old = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+            MajorGc::new().collect(&mut heap, &[&Roots::of(&[old])]);
+            heap.set_car(old, TaggedValue::fixnum(1));
+            let young = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+            heap.set_car(young, old);
+            heap.set_cdr(young, young);
+            assert_eq!(heap.logged_granules().unwrap().len(), 0);
+            heap.set_car(old, young);
+            let logged = usize::from(generational);
+            assert_eq!(heap.logged_granules().unwrap().len(), logged);
+        }
+    }
+
+    /// A store that missed the barrier is reported, with the old object that
+    /// holds the young one.
+    #[test]
+    fn a_store_past_the_barrier_is_reported() {
+        let mut heap = Heap::with_config(HeapConfig::new().generational(true));
+        let old = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+        let roots = Roots::of(&[old]);
+        MajorGc::new().collect(&mut heap, &[&roots]);
+        let young = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+        let car = Address::of_word(old.to_word());
+        heap.regions().slot(car).store(young.to_word());
+        let report = walk(&heap, &[&roots], true, Phase::Before);
+        let missed = Violation {
+            kind: "object",
+            word: young,
+            fault: Fault::Unlogged,
+            from: Some(old),
+        };
+        assert_eq!(report.violations, vec![missed]);
+        // After a collection both are old.
+        assert!(
+            walk(&heap, &[&roots], true, Phase::After)
+                .violations
+                .is_empty()
         );
     }
 
