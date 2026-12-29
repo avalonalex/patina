@@ -52,7 +52,7 @@
 //! # Module Organization
 //!
 //! - `mod.rs` - CpsEvaluator struct, entry points, trampoline loop
-//! - `types.rs` - ContEnv, ContValue, StepResult, PromptFrame, ExceptionHandler
+//! - `types.rs` - ContEnv, ContValue, StepResult, PromptFrame, HandlerChain
 //! - `environment.rs` - Variable lookup, closure creation
 //! - `step.rs` - eval_one_step (main dispatch)
 //! - `application.rs` - apply_cps_step (procedure application)
@@ -379,7 +379,14 @@ impl<'a> CpsEvaluator<'a> {
         env: Rc<Environment>,
     ) -> Result<TaggedValue, EvalError> {
         let literals = patina_core::LiteralPool::new(&self.evaluator.heap.borrow());
-        self.eval_in_env_with(expr, literals, env, Vec::new(), Vec::new(), Vec::new())
+        self.eval_in_env_with(
+            expr,
+            literals,
+            env,
+            Vec::new(),
+            Vec::new(),
+            types::HandlerChain::EMPTY,
+        )
     }
 
     /// Evaluate `expr`, whose literals are `literals`' entries, on a
@@ -407,7 +414,7 @@ impl<'a> CpsEvaluator<'a> {
         env: Rc<Environment>,
         prompt_stack: Vec<types::PromptFrame>,
         dynamic_winds: Vec<patina_core::DynamicWindRecord>,
-        exception_handlers: Vec<types::ExceptionHandler>,
+        exception_handlers: types::HandlerChain,
     ) -> Result<TaggedValue, EvalError> {
         // Debug: show the CPS expression (enabled via RUST_LOG=patina_tree_walker::eval::cps_eval=debug)
         debug!(target: "patina_tree_walker::eval::cps_eval", input_expr = %expr, "CPS evaluation starting");
@@ -875,7 +882,7 @@ pub fn eval_cps(
         env,
         Vec::new(),
         Vec::new(),
-        Vec::new(),
+        types::HandlerChain::EMPTY,
     );
     value
 }
@@ -896,7 +903,7 @@ pub(super) fn eval_cps_with(
     evaluator: &super::Evaluator,
     prompt_stack: Vec<types::PromptFrame>,
     dynamic_winds: Vec<patina_core::DynamicWindRecord>,
-    exception_handlers: Vec<types::ExceptionHandler>,
+    exception_handlers: types::HandlerChain,
 ) -> Result<TaggedValue, EvalError> {
     use patina_ir::CpsTransformer;
 
@@ -1192,7 +1199,7 @@ mod tests {
                 evaluator.global_env.clone(),
                 Vec::new(),
                 Vec::new(),
-                Vec::new(),
+                types::HandlerChain::EMPTY,
             )
             .expect("runs");
         assert_eq!(answer, pair, "the form answers the pair it quoted");
@@ -1239,7 +1246,7 @@ mod tests {
                 ContEnv::new(),
                 Vec::new(),
                 Vec::new(),
-                Vec::new(),
+                types::HandlerChain::EMPTY,
             )
             .expect("expands");
 
@@ -1288,7 +1295,7 @@ mod tests {
                     ContEnv::new(),
                     Vec::new(),
                     Vec::new(),
-                    Vec::new(),
+                    types::HandlerChain::EMPTY,
                 )
                 .expect("expands");
             assert_eq!(registered(), before + 1, "one pool retired");

@@ -10,7 +10,7 @@
 //! resumable primitives hand their calls and datums to the machine itself.
 
 use super::CpsEvaluator;
-use super::types::{ExceptionHandler, PromptFrame};
+use super::types::{HandlerChain, PromptFrame};
 use crate::eval::error::EvalError;
 use patina_core::{DynamicWindRecord, Environment, Library, TaggedValue};
 use patina_primitives::ApplyContext;
@@ -21,7 +21,7 @@ pub(crate) struct CallbackContext<'c, 'a, 's> {
     pub cps: &'c CpsEvaluator<'a>,
     pub prompt_stack: &'s [PromptFrame],
     pub dynamic_winds: &'s [DynamicWindRecord],
-    pub exception_handlers: &'s [ExceptionHandler],
+    pub exception_handlers: HandlerChain,
 }
 
 impl<'a> CallbackContext<'_, 'a, '_> {
@@ -57,7 +57,7 @@ impl<'a> CallbackContext<'_, 'a, '_> {
             self.cps.evaluator,
             self.prompt_stack.to_vec(),
             self.dynamic_winds.to_vec(),
-            self.exception_handlers.to_vec(),
+            self.exception_handlers,
         );
         unhandled_is_final(value)
     }
@@ -105,7 +105,7 @@ impl<'a> CallbackContext<'_, 'a, '_> {
             cps,
             prompt_stack: &[],
             dynamic_winds: &[],
-            exception_handlers: &[],
+            exception_handlers: HandlerChain::EMPTY,
         }
     }
 }
@@ -187,7 +187,7 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
             args,
             self.prompt_stack.to_vec(),
             self.dynamic_winds.to_vec(),
-            self.exception_handlers.to_vec(),
+            self.exception_handlers,
         ))
     }
 

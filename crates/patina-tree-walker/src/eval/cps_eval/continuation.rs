@@ -7,7 +7,7 @@
 
 use super::CpsEvaluator;
 use super::types::{
-    ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult, current_trampoline,
+    ContEnv, ContValue, HandlerChain, PromptFrame, StepResult, current_trampoline,
     is_outermost_trampoline,
 };
 use crate::eval::error::EvalError;
@@ -37,7 +37,7 @@ pub(super) fn resume_step(k: &CpsContinuation, value: TaggedValue) -> StepResult
         cont_env: k.captured_cont_env.clone(),
         prompt_stack: k.prompt_stack.clone(),
         dynamic_winds: k.dynamic_winds.clone(),
-        exception_handlers: k.exception_handlers.clone(),
+        exception_handlers: k.exception_handlers,
     }
 }
 
@@ -61,7 +61,7 @@ impl<'a> CpsEvaluator<'a> {
         cont: &ContValue,
         cont_env: &ContEnv,
         dynamic_winds: &[DynamicWindRecord],
-        exception_handlers: &[ExceptionHandler],
+        exception_handlers: HandlerChain,
         prompt_stack: &[PromptFrame],
     ) -> Rc<CpsContinuation> {
         match cont {
@@ -86,7 +86,7 @@ impl<'a> CpsEvaluator<'a> {
                 current_trampoline(),
                 false,
                 &[],
-                &[],
+                HandlerChain::EMPTY,
                 &[],
             ),
 
@@ -129,7 +129,7 @@ impl<'a> CpsEvaluator<'a> {
         trampoline: u64,
         crosses_callback: bool,
         dynamic_winds: &[DynamicWindRecord],
-        exception_handlers: &[ExceptionHandler],
+        exception_handlers: HandlerChain,
         prompt_stack: &[PromptFrame],
     ) -> Rc<CpsContinuation> {
         let sentinel = |name: &str| -> (Rc<CpsExpr>, Rc<str>) {
@@ -182,7 +182,7 @@ impl<'a> CpsEvaluator<'a> {
             crosses_callback,
             dynamic_winds: dynamic_winds.to_vec(),
             prompt_stack: prompt_stack.to_vec(),
-            exception_handlers: exception_handlers.to_vec(),
+            exception_handlers,
             captured_cont_env,
             resume,
         })
@@ -193,7 +193,7 @@ impl<'a> CpsEvaluator<'a> {
         cont: &ContValue,
         cont_env: &ContEnv,
         dynamic_winds: &[DynamicWindRecord],
-        exception_handlers: &[ExceptionHandler],
+        exception_handlers: HandlerChain,
         prompt_stack: &[PromptFrame],
     ) -> TaggedValue {
         let k = self.reify_continuation(
@@ -218,7 +218,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         mut prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         match cont {
             ContValue::Local {
@@ -325,7 +325,7 @@ impl<'a> CpsEvaluator<'a> {
                         cps: self,
                         prompt_stack: &prompt_stack,
                         dynamic_winds: &dynamic_winds,
-                        exception_handlers: &exception_handlers,
+                        exception_handlers,
                     };
                     self.evaluator
                         .primitive_registry
@@ -504,27 +504,29 @@ impl<'a> CpsEvaluator<'a> {
                 // the live stack: the thunk ran with the stack below its
                 // record, and anything it did to the stack is balanced.
                 //
-                // `exception_handlers` is dropped on purpose. It is the stack
+                // `exception_handlers` is dropped on purpose. They are what
                 // the thunk just ran under — its own record's, installed by
-                // `jump_to_continuation` — and it belongs to no one else: the
-                // next thunk gets *its* record's stack, and arrival restores
-                // `target`'s from the continuation (`mod.rs`). Carrying it
+                // `jump_to_continuation` — and belong to no one else: the
+                // next thunk gets *its* record's, and arrival restores
+                // `target`'s from the continuation (`mod.rs`). Carrying them
                 // forward would leak one `dynamic-wind` call's handlers into
                 // the next thunk on the path.
+                //
+                // The prompts there are now are the jump site's, all outside
+                // the extent; `target`'s come with the arrival.
                 let mut new_winds = dynamic_winds;
                 if let Some(record) = entered {
-                    new_winds.push(record);
+                    new_winds.push(DynamicWindRecord {
+                        prompts: prompt_stack.len(),
+                        ..record
+                    });
                 }
                 self.jump_to_continuation(jump_value, target, cont_env, prompt_stack, new_winds)
             }
 
             ContValue::ExceptionHandlerCleanup { original_cont } => {
-                // Thunk completed normally - pop the exception handler and continue
-                // Note: The handler was already pushed when we installed this continuation,
-                // so it should already be popped from exception_handlers when the thunk ran.
-                // Just continue with the value.
-                let mut new_handlers = exception_handlers;
-                new_handlers.pop(); // Pop the handler that was installed
+                // The thunk has returned: its handler goes.
+                let outside = exception_handlers.rest(&self.evaluator.heap.borrow());
 
                 Ok(StepResult::InvokeContinuation {
                     cont: *original_cont,
@@ -533,7 +535,7 @@ impl<'a> CpsEvaluator<'a> {
                     cont_env,
                     prompt_stack,
                     dynamic_winds,
-                    exception_handlers: new_handlers,
+                    exception_handlers: outside,
                 })
             }
 
@@ -541,16 +543,12 @@ impl<'a> CpsEvaluator<'a> {
                 continuable,
                 original_exception,
                 original_cont,
-                popped_handler,
             } => {
                 if continuable {
-                    // Handler returned from raise-continuable
-                    // Re-push the handler so it remains active for the rest of the
-                    // thunk's dynamic extent (R7RS §6.11)
-                    let mut restored_handlers = exception_handlers;
-                    if let Some(handler) = popped_handler {
-                        restored_handlers.push(handler);
-                    }
+                    // Handler returned from raise-continuable. It is no longer
+                    // running, so it is the current one again for the rest of
+                    // its thunk (R7RS §6.11).
+                    let of_the_raise = exception_handlers.rest(&self.evaluator.heap.borrow());
                     // Use handler's return value as result
                     Ok(StepResult::InvokeContinuation {
                         cont: *original_cont,
@@ -559,7 +557,7 @@ impl<'a> CpsEvaluator<'a> {
                         cont_env,
                         prompt_stack,
                         dynamic_winds,
-                        exception_handlers: restored_handlers,
+                        exception_handlers: of_the_raise,
                     })
                 } else {
                     // Handler returned from non-continuable raise
@@ -572,32 +570,21 @@ impl<'a> CpsEvaluator<'a> {
                         irritants,
                     );
 
-                    // Try to raise through the exception handler stack
-                    if let Some(handler_entry) = exception_handlers.last().cloned() {
-                        // Pop this handler (one-shot semantics)
-                        let mut new_handlers = exception_handlers;
-                        new_handlers.pop();
-
-                        // Create continuation for when handler returns (recursively)
-                        let handler_return_cont = ContValue::RaiseHandlerReturn {
-                            continuable: false,
-                            original_exception: Some(secondary_exception_tagged),
-                            original_cont,
-                            popped_handler: None,
-                        };
-
-                        // Handler is already TaggedValue - use directly for ApplyProc.proc
-                        // Call handler with secondary exception
-                        Ok(StepResult::ApplyProc {
-                            proc: handler_entry.handler,
-                            args: vec![secondary_exception_tagged],
-                            cont: handler_return_cont,
-                            env: self.evaluator.global_env.clone(),
+                    // Raise it through the exception handlers,
+                    // in the same dynamic environment as the handler (R7RS §6.11):
+                    // the one that returned is still the running one here.
+                    let raised = exception_handlers.raise(&self.evaluator.heap.borrow());
+                    if let Some((handler, running)) = raised {
+                        Ok(self.call_handler(
+                            handler,
+                            secondary_exception_tagged,
+                            false,
+                            *original_cont,
                             cont_env,
                             prompt_stack,
                             dynamic_winds,
-                            exception_handlers: new_handlers,
-                        })
+                            running,
+                        ))
                     } else {
                         // No handler - propagate to Rust level
                         use patina_core::ExceptionKind;
@@ -636,24 +623,12 @@ impl<'a> CpsEvaluator<'a> {
                 );
                 let frame = prompt_stack.split_off(idx).swap_remove(0);
 
-                // Leaving the region closes anything installed inside it that
-                // did not close itself. Normally there is nothing to do: a
-                // handler installed in the body is popped by its own
-                // `ExceptionHandlerCleanup` before the body's value gets
-                // here, so the stack is already back to `handler_depth`.
-                //
-                // The exception is a handler *re-pushed* by
-                // `RaiseHandlerReturn` after a continuable raise, which has no
-                // cleanup pending — its `with-exception-handler` returned long
-                // ago. When that re-push is replayed by resuming a composable
-                // continuation, and the handler was installed *outside* this
-                // prompt, the entry belongs to an extent this region does not
-                // contain and nothing else would ever remove it: a later raise
-                // then reaches a handler whose thunk is over. The VM has the
-                // same rule by another route — its entries carry a depth, and
-                // `pop_exception_handlers` sweeps them (`vm_state.rs`).
-                let mut exception_handlers = exception_handlers;
-                exception_handlers.truncate(frame.handler_depth.min(exception_handlers.len()));
+                // What was installed or raised inside has been taken off by its
+                // own continuation on the way here.
+                debug_assert!(
+                    exception_handlers == frame.handlers,
+                    "a prompt's body returned with other handlers than it was called with"
+                );
 
                 Ok(StepResult::InvokeContinuation {
                     cont: frame.cont,
@@ -740,8 +715,22 @@ impl<'a> CpsEvaluator<'a> {
                 // so that a raise inside it did not run under a record that
                 // was not yet on the stack. Then on to the next extent, or to
                 // the chain itself.
+                //
+                // The thunk ran under the region's handlers on top of the invoke
+                // site's, and the site's own are back when those are off.
+                let entered = &target.dynamic_winds[index];
                 let mut new_winds = dynamic_winds;
-                new_winds.push(target.dynamic_winds[index].clone());
+                new_winds.push(DynamicWindRecord {
+                    handlers: exception_handlers,
+                    prompts: prompt_stack.len(),
+                    ..*entered
+                });
+                let heap = self.evaluator.heap.borrow();
+                let mut of_the_site = exception_handlers;
+                for _ in 0..entered.handlers.len(&heap) {
+                    of_the_site = of_the_site.rest(&heap);
+                }
+                drop(heap);
                 self.resume_composable(
                     target,
                     resume_value,
@@ -750,7 +739,7 @@ impl<'a> CpsEvaluator<'a> {
                     cont_env,
                     prompt_stack,
                     new_winds,
-                    exception_handlers,
+                    of_the_site,
                 )
             }
         }

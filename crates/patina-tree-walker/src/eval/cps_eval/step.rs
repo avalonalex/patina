@@ -5,7 +5,7 @@
 
 use super::CpsEvaluator;
 use super::environment::{Linked, definition_environment};
-use super::types::{ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult};
+use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult};
 use crate::eval::error::EvalError;
 use patina_core::DynamicWindRecord;
 use patina_core::Environment;
@@ -28,7 +28,7 @@ impl<'a> CpsEvaluator<'a> {
         mut cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // Process LetVal/LetCont/If/Set/Define in a local loop
         // since they just update state and continue with a new expression
@@ -140,7 +140,7 @@ impl<'a> CpsEvaluator<'a> {
                         cont,
                         &cont_env,
                         &current_winds,
-                        &exception_handlers,
+                        exception_handlers,
                         &prompt_stack,
                     );
                     return Ok(StepResult::Done(tagged));
@@ -414,7 +414,7 @@ impl<'a> CpsEvaluator<'a> {
                         arg_values,
                         &prompt_stack,
                         &current_winds,
-                        &exception_handlers
+                        exception_handlers
                     ));
 
                     let k = cont_env

@@ -18,6 +18,7 @@
 
 use crate::cps_expr::CpsExpr;
 use crate::environment::{Environment, RC_COUNTS};
+use crate::handler_chain::HandlerChain;
 use crate::tagged_value::TaggedValue;
 use crate::{CpsContinuation, DynamicWindRecord, Trace};
 use rustc_hash::FxHashSet;
@@ -244,7 +245,6 @@ impl ContValue {
                     continuable: _,
                     original_exception: _,
                     original_cont,
-                    popped_handler: _,
                 } => original_cont,
                 ContValue::DynamicWindSetup {
                     wind_record: _,
@@ -490,23 +490,11 @@ pub struct PromptFrame {
     /// to a prompt outside it must unwind through the primitive.
     #[trace(skip, reason = "a trampoline id")]
     pub trampoline: u64,
-    /// `exception_handlers.len()` when the prompt was pushed — the same
-    /// boundary for the handler stack. Recorded, not inferred: the VM learned
-    /// that no frame-depth comparison separates a handler installed in tail
-    /// position of the prompt body from one whose thunk tail-called the
-    /// prompt (`docs/VM_RUNTIME.md` §5.6).
-    #[trace(skip, reason = "a depth")]
-    pub handler_depth: usize,
-}
-
-/// An exception handler installed by with-exception-handler
-///
-/// Exception handlers form a stack (like dynamic-wind records).
-/// When raise is called, the topmost handler is invoked.
-#[derive(Debug, Clone, Trace)]
-pub struct ExceptionHandler {
-    /// The handler procedure as TaggedValue (lambda (condition) ...)
-    pub handler: TaggedValue,
+    /// The exception handlers in effect where the prompt was made: those its
+    /// handler runs under, once an abort has landed (#922). The ones installed
+    /// since are the part of the chain above this one, which a delimited capture
+    /// carries (#1212).
+    pub handlers: HandlerChain,
 }
 
 // ==================== ContValue ====================
@@ -636,7 +624,7 @@ pub enum ContValue {
         target: Rc<CpsContinuation>,
     },
     /// Special continuation for with-exception-handler cleanup
-    /// When the thunk completes normally, pop the exception handler and continue
+    /// When the thunk completes normally, take its handler off and continue
     ExceptionHandlerCleanup {
         #[trace(tail)]
         original_cont: Box<ContValue>,
@@ -653,8 +641,6 @@ pub enum ContValue {
         /// For continuable: the continuation to continue with
         #[trace(tail)]
         original_cont: Box<ContValue>,
-        /// The handler that was popped, so it can be re-pushed after continuable raise
-        popped_handler: Option<ExceptionHandler>,
     },
     /// The continuation of a prompt body: the boundary a delimited
     /// continuation is delimited by.
@@ -814,7 +800,7 @@ mod level_tests {
             crosses_callback: false,
             dynamic_winds: vec![],
             prompt_stack: vec![],
-            exception_handlers: vec![],
+            exception_handlers: HandlerChain::EMPTY,
             captured_cont_env: cont_env.clone(),
             resume: None,
         }
@@ -965,13 +951,13 @@ mod level_tests {
                 continuable: true,
                 original_exception: None,
                 original_cont,
-                popped_handler: None,
             },
             |cleanup_cont| ContValue::DynamicWindSetup {
                 wind_record: DynamicWindRecord::new(
                     TaggedValue::NULL,
                     TaggedValue::NULL,
-                    Rc::from(vec![]),
+                    HandlerChain::EMPTY,
+                    0,
                 ),
                 body: TaggedValue::NULL,
                 cleanup_cont,
@@ -1013,7 +999,7 @@ mod level_tests {
             cont: local(&frame(&global), &outside),
             wind_depth: 0,
             trampoline: 0,
-            handler_depth: 0,
+            handlers: HandlerChain::EMPTY,
         });
         // Its frame, two levels inside the prompt, the prompt's own
         // continuation and three below it.
@@ -1280,19 +1266,17 @@ mod level_tests {
             .unwrap();
     }
 
-    /// The three stacks a capture copies are its own bytes, at capacity.
+    /// The two stacks a capture copies are its own bytes, at capacity.
     #[test]
     fn a_captures_stacks_are_charged_at_capacity() {
         let global = namespace();
         let mut k = capture(&global, &ContEnv::new());
-        k.exception_handlers = Vec::with_capacity(8);
         k.dynamic_winds = Vec::with_capacity(4);
         k.prompt_stack = Vec::with_capacity(2);
         assert_eq!(
             cps_continuation_payload(&k),
             RC_COUNTS
                 + size_of::<CpsContinuation>()
-                + 8 * size_of::<ExceptionHandler>()
                 + 4 * size_of::<DynamicWindRecord>()
                 + 2 * size_of::<PromptFrame>()
         );

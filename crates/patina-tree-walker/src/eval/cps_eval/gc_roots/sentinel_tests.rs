@@ -21,7 +21,7 @@ use patina_core::{
 };
 use patina_runtime::{LibraryLoaderRegistry, LibraryRegistry};
 
-use super::super::types::{ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult};
+use super::super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult};
 use super::StepRoots;
 use crate::eval::Evaluator;
 use crate::eval::debug::DebugConfig;
@@ -51,7 +51,12 @@ fn cont_env_holding(value: TaggedValue) -> ContEnv {
 struct Stacks {
     prompt_stack: Vec<PromptFrame>,
     dynamic_winds: Vec<DynamicWindRecord>,
-    exception_handlers: Vec<ExceptionHandler>,
+    exception_handlers: HandlerChain,
+}
+
+/// The chain of `handler` alone, in a link that only what holds it reaches.
+fn installed(heap: &Heap, handler: TaggedValue) -> HandlerChain {
+    HandlerChain::EMPTY.install(heap, handler)
 }
 
 fn stacks(heap: &Heap, s: &mut Sentinels, step: &'static str) -> Stacks {
@@ -67,19 +72,22 @@ fn stacks(heap: &Heap, s: &mut Sentinels, step: &'static str) -> Stacks {
             },
             wind_depth: 0,
             trampoline: 0,
-            handler_depth: 0,
+            handlers: installed(
+                heap,
+                s.object(heap, label("prompt_stack: PromptFrame.handlers")),
+            ),
         }],
         dynamic_winds: vec![DynamicWindRecord {
             id: 0,
             before: s.string(heap, label("dynamic_winds: WindRecord.before")),
             after: s.object(heap, label("dynamic_winds: WindRecord.after")),
-            handlers: Rc::from(vec![ExceptionHandler {
-                handler: s.pair(heap, label("dynamic_winds: WindRecord.handlers")),
-            }]),
+            handlers: installed(
+                heap,
+                s.pair(heap, label("dynamic_winds: WindRecord.handlers")),
+            ),
+            prompts: 0,
         }],
-        exception_handlers: vec![ExceptionHandler {
-            handler: s.vector(heap, label("exception_handlers")),
-        }],
+        exception_handlers: installed(heap, s.vector(heap, label("exception_handlers"))),
     }
 }
 
@@ -249,7 +257,7 @@ fn every_evaluator_root_is_traced() {
             crosses_callback: false,
             dynamic_winds: vec![],
             prompt_stack: vec![],
-            exception_handlers: vec![],
+            exception_handlers: HandlerChain::EMPTY,
             captured_cont_env: ContEnv::new(),
             resume: None,
         }),

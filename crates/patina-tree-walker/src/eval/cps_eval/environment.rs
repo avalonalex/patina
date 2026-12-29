@@ -60,7 +60,13 @@ impl<'a> CpsEvaluator<'a> {
                 // restores whatever is stored, it *erases* the caller's
                 // handlers. So if `ContRef` is ever made live, thread the
                 // machine state in rather than leaving this as it stands.
-                Ok(self.reify_continuation_tagged(cont, cont_env, &[], &[], &[]))
+                Ok(self.reify_continuation_tagged(
+                    cont,
+                    cont_env,
+                    &[],
+                    super::types::HandlerChain::EMPTY,
+                    &[],
+                ))
             }
 
             CpsExprKind::Lambda(shape) => Ok(self.make_cps_closure_tagged(shape, env)),

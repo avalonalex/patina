@@ -160,7 +160,7 @@ use std::sync::OnceLock;
 
 use super::mutator::{Carrier, event};
 use super::{Heap, add};
-use crate::cont_value::{ExceptionHandler, PromptFrame};
+use crate::cont_value::PromptFrame;
 use crate::continuation::{CpsContinuation, DynamicWindRecord};
 use crate::environment::RC_COUNTS;
 use crate::tagged_value::TaggedValue;
@@ -219,7 +219,7 @@ pub fn descriptor_limit() -> Option<usize> {
 }
 
 /// A tree-walker capture's payload: its `Rc<CpsContinuation>` allocation
-/// and the three stacks it copies, at capacity. Exact. Its frames and the
+/// and the two stacks it copies, at capacity. Exact. Its frames and the
 /// links of the levels it holds are the frame account's (#991,
 /// `CpsContinuation::charge_levels`), so the capture's heap object is
 /// charged only this beside its granule. Nothing changes the stacks once the
@@ -229,7 +229,6 @@ pub(crate) fn cps_continuation_payload(k: &CpsContinuation) -> usize {
         + size_of::<CpsContinuation>()
         + k.dynamic_winds.capacity() * size_of::<DynamicWindRecord>()
         + k.prompt_stack.capacity() * size_of::<PromptFrame>()
-        + k.exception_handlers.capacity() * size_of::<ExceptionHandler>()
 }
 
 /// What raises the collection-pending flag: polls since the last collection

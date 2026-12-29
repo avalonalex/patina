@@ -4,6 +4,7 @@
 //! See VM_ISA.md §6 and VM_RUNTIME.md §continuations.
 
 use super::{Depth, Reg};
+pub use patina_core::DynamicWindRecord;
 use patina_core::Trace;
 use patina_core::handler_chain::HandlerChain;
 use patina_core::heap::{Heap, VectorElements};
@@ -16,9 +17,8 @@ use std::marker::PhantomData;
 /// Created by `call-with-continuation-prompt`, popped on normal return or abort.
 ///
 /// Its trace reports the tag, the handler and the handlers' chain, pinned. A
-/// captured one is
-/// words in a heap vector ([`Extent`], #944), which the collector traces as
-/// it traces any vector.
+/// captured one is words in a heap vector ([`Extent`], #944), which the
+/// collector traces as it traces any vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Trace)]
 pub struct PromptFrame {
     /// The prompt tag (opaque heap object, compared by identity).
@@ -49,59 +49,6 @@ pub struct PromptFrame {
     /// Those installed since are the part of the chain above this one, which a
     /// delimited capture takes (#163).
     pub handlers: HandlerChain,
-}
-
-/// The VM's own wind record (GC stage 4e.4, #944; D5 on #782): the
-/// `dynamic-wind` call's identity, its two thunks, and what the call's dynamic
-/// environment had besides the records below this one. R7RS 6.10 has the thunks
-/// called in that environment, so a jump that runs one puts it back first
-/// (`ExecutionState::leave_to_environment`).
-///
-/// A record is `Copy`: five words. A record that a composable continuation
-/// carries is moved to the place of each invoke with the rest of the region.
-///
-/// Its trace reports both thunks and the handlers, pinned: a handler
-/// reachable only from a record is live for as long as the record can still
-/// run a thunk.
-#[derive(Debug, Clone, Copy, Trace)]
-pub struct DynamicWindRecord {
-    /// Identity of the `dynamic-wind` call this record came from, minted by
-    /// core's counter (`next_dynamic_wind_id`), which both backends share.
-    /// Compare stack prefixes positionally: an id may repeat within one
-    /// live stack once a composable continuation appends its records.
-    #[trace(skip, reason = "a number minted per `dynamic-wind` call")]
-    pub id: u64,
-    /// The "before" thunk to call when entering this dynamic extent.
-    pub before: TaggedValue,
-    /// The "after" thunk to call when leaving this dynamic extent.
-    pub after: TaggedValue,
-    /// The exception handlers in effect where `dynamic-wind` was called
-    /// (R7RS 6.10, 6.11): a thunk a continuation jump runs gets *these*, not
-    /// the jump site's (Track L §6, the `finally` rule).
-    pub handlers: HandlerChain,
-    /// How many prompts there were where `dynamic-wind` was called: the `after`
-    /// thunk finds those, and none that was made inside the extent (#1273).
-    #[trace(skip, reason = "a count")]
-    pub prompts: usize,
-}
-
-impl DynamicWindRecord {
-    /// A record with a fresh identity for a `dynamic-wind` call made under
-    /// `handlers` and inside `prompts` prompts.
-    pub fn new(
-        before: TaggedValue,
-        after: TaggedValue,
-        handlers: HandlerChain,
-        prompts: usize,
-    ) -> Self {
-        Self {
-            id: patina_core::next_dynamic_wind_id(),
-            before,
-            after,
-            handlers,
-            prompts,
-        }
-    }
 }
 
 /// A captured extent: a stack of prompts or wind records, outermost first, as

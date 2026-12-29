@@ -5,7 +5,7 @@
 //! - `ContValue` - Continuation values (local, captured, special continuations)
 //! - `StepResult` - Trampoline step results
 //! - `PromptFrame` - Prompt frames for delimited continuations
-//! - `ExceptionHandler` - Exception handler stack entries
+//! - `HandlerChain` - The exception handlers in effect
 
 use patina_core::DynamicWindRecord;
 use patina_core::Environment;
@@ -143,7 +143,8 @@ pub(super) fn take_unhandled_in_callback() -> bool {
 // Defined in patina-core because `CpsContinuation` stores a `ContEnv`; see the
 // module docs there. Re-exported here so the evaluator keeps referring to them
 // unqualified.
-pub(super) use patina_core::cont_value::{ContEnv, ContValue, ExceptionHandler, PromptFrame};
+pub(super) use patina_core::cont_value::{ContEnv, ContValue, PromptFrame};
+pub(super) use patina_core::handler_chain::HandlerChain;
 
 // ==================== StepResult ====================
 
@@ -173,7 +174,7 @@ pub(super) enum StepResult {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     },
     /// Invoke a continuation with a value (as TaggedValue for efficiency)
     InvokeContinuation {
@@ -183,7 +184,7 @@ pub(super) enum StepResult {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     },
     /// Apply a procedure
     ApplyProc {
@@ -194,7 +195,7 @@ pub(super) enum StepResult {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     },
     /// Collect at a resumable primitive's call (`patina_primitives::Step::
     /// Collect`, #639), then invoke `cont` — the primitive's
@@ -212,7 +213,7 @@ pub(super) enum StepResult {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     },
     /// Load the library `name` names, a list of strings, at a built-in
     /// primitive's call (`patina_primitives::BuiltinStep::LoadLibrary`,
@@ -228,6 +229,6 @@ pub(super) enum StepResult {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     },
 }

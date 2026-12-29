@@ -337,7 +337,7 @@ impl<A: Trace, B: Trace, C: Trace> Trace for (A, B, C) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cont_value::{ContValue, ExceptionHandler};
+    use crate::cont_value::ContValue;
     use patina_gc::HeapSlot;
 
     /// Counts the values it is given, and is given nothing else: its walk
@@ -481,9 +481,6 @@ mod tests {
                         continuable: true,
                         original_exception: Some(TaggedValue::fixnum(i as i64)),
                         original_cont: Box::new(chain),
-                        popped_handler: Some(ExceptionHandler {
-                            handler: TaggedValue::fixnum(i as i64),
-                        }),
                     };
                 }
                 let mut count = Count::default();

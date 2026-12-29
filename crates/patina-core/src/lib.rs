@@ -101,9 +101,7 @@ pub mod walk;
 // Re-export main types for convenience
 pub use binding_record::{BindingCell, BindingLink, Carried, CarriedRelink, Linkable};
 pub use compiled_macro::{CompiledMacro, CompiledRule, Identifier, LiteralId, Pattern, Template};
-pub use continuation::{
-    CpsContinuation, DynamicWindRecord, WindRecord, next_dynamic_wind_id, next_prompt_id,
-};
+pub use continuation::{CpsContinuation, DynamicWindRecord, next_dynamic_wind_id, next_prompt_id};
 pub use core_expr::{
     CoreExpr, CoreExprKind, Formals, LambdaBody, QuasiConstructor, QuasiTemplate, ScopedParam,
     Symbol,

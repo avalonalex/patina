@@ -16,7 +16,7 @@
 //! `vm_control_primitive`.
 
 use super::CpsEvaluator;
-use super::types::{ContEnv, ContValue, ExceptionHandler, PromptFrame, StepResult};
+use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult};
 use crate::eval::error::EvalError;
 use patina_core::cps_expr::{CpsParam, CpsPrimitive, LambdaShape};
 use patina_core::tagged_value::TaggedValue;
@@ -40,7 +40,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         let heap = &self.evaluator.heap;
 
@@ -446,7 +446,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // (call-with-values producer consumer)
         // In CPS: call producer with a continuation that will call consumer
@@ -496,7 +496,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // (force promise)
         // In CPS: if promise is forced, return value; else call thunk in CPS mode
@@ -539,7 +539,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         if args.len() != 1 {
             return self.maybe_route_error_through_cps(
@@ -558,7 +558,7 @@ impl<'a> CpsEvaluator<'a> {
             &cont,
             &cont_env,
             &dynamic_winds,
-            &exception_handlers,
+            exception_handlers,
             &prompt_stack,
         );
         Ok(StepResult::ApplyProc {
@@ -580,7 +580,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // (dynamic-wind before body after)
         // Sets up handlers to be called when entering/leaving this dynamic extent
@@ -602,11 +602,11 @@ impl<'a> CpsEvaluator<'a> {
         let body = args[1]; // Keep as TaggedValue
         let after = args[2]; // Keep as TaggedValue
 
-        // The record remembers the handler stack of this call: a thunk a
-        // continuation jump runs later gets this stack, not the jump's
-        // (R7RS §6.10 — see the field's doc).
+        // The record remembers the handlers and prompts of this call: a thunk a
+        // continuation jump runs later gets these, not the jump's (R7RS §6.10 —
+        // see the type's doc).
         let wind_record =
-            DynamicWindRecord::new(before, after, Rc::from(exception_handlers.as_slice()));
+            DynamicWindRecord::new(before, after, exception_handlers, prompt_stack.len());
         let wind_id = wind_record.id;
 
         // Create cleanup continuation that will:
@@ -646,7 +646,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // (with-exception-handler handler thunk)
         // Installs handler for duration of thunk's dynamic extent
@@ -692,16 +692,13 @@ impl<'a> CpsEvaluator<'a> {
             );
         }
 
-        // Create cleanup continuation that pops the handler when thunk completes
+        // Create cleanup continuation that takes the handler off when the thunk
+        // completes
         let cleanup_cont = ContValue::ExceptionHandlerCleanup {
             original_cont: Box::new(cont),
         };
 
-        // Push the exception handler onto the stack. It records no wind depth:
-        // a raise does not unwind, so there is nothing to unwind *to*.
-        let new_handler = ExceptionHandler { handler };
-        let mut new_exception_handlers = exception_handlers;
-        new_exception_handlers.push(new_handler);
+        let installed = exception_handlers.install(&self.evaluator.heap.borrow(), handler);
 
         // Call the thunk with cleanup continuation
         Ok(StepResult::ApplyProc {
@@ -712,7 +709,7 @@ impl<'a> CpsEvaluator<'a> {
             cont_env,
             prompt_stack,
             dynamic_winds,
-            exception_handlers: new_exception_handlers,
+            exception_handlers: installed,
         })
     }
 
@@ -724,7 +721,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
         continuable: bool,
     ) -> Result<StepResult, EvalError> {
         // (raise obj) or (raise-continuable obj)
@@ -744,46 +741,18 @@ impl<'a> CpsEvaluator<'a> {
         // Exception already comes as TaggedValue - no conversion needed!
         let exception_tagged = args[0];
 
-        if let Some(handler_entry) = exception_handlers.last().cloned() {
-            // Pop this handler (one-shot semantics for handler invocation)
-            let mut new_handlers = exception_handlers;
-            new_handlers.pop();
-
-            // The wind stack is left as the raise found it. R7RS 6.11 calls
-            // the handler in the dynamic environment of the `raise`, and a
-            // raise crosses no dynamic extent, so no after-thunk is due here.
-            // The unwind belongs to `guard`, whose `guard-k` jump runs the
-            // after-thunks through the ordinary wind machinery (Track L
-            // triage families 22 and 28).
-
-            // Create continuation for when handler returns
-            let handler_return_cont = ContValue::RaiseHandlerReturn {
+        let raised = exception_handlers.raise(&self.evaluator.heap.borrow());
+        if let Some((handler, running)) = raised {
+            Ok(self.call_handler(
+                handler,
+                exception_tagged,
                 continuable,
-                original_exception: if continuable {
-                    None
-                } else {
-                    Some(exception_tagged)
-                },
-                original_cont: Box::new(cont),
-                popped_handler: if continuable {
-                    Some(handler_entry.clone())
-                } else {
-                    None
-                },
-            };
-
-            // Handler is already TaggedValue - use directly for ApplyProc.proc
-            // Call the handler in the raise's own dynamic extent
-            Ok(StepResult::ApplyProc {
-                proc: handler_entry.handler,
-                args: vec![exception_tagged],
-                cont: handler_return_cont,
-                env: self.evaluator.global_env.clone(),
+                cont,
                 cont_env,
                 prompt_stack,
                 dynamic_winds,
-                exception_handlers: new_handlers,
-            })
+                running,
+            ))
         } else {
             // No handler - propagate to Rust level
             use crate::eval::format_display_tagged;
@@ -823,7 +792,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // (error message obj ...) - Create error object and raise it
         if args.is_empty() {
@@ -878,7 +847,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // (apply proc arg1 ... args)
         // The last argument must be a list
@@ -954,7 +923,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // For other primitives, use the primitive registry with TaggedValue args directly.
         // Higher-order primitives like map/for-each should be implemented
@@ -1000,7 +969,7 @@ impl<'a> CpsEvaluator<'a> {
                 cps: self,
                 prompt_stack: &prompt_stack,
                 dynamic_winds: &dynamic_winds,
-                exception_handlers: &exception_handlers,
+                exception_handlers,
             };
             self.evaluator.primitive_registry.apply_cached_owned(
                 qualified_name,
@@ -1056,14 +1025,14 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         let step = {
             let ctx = super::callback::CallbackContext {
                 cps: self,
                 prompt_stack: &prompt_stack,
                 dynamic_winds: &dynamic_winds,
-                exception_handlers: &exception_handlers,
+                exception_handlers,
             };
             self.evaluator.primitive_registry.start(index, args, &ctx)
         };
@@ -1111,7 +1080,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         let ContValue::ResumePrimitive {
             index,
@@ -1131,7 +1100,7 @@ impl<'a> CpsEvaluator<'a> {
                 cps: self,
                 prompt_stack: &prompt_stack,
                 dynamic_winds: &dynamic_winds,
-                exception_handlers: &exception_handlers,
+                exception_handlers,
             };
             let deferred = patina_core::GcDeferGuard::holding(&evaluator.heap);
             #[expect(
@@ -1189,7 +1158,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // Taken whatever the result, so it can never describe a later call.
         let declined_by_every_handler = super::types::take_unhandled_in_callback();
@@ -1267,7 +1236,7 @@ impl<'a> CpsEvaluator<'a> {
                     cps: self,
                     prompt_stack: &prompt_stack,
                     dynamic_winds: &dynamic_winds,
-                    exception_handlers: &exception_handlers,
+                    exception_handlers,
                 };
                 #[expect(
                     clippy::disallowed_methods,
@@ -1365,7 +1334,7 @@ impl<'a> CpsEvaluator<'a> {
         cont_env: ContEnv,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // Parameters can be called with 0 or 1 arguments:
         // (param)      => get its current value
@@ -1412,7 +1381,7 @@ impl<'a> CpsEvaluator<'a> {
         args: Vec<TaggedValue>,
         prompt_stack: &[PromptFrame],
         dynamic_winds: &[DynamicWindRecord],
-        exception_handlers: &[ExceptionHandler],
+        exception_handlers: HandlerChain,
     ) -> Result<TaggedValue, EvalError> {
         let heap = &self.evaluator.heap;
 

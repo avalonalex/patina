@@ -4,6 +4,7 @@ use crate::Trace;
 use crate::cont_value::{ContValue, PromptFrame};
 use crate::cps_expr::CpsExpr;
 use crate::environment::Environment;
+use crate::handler_chain::HandlerChain;
 use crate::tagged_value::TaggedValue;
 
 /// A captured CPS continuation
@@ -94,21 +95,22 @@ pub struct CpsContinuation {
     /// was always empty.
     ///
     /// For a composable continuation these are the prompts *inside* the
-    /// captured region, with `wind_depth` / `handler_depth` relative to the
-    /// region's base — an invoke adds the invoke site's lengths back. Carrying
-    /// them is what lets a resumed computation abort to a prompt its own code
-    /// established (the VM's #163); relocating them is what keeps such an
-    /// abort from truncating the invoke site's stacks at depths that meant
-    /// something else (#164).
+    /// captured region, whose depths and handlers are relative to the region's
+    /// base — an invoke adds the invoke site's back. Carrying them is what lets
+    /// a resumed computation abort to a prompt its own code established (the
+    /// VM's #163); relocating them is what keeps such an abort from truncating
+    /// the invoke site's stacks at depths that meant something else (#164).
     pub prompt_stack: Vec<PromptFrame>,
 
-    /// The exception handlers installed where this continuation was captured.
+    /// The exception handlers in effect where this continuation was captured;
+    /// for a composable one, those of the region, which an invoke puts on the
+    /// invoke site's ([`HandlerChain::region`]).
     ///
     /// Restored on re-entry, exactly like `dynamic_winds`. R7RS 6.11 makes the
-    /// handler stack part of the dynamic environment, so a continuation that
-    /// does not carry it cannot restore the environment it names.
+    /// handlers part of the dynamic environment, so a continuation that
+    /// does not carry them cannot restore the environment it names.
     ///
-    /// The VM's `VmContinuation` has always carried the stack; the
+    /// The VM's `VmContinuation` has always carried them; the
     /// tree-walker's escape path reset it to empty on every re-entry, so a
     /// continuation captured under a handler came back without it. Two
     /// quarantined divergences were that gap and converge with this field.
@@ -118,7 +120,7 @@ pub struct CpsContinuation {
     /// run the clauses and, when none matches, back *in* to re-raise — and an
     /// empty stack on the way back turns the re-raise into "unhandled
     /// continuable exception".
-    pub exception_handlers: Vec<crate::cont_value::ExceptionHandler>,
+    pub exception_handlers: HandlerChain,
 
     /// The continuation environment in scope where this was captured.
     ///
@@ -179,19 +181,25 @@ pub fn next_dynamic_wind_id() -> u64 {
     DYNAMIC_WIND_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
-/// A dynamic extent carried by continuations in either backend.
+/// The dynamic extent of a `dynamic-wind` call, in either backend: the call's
+/// identity, its two thunks, and what its dynamic environment had besides the
+/// records below this one. R7RS 6.10: "The before and after thunks are called in
+/// the same dynamic environment as the call to dynamic-wind", so a continuation
+/// jump that runs one puts that environment back first. One that ran under what
+/// was in effect at the jump would, after a `guard` has fired, no longer have the
+/// guard's handler, and an `after` thunk that raised went uncaught instead of
+/// reaching the guard a second time (Track L §6, the `finally` rule).
 ///
-/// `H` is the backend's exception-handler representation. The VM carries
-/// frame depths; the tree-walker does not. Installing and relocating those
-/// handlers remains the backend's responsibility.
+/// A record is `Copy`: five words. A record that a composable continuation
+/// carries is moved to the place of each invoke with the rest of the region.
 ///
-/// Its trace reports both thunks, pinned, since a record becomes heap data at
-/// stage 4e before anything moves, and each handler the record will run them
-/// under: a handler reachable only from a record is live for as long as the
-/// record can still run a thunk.
-#[derive(Debug, Clone, Trace)]
-pub struct WindRecord<H> {
-    /// Identity of the `dynamic-wind` call this record came from.
+/// Its trace reports both thunks and the handlers, pinned: a handler
+/// reachable only from a record is live for as long as the record can still
+/// run a thunk.
+#[derive(Debug, Clone, Copy, Trace)]
+pub struct DynamicWindRecord {
+    /// Identity of the `dynamic-wind` call this record came from, minted by
+    /// [`next_dynamic_wind_id`].
     ///
     /// Compare stack prefixes positionally: an id is unique per invocation
     /// but may repeat within one live stack when a composable continuation
@@ -202,34 +210,30 @@ pub struct WindRecord<H> {
     pub before: TaggedValue,
     /// The "after" thunk to call when leaving this dynamic extent
     pub after: TaggedValue,
-    /// The exception handlers installed where `dynamic-wind` was called.
-    ///
-    /// R7RS 6.10: "The before and after thunks are called in the same
-    /// dynamic environment as the call to dynamic-wind", and 6.11 puts the
-    /// handler stack in that environment. So a thunk run by a continuation
-    /// jump gets *this* stack, not whatever is current at the jump — which
-    /// after a `guard` has fired no longer holds the guard's handler, so an
-    /// after-thunk that raised went uncaught instead of reaching the guard a
-    /// second time (Track L §6, the `finally` rule).
-    ///
-    /// Shared, not owned: records are cloned into every captured
-    /// continuation, and a handler stack copied per clone was the cost the
-    /// tree-walker's continuation capture could not afford.
-    pub handlers: Rc<[H]>,
+    /// The exception handlers in effect where `dynamic-wind` was called
+    /// (R7RS 6.11).
+    pub handlers: HandlerChain,
+    /// How many prompts there were where `dynamic-wind` was called: the `after`
+    /// thunk finds those, and none that was made inside the extent (#1273).
+    #[trace(skip, reason = "a count")]
+    pub prompts: usize,
 }
 
-/// Tree-walker wind record, retaining its backend-specific handler type.
-pub type DynamicWindRecord = WindRecord<crate::cont_value::ExceptionHandler>;
-
-impl<H> WindRecord<H> {
-    /// Create a new dynamic-wind record with a unique ID, remembering the
-    /// handler stack of the `dynamic-wind` call it stands for.
-    pub fn new(before: TaggedValue, after: TaggedValue, handlers: Rc<[H]>) -> Self {
+impl DynamicWindRecord {
+    /// A record with a fresh identity for a `dynamic-wind` call made under
+    /// `handlers` and inside `prompts` prompts.
+    pub fn new(
+        before: TaggedValue,
+        after: TaggedValue,
+        handlers: HandlerChain,
+        prompts: usize,
+    ) -> Self {
         Self {
             id: next_dynamic_wind_id(),
             before,
             after,
             handlers,
+            prompts,
         }
     }
 }
