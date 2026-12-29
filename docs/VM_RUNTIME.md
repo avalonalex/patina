@@ -175,7 +175,7 @@ a full jump's finished wind-step stub left its window on the file as the
 only root of the jump's target and value (`finish_wind_step`), and
 `run_apply_proc` took a scratch slot one past the caller's window for its
 callee's value. A jump's stub frame now stays for its whole travel (§5.3),
-and a callback has no destination (§4.4). A composable invoke pops its stub
+and a callback returns into a frame of its own (§4.4). A composable invoke pops its stub
 frame with its window, since it appends to that file. Keep both rules when
 adding drivers; see `GC_DESIGN.md` §5.2.
 
@@ -183,7 +183,7 @@ Beside the five components `ExecutionState` holds the descriptor of the
 code the innermost running dispatch loop runs (`RunningCode`, #836, #942),
 a slot, traced as a frame's code word is: written where the loop gives the
 machine back for an instruction to go on outside it (§3.3), and put back by
-`run_loop_until_outcome` when a nested loop ends. What goes on outside is
+`run_loop_until` when a nested loop ends. What goes on outside is
 still an instruction of that code, whose operands it borrows, and a tail
 call made there gives the code's frame away and then polls (at the callee's
 entry, or on the return of a tail-called primitive, parameter or control
@@ -359,7 +359,6 @@ pub struct VmContinuation {
     pub handlers:           HandlerChain,                // §2.5
     pub deliver_reg:        Reg,    // where to write value on invocation
     pub exit_status:        Option<i32>,
-    pub abort_landing:      bool,
     pub stack_reserve_open: bool,
 }   // + its re-entry boundary ids, between the head and the copy
 
@@ -404,8 +403,8 @@ of one of two kinds, written at the capture and never again
 (`types::continuation`'s layout). Its first five words are its head: its
 two extents, each a heap vector of its records' words or `()` (#944), its
 handlers' word, the copy's base and the hole (`deliver_reg`); and a full one has
-three fixnums more: its exit status, flags (`abort_landing`,
-`stack_reserve_open`) and count of re-entry boundaries, whose ids follow. The
+three fixnums more: its exit status, a flag (`stack_reserve_open`) and its count
+of re-entry boundaries, whose ids follow. The
 rest is the copy of the register stack: all of it for a
 full capture, the words above the prompt's depth for a delimited one, copied
 straight into the object (`FrameStack::words_to_copy`), the top frame's pc
@@ -858,47 +857,48 @@ granted, outside it:
 ### 4.4 Return
 
 On `Return { val }`, the dispatch loop itself returns to a frame above every
-open prompt's and above its own exit depth (`Running::floor`),
-if the call has a destination: it writes the value there and runs on. Any
-other return goes on outside it:
+open prompt's and above its own exit depth (`Running::floor`): it writes the
+value into the caller's register and runs on. Any other return goes on outside
+it:
 1. Read result value
 2. Pop the current frame, header and window together: the stack is cut at
    the frame's header, and the caller's pc and its code word are taken up
    from its header (§2.1)
 3. If at exit depth, return result
 4. Write result to caller's `return_reg`, through `return_into` (§3.4), where
-   stage 7 lowers the stack watermark when the caller is below it. A frame
-   pushed with `return_reg` `CallFrame::NO_RETURN` (`u16::MAX`, #714) has no
-   destination: a higher-order primitive's callback (`run_apply_proc`),
-   whose value the loop it runs on hands back at its exit depth. No window
-   reaches `NO_RETURN`, so `return_into` finds it past the end of the
-   register stack with the bounds check it makes anyway, and writes no
-   register. A continuation that re-enters the callback after the
-   primitive has returned brings back a frame whose value nobody takes:
-   `return_into` answers `DeadReturn` for a delivery to `NO_RETURN` made
-   anywhere but at the depth a live callback's primitive waits at
-   (`ExecutionState::answer_floor`, which `run_apply_proc` sets and every
-   other re-entry boundary clears), and the delivering site raises it as an
-   error a program can catch, in the frame that called the primitive (#972,
-   #1048), after the returned frame's prompts have closed
-   (`route_error`). The stack brought back can be smaller than that of the
-   callback it was brought back in; the loop that meets the refusal then
-   leaves it, unraised, to the loop that owns the frame (`dispatch_loop`).
-   A full continuation whose own delivery is the
-   callback's return (the callback tail-called `call/cc`) is judged where
-   it arrives by whether its boundaries are all still live
-   (`deliver_arrival`), since a jump out of a nested boundary arrives
-   before the floor is the callback's again. The re-entered callback's remainder has run by then; a
-   continuation that leaves again before the return, as `guard`'s does to
-   raise a declined condition again, is never refused. One case is not
-   told apart (#1066): a dead callback's frame that returns at the
-   depth a live callback of the same or another primitive waits at answers
-   for it. A callee that answers such
-   a call here and now (a primitive, `values`, a parameter) hands its value
-   to `ExecutionState::answer`, which `call_any` takes back at once
+   stage 7 lowers the stack watermark when the caller is below it. Every call has
+   a register for its value
 5. Run cleanup: `pop_resolved_prompts()`. Handlers and wind records are not
    swept here: `PopHandler`, `ResumeRaise` and `PopWind` take each one off (§5.2,
    §5.3)
+
+**A procedure that a Rust primitive calls returns into a frame that stands for
+the primitive** (#1066). A primitive has no frame, so `run_apply_proc` pushes one
+for the length of the call: `callback_stub`'s, one register wide, which waits at
+its second instruction as if its first had made the call. While the primitive is
+there, the dispatch loop that runs the procedure ends when the stack is back at
+that frame, and Rust pops it and takes the value. A continuation can bring the
+frame back once the primitive has returned. The value goes into the frame's
+register then, and the frame runs on, into `RefuseReturn`: it pops the frame and
+raises an error a program can catch, in the frame that had called the primitive
+(#972, #1048). What was left of the procedure has run by then, and one that
+leaves again before its return, as a `guard` does to raise a condition no clause
+takes, is never refused.
+
+An error of the call itself, where the procedure is a primitive too and fails, is
+raised in the procedure's own loop, above that frame, as one that a closure meets
+is: a handler finds the prompt the procedure opened, if it is
+`call-with-continuation-prompt`, and an abort to it answers the primitive.
+
+Until #1066 there was no such frame. A callback's `return_reg` was a register no
+window has, and which call a return was for went by the depth of the stack. Two
+calls can have one depth: the first and the second comparison of one `member`, a
+prompt and the primitive that is its whole body. So a call that was over answered
+for one still running, and an abort was taken for a return (#1211).
+
+`eval_expr`, with which a primitive evaluates code, and the form of a library's
+body that has no register to return into (`register_after_the_load`), run above
+the same frame.
 
 ### 4.5 Helper Functions
 
@@ -919,7 +919,7 @@ There are **two** probe sets, one per call shape, and they differ in order:
   instruction behind them: a `call-with-values` consumer (instruction and tail
   instruction), a prompt body, an exception-handler thunk,
   `call/cc`'s procedure, a jump's wind thunks, a composable invoke's re-entry thunks, a higher-order primitive's
-  callback (with no destination, `CallFrame::NO_RETURN`, §4.4), and a
+  callback (above a frame of its own, §4.4), and a
   parameter converter. It adds the one thing those callers
   cannot get from the dispatch loop: whether the callee finished. `Some(v)` is
   a callee that needed no frame, `None` a frame still to run — and the **frame
@@ -1053,7 +1053,7 @@ The key obligation for another driver is to propagate an escaped call before
 writing a result or cleaning up the abandoned dynamic extent. The owning
 loop checks `pending_escape` before error classification, because primitive
 error conversion can wrap the sentinel. Only the loop that will run the
-landing consumes it and clears `pending_transfer`. The authoritative sequence
+landing consumes it and clears `reentry_kept`. The authoritative sequence
 and the rooting requirements are together in the module documentation;
 `VmState` field comments and `Resume*` instruction comments describe storage
 and operands, not a separate protocol.
@@ -1103,7 +1103,7 @@ intercepted at call dispatch time.
   handler carries it: `ResumeRaise` ends the handler's run and, for a
   non-continuable raise, raises the secondary exception, in the handler's
   environment. Until 2026-09-05 both were
-  Rust after a nested `run_loop_until_outcome`, which cost four divergences at
+  Rust after a nested `run_loop_until`, which cost four divergences at
   once — a `guard` silently uninstalled after a declining clause, a composable
   continuation that lost its handler, a non-continuable handler allowed to
   return, and (because that call went through the narrow `call_any`) a
@@ -1344,19 +1344,9 @@ A handler whose thunk ends in the `call/cc` was the same case, and the usual
 early exit from a loop has that shape (#1200). It is none since #922: the thunk's
 call has a frame, `handler_stub`'s, and the arrival returns into it.
 
-**An arrival closes nothing where its value goes back to a Rust primitive**
-(`CallFrame::NO_RETURN`): the continuation was captured in the tail of a
-callback, and the depth it restores is the one the primitive was called at. A
-primitive has no frame, so one that is a prompt's whole body runs at that
-prompt's depth, and the prompt is live until the *primitive* returns. The
-callback's dispatch loop, which
-the arrival ends, closes what the callback opened, by its count at entry.
-
-Where that primitive has itself returned (`VmState::RETURNED_BOUNDARY`), the
-loop the value reaches is another callback's, and its count is not this
-stack's. The return is refused (§4.4), and `route_error` closes the prompts by
-depth; or it is taken for the other callback's answer (#1066), with the finished
-prompts closed at the arrival.
+A primitive that calls back is no exception: the frame its callback returns into
+(§4.4) is above the prompt whose whole body the primitive is, and that prompt
+stays open until the primitive returns.
 
 A loop-exit backstop was tried first and is not enough: it closes the
 two-top-level-form spelling of the issue and leaves the same sequence inside a
@@ -1370,14 +1360,17 @@ Three answers, and the third is the one that is easy to miss.
 - **The depth sweep**, for a body with a frame: its `Return` runs
   `pop_resolved_prompts`, which pops every prompt whose `stack_depth` the
   stack has shrunk past.
-- **The dispatch loop**, for a prompt opened inside it: `run_loop_until_outcome`
+- **The dispatch loop**, for a prompt opened inside it: `run_loop_until`
   truncates `prompt_stack` to its length at entry, because the sweep at a loop's
   own exit depth deliberately pops nothing. A parameter converter that opens a prompt reaches
   this with no prompt body in sight. It does so when its callee returns,
   whether by a `Return` or by a continuation of the callee's own that arrives
   at the exit depth (#1200), and not when control leaves the loop by an abort
   or for a continuation captured outside it, where the stacks are already the
-  destination's.
+  destination's. A callback of a Rust primitive can be
+  `call-with-continuation-prompt` itself, whose prompt is open before the loop
+  starts; `above_callback_frame` closes that one, by the length from before the
+  call (#1272).
 - **`call-with-continuation-prompt` itself**, for a body that finishes without
   a frame — a primitive, a parameter object, an identity delimited
   continuation (issue #179). No `Return` is coming, so nothing else can. It
@@ -1396,50 +1389,41 @@ A primitive that calls back into Scheme — `eval`, a `parameterize` converter,
 and when #177 was found also `force`, `map` and `assoc` with a comparator
 (Scheme since #471, and `force` a VM control primitive since #476) — runs a
 **nested dispatch loop** under a Rust frame it will lose if control leaves.
-`across_reentry` guards those boundaries. Since #475 a continuation that
-arrives from outside one leaves it (`VmState::reentry`); when #177 was found
-the test was frame depth alone — a stack shorter than the one the call
-started with means the frames the Rust code owned are gone.
+`across_reentry` guards those boundaries, and a transfer says itself which of
+them it leaves (`VmState::reentry_kept`): each loop and boundary inside those
+unwinds, with the value parked, and the innermost loop outside them resumes.
 
-**An abort is the shape that depth cannot see** (issue #177). It cuts every
-stack back to its prompt and pushes one stub frame that has yet to run, so
-when the prompt sits one frame below the boundary the landing sits at exactly
-the depth a callback returning normally would leave. Written in tail position
+**The depth of the stack cannot say it**, though it was asked until #475 for a
+continuation and until #1066 for an abort. An abort cuts every stack back to its
+prompt and pushes one stub frame that has yet to run, so when the prompt sits one
+frame below the boundary the landing sits at exactly the depth a callback
+returning normally would leave (#177). Written in tail position
 — `(call-with-continuation-prompt (lambda () (force (delay
 (abort-current-continuation t 'v)))) t handler)`, where the tail call pops the
-body's frame before `force` runs — `force` read that as its thunk returning,
-cached the abort's value as the result, and ran on over the registers the
-landing was about to use.
+body's frame before `force` runs — `force`, a primitive then, read that as its
+thunk returning, cached the abort's value as the result, and ran on over the
+registers the landing was about to use. And the opposite case left the identical
+stack: a continuation captured **and** invoked inside a callback delivers its
+value into the register the call is waiting on, which is a return by another
+route, and the primitive must run on (`member` with such a comparator, pinned in
+`escape_from_primitive.rs`).
 
-The frames genuinely cannot say which happened, because the opposite case
-leaves the identical stack: a continuation captured **and** invoked inside a
-callback delivers its value into the register the call is waiting on, which is
-a return by another route, and the primitive must run on (`member` with such a
-comparator, pinned in `escape_from_primitive.rs`). So the transfer says it
-itself — `VmState::pending_transfer`, set by `abort_to_prompt` and cleared by
-whichever loop resumes into the landing (and by `execute`, so a form cannot
-leave one latched for the next).
+What each transfer keeps:
 
-**`across_reentry` reads it, which is every boundary at once.** It was read
-per-boundary first, and that covered one of four: `force` worked while `eval`
-kept the old failure verbatim and a tail-position parameter *set* stored the
-abort's value into the parameter and never ran the handler. `parameterize` was
-the wrong thing to measure it against — that reaches its converter through
-`apply_proc`, the boundary already fixed. `across_reentry`'s own doc had
-already said where new boundaries go, having been written after the *previous*
-one-of-four fix in the same function.
+- **A full continuation** keeps the boundaries it was captured inside that are
+  still there (§5.6's notes).
+- **An abort** keeps those that were there when its prompt was opened. The prompt
+  has no list of them, but its depth says: a boundary records the depth it was
+  entered at (`Boundary::outside`), and only a prompt opened inside it is deeper,
+  above the frame the callback has there (`VmState::boundaries_around`).
+  With no extent to leave, the abort cuts the machine back in place and says what
+  it keeps. With a `dynamic-wind` to leave it travels to a landing described as a
+  full continuation (§5.3), which carries the boundaries it keeps, and the
+  arrival says so.
 
-**Every step of an abort's travel sets it, not only the first** (issue #342).
-An abort with a `dynamic-wind` to leave cannot cut the machine back in place:
-it describes the landing as a jump target and travels there, one after thunk
-at a time. A dispatch loop that runs one of those thunks is resuming into a
-frame it owns, so it clears `pending_transfer` on the way in, and the step
-that arrived used to park as a plain escape. When the landing was below the
-boundary, `across_reentry` saw a callback's return depth and no transfer:
-`force` cached the abort's value in tail position, and in non-tail position
-wrote its result into a register window the landing had removed, which
-panicked. The landing is marked (`VmContinuation::abort_landing`), and
-`ResumeWindJump` parks each step of a travel to one with `park_transfer`.
+The boundaries that are on are always entered in the order of the frames, and the
+frames under one are those it was entered with, since a transfer that would
+replace them leaves it. That is what lets a loop end by the depth of the stack.
 
 `escape_from_primitive.rs` sweeps every re-entrant primitive by **both**
 transfers now, each crossing nothing and crossing a `dynamic-wind`, in tail
@@ -1547,9 +1531,13 @@ Notes on the cells that are not a plain yes:
   one captured outside at a deeper stack restores more frames than the
   callback's loop started with, which ran them inside the callback and
   panicked (#473). A continuation captured inside a boundary that has since
-  returned is not an arrival from outside; the depths still decide where it
-  resumes, which is right for an earlier form of the same `load` and cannot
-  be right for a callback whose primitive is done: no continuation carries a
+  returned leaves the ones entered since as well: the frames it brings back run
+  on, with no primitive behind them, until the callback returns, which is refused
+  (§4.4). Such an arrival left nothing before #1066, and where it resumed was a
+  matter of depths, so a callback that was over could answer for the one it was
+  invoked in. The forms of one library load are inside
+  one boundary, the load's, and an earlier form's return is the later one's, as
+  it is in chibi and Gauche for a file that is loaded. No continuation carries a
   Rust frame. So the procedures that call back into the program are Scheme
   (#471; `member`, `assoc`, `call-with-port` and the file variants, beside
   `map` and `for-each`) or, on the VM, run the callee as a frame of the
@@ -1713,8 +1701,7 @@ derived trace skips (`trace_frames`, #906, #908), over the
 | `vm.execution`'s `dynamic_winds` | Each wind record's `before` and `after` thunks and its handlers |
 | `vm.execution`'s `handlers` | The newest link of the handlers in effect (§2.5) |
 | `vm.execution`'s `running` | The descriptor of the code whose instruction goes on outside the innermost dispatch loop (§2.2, §3.3; #836, #942) |
-| `vm.execution.answer` | The value a callee answered to a call with no destination, until `call_any` takes it (§4.4) |
-| `vm.wind_jump_code` … `vm.force_code`, `vm.resume_codes` | Each stub's descriptor, once built, kept for the machine's life (#942) |
+| `vm.wind_jump_code` … `vm.callback_code`, `vm.force_code`, `vm.resume_codes` | Each stub's descriptor, once built, kept for the machine's life (#942) |
 | `vm.globals` | The program's global environment |
 | `vm.pending_escape` | An escaping continuation's value, while it is set (pinned) |
 | `vm.scratch_args` | The scratch argument pool, empty at every safe point (pinned) |

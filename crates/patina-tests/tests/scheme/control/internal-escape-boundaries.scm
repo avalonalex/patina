@@ -29,7 +29,7 @@
 ;;       ordinary frame of `value_cwv_stub`, the same `Call` /
 ;;       `TailCallWithValues` pair head position compiles to (issue #442)
 ;;   `vm_raise_value` continuable handler
-;;       `run_loop_until_outcome` — no re-push, no `set_reg`
+;;       `run_loop_until` — no re-push, no `set_reg`
 ;;   a jump's exit / enter thunks (`step_wind_jump`)
 ;;       *not a boundary any more* — since 2026-09-02 each thunk is an ordinary
 ;;       frame under a `ResumeWindJump` stub, so an escape out of one is an
@@ -40,11 +40,12 @@
 ;;   `try_invoke_continuation` delimited enter thunks    `run_thunk`
 ;;   `Instruction::InvokeContinuation` enter thunks      `run_thunk`
 ;;
-;; The decision lives in `run_loop_until_outcome` and `across_reentry`, and
-;; nowhere else. A continuation that arrives from outside the re-entry
-;; boundary a loop runs in leaves it (`VmState::reentry`, since 2026-09-23 —
-;; the depth alone could not tell every case, #469 and #472–#474); otherwise
-;; the loop compares the restored frame depth against its own `exit_depth`.
+;; The decision lives in `run_loop_until` and `across_reentry`, and
+;; nowhere else. A transfer of control says which re-entry boundaries it leaves
+;; (`VmState::reentry_kept`): a continuation, those it was not captured inside
+;; (since 2026-09-23, #469 and #472-#474; every one of them since 2026-12-29,
+;; #1066), and an abort, those entered since its prompt was opened. A loop that
+;; runs in one of them ends, and any other goes on in the frames restored.
 ;; Boundaries do not each re-derive it — the two that did
 ;; (`call_value_with_probe` and its tail twin) got the `==` case wrong, which is
 ;; how an escape into the caller's own frame both clobbered a register and

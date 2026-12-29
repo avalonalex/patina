@@ -54,15 +54,18 @@ fn bare_state() -> VmState {
 }
 
 /// A register stack of one frame of hand-built code, which has no maps and
-/// keeps every register, whose one register holds `payload`.
+/// keeps every register: the first holds `payload`, and the second is a
+/// capture's hole, which it clears ([`full_head`]).
 fn stack_pinning(payload: TaggedValue) -> FrameStack {
     // Hand-built code, named by a fixnum where a descriptor would be: the
     // walk keeps every register of code with no maps.
-    let code = Rc::new(super::tests::code());
+    let mut code = super::tests::code();
+    code.num_regs = 2;
+    let code = Rc::new(code);
     FrameStack::holding(
         crate::types::CodeRef::hand_built(TaggedValue::fixnum(0), &code),
         CallFrame::NO_CLOSURE,
-        &[payload],
+        &[payload, TaggedValue::NULL],
     )
 }
 
@@ -72,11 +75,10 @@ fn full_head() -> VmContinuation {
         dynamic_winds: Extent::EMPTY,
         prompt_stack: Extent::EMPTY,
         handlers: HandlerChain::EMPTY,
-        // No hole in the window: a capture clears the register its
-        // `deliver_reg` names (#906), and this one holds the payload.
-        deliver_reg: CallFrame::NO_RETURN,
+        // The hole, which a capture clears (#906): not the register that holds
+        // the payload.
+        deliver_reg: 1,
         exit_status: None,
-        abort_landing: false,
         stack_reserve_open: false,
     }
 }
@@ -94,7 +96,7 @@ fn delimited_head() -> VmDelimitedContinuation {
 /// A full continuation whose copy of the stack holds `payload`.
 fn continuation_pinning(state: &mut VmState, payload: TaggedValue) -> TaggedValue {
     let stack = stack_pinning(payload);
-    state.alloc_vm_continuation(full_head(), CaptureFrames::Copy(&stack))
+    state.alloc_vm_continuation(full_head(), CaptureFrames::Copy(&stack), 0)
 }
 
 /// A delimited continuation whose copy of the stack holds `payload`.
@@ -369,8 +371,8 @@ fn a_continuations_words_count_in_l_while_it_lives() {
     };
     collect(&state);
     let base = state.heap.borrow().live_bytes();
-    let live = state.alloc_vm_continuation(full_head(), CaptureFrames::Copy(&stack));
-    let dead = state.alloc_vm_continuation(full_head(), CaptureFrames::Copy(&stack));
+    let live = state.alloc_vm_continuation(full_head(), CaptureFrames::Copy(&stack), 0);
+    let dead = state.alloc_vm_continuation(full_head(), CaptureFrames::Copy(&stack), 0);
     let bytes = words(&state, live);
     assert!(bytes > 2_000 * 8);
     assert_eq!(words(&state, dead), bytes);
