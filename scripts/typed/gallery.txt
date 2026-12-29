@@ -1335,7 +1335,7 @@ in kept.scm
 # a-loop-hands-it-on
 A loop calls the continuation, and the name of the loop is kept.
 in kept.scm
-- (every? (lambda (part) (only-called? (cons (second e) ks) part sc)) (cdr (cddr e))))
+- (only-called-in? (cons (second e) ks) (cdr (cddr e)) sc))
 + (all? (cdr (cddr e))))
 (: back (-> Integer Any)) (define back (lambda (v) 0))
   (: later (-> Any)) (define later (lambda () 0))

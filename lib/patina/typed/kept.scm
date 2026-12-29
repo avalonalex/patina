@@ -35,7 +35,7 @@
            (each (cdr e) #t))
           ((and (call/cc? (car e)) (list? e) (= 2 (length e)) (form-of? (second e) 'lambda)
                 (list? (second (second e))) (= 1 (length (second (second e)))))
-           (if (every? (lambda (part) (only-called? (second (second e)) part sc)) (cddr (second e)))
+           (if (only-called-in? (second (second e)) (cddr (second e)) sc)
                (each (cddr (second e)) inside?)
                (list (cons e inside?))))
           (else (each e inside?))))
@@ -51,29 +51,35 @@
   (mark-those-that-run-again! items #t inside))
 ;; Is each k of ks only called in e, and this before e is over?  What stands in a lambda is for later, but
 ;; not if it goes to a procedure that calls it now.  A loop that calls k is like k itself.
+(define (only-called-in? ks body sc)    ; an (ann k T) that is not the last of it is only a line about k
+  (every? (lambda (e) (or (and (form-of? e 'ann) (memq (second e) ks) (not (eq? e (last body))))
+                          (only-called? ks e sc)))
+          body))
 (define (only-called? ks e sc)
   (define (fine? e) (only-called? ks e sc))
   (define (all? es) (every? fine? es))
+  (define (body? es) (only-called-in? ks es sc))
   (define (none-of-them? e) (not (any? (lambda (k) (mentions? k e)) ks)))
   (define (now? e)                      ; e is called before the call around it is over
     (cond ((memq e ks) #t)
-          ((form-of? e 'lambda) (all? (cddr e)))
+          ((form-of? e 'lambda) (body? (cddr e)))
           (else (fine? e))))
-  (define (bindings bs more) (and (all? (map second bs)) (all? more)))
+  (define (bindings bs more) (and (all? (map second bs)) (body? more)))
   (define (clauses cs)                  ; of a cond: a test that stands alone is the value, too
     (every? (lambda (c) (all? c)) cs))
   (cond ((none-of-them? e) #t)
         ((not (and (pair? e) (list? e))) #f)
         (else
          (case (car e)
-           ((if begin and or when unless set! assert) (all? (cdr e)))
+           ((if and or when unless set! assert) (all? (cdr e)))
+           ((begin) (body? (cdr e)))
            ((ann trust) (fine? (second e)))
            ((define) (and (symbol? (second e)) (fine? (third e))))
            ((define-values) (fine? (third e)))
            ((let let* let-values let*-values)
             (if (symbol? (second e))    ; a loop
                 (and (all? (map second (third e)))
-                     (every? (lambda (part) (only-called? (cons (second e) ks) part sc)) (cdr (cddr e))))
+                     (only-called-in? (cons (second e) ks) (cdr (cddr e)) sc))
                 (bindings (second e) (cddr e))))
            ((parameterize) (and (every? all? (second e)) (all? (cddr e))))
            ((cond) (clauses (cdr e)))

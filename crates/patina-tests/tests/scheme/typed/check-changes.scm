@@ -520,6 +520,11 @@
         (define x (ann (call/cc (lambda (return) (do ((l '(1 2 3) (cdr l))) ((null? l) 0) (if (= 2 (car l)) (return (car l)))))) Integer))
         (define y (if first? "a" 5))
         (if (string? y) (string-length y) x) 1)
+  (good (define first? #t)
+        (define x (ann (call/cc (lambda (return) (ann return (-> Integer Nothing))
+                                  (let loop ((i 0)) (if (= i 3) (return i)) (loop (+ i 1))))) Integer))
+        (define y (if first? "a" 5))
+        (if (string? y) (string-length y) x) 1)
   (good (define x (ann (call/cc (lambda (k) (with-exception-handler k (lambda () (raise-continuable 5))))) Any))
         (define-record-type p (make-p) p?) (p? (make-p)) #t)
   ;; and if it is kept, all of this is still right

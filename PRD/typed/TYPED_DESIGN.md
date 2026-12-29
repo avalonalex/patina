@@ -1657,6 +1657,41 @@ fill!: in (set-box-value! b 1)
 `(box? x)` tells that `x` is a box, but not what it is for. The name alone, `Box`, is the type of such a box. One can
 read from it, and what comes out is `Any`. One cannot write into it: whoever made it may have made it for strings.
 
+### A definition that happens twice
+
+There is one more way to give a variable another value, and no `set!` is needed for it. The `k` of a `call/cc` is the
+rest of the program from there on. A program can keep it, and call it when all is long over. Then the rest runs once
+more, with every definition in it:
+
+```scheme
+(typed
+  (: back (U #f (-> (U Integer String) Nothing)))
+  (define back #f)
+  (: x (U Integer String))
+  (define x (call/cc (lambda (k) (set! back k) "tea")))
+  (: size (-> Integer))
+  (define size (if (string? x) (lambda () (string-length x)) (lambda () 0)))
+  (let ((k back)) (set! back #f) (if k (k 5)))
+  (size))
+```
+```text
+size: in (string-length x)
+   x can be Integer and has to be String
+   a continuation can come back and give x another value, so a test does not tell what it is later: give the value a name with let, and test that
+```
+
+When `size` was made, `x` was a string. After `(k 5)` it is `5`, and an older `size` that somebody has kept would ask
+for its length. So where a continuation is kept, the checker takes the variables after it for assigned ones: a test
+does not tell what they are later, at the top each needs a type line, and a record type has to be defined further up,
+because it would be another one the second time. The variables of a `let` are new ones each time, and nothing changes
+for them.
+
+Most programs that use `call/cc` keep nothing. They only call `k` to leave a loop early, as `place-of` does in
+[chapter 5](#what-never-returns), and there nothing happens twice. The checker sees this if `k` is only called, by the
+code in the `lambda` itself, by a loop in it, or by a `lambda` that goes straight to `for-each`, `map` or another
+procedure of standard Scheme that calls it at once. If `k` is put somewhere, returned, or handed to a procedure of your
+own, it counts as kept.
+
 **Try it.**
 
 1. Which of these are inside `(Listof (Vectorof Real))`: `(Listof (Vectorof Integer))`, `(List (Vectorof Real))`,
@@ -4362,7 +4397,7 @@ most of them, which is accepted and fails:
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
 | `believe` says something of a variable | then it stays what it is, or nobody has to believe it. If untyped code assigns it later, it is no longer so |
-| A continuation goes back to a definition, or to a form of the program, that has finished | typed code can do this alone, without any help from outside: it only has to keep the `k` of a `call/cc` somewhere. The variable gets another value then, and so do those that are defined after it. The procedures that were made before see it, and so does a condition, or a test in a type, that reads it. Inside of a body standard Scheme forbids this. And at the top of a program all four systems go on with the next form that they have not read yet. So the form that has called the continuation `k` is never finished, and `(define x (k 1))` leaves `x` without a value |
+| Untyped code keeps a continuation | and goes back to a definition of typed code, or to a typed form, that has finished. The variable gets another value then, and so do those that are defined after it. If checked code keeps the `k` itself, the checker knows it, and is careful with all that comes after ([chapter 7](#a-definition-that-happens-twice)). But it cannot see what a procedure from outside does, even one that `believe` names. (The prototype does not look for this at all) |
 | A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. If one thing was imported twice, as `stop` and under another name, then the other name fits too. The checker sees two names, and takes another rule than the one that is used |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
 | A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two. (Patina's own checker sees it if one of the two is a name of standard Scheme) |
@@ -5053,6 +5088,8 @@ of a `typed` is in `islands.scm` and `again.scm` next to them, and what it says 
 | it says | it means | what helps |
 |---|---|---|
 | `x is assigned somewhere, so a test does not tell what it is later` | between the test and the use somebody may write into `x` | `(let ((y x)) ...)`, and test `y` |
+| `a continuation can come back and give x another value`, or `a continuation can come back to a place before this` | the program keeps the `k` of a `call/cc`, and when it calls it, all that comes after runs once more ([chapter 7](#a-definition-that-happens-twice)) | a type line, and `(let ((y x)) ...)` as above. Or do not keep `k`: only call it, inside of the `call/cc` |
+| `a continuation can leave this form for ever` | the same in a file. There a system goes on with the next form that it has not read, and never finishes this one | `(let () ...)` around all that belongs together |
 | `each reading can give another value` | the same, for a field that can be changed or an element of a vector | the same |
 | `each call can give another value` | the same, for what a procedure gives | the same |
 | `if the vector is to hold this too, say so ...` | a vector holds what it was made with | say it where it is made, `(ann (vector 1 2) (Vectorof (U Integer String)))`, or in the type line that the vector comes from |
@@ -5215,7 +5252,7 @@ of files 600. In this order the files are easiest to read:
 | `complain.scm` | 88 | complaints; and it counts the work, so that there always is an answer | 19 |
 | `facts.scm` | 433 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
 | `look.scm` | 230 | an expression, and what comes out of it | 3 |
-| `hints.scm` | 114 | what helps, for a complaint that does not say it itself | 19 |
+| `hints.scm` | 115 | what helps, for a complaint that does not say it itself | 19 |
 | `forms.scm` | 273 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 354 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 99 | procedures, held against their type lines | 5 |
@@ -5223,17 +5260,18 @@ of files 600. In this order the files are easiest to read:
 | `texts.scm` | 342 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 82 | what could stay true in every round of a loop | 8, 11 |
 | `cells.scm` | 140 | what can change: variables that somebody assigns, and new vectors | 7 |
-| `definitions.scm` | 373 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `definitions.scm` | 381 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
+| `kept.scm` | 148 | does the program keep a continuation, and what can happen twice then | 7 |
 | `records.scm` | 122 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 481 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `steady.scm` | 482 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 866 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 549 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `shapes.scm`, `table.scm`, `front.scm` | 551 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 440 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `known.scm` | 442 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
-| `imports.scm` | 246 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
+| `imports.scm` | 253 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 612 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
 
 ### What happens to a program
