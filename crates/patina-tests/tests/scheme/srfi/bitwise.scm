@@ -307,14 +307,22 @@
 (cond-expand ((library (srfi 33))) (else (test-skip 1)))
 (test-equal "replace-bit-field" 245 (srfi-33:replace-bit-field 4 0 5 255))
 (cond-expand ((library (srfi 33))) (else (test-skip 1)))
+(test-equal "replace-bit-field takes no more than the field" '(14 241 #b1010110)
+  (list (srfi-33:replace-bit-field 3 1 255 0) (srfi-33:replace-bit-field 3 1 8 255)
+        (srfi-33:replace-bit-field 3 1 -5 #b1010000)))
+(cond-expand ((library (srfi 33))) (else (test-skip 1)))
 (test-equal "copy-bit-field copies FROM's field into TO" '(15 240)
   (list (srfi-33:copy-bit-field 4 0 255 0) (srfi-33:copy-bit-field 4 4 255 0)))
-;; test-bit-field? / clear-bit-field are renames of SRFI 151's bit-field-any? /
-;; bit-field-clear, so they take (n start end) — chibi's (srfi 33) makes the
-;; same choice.
+;; test-bit-field? / clear-bit-field take `size position` too. They were SRFI
+;; 151's bit-field-any? / bit-field-clear under other names until #1498, and
+;; those take (n start end); chibi's (srfi 33) still has them so.
 (cond-expand ((library (srfi 33))) (else (test-skip 1)))
-(test-equal "test-bit-field? and clear-bit-field" '(#t #f 12)
-  (list (srfi-33:test-bit-field? 10 1 2) (srfi-33:test-bit-field? 10 2 3)
-        (srfi-33:clear-bit-field 15 0 2)))
+(test-equal "test-bit-field? takes the size and the position" '(#t #f #t #f)
+  (list (srfi-33:test-bit-field? 2 6 128) (srfi-33:test-bit-field? 2 0 128)
+        (srfi-33:test-bit-field? 1 3 10) (srfi-33:test-bit-field? 0 3 10)))
+(cond-expand ((library (srfi 33))) (else (test-skip 1)))
+(test-equal "clear-bit-field takes the size and the position" '(241 12 15)
+  (list (srfi-33:clear-bit-field 3 1 255) (srfi-33:clear-bit-field 2 0 15)
+        (srfi-33:clear-bit-field 0 2 15)))
 
 (test-end)
