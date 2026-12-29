@@ -3179,8 +3179,8 @@ mod tests {
     /// (#1354). The three close over one frame, a call's binding one
     /// parameter under its scopes, which the first is charged for and the
     /// others not (#991). The figures are pinned in numbers, not only in
-    /// `size_of` expressions: a closure's slot is 72 B, and with that frame
-    /// 644 B, as #637's estimate charged every closure until #991; its slab
+    /// `size_of` expressions: a closure's handle is 16 B, and with that frame
+    /// 516 B; its slab
     /// entry is charged apart by the host payload table's capacity.
     /// `Procedure` stays 72 B, set by its one `Primitive` variant.
     #[test]
@@ -3191,7 +3191,7 @@ mod tests {
         let env = Rc::new(one_parameter_frame(&global));
         let frame = env.frame_bytes();
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(HANDLE_BYTES + frame, 588);
+        assert_eq!(HANDLE_BYTES + frame, 516);
         let heap = &mut *shared.borrow_mut();
         let shape = lambda_shape(&["a", "b", "c"], Some("rest"));
         let other = lambda_shape(&[], None);
@@ -4292,7 +4292,7 @@ mod tests {
                 }
                 let bytes: usize = frames.iter().map(|f| f.frame_bytes()).sum();
                 #[cfg(target_pointer_width = "64")]
-                assert_eq!(bytes, 100_000 * 200);
+                assert_eq!(bytes, 100_000 * 192);
                 let heap = &mut *shared.borrow_mut();
                 let epoch = heap.frame_epoch();
                 let closure = closure_over(

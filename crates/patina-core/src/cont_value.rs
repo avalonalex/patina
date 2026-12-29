@@ -183,7 +183,7 @@ impl<'a> Iterator for ContEnvIter<'a> {
 /// [`STAMP_LEVEL`](crate::environment::STAMP_LEVEL)
 /// (`Environment::count_level_at_mark`). A wrapper-only chain
 /// and the code are not charged. It replaces #656's estimate of a whole
-/// level, 980 B, whose frames the frame account now charges at what they
+/// level, 900 B, whose frames the frame account now charges at what they
 /// hold.
 pub(crate) const LEVEL_LINK_BYTES: usize = 2 * (RC_COUNTS + size_of::<ContEnvNode>());
 
@@ -1151,11 +1151,11 @@ mod level_tests {
 
     /// The level a non-tail call leaves pending, measured: the call's frame,
     /// one parameter bound under its scopes, the frame of temporaries its
-    /// pending continuation resumes in, and the level's two entries — 980 B
+    /// pending continuation resumes in, and the level's two entries — 900 B
     /// on a 64-bit target, #656's estimate now a measurement — and the
     /// capture's payload its own allocation alone.
     #[test]
-    fn a_non_tail_level_is_980_bytes() {
+    fn a_non_tail_level_is_900_bytes() {
         let global = namespace();
         let call = Environment::child_frame(Rc::clone(&global));
         let mut scopes = crate::scope::ScopeSet::new();
@@ -1171,7 +1171,7 @@ mod level_tests {
             call.frame_bytes() + temporaries.frame_bytes() + LEVEL_LINK_BYTES
         );
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(charge.bytes, 572 + 200 + 208);
+        assert_eq!(charge.bytes, 500 + 192 + 208);
         assert_eq!(
             cps_continuation_payload(&k),
             RC_COUNTS + size_of::<CpsContinuation>()

@@ -1,6 +1,6 @@
 //! The compiled tier (`PRD/JIT_PRD.md` §5), which turns the bytecode of a
 //! procedure that is entered often into machine code. It is behind the feature
-//! `jit`, which is off by default (#1441). `docs/VM_JIT.md` is the place to start.
+//! `jit`, which the `patina` command has by default and a host asks for (#1441). `docs/VM_JIT.md` is the place to start.
 //!
 //! A *fragment* is one function of machine code. It takes the machine's words,
 //! the header of a frame and one more word, and answers an *exit*: the pc that

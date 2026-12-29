@@ -18,14 +18,15 @@
 //! account's own figure, `host-frame-bytes`, among it.
 //!
 //! The frame figures the docs below derive from, 64-bit, `patina-core`'s
-//! pins: a frame with inline slots, 200 B (`RC_COUNTS + size_of::<Environment>()`);
-//! a call's frame binding one to three parameters under their scopes, 572 B,
+//! pins: a frame with inline slots, 192 B (`RC_COUNTS + size_of::<Environment>()`);
+//! a call's frame binding one to three parameters under their scopes, 500 B,
 //! its scoped table at capacity 3; a level's two continuation entries,
-//! `LEVEL_LINK_BYTES`, 208 B; a closure's slot, 72 B; so a non-tail level
-//! with a `let`'s frame of temporaries, 572 + 200 + 208 = 980 B
-//! (`a_non_tail_level_is_980_bytes`). A `let` is an immediately applied
+//! `LEVEL_LINK_BYTES`, 208 B; a closure's handle, 16 B; so a non-tail level
+//! with a `let`'s frame of temporaries, 500 + 192 + 208 = 900 B
+//! (`a_non_tail_level_is_900_bytes`; each frame was 8 B more, and each entry of a
+//! scoped table 16 B, until `smallvec`'s `union` was turned on, #1207). A `let` is an immediately applied
 //! lambda: a closure over the current frame, which charges that frame, at
-//! 572 B, the first time in an epoch.
+//! 500 B, the first time in an epoch.
 
 mod common;
 
@@ -211,14 +212,13 @@ fn kept_vm_captures_raise_the_interval() {
 /// collection finds it dead (its drain drops the frame since #990), and is
 /// charged for it — since #991 the frame's `frame_bytes`, measured at its
 /// first capture: each `(make-adder i)` closes over a fresh frame binding
-/// one parameter under its scopes, 572 bytes on a 64-bit target, which
+/// one parameter under its scopes, 500 bytes on a 64-bit target, which
 /// #637's estimate charged every closure until then — so a loop of garbage
 /// closures collects about every 8 MiB of what they hold, and the
 /// settlement at each collection lets the dead closures' frames go.
 /// Charged their 72-byte slot alone, 100,000 of them allocated about 7 MB
-/// and did not collect. The bound below is 500 bytes a closure, under the
-/// 644 bytes each is charged (129.4 MB for the 200,000, debug,
-/// 2026-12-02).
+/// and did not collect. The bound below is 450 bytes a closure, under the
+/// 516 bytes each is charged.
 /// The tree-walker only: a VM closure is charged its bytes in the blocks,
 /// its descriptor's word and its free variables, and keeps no frame alive.
 ///
@@ -238,8 +238,8 @@ fn garbage_tree_walker_closures_collect_by_what_they_capture() {
 (let loop ((i 0) (sum 0))
   (if (< i 200000) (loop (+ i 1) (+ sum ((make-adder i) 1))) sum))";
     let r = run(&["--tree-walker"], workload);
-    assert!(r.allocated > CLOSURES * 500, "{r:?}");
-    assert!(r.collections >= CLOSURES * 500 / FLOOR, "{r:?}");
+    assert!(r.allocated > CLOSURES * 450, "{r:?}");
+    assert!(r.collections >= CLOSURES * 450 / FLOOR, "{r:?}");
     assert!(r.reclaimed > CLOSURES * 16 * 9 / 10, "{r:?}");
     assert!(r.frames < r.allocated / 10, "{r:?}");
     assert!(r.committed < 4 * FLOOR, "{r:?}");
@@ -251,12 +251,11 @@ fn garbage_tree_walker_closures_collect_by_what_they_capture() {
 /// `frame_bytes` and its two continuation entries, `LEVEL_LINK_BYTES` (208
 /// bytes on a 64-bit target), in `patina-core`, where #656 charged an
 /// estimate of 980. `deep`'s levels are a call's frame and a frame of
-/// temporaries each, about 982 bytes a level measured (196.4 MB for the
-/// 200 captures, 22 collections, debug, 2026-12-02). So captures made and
+/// temporaries each, about 902 bytes a level. So captures made and
 /// dropped at the bottom of a 1,000-deep recursion collect about every
 /// 8 MiB of what they hold. Charged its slot alone, each cost the trigger
 /// under 1,000 bytes for about a megabyte, and 200 of them never collected.
-/// The bound below is 900 bytes a level, under the measurement.
+/// The bound below is 850 bytes a level, under that.
 /// The tree-walker only: a VM capture is charged what it copies (#606).
 #[test]
 fn garbage_tree_walker_captures_collect_by_the_levels_they_hold() {
@@ -267,7 +266,7 @@ fn garbage_tree_walker_captures_collect_by_the_levels_they_hold() {
 (let loop ((i 0))
   (when (< i 200) (deep 1000) (loop (+ i 1))))";
     let r = run(&["--tree-walker"], workload);
-    assert!(r.allocated > CAPTURES * DEPTH * 900, "{r:?}");
+    assert!(r.allocated > CAPTURES * DEPTH * 850, "{r:?}");
     assert!(r.collections >= r.allocated / FLOOR / 2, "{r:?}");
     // The levels are external bytes, let go by the collections (5c.11,
     // #1055): what is held after the loop is one interval's at most.
@@ -294,7 +293,7 @@ fn kept_tree_walker_captures_raise_the_interval() {
 (let loop ((i 0))
   (when (< i 100) (deep 1000) (loop (+ i 1))))";
     let r = run(&["--tree-walker"], workload);
-    assert!(r.allocated > CAPTURES * DEPTH * 900, "{r:?}");
+    assert!(r.allocated > CAPTURES * DEPTH * 850, "{r:?}");
     assert!(r.collections >= 2, "{r:?}");
     // L counted the captures: the first collection, at the floor, found
     // them all live, and so did the second, after twice that.
@@ -377,19 +376,17 @@ fn a_let_free_deep_recursion_charges_no_frame() {
 
 /// A capture at the bottom of a 1,000-deep recursion with a `let` per level
 /// is charged every level (ruling 6). Without the capture (B) each level's
-/// `let` closure charges `down`'s frame, 572 B, so 572,000 B; with it (A) the
-/// capture also charges each level's `let` frame (572 B), its frame of
-/// temporaries (200 B) and its links (208 B), 980 B a level, and the
-/// bottom's `call/cc` lambda frame and level, about 1 KB. Measured: B
-/// 572,000 B, A 1,552,572 B, A − B = 980,572 B, no collection either (debug,
-/// 2026-12-03). A capture charged only the top level, or every second one,
-/// falls under the lower bound. The workload, about 1.55 MB, is under the
+/// `let` closure charges `down`'s frame, 500 B, so 500,000 B; with it (A) the
+/// capture also charges each level's `let` frame (500 B), its frame of
+/// temporaries (192 B) and its links (208 B), 900 B a level, and the
+/// bottom's `call/cc` lambda frame and level, about 1 KB. No collection either. A capture charged only the top level, or every second one,
+/// falls under the lower bound. The workload, about 1.4 MB, is under the
 /// 8 MiB floor, so `host-frame-bytes` is everything charged.
 ///
 /// Then A with the capture kept through `k`: after a collection the whole
-/// chain is in the account, its `down` frames counted as parents, 1,552,000
-/// B measured, and counted once: a marking that counted a frame or a level
-/// twice would read near twice that, over the upper bound of 1,600 B a
+/// chain is in the account, its `down` frames counted as parents, 1,400,000
+/// B, and counted once: a marking that counted a frame or a level
+/// twice would read near twice that, over the upper bound of 1,450 B a
 /// level; once `k` is dropped, a collection takes all of it out (0
 /// measured).
 #[test]
@@ -405,8 +402,8 @@ fn a_capture_under_a_let_per_level_is_charged_every_level() {
     assert_eq!(ra.collections, 0, "{ra:?}");
     assert_eq!(rb.collections, 0, "{rb:?}");
     let capture = ra.frames - rb.frames;
-    assert!(capture >= 1000 * 950, "{ra:?} {rb:?}");
-    assert!(capture <= 1000 * 1_020, "{ra:?} {rb:?}");
+    assert!(capture >= 1000 * 870, "{ra:?} {rb:?}");
+    assert!(capture <= 1000 * 940, "{ra:?} {rb:?}");
 
     let kept = format!(
         "{a}
@@ -418,8 +415,8 @@ fn a_capture_under_a_let_per_level_is_charged_every_level() {
     let [held, _committed, dropped] = lines[..] else {
         panic!("want three figures, got {lines:?}")
     };
-    assert!(held >= 1000 * 1_500, "{lines:?}");
-    assert!(held <= 1000 * 1_600, "counted once: {lines:?}");
+    assert!(held >= 1000 * 1_350, "{lines:?}");
+    assert!(held <= 1000 * 1_450, "counted once: {lines:?}");
     assert!(dropped < 10_000, "{lines:?}");
 }
 
@@ -429,24 +426,23 @@ fn a_capture_under_a_let_per_level_is_charged_every_level() {
 /// 200 GB in all. The threshold is max(8 MiB, 2L).
 ///
 /// Without a `let`, the descent charges nothing; the first capture charges
-/// the tail, 100,000 × 980 B, 98 MB, which posts one collection; the marking
-/// counts the tail into L, so the next needs about 196 MB more; the other
+/// the tail, 100,000 × 900 B, 90 MB, which posts one collection; the marking
+/// counts the tail into L, so the next needs about 180 MB more; the other
 /// captures charge their own allocation and a level or two each, about
-/// 2.6 MB in all. Measured: 1 collection, 100.5 MB (debug, 2026-12-03).
+/// 2.6 MB in all: 1 collection, about 92 MB.
 ///
-/// With a `let`, the descent charges 572 + 72 B a level, 64 MB in all, and
+/// With a `let`, the descent charges 500 + 16 B a level, 52 MB in all, and
 /// L, with the next threshold, grows geometrically, collecting at about 8,
-/// 23 and 64 MB; the first capture then charges each level's `let` frame,
-/// temporaries and links, 98 MB. Measured: 3 collections, 166.8 MB (debug,
-/// 2026-12-03), about 0.6 s each variant.
+/// 23 and 50 MB; the first capture then charges each level's `let` frame,
+/// temporaries and links, 90 MB: 3 collections.
 ///
 /// The bounds: at least one collection and at most six; the tail charged
-/// (over 900 B a level), and charged once, not 2,000 times, nor a second
-/// time after the collection — which would read about 199 MB without a
-/// `let` and 265 MB with one. Each variant's upper bound is its derivation
+/// (over 850 B a level), and charged once, not 2,000 times, nor a second
+/// time after the collection — which would read about 180 MB without a
+/// `let` and 230 MB with one. Each variant's upper bound is its derivation
 /// with room: without a `let` 1,300 B a level and 2,000 B a capture, 134
-/// MB; with one, the descent's 644 B and the tail's 980 B a level, 10% over,
-/// and 2,000 B a capture, 183 MB. On the CPS trampoline, so no thread of its
+/// MB; with one, the descent's 516 B and the tail's 900 B a level, 10% over,
+/// and 2,000 B a capture, 160 MB. On the CPS trampoline, so no thread of its
 /// own.
 #[test]
 fn captures_under_a_100000_deep_recursion_collect_a_handful_of_times() {
@@ -464,13 +460,13 @@ fn captures_under_a_100000_deep_recursion_collect_a_handful_of_times() {
         (
             "(define (at-depth d thunk)
   (if (= d 0) (thunk) (let ((x d)) (+ 1 (at-depth (- x 1) thunk)))))",
-            DEPTH * (644 + 980) * 11 / 10 + CAPTURES * 2_000,
+            DEPTH * (516 + 900) * 11 / 10 + CAPTURES * 2_000,
         ),
     ] {
         let r = run(&["--tree-walker"], &format!("{at_depth}\n{captures}"));
         assert!(r.collections >= 1, "{at_depth}: {r:?}");
         assert!(r.collections <= 6, "{at_depth}: {r:?}");
-        assert!(r.allocated > DEPTH * 900, "{at_depth}: {r:?}");
+        assert!(r.allocated > DEPTH * 850, "{at_depth}: {r:?}");
         assert!(r.allocated < upper, "{at_depth}: {r:?}");
     }
 }
@@ -478,11 +474,10 @@ fn captures_under_a_100000_deep_recursion_collect_a_handful_of_times() {
 /// A second capture's tail stays in L after the first dies (ruling 6 (iv);
 /// `patina-core`'s `a_second_captures_tail_stays_in_l_after_the_first_dies`
 /// in Scheme): two captures at the bottom of one 1,000-deep recursion share
-/// its tail. With both kept, a collection holds the tail, at 980 B a level
-/// (`at-depth`'s frame binds two parameters, at capacity 3 and 572 B);
+/// its tail. With both kept, a collection holds the tail, at 900 B a level
+/// (`at-depth`'s frame binds two parameters, at capacity 3 and 500 B);
 /// with the first dropped, only its own bottom level leaves; with both
-/// dropped, all of it. Measured 980,816, 980,608 and 0 B (debug,
-/// 2026-12-03). The upper bound, 1,000 B a level, fails a marking that
+/// dropped, all of it. The upper bound, 920 B a level, fails a marking that
 /// counts a frame or a level twice.
 #[test]
 fn a_second_captures_tail_stays_in_l_after_the_first_dies() {
@@ -498,9 +493,9 @@ fn a_second_captures_tail_stays_in_l_after_the_first_dies() {
     let [both, second, none] = lines[..] else {
         panic!("want three figures, got {lines:?}")
     };
-    assert!(both >= 1000 * 950, "{lines:?}");
-    assert!(both <= 1000 * 1_000, "counted once: {lines:?}");
-    assert!(second >= 1000 * 950, "{lines:?}");
+    assert!(both >= 1000 * 870, "{lines:?}");
+    assert!(both <= 1000 * 920, "counted once: {lines:?}");
+    assert!(second >= 1000 * 870, "{lines:?}");
     assert!(second <= both, "{lines:?}");
     assert!(second >= both - 5_000, "{lines:?}");
     assert!(none < 10_000, "{lines:?}");
@@ -508,17 +503,17 @@ fn a_second_captures_tail_stays_in_l_after_the_first_dies() {
 
 /// A define into a frame a closure has captured is charged as it grows the
 /// frame (#991, 4f.6b): `f`'s body closes over its frame, still empty, with
-/// its first definition's lambda, charging the frame at 200 B, and binding
-/// `a` makes the frame's scoped table, 372 B more, so 572 B at the first
+/// its first definition's lambda, charging the frame at 192 B, and binding
+/// `a` makes the frame's scoped table, 308 B more, so 500 B at the first
 /// reading, taken in `x`'s initializer. Five bindings land before the
 /// second, in `y`'s: `x` and `b` fill the table's capacity of 3, and `c`,
-/// the fourth binding, takes it to capacity 7, 356 B more (8 buckets
-/// against 4, at 89 B a bucket: `patina-core`'s `hash_table_bytes`), so 928
+/// the fourth binding, takes it to capacity 7, 292 B more (8 buckets
+/// against 4, at 73 B a bucket: `patina-core`'s `hash_table_bytes`), so 792
 /// B; `d` and `e` fit. Each is charged at the define, not booked at the
-/// next collection: with the charge dropped the figures read 200, 200 and
-/// 928. Once the frame is held by `keep` across a collection, the account
-/// holds it at what it holds, the figure after the defines. Measured 572,
-/// 928 and 928 B (debug and release, 2026-12-03), pinned on 64-bit, where
+/// next collection: with the charge dropped the figures read 192, 192 and
+/// 792. Once the frame is held by `keep` across a collection, the account
+/// holds it at what it holds, the figure after the defines. 500,
+/// 792 and 792 B, pinned on 64-bit, where
 /// the figures are `patina-core`'s pins.
 #[test]
 fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
@@ -546,7 +541,7 @@ fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
     #[cfg(target_pointer_width = "64")]
     assert_eq!(
         (captured, grown - captured),
-        (572, 356),
+        (500, 292),
         "the growth charged exactly: {lines:?}"
     );
     assert_eq!(held, grown, "held at what it holds: {lines:?}");
@@ -554,12 +549,11 @@ fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
 
 /// #637's remainder: a loop of closures over wide frames is bounded. Each
 /// call's frame binds ten parameters under their scopes, its table grown
-/// past capacity 3 and 7 to 14, 16 buckets, so 200 + 16 × 89 + 16 = 1,640 B
+/// past capacity 3 and 7 to 14, 16 buckets, so 192 + 16 × 73 + 16 = 1,376 B
 /// (`patina-core`'s `frame_bytes_of_a_ten_parameter_frame`), and each
 /// closure is charged it, where #637's estimate charged 572; a closure costs
-/// 16 B more since 5c.5, 72 before. Measured: 165.9 MB over the 100,000
-/// calls, about 1,660 B a call, 19 collections, and 6.5 MB of frames held
-/// after, less than one interval's (debug, 2026-12-23). The frames let go are
+/// 16 B more since 5c.5, 72 before. About 1,400 B a call over the
+/// 100,000 calls, and the frames held after are less than one interval's. The frames let go are
 /// external bytes since 5c.11 (#1055), so `bytes-reclaimed` is the closures'
 /// own 16 B each.
 #[test]
@@ -568,7 +562,7 @@ fn a_wide_frame_closure_churn_is_bounded() {
     let workload = "(define (wide a b c d e f g h i j) (lambda () (+ a j)))
 (let loop ((i 0)) (when (< i 100000) (wide i 1 2 3 4 5 6 7 8 9) (loop (+ i 1))))";
     let r = run(&["--tree-walker"], workload);
-    assert!(r.allocated > CALLS * 1_500, "{r:?}");
+    assert!(r.allocated > CALLS * 1_300, "{r:?}");
     assert!(r.collections >= r.allocated / FLOOR / 2, "{r:?}");
     assert!(r.reclaimed > CALLS * 16 * 9 / 10, "{r:?}");
     assert!(r.committed < 4 * FLOOR, "{r:?}");
@@ -577,14 +571,13 @@ fn a_wide_frame_closure_churn_is_bounded() {
 
 /// #637's remainder: a frame ten closures share is charged once. Of two
 /// loops of 20,000 calls, `ten` makes ten closures over each call's frame
-/// and `one` one: each call charges its frame once, 572 B, and the nine
+/// and `one` one: each call charges its frame once, 500 B, and the nine
 /// extra closures add a handle each, 16 B since 5c.5 (#1055), and a pair
 /// each, so the difference lies between 9 × 16 B and 9 × 300 B a call; a frame charged per closure
-/// would add 9 × 572 B a call more, above the upper bound. And the frame is
+/// would add 9 × 500 B a call more, above the upper bound. And the frame is
 /// charged, not only charged no more than once: `one` allocates over
-/// 572 + 16 B a call, which a closure charged its handle alone falls under.
-/// Measured: 517 B a call apart, `one` 638 B a call (debug, 2026-12-22),
-/// from 870 and 688 while a closure was a 72 B slot.
+/// 500 + 16 B a call, which a closure charged its handle alone falls under.
+/// Measured: 517 B a call apart (debug, 2026-12-22).
 #[test]
 fn a_frame_ten_closures_share_is_charged_once() {
     const CALLS: u64 = 20_000;
@@ -597,7 +590,7 @@ fn a_frame_ten_closures_share_is_charged_once() {
     let one = "(define (one x) (list (lambda () x)))
 (let loop ((i 0)) (when (< i 20000) (one i) (loop (+ i 1))))";
     let (r10, r1) = (run(&["--tree-walker"], &ten), run(&["--tree-walker"], one));
-    assert!(r1.allocated > CALLS * (572 + 16), "{r1:?}");
+    assert!(r1.allocated > CALLS * (500 + 16), "{r1:?}");
     let apart = r10.allocated - r1.allocated;
     assert!(apart > CALLS * 9 * 16, "{r10:?} {r1:?}");
     assert!(apart < CALLS * 9 * 300, "{r10:?} {r1:?}");

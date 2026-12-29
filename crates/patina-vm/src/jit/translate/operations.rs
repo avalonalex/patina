@@ -11,6 +11,7 @@ use crate::types::instruction::{TestOp, literal_operand};
 use cranelift_codegen::ir::MemFlagsData;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::types::F64;
+use patina_core::census::GC_CENSUS;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{GC_CHECK, Mutator, compiled as heap};
 
@@ -279,7 +280,7 @@ impl Translator<'_, '_> {
     /// where there are none left.
     pub(super) fn cons(&mut self, a: Reg, b: Reg, dst: Reg) {
         let (car, cdr) = (self.read(a), self.read(b));
-        if GC_CHECK {
+        if GC_CHECK || GC_CENSUS {
             let pair = self.help(helpers::cons as *const () as usize, &[car, cdr]);
             return self.write(dst, pair, Kind::Pair);
         }

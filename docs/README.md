@@ -65,7 +65,7 @@ When switching tools:
 | [VM_ISA.md](VM_ISA.md) | Instruction set architecture and semantics |
 | [VM_COMPILER.md](VM_COMPILER.md) | 2 pre-passes + 5-pass compiler pipeline |
 | [VM_RUNTIME.md](VM_RUNTIME.md) | VmState, execution loop, control primitives |
-| [VM_JIT.md](VM_JIT.md) | The compiled tier, behind the feature `jit`: how it works, its settings, how to change and test it |
+| [VM_JIT.md](VM_JIT.md) | The compiled tier (the JIT), on by default in the `patina` command: how it works, its settings, how to change and test it |
 | [VM_TESTING.md](VM_TESTING.md) | Testing layers and commands |
 
 ## Library bundling policy
@@ -145,7 +145,7 @@ What `patina-interpreter` exports, at its root unless a module is named:
 | `SharedHeap`, `new_shared_heap` | inside as names | a type of its own since 5a.0.6 (#1053), where it was an alias of `Rc<RefCell<Heap>>`: what it holds, the `HeapCell` it derefs to with that cell's `borrow()`, `try_borrow()` and `reach()`, what they answer, and `SharedHeap::downgrade`'s `WeakHeap` are raw. The cell was a `RefCell` until 5e.2 (#1057), which took its `borrow_mut()`: an allocation and a store go through `borrow()`, and only the driver and a teardown take the heap whole |
 | `TaggedValue`, `SourceLocation`, `SourceMap`, `CoreExpr`, `Arity`, `EvalError`, `RegisterError` | inside | |
 | `InterruptHandle`, `event` | inside | `event` defined in `patina-gc` since 5a.3 (#1053), and re-exported by core and here at the same name |
-| `HeapConfig` | inside | `new`, `from_env`, `try_from_env`, `max_stack` and `stack_cap`, `max_heap` and `heap_limit` (5e.7, #1057; `SizeError::variable` says which variable `try_from_env` could not read); defined in `patina-gc` since 5a.3 (#1053) and re-exported by core and here at the same names. `max_code` and `code_cap` (#1441), the limit of the VM's machine code, are outside the promise until the feature `jit` is the default. The `#[doc(hidden)]` `policy()` and the `HeapPolicy` it answers are raw: nothing reads them before stage 7, which may reshape them (`PRD/GC_PRD.md` §9) |
+| `HeapConfig` | inside | `new`, `from_env`, `try_from_env`, `max_stack` and `stack_cap`, `max_heap` and `heap_limit` (5e.7, #1057; `SizeError::variable` says which variable `try_from_env` could not read); defined in `patina-gc` since 5a.3 (#1053) and re-exported by core and here at the same names. `max_code` and `code_cap` (#1441), the limit of the VM's machine code, are outside the promise while the feature `jit` is one that a host has to ask for. The `#[doc(hidden)]` `policy()` and the `HeapPolicy` it answers are raw: nothing reads them before stage 7, which may reshape them (`PRD/GC_PRD.md` §9) |
 | `ExternalAccounter` | inside, `new` raw | `new` takes the raw `ExternalBytes`; a host's accounter comes from `external_bytes()` |
 | `LexError`, `ParseError`, `DesugarError`, `Lexer`, `Parser` | inside | |
 | `Desugarer` | raw | |

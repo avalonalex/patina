@@ -137,7 +137,7 @@ jobs:
     # byte-identical to GC-off, exit 0, print its SRFI 64 summary, and have
     # collected. The script fails the step otherwise.
     - name: Zeal-major lane vs GC-off, both backends
-      run: ./scripts/run_gc_zeal.sh target/release/patina major
+      run: PATINA_JIT=off ./scripts/run_gc_zeal.sh target/release/patina major
     # Under zeal the pending flag is raised again before a collection
     # returns, so the VM has to be told a collection ran to let go of the code
     # it freed (#338); these tests fail if it is not.

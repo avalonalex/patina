@@ -298,6 +298,26 @@ fn main() {
         process::exit(1);
     }
 
+    // `PATINA_JIT` likewise: the VM panics on a value it does not know.
+    if !opts.use_tree_walker
+        && let Some(asked) = std::env::var_os("PATINA_JIT")
+    {
+        let known: &[&str] = if cfg!(feature = "jit") {
+            &["", "on", "off", "eager"]
+        } else {
+            &["", "off"]
+        };
+        if !known.iter().any(|value| asked == *value) {
+            let values = if cfg!(feature = "jit") {
+                "the values are on, off and eager"
+            } else {
+                "this build has no compiled tier (feature `jit`), so it can only be off"
+            };
+            eprintln!("Error: PATINA_JIT={}: {values}", asked.to_string_lossy());
+            process::exit(1);
+        }
+    }
+
     // Tracing is a VM instrument (`patina_vm::tracer`), so the two flags
     // together cannot both be honoured. Saying so beats running the other
     // backend and reporting nothing, which is what silently dropping one of
@@ -616,6 +636,8 @@ fn print_help() {
     eprintln!("                       before the built-in defaults");
     eprintln!("  PATINA_ALLOW_R6RS    Same as --allow-r6rs when set to anything but 0");
     eprintln!("  PATINA_ISOLATED_LIBRARIES  Same as --isolated-libraries when set to 1");
+    eprintln!("  PATINA_JIT=off       Interpret everything. Otherwise the VM turns what runs");
+    eprintln!("                       often into machine code");
     eprintln!();
     eprintln!("If FILE is provided, run it as a script. A program that reports an error");
     eprintln!("exits non-zero, with or without -k, even if it later calls (exit 0).");

@@ -1,7 +1,7 @@
 # Patina VM: The Compiled Tier
 
-**Status:** merged ([#1441](https://github.com/avalonalex/patina/issues/1441)), behind the Cargo feature `jit`, which is
-off by default. On arm64 (macOS and Linux) and x86-64 Linux.
+**Status:** on by default in the `patina` command since 2026-12-28 ([#1441](https://github.com/avalonalex/patina/issues/1441)).
+A host asks for it with the Cargo feature `jit` of `patina-vm`. On arm64 (macOS and Linux) and x86-64 Linux.
 **See also:** [VM_RUNTIME.md](./VM_RUNTIME.md) §3 for the interpreter's loop, [TEST_ORGANIZATION.md](./TEST_ORGANIZATION.md)
 for the test lanes, and [`PRD/JIT_PRD.md`](../PRD/JIT_PRD.md) for why it is as it is, what was measured, and what is
 planned.
@@ -26,7 +26,7 @@ So nothing outside the VM has to know that it exists. The collector, continuatio
 of the interpreter's.
 
 ```bash
-cargo build --release -p patina-repl --bin patina --features jit
+cargo build --release
 target/release/patina script.scm              # compiled once it is hot
 PATINA_JIT=off target/release/patina script.scm
 ```
@@ -127,7 +127,7 @@ compiled until some code goes.
 
 | Setting | Does |
 |---|---|
-| `--features jit` | Builds the tier. Without it, the variables below end the process unless they are empty or `off`, so that no test passes without the tier it asked for |
+| The feature `jit` | Builds the tier. The `patina` command has it unless it is built with `--no-default-features`; a host turns it on in `patina-vm`. Without it, the variables below end the process unless they are empty or `off`, so that no test passes without the tier it asked for |
 | `PATINA_JIT=on`, or unset | Compiles what is hot |
 | `PATINA_JIT=off` | Compiles nothing |
 | `PATINA_JIT=eager` | Compiles every body at its first entry, for tests. A body that Cranelift fails on ends the process |

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-23, repository `main` at `a8469135`. Line numbers quoted from other files are that revision's |
-| Status | **[V1](#v1), the interpreter's quick wins, is done: 1.39 times as fast (2026-12-26, [#1403]). The probe [J1](#j1) passed on the same day ([#1397]). [V2](#v2), the bytecode compiler, is done: 1.24 times as fast again (2026-12-27, [#1410]). [V3](#v3), the dispatch loop, is done: 1.53 times as fast again (2026-12-27, [#1422]). [V4](#v4), the runtime operations, is done, and with it the interpreter: 1.12 times as fast again, about 3 times in all (2026-12-27, [#1425]). The trial, [J2](#j2), passed (2026-12-27, [#1432]). [J3](#j3), the tier itself, is in the VM behind a feature that is off, 3.1 times as fast as the interpreter (2026-12-28, [#1441]).** Floats stay in the value word (the owner's ruling of that day on [K6](#74-what-gc-stage-6-was-to-do)). The tier stays off by default for now ([D8](#d8), the owner's of 2026-12-28), so [J4](#j4) has not started. All decisions in [§2](#2-owner-decisions) are taken. The study's prototypes, the probe and the trial's branch are throwaway |
+| Status | **[V1](#v1), the interpreter's quick wins, is done: 1.39 times as fast (2026-12-26, [#1403]). The probe [J1](#j1) passed on the same day ([#1397]). [V2](#v2), the bytecode compiler, is done: 1.24 times as fast again (2026-12-27, [#1410]). [V3](#v3), the dispatch loop, is done: 1.53 times as fast again (2026-12-27, [#1422]). [V4](#v4), the runtime operations, is done, and with it the interpreter: 1.12 times as fast again, about 3 times in all (2026-12-27, [#1425]). The trial, [J2](#j2), passed (2026-12-27, [#1432]). [J3](#j3), the tier itself, is in the VM, 3.1 times as fast as the interpreter (2026-12-28, [#1441]), and on by default in the `patina` command since that day ([D8](#d8)).** Floats stay in the value word (the owner's ruling of that day on [K6](#74-what-gc-stage-6-was-to-do)). Of [J4](#j4), the compile thread and the tuning on x86-64 are not started. All decisions in [§2](#2-owner-decisions) are taken. The study's prototypes, the probe and the trial's branch are throwaway |
 | When | After stage 5 of the garbage-collector redesign ([#647]), which closed on 2026-12-26. Each stage starts on the owner's word. [V1](#v1)'s two bug fixes went ahead of that ([#1215]) |
 | Takes over from | [`VM_OPTIMIZATION_ROADMAP.md`](VM_OPTIMIZATION_ROADMAP.md): its §10 (JIT) and §2 (flat encoding), and the parts of §4 and §5 that [V2](#v2) names |
 | Builds on | [`GC_PRD.md`](GC_PRD.md) §11.2, §13, §14 and stage 6, the collector's contract with compiled code. [§7](#7-fit-with-the-gc-plan) says what this plan uses, what it leaves out and what it asks to change |
@@ -53,9 +53,9 @@ in elapsed time. Effort is in engineer-weeks [I]. It gives sizes and order, not 
 | How would the JIT work? | The interpreter counts how often each procedure is entered. A hot one is cut into pieces that end at calls, and Cranelift turns each piece, bytecode by bytecode, into machine code. That code works on the VM's own frames and jumps from procedure to procedure, so the native stack does not grow. It tests everything it relies on; when a test fails, it hands over to the interpreter at that bytecode | [§5](#5-design-of-the-compiled-tier) |
 | Why Cranelift, and what speaks against it? | It is written in Rust and has guaranteed tail calls on both processors. But it compiles slowly: 25–50 µs a bytecode in the project nearest to ours, though only 6–12 in our probe. That project and another Scheme in Rust both left it for templates, in October and December 2026 | [§4](#4-prior-art-and-the-choice-of-cranelift), [§6](#6-using-cranelift) |
 | What does the GC work have to change? | Little. The plan's frames suit compiled code, and this plan needs less than the contract offers. It asks for nine changes, and gives the rest of stage 6 new owners | [§7](#7-fit-with-the-gc-plan) |
-| When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), and the trial, [J2](#j2), are done, and so is [J3](#j3), the tier behind a feature that is off (2026-12-28, [#1441]). [J4](#j4), on by default, is not started: the tier stays off for now ([D8](#d8)) | [§9](#9-stages) |
+| When can it start? | It has: the interpreter's four stages, [V1](#v1) to [V4](#v4), and the trial, [J2](#j2), are done, and so is [J3](#j3), the tier (2026-12-28, [#1441]). It is on by default in the `patina` command ([D8](#d8)). The rest of [J4](#j4), a compile thread and tuning on x86-64, is not started | [§9](#9-stages) |
 | What does it cost? | 11–18 weeks for the interpreter, which stand on their own, then 15–23 for the JIT and about 2–3 a year to keep it [I] | [§9](#9-stages) |
-| What must the owner decide, and when? | Nothing now. [D8](#d8), the last, was taken on 2026-12-28, as were GC decisions 20 and 25, which [J3](#j3) needed. [J4](#j4) starts on the owner's word | [§2](#2-owner-decisions) |
+| What must the owner decide, and when? | Nothing now. [D8](#d8), the last, was taken on 2026-12-28, as were GC decisions 20 and 25, which [J3](#j3) needed. The rest of [J4](#j4) starts on the owner's word | [§2](#2-owner-decisions) |
 
 **What each step buys.** Speed relative to today's VM:
 
@@ -105,11 +105,11 @@ decided.
 | [D1](#d1) | What comes first, the interpreter or the JIT? | **Decided 2026-12-27:** the interpreter, all four stages, then the JIT if its trial passes | [V2](#v2) |
 | [D2](#d2) | What is the JIT for, and what must the trial show? | **Decided 2026-12-26:** speed, 1.5 times over the interpreter of that day, and 1.35 without the call kernels | [J1](#j1) |
 | [D3](#d3) | May the loop use threaded dispatch? | **Decided 2026-12-27:** no, one readable `match` | [V3](#v3) |
-| [D4](#d4) | May Cranelift be fetched, and may it become a dependency? | **Decided 2026-12-26 and 2026-12-27:** yes to both. `patina-vm` depends on 0.135, its long-support line, behind a feature that is off | [J1](#j1), [J3](#j3) |
+| [D4](#d4) | May Cranelift be fetched, and may it become a dependency? | **Decided 2026-12-26 and 2026-12-27:** yes to both. `patina-vm` depends on 0.135, its long-support line, behind a feature that the `patina` command turns on | [J1](#j1), [J3](#j3) |
 | [D5](#d5) | May release builds stop filling new windows? | **Decided 2026-12-27:** yes, and each collection clears the unused part of the stack | [J2](#j2) |
 | [D6](#d6) | What becomes of GC stage 6? | **Decided 2026-12-26:** the probe and the trial replace it, and freeze nothing | GC 5f's closing |
 | [D7](#d7) | May the tier ship for arm64 alone? | **Decided 2026-12-27:** no, the trial must pass on x86-64 Linux too. A miss there alone comes back to the owner | [J2](#j2) |
-| [D8](#d8) | Is the JIT on by default? | **Decided 2026-12-28:** no, on the state of the code that day. It can be asked again | [J4](#j4) |
+| [D8](#d8) | Is the JIT on by default? | **Decided 2026-12-28:** yes, in the `patina` command; a host asks for it. Earlier that day it was no | [J4](#j4) |
 | [D9](#d9) | Does the GC plan wait for [V2](#v2)? | **Decided 2026-12-24:** no, [V2](#v2) follows GC stage 5 | GC 5e.4 |
 | [D10](#d10) | When may [V1](#v1)'s speed-ups merge? | **Decided 2026-12-24:** after GC stage 5's exit | GC 5e.4 |
 
@@ -191,7 +191,7 @@ The options:
 **First half decided 2026-12-26: yes.** Cranelift 0.135.12 and 0.138.2 were fetched for the probe.
 
 **Second half decided 2026-12-27, after the trial passed: (b),** as recommended. `patina-vm` depends on 0.135.12 behind
-the feature `jit`, which is off by default.
+the feature `jit`, which was off by default until [D8](#d8) turned it on in the `patina` command.
 
 <a id="d5"></a>**D5. May release builds stop filling new windows?** Every push now writes a harmless value into each
 register that is not an argument (`GC_PRD.md` §11.1). In the C model that takes nearly half of a compiled call:
@@ -267,9 +267,17 @@ there too ([`measurements.md`](study/jit/measurements.md#11-the-interpreter-on-x
 
 **Recommended: (b).**
 
-**Decided 2026-12-28: off by default, on the state of the code that day.** The tier stays behind the feature `jit`, which
-is off, as [J3](#j3) merged it. This is not (a): the question can be asked again, and [J4](#j4) says what would come
-before a change.
+**Decided 2026-12-28: on by default,** in the owner's words "let's turn jit on by default". Earlier that day it was to
+stay off for now. This is (b) without its 30 nights: the `patina` command is built with the tier, and a host asks for it
+with the feature `jit` of `patina-vm`. [JK7](#jk7) watches it from this day, and the nightly lanes go on.
+
+Compared before the change, on arm64 [P]: 3,000 random programs of the inline instructions, 418,485 answers, interpreted,
+compiled at once, compiled with every seventh test failing, and compiled with a collection every eight polls; and 4,500
+random programs of handlers, prompts, winds and continuations in the first three of these ways. No answer differed. All
+Rust tests ran with the tier on, and none found a wrong answer. Two things outside the tier had to follow it into every
+build. Cranelift turns on a layout of `smallvec` that makes frames and expressions 8 bytes smaller, so every build has it
+now, and the sizes that the heap's accounts pin do not depend on the feature. And a census build counts the pairs that
+compiled code makes.
 
 <a id="d9"></a>**D9. Does the GC plan wait for [V2](#v2)?** [V2](#v2) changes how the bytecode compiler assigns
 registers, and with that how often programs collect. Tests pin those counts. They are set twice either way: [V2](#v2)'s
@@ -742,7 +750,7 @@ hosted Macs do not enforce its protection [S], so only a real Mac could test it.
   states; the clear at each collection and the stack limit that follows the granted memory
   ([§7.3](#73-what-it-asks-to-change), items 1 and 4); and the zero that a capture writes over each return address
   ([§5.4](#54-calls-returns-and-tail-calls)). `unsafe` stays in the four crates that have it today.
-- **Three ways to switch it off:** build without the feature, `PATINA_JIT=off`, and `HeapConfig::max_code(0)` for
+- **Three ways to switch it off:** build without the feature (`--no-default-features` for the `patina` command), `PATINA_JIT=off`, and `HeapConfig::max_code(0)` for
   embedders. With another number that setting is the limit of the machine code, 8 MiB unless set. No variable sets it.
 - **Platforms.** arm64 on macOS and Linux, and x86-64 Linux. x86-64 macOS stays interpreted, since Apple is retiring it.
   Where the system refuses executable memory, the program runs interpreted and `(jit-stats)` says so.
@@ -962,8 +970,8 @@ test there is, and adds ways to force its rare paths.
 **Lanes.** Eager mode on arm64 macOS and on arm64 and x86-64 Linux; eager mode on a plain release build with
 `PATINA_GC_ZEAL=entry` and under GC stress, where the inline `cons` meets frequent collections; a build without the
 feature; an exit lane at n = 7 beside GC stress. That adds about 60 job-minutes [I] to the 116 of CI run 51444611562
-(`main` at `b17eea3f`; that day's runs took 106–122) [P]. Before the default changes ([D8](#d8)), 30 nights without a
-difference.
+(`main` at `b17eea3f`; that day's runs took 106–122) [P]. The plan was to see 30 nights without a
+difference before the default changed; the owner changed it earlier ([D8](#d8)).
 
 **As built** ([J3](#j3)'s eighth step): CI's job "Compiled tier" and three nightly lanes, which
 [`docs/TEST_ORGANIZATION.md`](../docs/TEST_ORGANIZATION.md) lists. Four things differ from the table. The count of
@@ -1009,7 +1017,7 @@ libraries (half a second for eighteen R7RS-large ones [P]) more than 2% slower i
 | <a id="j1"></a>**J1** | **The probe. Done 2026-12-26 ([#1397]), [JK1](#jk1) passed.** As planned: outside the repository, in one week; its x86-64 half on an unmerged branch. The C model's kernels, with the costs added that [§10](#10-kill-criteria-and-risks) says it leaves out, built through Cranelift 0.135 and 0.138 on both processors: `fib` and `tak`, each also with the entry one load away (for K7) and with Cranelift's ordinary calls and returns over the same frames (for K11); the loop; 64 return places; and floats in the three forms of [§5.7](#57-arithmetic-and-floats). And the time and memory it takes to compile the suite's hot bodies, which a throwaway script turns from `patina --dump` listings into Cranelift's form: right in size and shape only, because that code never runs. What [JK1](#jk1) reads comes first. On x86-64, a hosted machine, the C model runs beside it and the two are compared by time | 1 | [JK1](#jk1) | [D4](#d4), first half; [D2](#d2) |
 | <a id="j2"></a>**J2** | **The trial. Done 2026-12-27 ([#1432]), passed.** On a branch that is not merged. In order: the cost of entering and leaving; all 26 inline opcodes and the four helpers; captures that write zero return addresses; the suite, on arm64 and x86-64. It compares windows filled or not, and each result stored at once or at calls | 3–4 | [D2](#d2), on both processors ([D7](#d7)), read from the build that [J3](#j3) would merge: every result stored at once, windows as [D5](#d5) decides, compiled on the program's own thread; [JK3](#jk3), [JK4](#jk4). **Read: 3.44** on arm64 and 3.25 and 3.01 on x86-64; without the call kernels 3.11, 2.92 and 2.68. Runs of 0.1 s: 2.40 and 1.69 | [J1](#j1) with [JK1](#jk1) passed, [V2](#v2), [V3](#v3) or its refusal, [V4](#v4), GC 5e and 5f, [D2](#d2), [D5](#d5), [D7](#d7) |
 | <a id="j3"></a>**J3** | **The tier, merged and off by default,** behind the feature, in the steps [#1441] lists: code memory, helpers with checked classes, switches, statistics, test lanes, a document for readers. **Done 2026-12-28** | 8–12 | Eager lanes green, with the steady-state rows `eval-lambda` and `eval-redefine` among them; code bytes charged to the heap and shown in `(gc-stats)`; a host's `Leaf` primitive that allocates, called from compiled code, leaves the heap verifier clean; still at [D2](#d2)'s numbers; [JK5](#jk5), [JK6](#jk6). **Read: 3.12** on arm64 and 3.12 on x86-64; without the call kernels 2.85 and 2.82. About 3,645 lines; switched off, 0.004% more instructions. The other clauses are green | a passed trial, [D4](#d4), GC decisions 20 and 25 |
-| <a id="j4"></a>**J4** | **On by default.** A compile thread. Tuning on x86-64 | 3–6 | 30 clean nights, counted from the day the compile thread is in; still at [D2](#d2)'s numbers; no program over 3% slower than interpreted | [D8](#d8) |
+| <a id="j4"></a>**J4** | **On by default. Done 2026-12-28 ([D8](#d8)), before the rest of this stage and without its gate.** Not started: a compile thread; tuning on x86-64 | 3–6 | 30 clean nights, counted from the day the compile thread is in; still at [D2](#d2)'s numbers; no program over 3% slower than interpreted | [D8](#d8) |
 | <a id="j5"></a>**J5** | **Later, each with its own decision:** inlining and loops without calls, in the bytecode compiler, so both tiers gain; an inline barrier. One-load globals would come with GC row C, which is put off: they save 0.4% of instructions ([#1483]) | not priced | – | measurements from [J4](#j4) |
 
 **Total [I]:** 11–18 weeks for the interpreter and 15–23 for the JIT, then about 2–3 a year to keep it. Weeks have been
@@ -1026,7 +1034,7 @@ vectors and globals; with its fifth, calls between compiled procedures; with its
 variables, primitives and every other call. With its seventh, machine code goes with the code it was made from, has a
 limit and counts in the heap, and `(jit-stats)` reports it. Its eighth step added the test lanes of [§8](#8-testing) and
 [`docs/VM_JIT.md`](../docs/VM_JIT.md). That was the last. The owner decided on [D8](#d8) that day:
-the tier stays off by default for now.
+the tier stays off by default for now. Later the same day the owner turned it on, in the `patina` command.
 
 **What [J4](#j4) starts from: short runs on x86-64.** In runs of 0.1 s the tier makes the suite 1.75 times as fast there, but
 three programs are slower than interpreted: `maze` by 7%, `dynamic` by 6% and `compiler` by 5% (the medians of 15 rounds

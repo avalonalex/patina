@@ -98,17 +98,17 @@ jobs:
           - backend: vm-compiled
             flag: ''
             suite_timeout: 600
-            features: ',jit'
             jit: eager
     env:
-      PATINA_JIT: ${{ matrix.jit }}
+      # The first lane is the interpreter's.
+      PATINA_JIT: ${{ matrix.jit || 'off' }}
     steps:
     - uses: actions/checkout@v4
     - name: Install Rust
       run: rustup show
     - uses: Swatinem/rust-cache@v2
     - name: Build release with the stale-reference checks
-      run: cargo build --release -p patina-repl --bin patina --features patina-core/gc-check${{ matrix.features }}
+      run: cargo build --release -p patina-repl --bin patina --features patina-core/gc-check
     # The lane refuses a binary without the checks too; this says so before
     # the fetch.
     - name: Require the checks in the binary
@@ -192,9 +192,8 @@ jobs:
       matrix:
         include:
           - of: both backends
-          # Every body compiled (#1441).
+          # Every body compiled (#1441). The other compiles what a user's would.
           - of: 'VM, compiled'
-            features: --features jit
             flag: --jit eager
     steps:
     - uses: actions/checkout@v4
@@ -202,7 +201,7 @@ jobs:
       run: rustup show
     - uses: Swatinem/rust-cache@v2
     - name: Build release
-      run: cargo build --release -p patina-repl --bin patina ${{ matrix.features }}
+      run: cargo build --release -p patina-repl --bin patina
     - name: Steady-state lane, every row
       run: python3 scripts/run_steady_state.py ${{ matrix.flag }}
 

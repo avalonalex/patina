@@ -369,7 +369,8 @@ pub(super) unsafe extern "C" fn alloc_cell(
     word(caller.guard(|| Ok(Some(caller.heap().alloc_mutable_cell(value)))))
 }
 
-/// `Cons` in a check build, where core counts every object, and stamps it.
+/// `Cons` in a build where core has to see every object: a check build counts
+/// and stamps it, and a census build enters it in the census.
 ///
 /// # Safety
 /// As [`call_primitive`]'s.
