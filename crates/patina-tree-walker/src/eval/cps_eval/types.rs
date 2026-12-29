@@ -9,118 +9,128 @@
 
 use patina_core::DynamicWindRecord;
 use patina_core::Environment;
-use patina_core::Trace;
 use patina_core::cps_expr::CpsExpr;
 use patina_core::tagged_value::TaggedValue;
+use patina_core::{Trace, Trampoline};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 // ==================== Trampoline identity ====================
 //
 // A trampoline is one run of the step loop (`CpsEvaluator::run_trampoline`).
-// A captured continuation records the id of the trampoline its chain ends in
-// (`CpsContinuation::trampoline`), and a jump compares it with the current
-// one: the same trampoline resumes the chain in place; an enclosing one is
-// reached by parking the escape and unwinding the Rust stack through the
-// primitive; and one that has already returned has no primitive to return
-// to, so the nearest enclosing *form-level* run resumes it and its `Halt`
-// ends that run — which is what every implementation does when a form
-// re-enters a continuation captured by an earlier form, at the REPL or under
-// `load`, and what the outermost loop did here before trampolines had ids.
+// Runs nest: a primitive's callback is run by Rust code that a step of another
+// run called. A captured continuation names the run it was captured in
+// (`CpsContinuation::trampoline`), and a jump compares it with the current one:
+// the same run resumes the chain in place, and one further out is reached by
+// parking the escape and unwinding the Rust stack to it, through every primitive
+// whose callback is between. In place of a run that is over, another one resumes
+// the chain (`TrampolineGuard::resumes`).
 //
-// The kind is what makes that last rule land in the right place: a run that
-// is a form (a top-level form, or an expression `eval` runs on a run of its
-// own, which only a caller with no machine to hand it to does now) may end
-// early with a resumed chain's value; a run that is a primitive's callback
-// may not, because the primitive is waiting for the callback's value, so it
-// passes the escape up instead.
+// Where the chain ends is another question, and the chain answers it itself. A
+// form's ends the run that has resumed it, with the form's value: what every
+// implementation does when a form re-enters a continuation of an earlier form,
+// at the REPL or under `load`. A callback's ends at `ContValue::ReturnToRust`,
+// which gives the value to the Rust code that asked for it, or refuses.
 //
-// Thread-local, like the pending escape: both are properties of the running
-// trampolines, not of any value the steps thread.
+// Thread-local, like the pending escape: the running trampolines are no
+// property of any value the steps thread.
 thread_local! {
-    static ACTIVE_TRAMPOLINES: RefCell<Vec<(u64, TrampolineKind)>> = const { RefCell::new(Vec::new()) };
-    static NEXT_TRAMPOLINE: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+    static CURRENT_TRAMPOLINE: RefCell<Option<Rc<Trampoline>>> = const { RefCell::new(None) };
     static UNHANDLED_IN_CALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What a run of the loop is *for*, which decides what its `Halt` means.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum TrampolineKind {
-    /// A form: `Halt` is the form's value. A top-level form, or an
-    /// expression `eval` runs on a run of its own — only for a caller with
-    /// no machine to hand it to; `eval` itself runs its datum on the
-    /// trampoline it is on (`Step::Eval`, #477).
-    Form,
-    /// A primitive's callback: `Halt` is the value the primitive is waiting
-    /// for.
-    Callback,
-}
-
-/// Marks a trampoline active for as long as the guard lives — including when
-/// the loop leaves by `?`, which is how an escape unwinds through it.
-pub(super) struct TrampolineGuard {
-    id: u64,
-    kind: TrampolineKind,
-    outermost: bool,
-}
+/// Marks a trampoline as the current one for as long as the guard lives,
+/// including when the loop leaves by `?`, which is how an escape unwinds
+/// through it.
+pub(super) struct TrampolineGuard(Rc<Trampoline>);
 
 impl TrampolineGuard {
     pub(super) fn enter(kind: TrampolineKind) -> Self {
-        let id = NEXT_TRAMPOLINE.with(|next| {
-            let id = next.get();
-            next.set(id + 1);
-            id
+        let run = CURRENT_TRAMPOLINE.with_borrow_mut(|current| {
+            let caller = current.take();
+            Rc::clone(current.insert(Trampoline::new(kind, caller)))
         });
-        let outermost = ACTIVE_TRAMPOLINES.with(|active| {
-            let mut active = active.borrow_mut();
-            active.push((id, kind));
-            active.len() == 1
-        });
-        Self {
-            id,
-            kind,
-            outermost,
+        Self(run)
+    }
+
+    pub(super) fn kind(&self) -> TrampolineKind {
+        self.0.kind
+    }
+
+    /// The continuation of what this run is entered with, for a run whose value
+    /// Rust waits for.
+    pub(super) fn return_to_rust(&self) -> ContValue {
+        ContValue::ReturnToRust {
+            trampoline: Rc::clone(&self.0),
         }
     }
 
-    /// Whether this run is the one that resumes a parked escape to `target`.
+    /// Whether this run, the innermost, is the one that resumes a parked escape
+    /// to a continuation of `target`. If it is not, the escape unwinds this run
+    /// and asks the next one out.
     ///
-    /// Its own continuations, always. A continuation of a run that is still
-    /// on the stack below, never — the escape keeps unwinding to it. And one
-    /// of a run that has returned: yes if this run is a form (or the
-    /// outermost run, which has nothing above it to defer to), no if it is a
-    /// callback, whose primitive is owed a value of its own.
-    pub(super) fn resumes(&self, target: u64) -> bool {
-        self.id == target
-            || (!trampoline_is_active(target)
-                && (self.kind == TrampolineKind::Form || self.outermost))
+    /// The one it was captured in, while that is running. Once it is over:
+    ///
+    /// - A callback's place is taken by the run its primitive was called in. The
+    ///   call is over, but what is around it may not be: a second callback inside
+    ///   it that brings back a first one must not leave it (#1517).
+    /// - A form's is taken by the nearest form, or by the outermost run, which
+    ///   has nothing further out to leave the escape to.
+    pub(super) fn resumes(&self, target: &Rc<Trampoline>) -> bool {
+        let mut target = target;
+        while !self.is_inside(target) {
+            match (target.kind, &target.caller) {
+                (TrampolineKind::Callback, Some(caller)) => target = caller,
+                _ => return self.kind() == TrampolineKind::Form || self.0.caller.is_none(),
+            }
+        }
+        Rc::ptr_eq(target, &self.0)
+    }
+
+    /// Whether `run` is this run or one further out, and so still running.
+    fn is_inside(&self, run: &Rc<Trampoline>) -> bool {
+        let mut running = Some(&self.0);
+        while let Some(this) = running {
+            if Rc::ptr_eq(this, run) {
+                return true;
+            }
+            running = this.caller.as_ref();
+        }
+        false
     }
 }
 
 impl Drop for TrampolineGuard {
     fn drop(&mut self) {
-        ACTIVE_TRAMPOLINES.with(|active| {
-            let popped = active.borrow_mut().pop().map(|(id, _)| id);
-            debug_assert_eq!(popped, Some(self.id), "trampolines leave in LIFO order");
-        });
+        let left = CURRENT_TRAMPOLINE.replace(self.0.caller.clone());
+        debug_assert!(
+            left.is_some_and(|left| Rc::ptr_eq(&left, &self.0)),
+            "trampolines leave in LIFO order"
+        );
     }
 }
 
 /// The trampoline a capture or a jump is happening in.
-pub(super) fn current_trampoline() -> u64 {
-    ACTIVE_TRAMPOLINES.with(|active| active.borrow().last().map_or(0, |(id, _)| *id))
+///
+/// # Panics
+///
+/// Outside of any run: only a step captures or jumps.
+pub(super) fn current_trampoline() -> Rc<Trampoline> {
+    CURRENT_TRAMPOLINE
+        .with_borrow(Clone::clone)
+        .expect("a step runs on a trampoline")
 }
 
-/// Whether the trampoline with this id is still running — on the Rust
-/// stack below the current one, or the current one itself.
-pub(super) fn trampoline_is_active(id: u64) -> bool {
-    ACTIVE_TRAMPOLINES.with(|active| active.borrow().iter().any(|(active, _)| *active == id))
+/// Whether `run` is the current trampoline.
+pub(super) fn is_current_trampoline(run: &Rc<Trampoline>) -> bool {
+    CURRENT_TRAMPOLINE
+        .with_borrow(|current| (current.as_ref()).is_some_and(|current| Rc::ptr_eq(current, run)))
 }
 
-/// Whether the current trampoline is the outermost one — the one whose
-/// `Halt` ends the program rather than a form or a callback.
-pub(super) fn is_outermost_trampoline() -> bool {
-    ACTIVE_TRAMPOLINES.with(|active| active.borrow().len() == 1)
+/// Whether any trampoline is running: whether this is a step's work, or was
+/// asked for from outside.
+pub(super) fn on_a_trampoline() -> bool {
+    CURRENT_TRAMPOLINE.with_borrow(Option::is_some)
 }
 
 /// A callback's run has just returned a catchable error that every handler
@@ -143,6 +153,7 @@ pub(super) fn take_unhandled_in_callback() -> bool {
 // Defined in patina-core because `CpsContinuation` stores a `ContEnv`; see the
 // module docs there. Re-exported here so the evaluator keeps referring to them
 // unqualified.
+pub(super) use patina_core::TrampolineKind;
 pub(super) use patina_core::cont_value::{ContEnv, ContValue, PromptFrame};
 pub(super) use patina_core::handler_chain::HandlerChain;
 

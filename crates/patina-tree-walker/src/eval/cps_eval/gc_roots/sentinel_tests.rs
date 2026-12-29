@@ -71,7 +71,7 @@ fn stacks(heap: &Heap, s: &mut Sentinels, step: &'static str) -> Stacks {
                 original_cont: Box::new(ContValue::Halt),
             },
             wind_depth: 0,
-            trampoline: 0,
+            trampoline: patina_core::Trampoline::new(patina_core::TrampolineKind::Form, None),
             handlers: installed(
                 heap,
                 s.object(heap, label("prompt_stack: PromptFrame.handlers")),
@@ -253,7 +253,7 @@ fn every_evaluator_root_is_traced() {
             param: Rc::from("v"),
             env: env_holding(&shared, held),
             boundary: None,
-            trampoline: 0,
+            trampoline: patina_core::Trampoline::new(patina_core::TrampolineKind::Form, None),
             crosses_callback: false,
             dynamic_winds: vec![],
             prompt_stack: vec![],

@@ -20,7 +20,7 @@ use crate::cps_expr::CpsExpr;
 use crate::environment::{Environment, RC_COUNTS};
 use crate::handler_chain::HandlerChain;
 use crate::tagged_value::TaggedValue;
-use crate::{CpsContinuation, DynamicWindRecord, Trace};
+use crate::{CpsContinuation, DynamicWindRecord, Trace, Trampoline};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 use std::fmt;
@@ -266,6 +266,7 @@ impl ContValue {
                 } => cont,
                 ContValue::Captured(_)
                 | ContValue::Halt
+                | ContValue::ReturnToRust { trampoline: _ }
                 | ContValue::Jump {
                     entered: _,
                     value: _,
@@ -484,13 +485,13 @@ pub struct PromptFrame {
     /// this depth, and a delimited capture carries the records above it.
     #[trace(skip, reason = "a depth")]
     pub wind_depth: usize,
-    /// The trampoline the prompt was pushed in — see
+    /// The run of the step loop the prompt was pushed in — see
     /// [`CpsContinuation::trampoline`](crate::CpsContinuation::trampoline).
     /// An abort's landing is a jump to *this* trampoline, whatever trampoline
     /// the abort itself runs on: an abort from inside a primitive's callback
     /// to a prompt outside it must unwind through the primitive.
-    #[trace(skip, reason = "a trampoline id")]
-    pub trampoline: u64,
+    #[trace(skip, reason = "which run it is")]
+    pub trampoline: Rc<Trampoline>,
     /// The exception handlers in effect where the prompt was made: those its
     /// handler runs under, once an abort has landed (#922). The ones installed
     /// since are the part of the chain above this one, which a delimited capture
@@ -537,6 +538,19 @@ pub enum ContValue {
     Captured(Rc<CpsContinuation>),
     /// The halt continuation - returns final value
     Halt,
+    /// The end of what Rust asked for on a run of its own, a primitive's
+    /// callback nearly always: the value is the Rust caller's, which waits for
+    /// it beneath the run `trampoline`.
+    ///
+    /// Only that run can give it: once it is over its caller has gone on, or was
+    /// left, and Rust code cannot be gone back to. A continuation captured in the
+    /// callback can still bring the chain here later, and then the return is an
+    /// error a program can catch, raised where the primitive was called (#1517).
+    /// The VM has a frame in this place (`RefuseReturn`).
+    ReturnToRust {
+        #[trace(skip, reason = "which run it is")]
+        trampoline: Rc<Trampoline>,
+    },
     /// Special continuation for call-with-values
     /// When the producer returns, unpack its values and call the consumer
     CallWithValuesConsumer {
@@ -616,7 +630,7 @@ pub enum ContValue {
     /// declines re-enters the thunk through its `handler-k`, and the thunk
     /// then completes and the jump lands. They used to run on a nested
     /// trampoline with an empty environment, where a raise was fatal and a
-    /// re-entry after the nested frame had unwound reached its `Halt` and
+    /// re-entry after the nested frame had unwound reached its end and
     /// ended the program with the thunk's value.
     Jump {
         /// The record whose `before` thunk just ran and whose extent is now
@@ -804,7 +818,7 @@ mod level_tests {
             param: Rc::from("v"),
             env: Rc::clone(env),
             boundary: None,
-            trampoline: 0,
+            trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
             crosses_callback: false,
             dynamic_winds: vec![],
             prompt_stack: vec![],
@@ -1002,7 +1016,7 @@ mod level_tests {
             handler: TaggedValue::FALSE,
             cont: local(&frame(&global), &outside),
             wind_depth: 0,
-            trampoline: 0,
+            trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
             handlers: HandlerChain::EMPTY,
         });
         // Its frame, two levels inside the prompt, the prompt's own

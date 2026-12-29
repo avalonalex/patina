@@ -881,7 +881,7 @@ pub(crate) mod tests {
             param: Rc::from("v"),
             env,
             boundary: None,
-            trampoline: 0,
+            trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
             crosses_callback: false,
             dynamic_winds: vec![],
             prompt_stack: vec![],

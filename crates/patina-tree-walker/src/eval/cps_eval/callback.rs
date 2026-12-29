@@ -10,7 +10,10 @@
 //! resumable primitives hand their calls and datums to the machine itself.
 
 use super::CpsEvaluator;
-use super::types::{HandlerChain, PromptFrame};
+use super::application::EVAL_K;
+use super::types::{
+    ContEnv, HandlerChain, PromptFrame, StepResult, TrampolineGuard, TrampolineKind,
+};
 use crate::eval::error::EvalError;
 use patina_core::{DynamicWindRecord, Environment, Library, TaggedValue};
 use patina_primitives::ApplyContext;
@@ -117,7 +120,7 @@ impl<'a> CallbackContext<'_, 'a, '_> {
 fn unhandled_is_final(result: Result<TaggedValue, EvalError>) -> Result<TaggedValue, EvalError> {
     // A detached load has no primitive caller to consume the flag. Leaving
     // one set would make a later, unrelated call bypass its own handlers.
-    if super::types::current_trampoline() != 0 && result.as_ref().is_err_and(|e| e.is_catchable()) {
+    if super::types::on_a_trampoline() && result.as_ref().is_err_and(|e| e.is_catchable()) {
         super::types::mark_unhandled_in_callback();
     }
     result
@@ -204,13 +207,39 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         )]
         let (core_expr, literals) = expand_for_eval(evaluator, expr, env, self)?;
 
+        if let patina_core::CoreExprKind::Import { .. } = &core_expr.kind {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "[holds-nothing][no-driver] holds the expanded datum, not read after the \
+                          call, and its literals' pool, which roots itself; its loads run as \
+                          `load_scheme_library`'s below do"
+            )]
+            return self.eval_import(&core_expr, &literals, env);
+        }
+
+        // On a run of its own that ends as `apply_proc`'s does: the primitive
+        // waits for the value in Rust.
+        let tree = patina_ir::CpsTransformer::new(&literals).transform(&core_expr, &EVAL_K.into());
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback);
+        let initial = StepResult::Continue {
+            expr: Rc::new(tree),
+            env: Rc::clone(env),
+            param: None,
+            cont_env: ContEnv::new().insert(EVAL_K.into(), trampoline.return_to_rust()),
+            prompt_stack: self.prompt_stack.to_vec(),
+            dynamic_winds: self.dynamic_winds.to_vec(),
+            exception_handlers: self.exception_handlers,
+        };
         #[expect(
             clippy::disallowed_methods,
-            reason = "[holds-nothing] holds `core_expr`, the expanded datum, not read after the \
-                      call: the run roots the CPS tree it is entered with"
+            reason = "[holds-nothing][no-driver] holds the expanded datum, not read after the \
+                      call, and its literals' pool, which roots itself: the tree and copies of the \
+                      step's stacks move into the run, a `Callback` trampoline as `apply_proc`'s \
+                      is, which takes no driver and opens a `NoGcScope` (`run_steps`)"
         )]
-        let value = self.eval_core(&core_expr, literals, env);
-        value
+        let value = self.cps.run_trampoline(initial, None, trampoline);
+        drop(literals);
+        unhandled_is_final(value)
     }
 
     #[expect(
@@ -246,7 +275,7 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
 ///
 /// Bad syntax handed to `eval` is the caller's error, raised while the
 /// program runs — catchable, like the VM's path. Lowered here rather than
-/// inside `eval_cps_with`: below `unhandled_is_final` a catchable error is
+/// inside the run: below `unhandled_is_final` a catchable error is
 /// marked as having escaped a callback, and a `guard` around `eval` stops
 /// seeing it. A malformed template is refused by the desugar now (#445), so
 /// all that can fail in the lowering is a constructor missing from the
@@ -260,7 +289,7 @@ pub(super) fn expand_for_eval(
     let desugarer = patina_frontend::Desugarer::with_env(env.clone()).with_fs(evaluator.fs.clone());
     // The datum's literals, answered with the tree for the caller to keep
     // until the run holding its CPS tree roots it: to the run's end on a run
-    // of its own (`eval_cps_with`), and retired to the evaluator for a
+    // of its own (`eval_expr`), and retired to the evaluator for a
     // `Step::Eval` (`eval_step`; #705, #869).
     let literals = patina_core::LiteralPool::new(&evaluator.heap.borrow());
     #[expect(

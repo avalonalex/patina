@@ -416,6 +416,7 @@ impl<'a> CpsEvaluator<'a> {
         dynamic_winds: Vec<patina_core::DynamicWindRecord>,
         exception_handlers: types::HandlerChain,
     ) -> Result<TaggedValue, EvalError> {
+        let trampoline = types::TrampolineGuard::enter(types::TrampolineKind::Form);
         // Debug: show the CPS expression (enabled via RUST_LOG=patina_tree_walker::eval::cps_eval=debug)
         debug!(target: "patina_tree_walker::eval::cps_eval", input_expr = %expr, "CPS evaluation starting");
         let initial = StepResult::Continue {
@@ -427,27 +428,28 @@ impl<'a> CpsEvaluator<'a> {
             dynamic_winds,
             exception_handlers,
         };
-        let value = self.run_trampoline(initial, Some(&expr), types::TrampolineKind::Form);
+        let value = self.run_trampoline(initial, Some(&expr), trampoline);
         drop(literals);
         value
     }
 
     /// The step loop: run `initial` and every step after it until one
-    /// delivers to this trampoline's `Halt`.
+    /// ends this run with a value.
     ///
     /// One loop for every trampoline — a top-level form, a primitive's
-    /// callback, the `eval` primitive's expression — because they differ in
-    /// only two things, and both are decided here rather than by which copy
-    /// of the loop is running: which stacks the first step carries (the
-    /// caller's), and which continuations belong to this run
-    /// (`TrampolineGuard`). Until 2026-09-10 the nested runs had a loop of
-    /// their own with no escape arm, so the only continuation they could
-    /// resume was none, and the outermost loop resumed everything that
-    /// reached it — including chains that ended in a nested `Halt`, which it
-    /// then delivered as the program's value.
+    /// callback, code a host's primitive evaluates — because they differ in
+    /// only two things, and both are said by its arguments rather than by which
+    /// copy of the loop is running: which stacks and which end the first step
+    /// carries (the caller's), and which continuations belong to this run
+    /// (`trampoline`, which the caller has entered). Until 2026-09-10 the
+    /// nested runs had a loop of their own with no escape arm, so the only
+    /// continuation they could resume was none, and the outermost loop resumed
+    /// everything that reached it — including chains that ended in a nested
+    /// run, whose value it then delivered as the program's.
     ///
     /// `expr` is the expression an outermost run was entered with, rooted at
-    /// the safe point for its literals; a callback run has none.
+    /// the safe point for its literals; a callback's run has none, and does not
+    /// collect.
     ///
     /// Only the run that holds the carrier's driver collects (#702): a
     /// form's, entered from outside any run, takes it. Every other run is
@@ -467,9 +469,9 @@ impl<'a> CpsEvaluator<'a> {
         &self,
         initial: StepResult,
         expr: Option<&CpsExpr>,
-        kind: types::TrampolineKind,
+        trampoline: types::TrampolineGuard,
     ) -> Result<TaggedValue, EvalError> {
-        let result = self.run_steps(initial, expr, kind);
+        let result = self.run_steps(initial, expr, trampoline);
         self.evaluator.release_retired_pool();
         result
     }
@@ -479,10 +481,10 @@ impl<'a> CpsEvaluator<'a> {
         &self,
         initial: StepResult,
         expr: Option<&CpsExpr>,
-        kind: types::TrampolineKind,
+        trampoline: types::TrampolineGuard,
     ) -> Result<TaggedValue, EvalError> {
         let heap = &self.evaluator.heap;
-        let mut driver = match kind {
+        let mut driver = match trampoline.kind() {
             types::TrampolineKind::Form => GcDriver::acquire(heap),
             types::TrampolineKind::Callback => None,
         };
@@ -490,7 +492,6 @@ impl<'a> CpsEvaluator<'a> {
         let _nested = driver.is_none().then(|| NoGcScope::enter(heap));
         // The open `AssertNoGc` windows, checked at every poll (#624).
         let assert_no_gc = AssertNoGcCount::of(heap);
-        let trampoline = types::TrampolineGuard::enter(kind);
 
         let mut current_step = initial;
         let mut step_count = 0;
@@ -681,11 +682,10 @@ impl<'a> CpsEvaluator<'a> {
                 Err(e) if is_continuation_escape(&e) => {
                     // A jump parked its target and unwound to here. Whether
                     // this run resumes it is `TrampolineGuard::resumes`'s
-                    // call: its own continuation, or one whose run has
-                    // returned and this is the nearest form to end in its
-                    // place; otherwise the target's run is still below, and
-                    // the escape keeps unwinding — this loop is a
-                    // primitive's callback, and the primitive is abandoned
+                    // call: its own continuation, or one whose run is over and
+                    // whose place this one takes; otherwise that is a run
+                    // further out, and the escape keeps unwinding — this loop
+                    // is a primitive's callback, and the primitive is abandoned
                     // by the `?` its caller put on this call. A jump inside
                     // its own trampoline never gets here:
                     // `jump_to_continuation` resumes those in place.
@@ -694,7 +694,7 @@ impl<'a> CpsEvaluator<'a> {
                             "ContinuationEscape without pending data".to_string(),
                         ));
                     };
-                    if !trampoline.resumes(k.trampoline) {
+                    if !trampoline.resumes(&k.trampoline) {
                         self.evaluator.set_pending_escape(value_tagged, k);
                         return Err(EvalError::ContinuationEscape);
                     }
@@ -888,8 +888,8 @@ pub fn eval_cps(
 }
 
 /// [`eval_cps`], on a trampoline that starts under the given dynamic
-/// environment, for library initialization or an embedding callback. The
-/// pool goes with the run, as [`eval_cps`]'s does (#869).
+/// environment, for a form of a library's body. The pool goes with the run, as
+/// [`eval_cps`]'s does (#869).
 #[expect(
     clippy::disallowed_methods,
     reason = "[may-collect][holds-nothing] the run may collect when it is outermost. Holds \
@@ -1254,7 +1254,11 @@ mod tests {
         collect_for_tests(&evaluator.heap, &[&evaluator]);
 
         let answer = cps
-            .run_trampoline(step, None, types::TrampolineKind::Form)
+            .run_trampoline(
+                step,
+                None,
+                types::TrampolineGuard::enter(types::TrampolineKind::Form),
+            )
             .expect("runs");
         assert_eq!(answer, pair, "the step answers the pair it quoted");
         assert_still_the_pair(&evaluator, answer);
@@ -1301,7 +1305,8 @@ mod tests {
             assert_eq!(registered(), before + 1, "one pool retired");
             last = Some(step);
         }
-        cps.run_trampoline(last.expect("made"), None, types::TrampolineKind::Form)
+        let trampoline = types::TrampolineGuard::enter(types::TrampolineKind::Form);
+        cps.run_trampoline(last.expect("made"), None, trampoline)
             .expect("runs");
         assert_eq!(registered(), before, "released as the run returns");
     }

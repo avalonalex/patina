@@ -7,6 +7,36 @@ use crate::environment::Environment;
 use crate::handler_chain::HandlerChain;
 use crate::tagged_value::TaggedValue;
 
+/// One run of the tree-walker's step loop: a trampoline.
+///
+/// A run is told from the others by its address (`Rc::ptr_eq`), and is held by
+/// the continuations captured in it, so it can be named after it is over.
+#[derive(Debug)]
+pub struct Trampoline {
+    /// What the run is for.
+    pub kind: TrampolineKind,
+    /// The run it was entered from, in one step of it; `None` for the outermost.
+    pub caller: Option<Rc<Trampoline>>,
+}
+
+impl Trampoline {
+    /// A run of its own, entered from `caller`.
+    pub fn new(kind: TrampolineKind, caller: Option<Rc<Trampoline>>) -> Rc<Self> {
+        Rc::new(Trampoline { kind, caller })
+    }
+}
+
+/// What a run of the tree-walker's step loop is for, which says who goes on when
+/// it is over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TrampolineKind {
+    /// A form: a top-level one, or one of a library's body. The next form goes on.
+    Form,
+    /// What Rust asked for and waits for the value of: a primitive's callback, or
+    /// code it has evaluated (`ApplyContext::eval_expr`). Its caller goes on.
+    Callback,
+}
+
 /// A captured CPS continuation
 ///
 /// In CPS, a continuation represents "what to do with a value". When captured
@@ -50,36 +80,26 @@ pub struct CpsContinuation {
     #[trace(skip, reason = "a prompt id")]
     pub boundary: Option<u64>,
 
-    /// The trampoline this continuation's chain ends in.
+    /// The run of the step loop this continuation was captured in, or for an
+    /// abort's landing the one its prompt was pushed in.
     ///
-    /// A chain ends at a `Halt`, and a `Halt` means one of two things: the
-    /// program is over, or a Rust primitive's callback has returned and the
-    /// primitive continues. The tree-walker runs a callback on a nested
-    /// trampoline, so a continuation captured inside one returns *to that
-    /// trampoline*, and invoking it anywhere else has no primitive to return
-    /// to. This is the field the jump reads: the same trampoline resumes the
-    /// chain in place, an enclosing one is unwound to through the primitive
-    /// (the escape), and one that has already returned is an error. It is
-    /// what the VM's frame-depth test in `across_reentry` answers there —
+    /// This is the field a jump reads: the same run resumes the chain in
+    /// place, and one further out is reached by unwinding the Rust stack to it,
+    /// through the primitives whose callbacks are between (the escape). In place
+    /// of a run that is over another one resumes the chain
+    /// (`TrampolineGuard::resumes` in the tree-walker). The VM asks its frames;
     /// here a continuation is not a stack, so the answer is recorded.
-    ///
-    /// Every outermost trampoline shares the id `0`: a continuation captured
-    /// in one top-level form and invoked from a later one resumes the rest
-    /// of its own form and then falls through to the next, which is what
-    /// every implementation does at the REPL.
-    #[trace(skip, reason = "a trampoline id")]
-    pub trampoline: u64,
+    #[trace(skip, reason = "which run it is")]
+    pub trampoline: Rc<Trampoline>,
 
     /// A composable continuation whose captured region crosses a primitive's
-    /// callback: the abort ran inside the callback, the prompt sits outside
-    /// it, so the chain from the abort point reaches the callback's `Halt`
-    /// before it reaches the prompt's boundary — the "return to the
-    /// primitive, which then continues" between the two is Rust stack, not
-    /// a continuation. Resuming it would run the rest of the callback and
-    /// then end whatever run it was resumed in. The tree-walker refuses it
-    /// instead. The VM, whose callbacks run on the same machine, resumes
-    /// such a region, and refuses where the callback returns with no
-    /// primitive to take its value (#1048).
+    /// callback: the capture ran inside the callback, the prompt sits outside
+    /// it, so the chain reaches the callback's end (`ContValue::ReturnToRust`)
+    /// before it reaches the prompt's boundary — the "return to the primitive,
+    /// which then continues" between the two is Rust stack, not a continuation.
+    /// The tree-walker refuses to resume it. The VM, whose callbacks run on the
+    /// same machine, resumes such a region, and refuses where the callback
+    /// returns with no primitive to take its value (#1048).
     #[trace(skip, reason = "a flag")]
     pub crosses_callback: bool,
 

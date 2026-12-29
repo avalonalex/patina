@@ -177,7 +177,8 @@ fn exit_in_progress(
             | ContValue::ExceptionHandlerCleanup { original_cont }
             | ContValue::RaiseHandlerReturn { original_cont, .. } => conts.push(original_cont),
             ContValue::AbortLanding { cont, .. } => conts.push(cont),
-            ContValue::Halt | ContValue::PromptBoundary { .. } => {}
+            ContValue::Halt | ContValue::ReturnToRust { .. } | ContValue::PromptBoundary { .. } => {
+            }
         }
         for target in targets {
             if seen_targets.insert(Rc::as_ptr(target)) {

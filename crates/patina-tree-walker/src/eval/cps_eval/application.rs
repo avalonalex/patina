@@ -23,10 +23,11 @@ use patina_core::tagged_value::TaggedValue;
 use patina_core::{AssertNoGc, DynamicWindRecord, Environment, Procedure};
 use std::rc::Rc;
 
-/// The continuation variable a `Step::Eval`'s expression delivers its value
-/// to, bound to the primitive's `ResumePrimitive` continuation. Not a name
-/// the transform's gensyms (`k_N`) can take.
-const EVAL_K: &str = "%eval-k";
+/// The continuation variable an evaluated datum delivers its value to: bound,
+/// for a `Step::Eval`, to the primitive's `ResumePrimitive` continuation, and
+/// for `ApplyContext::eval_expr` to the return to Rust. Not a name the
+/// transform's gensyms (`k_N`) can take.
+pub(super) const EVAL_K: &str = "%eval-k";
 
 impl<'a> CpsEvaluator<'a> {
     /// Apply a CPS procedure (returns StepResult for trampolining)

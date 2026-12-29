@@ -701,7 +701,7 @@ fn continuation_holding(heap: &SharedHeap, value: TaggedValue) -> Rc<CpsContinua
         param: Rc::from("v"),
         env: env_holding(heap, value),
         boundary: None,
-        trampoline: 0,
+        trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
         crosses_callback: false,
         dynamic_winds: vec![],
         prompt_stack: vec![],
@@ -743,7 +743,7 @@ fn cps_continuation_fields() {
         param: Rc::from("v"),
         env: env_holding(&shared, env),
         boundary: None,
-        trampoline: 0,
+        trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
         crosses_callback: false,
         dynamic_winds: vec![wind_holding(&shared, before, after, wind_handler)],
         prompt_stack: vec![PromptFrame {
@@ -755,7 +755,7 @@ fn cps_continuation_fields() {
                 original_cont: Box::new(ContValue::Halt),
             },
             wind_depth: 0,
-            trampoline: 0,
+            trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
             handlers: prompt_handlers,
         }],
         exception_handlers: handlers,
@@ -883,6 +883,9 @@ fn cont_value_variants() {
     // The variants that hold no value, so that every variant is rooted here.
     let leaves = [
         ContValue::Halt,
+        ContValue::ReturnToRust {
+            trampoline: crate::Trampoline::new(crate::TrampolineKind::Callback, None),
+        },
         ContValue::PromptBoundary { id: 0 },
         ContValue::ExitLanding { status: 0 },
     ];

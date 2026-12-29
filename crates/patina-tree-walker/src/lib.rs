@@ -27,8 +27,8 @@
 #![expect(
     clippy::disallowed_macros,
     reason = "the crate's `thread_local!` statics, all in `cps_eval::types`: \
-              `ACTIVE_TRAMPOLINES`, `NEXT_TRAMPOLINE` and `UNHANDLED_IN_CALLBACK`, ids and flags \
-              of the running trampolines. Clippy takes this lint only at a crate root, so a new \
+              `CURRENT_TRAMPOLINE` and `UNHANDLED_IN_CALLBACK`, which hold no value: the running \
+              trampolines, and a flag of theirs. Clippy takes this lint only at a crate root, so a new \
               `thread_local!` in the crate goes on this list, which a test in \
               `reentry_lint_control.rs` holds to the crate's sources (#622)"
 )]

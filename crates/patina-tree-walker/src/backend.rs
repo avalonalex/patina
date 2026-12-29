@@ -598,4 +598,28 @@ mod tests {
         assert_eq!(eval_str(&backend, "(p)").unwrap().as_fixnum(), Some(5));
         assert_eq!(eval_str(&backend, "(q)").unwrap().as_fixnum(), Some(50));
     }
+
+    /// A call made from outside any form has a run of its own with nothing around
+    /// it, so what it brings back ends there. A form's continuation gives the
+    /// form's value; one of an earlier such call would return to Rust code that
+    /// has gone on, and is refused (#1517). It answered the later call.
+    #[test]
+    fn a_detached_call_can_resume_a_form_and_not_an_earlier_call() {
+        use patina_primitives::ApplyContext;
+        let backend = TreeWalker::new();
+        let evaluator = backend.evaluator();
+        eval_str(&backend, "(define k #f)").unwrap();
+        eval_str(&backend, "(+ 1 (call/cc (lambda (c) (set! k c) 1)))").unwrap();
+        let grab = "(lambda () (+ 1 (call/cc (lambda (c) (set! k c) 1))))";
+        let grab = eval_str(&backend, grab).unwrap();
+        let again = eval_str(&backend, "(lambda () (k 10))").unwrap();
+        let call = |proc| evaluator.apply_proc(proc, vec![]);
+        assert_eq!(call(again).unwrap().as_fixnum(), Some(11), "the form's");
+        assert_eq!(call(grab).unwrap().as_fixnum(), Some(2));
+        let refused = call(again).unwrap_err().to_string();
+        assert!(
+            refused.contains("returned after the primitive"),
+            "{refused}"
+        );
+    }
 }
