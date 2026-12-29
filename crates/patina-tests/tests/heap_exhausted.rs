@@ -16,6 +16,7 @@
 //! there is no safe point to raise from, is `heap_max_cli.rs`'s, in
 //! `patina-repl`.
 
+mod common;
 use patina_interpreter::{Backend, HeapConfig, Interpreter};
 
 /// The limit the rows run under. A 16th of it, 2 MiB, is the reserve.
@@ -192,7 +193,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         name: "in a procedure that Rust calls, where nothing collects",
-        program: "(import (prefix (only (patina internal lists) member) in-rust:))
+        program: "(import (prefix (only (test from-rust) member) in-rust:))
 (define (inside thunk) (in-rust:member 1 '(1) (lambda (a b) (thunk))))
 (define (large) (make-vector 100000000 0))
 (list (guard (e (#t (heap-exhausted? e))) (inside large))
@@ -243,9 +244,10 @@ fn config() -> HeapConfig {
 }
 
 fn on_both(program: &str) -> [(&'static str, String); 2] {
-    let vm = Interpreter::new_vm_with_config(&config());
+    let vm = common::with_calls_from_rust(Interpreter::new_vm_with_config(&config()));
     let vm = answer(&vm, program);
-    let tree_walker = Interpreter::new_tree_walker_with_config(&config());
+    let tree_walker =
+        common::with_calls_from_rust(Interpreter::new_tree_walker_with_config(&config()));
     [("vm", vm), ("tree-walker", answer(&tree_walker, program))]
 }
 

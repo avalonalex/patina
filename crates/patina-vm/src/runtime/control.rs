@@ -3470,8 +3470,8 @@ fn call_with_prompt(
     if let Some(result) = call_any(state, body, body_args, dst)? {
         // `truncate(prompt_idx)`, not `pop()`: the top of the stack is
         // not necessarily the frame this call pushed. A no-frame body
-        // can still re-enter the VM — `assoc` with a comparator that
-        // opens a prompt of its own, a parameter converter that does —
+        // can still re-enter the VM — a host's `assoc` with a comparator
+        // that opens a prompt of its own, a parameter converter that does —
         // and a prompt left above ours is what `pop()` would take,
         // closing someone else's and leaving this one live for the
         // next abort to land on.

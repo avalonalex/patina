@@ -197,19 +197,19 @@ fn the_after_thunks_run_on_the_way_out() {
 }
 
 /// A loop a primitive runs, beneath a `NoGcScope`, where collections stay
-/// deferred, still takes the interrupt: here `(patina internal lists)`'s
+/// deferred, still takes the interrupt: here `(test from-rust)`'s
 /// `member`, which calls its comparator from Rust on a nested loop.
 #[test]
 fn a_nested_loop_takes_it_too() {
     assert_both(
-        "(import (prefix (patina internal lists) internal:))
-         (internal:member 1 '(2) (lambda (a b) (let loop () (loop))))",
+        "(import (prefix (test from-rust) host:))
+         (host:member 1 '(2) (lambda (a b) (let loop () (loop))))",
         Interrupted,
     );
     assert_both(
-        "(import (patina interrupt) (prefix (patina internal lists) internal:))
+        "(import (patina interrupt) (prefix (test from-rust) host:))
          (guard (e ((interrupt? e) 'stopped))
-           (internal:member 1 '(2) (lambda (a b) (let loop () (loop)))))",
+           (host:member 1 '(2) (lambda (a b) (let loop () (loop)))))",
         Value("stopped".into()),
     );
 }

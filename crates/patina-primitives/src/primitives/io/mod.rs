@@ -197,14 +197,6 @@ pub(super) fn register(registry: &mut PrimitiveRegistry) {
         ports::close_output_port,
     ));
 
-    registry.register(PrimitiveFn::new_higher_order(
-        "scheme.base",
-        "call-with-port",
-        Arity::Exact(2),
-        "Calls proc with port, then closes the port.",
-        ports::call_with_port,
-    ));
-
     // EOF handling
     registry.register(PrimitiveFn::new_cx(
         "scheme.base",

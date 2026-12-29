@@ -27,12 +27,13 @@
 (import (scheme base) (srfi 64))
 
 ;; Two rows need a callback a *Rust* primitive runs — a nested run loop — and
-;; call the primitive under `call-with-port` for it, which is Scheme since
-;; #471 and would run no nested loop. See the same block in
+;; call the test driver's `call-with-port` for it: the standard one is Scheme
+;; since #471 and would run no nested loop. See the same block in
 ;; `cps-features.scm`.
 (cond-expand
-  (patina (import (rename (only (patina internal io) call-with-port)
-                          (call-with-port prim-call-with-port))))
+  ((library (test from-rust))
+   (import (rename (only (test from-rust) call-with-port)
+                   (call-with-port prim-call-with-port))))
   (else (define prim-call-with-port call-with-port)))
 
 (test-begin "guard")

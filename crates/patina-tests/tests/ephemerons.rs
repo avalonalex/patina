@@ -525,7 +525,7 @@ fn collects_at_its_call_with_safe_points_skipped() {
 
 /// Where collection is deferred, `(gc)` posts the collection and counts it
 /// in `deferred-collections`, as every `(gc)` posted before #639: inside a
-/// comparator that `(patina internal lists)`'s `member` calls from Rust, on a
+/// comparator that `(test from-rust)`'s `member` calls from Rust, on a
 /// nested loop, the pair stays whole; the outermost loop's next safe point
 /// runs the collection, and then it is broken.
 #[test]
@@ -534,7 +534,7 @@ fn gc_where_collection_is_deferred_posts_and_counts() {
     assert_program_eval_to(
         &format!(
             "{ONE_KEY}
-         (import (only (patina internal lists) member))
+         (import (only (test from-rust) member))
          (define (stat name) (cdr (assq name (gc-stats))))
          (define inside #f)
          (member 1 (list 1)

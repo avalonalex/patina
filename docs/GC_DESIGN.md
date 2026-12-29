@@ -4351,7 +4351,7 @@ body allocating 2 M 16-element vectors loaded through `environment`
 `deferral-max-bytes` of 304,054,326 and a peak footprint of 313 MB to 36
 collections, 181,824 and 15 MB; the tree-walker unchanged, 1 collection,
 304,055,377 and 313 MB. `libload-point-c` and the comparator test
-(`collection_inside_a_comparator_the_internal_member_calls`) still defer.
+(`collection_inside_a_comparator_that_rust_calls`) still defer.
 
 **The tree-walker's load stays deferred for good** (the owner's ruling of
 2026-12-01 on #977's Q3): its step holds the primitive's state, its
@@ -4568,8 +4568,8 @@ load windows covers, #836). CI's release GC lane runs them on its
 release build, the one build where only that check is compiled in. One test
 shows the deferral itself is load-bearing, on both backends:
 `gc_shared_tests!`'s
-`collection_inside_a_comparator_the_internal_member_calls`, whose
-comparator calls `(gc)` while `(patina internal lists)`'s `member` holds a
+`collection_inside_a_comparator_that_rust_calls`, whose
+comparator calls `(gc)` while a host's `member`, `(test from-rust)`'s, holds a
 list only its Rust locals reach. With the nested loops' deferral disabled,
 it fails on both. Until #784 `parameterize` over a procedure a program wrote
 was a second, while `%parameterize-swap!` called it from Rust and held its
@@ -4694,7 +4694,7 @@ that is safe:
 - the state is in the machine: a frame it pushed, `Step::Call` and
   `resume_stub`;
 - the call runs on a nested loop that defers: every `apply_proc` a primitive
-  makes from a machine's dispatch, a comparator `member`'s among them. What
+  makes from a machine's dispatch, which only a host's does since #1503. What
   defers it is the entry, not the route: the loop is entered with no driver
   (the VM's `run_apply_proc` and `execute_nested`, the tree-walker's
   `Callback` trampolines and a `Form` run that finds the driver held), so it

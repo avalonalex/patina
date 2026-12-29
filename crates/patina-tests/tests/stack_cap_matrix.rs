@@ -315,7 +315,9 @@ where
 }
 
 fn vm(cap: u64) -> Interpreter<VmBackend> {
-    Interpreter::new(VmBackend::with_config(HeapConfig::new().max_stack(cap)))
+    common::with_calls_from_rust(Interpreter::new(VmBackend::with_config(
+        HeapConfig::new().max_stack(cap),
+    )))
 }
 
 fn vm_zeal(cap: u64) -> Interpreter<VmBackend> {
@@ -547,9 +549,9 @@ fn a_reentry_refused_under_the_soft_limit_leaves_it_armed() {
 fn the_condition_reaches_a_handler_outside_a_nested_loop() {
     let got = answer(
         &vm(CAP),
-        "(import (prefix (only (patina internal lists) member) internal:))
+        "(import (prefix (only (test from-rust) member) host:))
 (guard (e ((stack-exhausted? e) (list 'kept-its-kind (error-object-irritants e))))
-  (internal:member 1 '(1) (lambda (a b) (deep 30000))))",
+  (host:member 1 '(1) (lambda (a b) (deep 30000))))",
     );
     assert_eq!(got, "(kept-its-kind (2097152))");
 }
@@ -561,10 +563,10 @@ fn the_hard_cap_inside_a_nested_loop_is_not_caught() {
     let interp = vm(CAP);
     let lost = answer(
         &interp,
-        "(import (prefix (only (patina internal lists) member) internal:))
+        "(import (prefix (only (test from-rust) member) host:))
 (guard (e (#t 'caught-the-hard-cap))
   (with-exception-handler
-    (lambda (e) (internal:member 1 '(1) (lambda (a b) (deep 30000))))
+    (lambda (e) (host:member 1 '(1) (lambda (a b) (deep 30000))))
     (lambda () (deep 30000))))",
     );
     assert!(lost.contains("ran out of room"), "{lost}");

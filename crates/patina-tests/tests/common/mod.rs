@@ -48,8 +48,11 @@
 
 use std::rc::Rc;
 
-use patina_core::{Environment, GcMode, OwnedEnvironment};
-use patina_interpreter::{Interpreter, InterpreterError, TreeWalkInterpreter, TreeWalker};
+use patina_core::{Cx, Environment, GcMode, OwnedEnvironment, Value};
+use patina_interpreter::{
+    ApplyContext, Arity, EvalError, HostPrimitives, Interpreter, InterpreterError, ResumableStart,
+    Step, TreeWalkInterpreter, TreeWalker,
+};
 use patina_runtime::Backend;
 use patina_vm::VmBackend;
 
@@ -165,7 +168,91 @@ pub fn tree_walker_interpreter_with_fs(
 
 fn tree_walker_interpreter_with(interp: TreeWalkInterpreter) -> TreeWalkInterpreter {
     interp.backend().add_library_search_path(test_lib_root());
+    with_calls_from_rust(interp)
+}
+
+/// `interp` with the library `(test from-rust)`: `member` and `assoc`, each with
+/// a comparator, and `call-with-port`, as a host writes one that calls the
+/// program from Rust (`ApplyContext::apply_in`) and waits in its own frame, on a
+/// nested loop. No primitive of Patina's that a program can reach calls back so
+/// (#471, #1503). Every interpreter the helpers below build has it.
+pub fn with_calls_from_rust<B: Backend + HostPrimitives>(
+    mut interp: Interpreter<B>,
+) -> Interpreter<B> {
+    let primitives: [(&str, usize, ResumableStart); 3] = [
+        ("member", 3, member_from_rust),
+        ("assoc", 3, assoc_from_rust),
+        ("call-with-port", 2, call_with_port_from_rust),
+    ];
+    for (name, arity, start) in primitives {
+        interp
+            .register_resumable(
+                &["test", "from-rust"],
+                name,
+                Arity::Exact(arity),
+                start,
+                never_resumed,
+            )
+            .expect("a host's primitive");
+    }
     interp
+}
+
+fn member_from_rust<'gc>(
+    cx: &mut Cx<'gc>,
+    ctx: &dyn ApplyContext,
+    args: &[Value<'gc>],
+) -> Result<Step<'gc>, EvalError> {
+    let mut rest = args[1];
+    while let Some((element, next)) = cx.try_pair(rest) {
+        if ctx.apply_in(cx, args[2], &[args[0], element])? != Value::FALSE {
+            return Ok(Step::Done(rest));
+        }
+        rest = next;
+    }
+    Ok(Step::Done(Value::FALSE))
+}
+
+fn assoc_from_rust<'gc>(
+    cx: &mut Cx<'gc>,
+    ctx: &dyn ApplyContext,
+    args: &[Value<'gc>],
+) -> Result<Step<'gc>, EvalError> {
+    let mut rest = args[1];
+    while let Some((entry, next)) = cx.try_pair(rest) {
+        if let Some((key, _)) = cx.try_pair(entry)
+            && ctx.apply_in(cx, args[2], &[args[0], key])? != Value::FALSE
+        {
+            return Ok(Step::Done(entry));
+        }
+        rest = next;
+    }
+    Ok(Step::Done(Value::FALSE))
+}
+
+/// The port is closed if the procedure returns, and not where it is left
+/// (R7RS 6.13.1).
+fn call_with_port_from_rust<'gc>(
+    cx: &mut Cx<'gc>,
+    ctx: &dyn ApplyContext,
+    args: &[Value<'gc>],
+) -> Result<Step<'gc>, EvalError> {
+    let port = cx
+        .get_port(args[0])
+        .ok_or_else(|| EvalError::TypeError("call-with-port: expected a port".to_string()))?;
+    let value = ctx.apply_in(cx, args[1], &[args[0]])?;
+    port.close();
+    Ok(Step::Done(value))
+}
+
+/// Each of the three is done in its first step.
+fn never_resumed<'gc>(
+    _: &mut Cx<'gc>,
+    _: &dyn ApplyContext,
+    _: Value<'gc>,
+    _: Value<'gc>,
+) -> Result<Step<'gc>, EvalError> {
+    unreachable!("it asks the machine for no call")
 }
 
 /// Evaluate `code` on both backends with **only the shipped tree** on the
@@ -216,7 +303,7 @@ pub fn vm_interpreter() -> Interpreter<VmBackend> {
 fn vm_interpreter_with(backend: VmBackend) -> Interpreter<VmBackend> {
     let interp = Interpreter::new(backend);
     interp.backend().add_library_search_path(test_lib_root());
-    interp
+    with_calls_from_rust(interp)
 }
 
 /// [`vm_interpreter`], collecting only when `(gc)` asks, whatever
@@ -1201,10 +1288,10 @@ macro_rules! gc_shared_tests {
         }
 
         #[test]
-        fn collection_inside_a_comparator_the_internal_member_calls() {
+        fn collection_inside_a_comparator_that_rust_calls() {
             // A Rust primitive that calls a procedure back runs it on a
             // nested loop (`ApplyContext::apply_in`) and keeps its own state
-            // in Rust locals meanwhile: here `(patina internal lists)`'s
+            // in Rust locals meanwhile: here `(test from-rust)`'s
             // `member` walks, with the program's comparator, a fresh list
             // that no root provider sees once the call's arguments have been
             // taken apart (the VM retires their registers at the call). The
@@ -1213,14 +1300,13 @@ macro_rules! gc_shared_tests {
             // the walk's next step reads the list whole. With the nested
             // loops' deferral gone, the collection runs with `member`'s
             // context live, and a check build panics there, before it frees
-            // the list. The internal library's `member` is called
-            // directly: `(scheme base)`'s is Scheme and calls its comparator
-            // as the machine calls any procedure (#471), and since #784 so
-            // does `parameterize` over a procedure a program wrote, which was
-            // this test's other half. This was a tree-walker test until #784.
+            // the list. That `member` is a host's: `(scheme base)`'s is
+            // Scheme and calls its comparator as the machine calls any
+            // procedure (#471), and since #784 so does `parameterize` over a
+            // procedure a program wrote, which was this test's other half.
             assert_gc_eval_to(
                 r#"
-                (import (patina debug) (only (patina internal lists) member))
+                (import (patina debug) (only (test from-rust) member))
                 (define (stat key) (cdr (assq key (gc-stats))))
                 (define inside '())
                 (define found
