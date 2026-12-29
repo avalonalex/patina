@@ -360,9 +360,10 @@ changed at random, by the thousand. Every rule asked about every value of a smal
 in. And days of attacks by somebody who wants to win. All of this exists for the prototype; the stage makes tools of it
 that others can run, and begins again when the parts are in their places. They are in
 [`scripts/typed/`](../scripts/typed/) now. Five rounds of attacks found about thirty
-ways past the checker, and all but one are repaired: a continuation that goes back into a definition stays a gap that
-[chapter 17](typed/TYPED_DESIGN.md#the-promise-exactly) names. The last round still found five, so nobody should say
-that there are no more.
+ways past the checker, and all are repaired. The last one, a continuation that goes back into a definition, came after
+the stage, with [#1490](https://github.com/avalonalex/patina/issues/1490). What untyped code does with a continuation
+stays a gap that [chapter 17](typed/TYPED_DESIGN.md#the-promise-exactly) names. Each round still found something, so
+nobody should say that there are no more.
 
 <a id="l1"></a>**L1. The library.** Type files for some of the libraries that Patina ships, the examples of the course
 in CI, and the course in `docs/`, after somebody who had not seen it has read it and done the exercises.
