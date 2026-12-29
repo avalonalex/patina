@@ -298,6 +298,18 @@ impl Mutator {
     /// which compiled code bumps for a pair (#1441).
     pub const BUFFER_OFFSETS: [u16; 2] = [0x00, 0x08];
 
+    /// The offset of the metadata table's bias, for the write barrier (§10).
+    pub const META_BIAS_OFFSET: u16 = std::mem::offset_of!(Mutator, meta_bias) as u16;
+
+    /// The offset of the store buffer's next free entry (§10).
+    pub const REMSET_CUR_OFFSET: u16 = std::mem::offset_of!(Mutator, remset_cur) as u16;
+
+    /// The offset of the store buffer's soft limit (§10).
+    pub const REMSET_SOFT_OFFSET: u16 = std::mem::offset_of!(Mutator, remset_soft) as u16;
+
+    /// The offset of the events the owner posted, 32 bits.
+    pub const PENDING_OFFSET: u16 = std::mem::offset_of!(Mutator, pending) as u16;
+
     /// The offset of the count of [`Self::ticks`], 32 bits.
     pub const TICKS_OFFSET: u16 = std::mem::offset_of!(Mutator, ticks) as u16;
 

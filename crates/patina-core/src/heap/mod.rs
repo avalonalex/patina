@@ -487,6 +487,10 @@ pub enum SpineEnd<V = TaggedValue> {
 /// ```
 #[derive(Debug)]
 pub struct Heap {
+    /// Whether the heap is generational: its stores run the write barrier
+    /// ([`Heap::store_word`], 7a on #1492). Fixed for its life.
+    generational: bool,
+
     /// The one symbol of each name interned (`heap/symbols.rs`).
     intern_table: HeapTable<symbols::InternTable>,
 
@@ -813,9 +817,12 @@ impl Heap {
         let (reservation, limits) = reservation::heap_reservation(config);
         let base = reservation.base().addr().get();
         let reservation_range = base..base + reservation.size();
-        let region = patina_gc::MarkRegion::with_reservation(reservation).unwrap_or_else(|error| {
-            panic!("patina: the heap's collector over its reservation: {error} (#1053)")
-        });
+        let mut region =
+            patina_gc::MarkRegion::with_reservation(reservation).unwrap_or_else(|error| {
+                panic!("patina: the heap's collector over its reservation: {error} (#1053)")
+            });
+        let generational = config.policy().generational;
+        region.set_generational(generational);
         let reservation_base = region.spaces().regions().reservation().base();
         // Bound before it is shared (D7 (a) on #1053): pairs are allocated
         // for it (5b.5, #1054).
@@ -832,6 +839,7 @@ impl Heap {
             region.spaces().set_protect_free_runs(true);
         }
         Self {
+            generational,
             instance: Rc::new(crate::instance::Instance::default()),
             intern_table: HeapTable::new(symbols::InternTable::new()),
             scope_sets,
@@ -1159,6 +1167,40 @@ impl Heap {
         }
     }
 
+    /// Store `value` into `slot`, a word of an object already made: the one
+    /// way there, past the write barrier (`PRD/GC_PRD.md` §10; 7a, #1492). On a
+    /// generational heap the first store of a heap value into a granule of an
+    /// old object logs the granule. A store as an object is made, and one of a
+    /// word that is no value, writes the slot itself.
+    #[inline(always)]
+    fn store_word(&self, slot: &patina_gc::HeapSlot, value: TaggedValue) {
+        if value.is_heap_pointer() && self.generational {
+            self.log_store(slot);
+        }
+        slot.store(value.to_word());
+    }
+
+    /// Out of line, so that a heap that is not generational pays for one test
+    /// (7a, #1492: with this inline, the VM's loop ran up to 1.7% more
+    /// instructions on one).
+    #[inline(never)]
+    fn log_store(&self, slot: &patina_gc::HeapSlot) {
+        self.spaces().log_store(&self.mutator, slot);
+    }
+
+    /// The collector's spaces.
+    ///
+    /// # Panics
+    ///
+    /// While a collection has the collector out ([`Heap::take_region`]).
+    #[inline(always)]
+    fn spaces(&self) -> &patina_gc::space::Spaces {
+        match self.region.as_ref() {
+            Some(region) => region.spaces(),
+            None => collector_out(),
+        }
+    }
+
     /// `bytes` new bytes of the small-object space in `lane`, or of the
     /// large-object space over 8 KiB: the address of an object's first
     /// word. Its caller writes every word before it makes one that names it.
@@ -1326,7 +1368,12 @@ impl Heap {
     /// The collector attributes of this heap (`patina_gc::attrs`, #699), fixed
     /// for its life.
     pub fn gc_attrs(&self) -> attrs::GcAttrs {
-        attrs::GcAttrs::non_moving(<layouts::CoreModel as patina_gc::ObjectModel>::LAYOUT)
+        let layout = <layouts::CoreModel as patina_gc::ObjectModel>::LAYOUT;
+        if self.generational {
+            attrs::GcAttrs::generational(layout)
+        } else {
+            attrs::GcAttrs::non_moving(layout)
+        }
     }
 
     /// The installed threshold: each count's limit, `usize::MAX` for one the

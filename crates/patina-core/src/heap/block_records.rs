@@ -221,8 +221,7 @@ impl Heap {
     pub(crate) fn store_cell(&self, cell: TaggedValue, value: TaggedValue, site: Site) {
         check_storable(value, "binding cell");
         crate::census::store(site, Some(cell), value);
-        self.record_slot(cell, GLOBAL_CELL, "binding cell")
-            .store(value.to_word());
+        self.store_word(self.record_slot(cell, GLOBAL_CELL, "binding cell"), value);
     }
 
     /// Re-point a binding record at `cell` (#834, `binding_record.rs`),
@@ -234,8 +233,10 @@ impl Heap {
             self.record_slot(cell, GLOBAL_CELL, "binding cell");
         }
         crate::census::store(Site::EnvRecordRepoint, Some(record), cell);
-        self.record_slot(record, BINDING_RECORD, "binding record")
-            .store(cell.to_word());
+        self.store_word(
+            self.record_slot(record, BINDING_RECORD, "binding record"),
+            cell,
+        );
     }
 
     /// A read-through record (#835), or a placeholder (#836), becomes a

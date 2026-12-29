@@ -273,6 +273,7 @@ fn a_heap_of_other_attributes_has_no_compiled_code() {
             },
             ..today
         },
+        GcAttrs::generational(today.layout),
         GcAttrs {
             initializing_stores_need_barrier: true,
             ..today
