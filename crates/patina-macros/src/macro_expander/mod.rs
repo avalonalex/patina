@@ -268,12 +268,37 @@ fn edit_scopes<'gc>(
         tv,
         |name, scopes| edit.affects(name, scopes),
         |scopes| match edit {
-            ScopeEdit::Flip => scopes.flip_scope(scope),
+            ScopeEdit::Flip => flipped(scopes, scope),
             ScopeEdit::AddToScoped | ScopeEdit::AddToBound(_) | ScopeEdit::AddToSame(_) => {
+                assert_newest(scopes, scope);
                 scopes.with_scope(scope)
             }
         },
     )
+}
+
+/// `scopes` with `scope` added, or taken off again.
+fn flipped(
+    scopes: &patina_runtime::ScopeSet,
+    scope: patina_runtime::ScopeId,
+) -> patina_runtime::ScopeSet {
+    assert_newest(scopes, scope);
+    scopes.flip_scope(scope)
+}
+
+/// Check, in a debug build, that an identifier at `scopes` has none newer than
+/// `scope`, which goes on it or comes off.
+///
+/// What a name means rests on that (`patina_core::scope_resolve`): the order in
+/// which an identifier's scopes were made has to be the order in which they
+/// were put on it. So a form's scope goes on the syntax in the form as it was
+/// when the form was entered, and on nothing that a later expansion makes.
+#[inline]
+fn assert_newest(scopes: &patina_runtime::ScopeSet, scope: patina_runtime::ScopeId) {
+    debug_assert!(
+        scopes.largest().is_none_or(|newest| *newest <= scope),
+        "{scope} is not the newest scope of an identifier at {scopes}"
+    );
 }
 
 /// The identifiers relinking renamed in the form being expanded (#837),
@@ -427,7 +452,7 @@ pub fn expand_macro_at_sites<'gc>(
         Some(stamp) => cx.rescope_identifiers_stamped(
             expanded,
             |_, _| true,
-            |scopes| scopes.flip_scope(macro_scope),
+            |scopes| flipped(scopes, macro_scope),
             stamp,
             &compiled_macro.name,
         ),
