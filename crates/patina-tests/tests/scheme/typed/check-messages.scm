@@ -381,7 +381,7 @@
          "   if a no is to say nothing, write / Nothing at the end of the type")
     (ann (lambda (x) (string? x)) (-> Any Boolean : (U String Symbol))))
   (says ("in (map string-length '(\"a\" b))"
-         "   string-length is (-> String Natural) and has to be (-> (U \"a\" 'b) B)"
+         "   string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> (U \"a\" 'b) B)"
          "   it takes String and may be given 'b")
     (map string-length '("a" b)))
   (says ("in (map string-ref '(\"a\" \"b\"))"
@@ -397,7 +397,7 @@
          "   it takes (Listof Any) and may be given Integer")
     (ann map (-> (-> Integer Integer) Integer Any)))
   (says ("in (ann string-length (-> String String))"      ; one can see what is wrong
-         "   string-length is (-> String Natural) and has to be (-> String String)")
+         "   string-length is (-> (s : String) (n : Natural where (= n (string-length s)))) and has to be (-> String String)")
     (ann string-length (-> String String)))
   ;; nobody has said what n is, and twice does not know it
   (says ("in ((twice (lambda (n) n)) 5)"
@@ -435,7 +435,7 @@
          "   5 has to be A")
     (ann (lambda (x) (if (string? x) 5 x)) (All (A) (-> A A))))
   (says ("in (both string-length vector-length \"a\")"
-         "   vector-length is (-> Vector Natural) and has to be (-> \"a\" Any)"
+         "   vector-length is (-> (v : Vector) (n : Natural where (= n (vector-length v)))) and has to be (-> \"a\" Any)"
          "   it takes Vector and may be given \"a\"")
     (let ((both (ann (lambda (f g x) (f x) (g x)) (All (A) (-> (-> A Any) (-> A Any) A Any)))))
       (both string-length vector-length "a")))

@@ -417,6 +417,24 @@
     (let loop ((i 0) (best #f))
       (if (= i 82) best (loop (+ i 1) (if (eqv? x i) (cons (quotient i 9) (remainder i 9)) best))))))
 
+;;; A procedure that says how long something is, handed on.
+(good "vector-length is handed on"
+  (: get (-> (-> (v : Vector) (n : Natural where (<= n (vector-length v)))) Vector Natural Any))
+  (define (get size v i) (if (< i (size v)) (vector-ref v i) 'none))
+  (list (get vector-length (vector 'a 'b) 1) (get vector-length (vector 'a 'b) 2))
+  (b none))
+(bad "a length that is only a number"
+  (: get (-> (-> (v : Vector) (n : Natural where (<= n (vector-length v)))) Vector Natural Any))
+  (define (get size v i) (if (< i (size v)) (vector-ref v i) 'none))
+  (get (lambda (v) 3) (vector 'a 'b) 2))
+(good "the sizes of all that has one"
+  (: with-both (All (A) (-> (-> (l : (Listof Any)) (n : Natural where (= n (length l))))
+                            (-> (s : String) (n : Natural where (= n (string-length s))))
+                            (-> (b : Bytevector) (n : Natural where (= n (bytevector-length b)))) A A)))
+  (define (with-both f g h x) (if (= (f '(1 2)) (g "ab") (h (bytevector 1 2))) x x))
+  (with-both length string-length bytevector-length 'done)
+  done)
+
 ;;; Constants below 0 are below 0.
 (refused "a constant that is no index"
   (: f (-> (x : -3) Any))
