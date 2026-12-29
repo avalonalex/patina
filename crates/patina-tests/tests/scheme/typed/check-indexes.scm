@@ -1,5 +1,5 @@
 ;; Loops and the numbers in them, for the checker of `(patina typed)` (#1311, chapter 11 of
-;; PRD/typed/TYPED_DESIGN.md): what stays true in every round, what is known of the result, and numbers that
+;; docs/TYPED_LIBRARY.md): what stays true in every round, what is known of the result, and numbers that
 ;; are handed on inside of pairs, lists and several values.  Each program runs as well.
 ;;
 ;; (good "name" form ... value)    is accepted and gives the value.  With (car 5) at its end it is

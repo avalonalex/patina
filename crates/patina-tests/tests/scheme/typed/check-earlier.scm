@@ -1,5 +1,5 @@
 ;; (patina typed): programs with conditions in their types that somebody has written against an
-;; earlier checker, the prototype in PRD/study/typed/tests.  Many of them once were accepted and wrong.
+;; earlier checker, see PRD/study/typed/README.md.  Many of them once were accepted and wrong.
 ;;
 ;; (good "name" form ... value)    is accepted and gives the value.  With (car 5) at its end it is
 ;;                                 refused: so the checker does not think that the end is never reached.

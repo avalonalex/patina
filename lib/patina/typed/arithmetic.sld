@@ -5,8 +5,7 @@
 ;;   (define answer (solve facts 1000))                 =>  (no . proof)
 ;;   (absurd? (conclusion (cdr answer) facts))          =>  #t
 ;;
-;; An experiment: until #1315 is finished, names here may change without notice.
-;; PRD/typed/TYPED_DESIGN.md explains the method in chapter 10.
+;; docs/TYPED_LIBRARY.md explains the method in chapter 10.
 (define-library (patina typed arithmetic)
   (import (scheme base))
   (export fixed just constant-of terms-of combine multiply factor     ; sums

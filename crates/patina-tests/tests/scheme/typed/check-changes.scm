@@ -1,4 +1,4 @@
-;; Things that change, chapter 7 of PRD/typed/TYPED_DESIGN.md (#1306): variables that are assigned,
+;; Things that change, chapter 7 of docs/TYPED_LIBRARY.md (#1306): variables that are assigned,
 ;; vectors, parameter objects, and what comes back through `call/cc`.
 ;;
 ;; (good form ... value)   is accepted and gives the value.  With (car 5) at its end it is refused:

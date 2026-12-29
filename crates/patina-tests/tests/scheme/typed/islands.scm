@@ -1,4 +1,4 @@
-;; `typed` and `use` of `(patina typed)`, chapter 16 of PRD/typed/TYPED_DESIGN.md (#1308).  Each
+;; `typed` and `use` of `(patina typed)`, chapter 16 of docs/TYPED_LIBRARY.md (#1308).  Each
 ;; typed form is an island: it knows standard Scheme, what stands in it, and what it takes from
 ;; other typed forms with `use`.  Things are found by their values, not by their names.
 ;;

@@ -1,5 +1,5 @@
 ;; Types that a program computes, for `(patina typed)` (#1313): (believe format ... by format-type).
-;; See PRD/typed/TYPED_DESIGN.md, chapter 13.  The checker asks the rule at each call.  Most of these
+;; See docs/TYPED_LIBRARY.md, chapter 13.  The checker asks the rule at each call.  Most of these
 ;; are about names: what a rule is shown and what it answers mean the same wherever the call is.
 ;;
 ;; (gives value form ...)       is a typed form that is accepted and gives this value.

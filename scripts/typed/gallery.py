@@ -16,7 +16,7 @@ complaint is most like the one about the program of the gallery.)  --right chang
 programs.  So this says what the random programs are worth.
 
 PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time
-(default 4).  See PRD/typed/TYPED_DESIGN.md, chapter 17."""
+(default 4).  See docs/TYPED_LIBRARY.md, chapter 17."""
 import concurrent.futures, json, os, re, subprocess, sys, tempfile
 from programs import here, root, scheme
 from refusals import copy_of_the_library, library

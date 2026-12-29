@@ -1,4 +1,4 @@
-;; Programs and libraries in files, chapter 19 of PRD/typed/TYPED_DESIGN.md (#1310): what
+;; Programs and libraries in files, chapter 19 of docs/TYPED_LIBRARY.md (#1310): what
 ;; `(patina typed files)` says to them.  The files are not on the disk, but in the test.
 ;; `crates/patina-repl/tests/typed_check.rs` has the same with real files and real libraries.
 ;;

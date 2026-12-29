@@ -1,5 +1,5 @@
 ;; Tests that a program defines, in the types of `(patina typed)` (#1313): (l where (sorted? l)).
-;; See PRD/typed/TYPED_DESIGN.md, chapter 12.  In each program `sorted?` is there before its forms.
+;; See docs/TYPED_LIBRARY.md, chapter 12.  In each program `sorted?` is there before its forms.
 ;;
 ;; (good "name" form ... value)    is accepted and gives the value.  With (car 5) at its end it is
 ;;                                 refused: so the checker does not think that the end is never reached.

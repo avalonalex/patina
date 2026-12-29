@@ -15,8 +15,8 @@ A program that goes well runs once more as real typed forms: it exports its proc
 called from outside with anything, or it is cut in two, and the second part uses the first, and
 something is defined again.  Then only the checker or a guard may complain.
 What the types of standard Scheme leave open, such as (exact +inf.0), is no failure: see chapter 19 of
-TYPED_DESIGN.md.  A program may stop by itself, run for ever, or need too much room.  That is no failure.  And a
-program that changes a constant is left out, because the checker does not look for that.
+docs/TYPED_LIBRARY.md.  A program may stop by itself, run for ever, or need too much room.  That is no
+failure.  And a program that changes a constant is left out, because the checker does not look for that.
 
 --seed=N          where the random numbers start (default 1).  The same seed makes the same
                   programs, and the time says how many of them.

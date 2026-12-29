@@ -6,7 +6,7 @@
 ;;; shapes.sld, is found by itself.  Libraries that a file imports are looked for beside it, in each
 ;;; FOLDER, and in the lib/ of this checkout.  The exit status is 0 if everything is accepted, 1 if
 ;;; something is refused, and 2 if there is no file to check.
-;;; PRD/typed/TYPED_DESIGN.md, chapter 19, says what `accepted` means.
+;;; docs/TYPED_LIBRARY.md, chapter 19, says what `accepted` means.
 (import (scheme base) (scheme process-context) (scheme write) (patina typed files))
 (define (folder-of file)                ; with the / at its end
   (let next ((n (string-length file)))

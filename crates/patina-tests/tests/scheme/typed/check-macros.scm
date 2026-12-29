@@ -1,4 +1,4 @@
-;; Programs that define macros, chapter 20 of PRD/typed/TYPED_DESIGN.md (#1307).  The checker puts
+;; Programs that define macros, chapter 20 of docs/TYPED_LIBRARY.md (#1307).  The checker puts
 ;; in the place of each use what it stands for, and looks at the program that comes out.
 ;;
 ;; (good form ... value)     is accepted, and gives the value.  So does the program without macros

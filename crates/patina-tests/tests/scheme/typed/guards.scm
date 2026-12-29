@@ -1,5 +1,5 @@
 ;; `(typed (export f ...) form ...)` of `(patina typed)`: what code gives to f that nobody has
-;; checked is looked at; chapter 16 of PRD/typed/TYPED_DESIGN.md (#1312).  sets.scm holds the guards
+;; checked is looked at; chapter 16 of docs/TYPED_LIBRARY.md (#1312).  sets.scm holds the guards
 ;; of many types against every value of a small world.
 ;;
 ;; (gives value e)              e has this value.

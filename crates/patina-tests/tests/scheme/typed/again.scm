@@ -1,5 +1,5 @@
 ;; Typed forms of `(patina typed)` one after the other, as at a prompt; chapter 16 of
-;; PRD/typed/TYPED_DESIGN.md (#1308).  What was checked before relies on what a name was then.  So
+;; docs/TYPED_LIBRARY.md (#1308).  What was checked before relies on what a name was then.  So
 ;; if the name is defined again, the new thing has to be good for the old code.  And a refused form
 ;; defines nothing, runs nothing, and changes nothing that the checker remembers.
 ;;

@@ -1,5 +1,5 @@
 ;; Conditions about values in the types of `(patina typed)`, and numbers that are known by them
-;; (#1311): (i : Natural where (< i n)).  See PRD/typed/TYPED_DESIGN.md, chapters 9 to 11.
+;; (#1311): (i : Natural where (< i n)).  See docs/TYPED_LIBRARY.md, chapters 9 to 11.
 ;;
 ;; (good "name" form ... value)    is accepted and gives the value.  With (car 5) at its end it is
 ;;                                 refused: so the checker does not think that the end is never reached.

@@ -1,6 +1,6 @@
 ;; What the checker of `(patina typed)` says (#1306): each complaint once, with all its words, in a
 ;; program that is as small as it can be.  (says (line ...) form ...) compares them.  Those
-;; about definitions are in definition-messages.scm.  Chapter 19 of PRD/typed/TYPED_DESIGN.md is
+;; about definitions are in definition-messages.scm.  Chapter 19 of docs/TYPED_LIBRARY.md is
 ;; about what helps.
 (import (scheme base) (scheme write) (srfi 64) (patina typed check) (patina typed core))
 

@@ -1,1 +1,0 @@
-(: vector-heap-sort! (All (A) (-> (-> A A Any) (Vectorof A) Natural * Void)))

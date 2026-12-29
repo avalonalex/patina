@@ -548,7 +548,7 @@ jobs:
   # release build and the oracles together. It takes them from the job above,
   # and is skipped where that one is.
   proof-library:
-    name: Proof library (manual and kernel)
+    name: Proof library (manual and kernel), and the course on types
     needs: suite-oracles
     runs-on: ubuntu-latest
     env:
@@ -574,6 +574,8 @@ jobs:
       run: python3 scripts/proof/check_document.py --all-hosts
     - name: Check the manual's table of rules
       run: python3 scripts/proof/which_rules.py --check=docs/PROOF_LIBRARY.md
+    - name: Check the examples and excerpts of the course on types
+      run: python3 -B scripts/typed/check-document.py --all-hosts
     - name: Attack the kernel
       run: python3 scripts/proof/check_kernel.py --jobs=4
 
@@ -582,7 +584,7 @@ jobs:
   # refuses something has a reason, and programs that nobody has written are
   # refused or do not fail. The seeds are fixed, so a faster runner only gets
   # further in the same programs. Longer runs are by hand: chapter 17 of
-  # PRD/typed/TYPED_DESIGN.md.
+  # docs/TYPED_LIBRARY.md.
   typed-library:
     name: Typed library (rules and random programs)
     if: >-

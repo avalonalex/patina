@@ -1,7 +1,7 @@
 ;;; The border.  (typed (export f ...) form ...) gives f ... to code that nobody has checked.  What
 ;;; comes in from there is looked at when it comes in.  What goes out has been checked; but a
 ;;; procedure lets more come in later, so it goes out in a wrapper.  So only the outside can be at
-;;; fault.  See chapter 16 of PRD/typed/TYPED_DESIGN.md.
+;;; fault.  See chapter 16 of docs/TYPED_LIBRARY.md.
 ;;;
 ;;; A guard for a type is (test . wrap).  (test v env) tells whether v is in the type, as far as one
 ;;; can see that without a call.  (wrap v env who) is what to pass on; wrap is #f where that is v

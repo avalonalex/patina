@@ -2,7 +2,7 @@
 ;;
 ;; A named type can contain itself, so a question about it can come back to itself.  Types of which
 ;; nothing but the name is known have rules of their own, and so have promises, and several values
-;; at once.  What chapter 2 of PRD/typed/TYPED_DESIGN.md says about its examples is asked here too.
+;; at once.  What chapter 2 of docs/TYPED_LIBRARY.md says about its examples is asked here too.
 
 (import (scheme base) (scheme write) (patina typed types) (srfi 64))
 

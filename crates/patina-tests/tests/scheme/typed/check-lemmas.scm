@@ -1,5 +1,5 @@
 ;; Lemmas for `(patina typed)` that are theorems of `(patina proof)` (#1313): a procedure that does
-;; nothing, and whose type is a fact about its arguments.  See PRD/typed/TYPED_DESIGN.md, chapter 15.
+;; nothing, and whose type is a fact about its arguments.  See docs/TYPED_LIBRARY.md, chapter 15.
 ;; What a lemma says and what its theorem proves have to be the same, and most of these are about names
 ;; that could mean one thing here and another one there.
 ;;

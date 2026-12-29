@@ -1,4 +1,4 @@
-;; Procedures and their calls, chapters 5 and 6 of PRD/typed/TYPED_DESIGN.md (#1306): what a call
+;; Procedures and their calls, chapters 5 and 6 of docs/TYPED_LIBRARY.md (#1306): what a call
 ;; needs, what a `lambda` learns from what is wanted, and what an `A` stands for.
 ;;
 ;; (good form ... value)   is accepted and gives the value.  With (car 5) at its end it is refused:

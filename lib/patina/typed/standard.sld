@@ -1,6 +1,6 @@
 ;; What the names in a program mean: for `typed`, in `(patina typed)` (#1304).  It needs nothing of
 ;; standard Scheme but the names, so it imports all of it, and it is kept small: some systems look
-;; through all names of a library when they compare two.  Chapter 16 of PRD/typed/TYPED_DESIGN.md
+;; through all names of a library when they compare two.  Chapter 16 of docs/TYPED_LIBRARY.md
 ;; explains it.
 (define-library (patina typed standard)
   (import (scheme base) (scheme case-lambda) (scheme char) (scheme complex) (scheme cxr)

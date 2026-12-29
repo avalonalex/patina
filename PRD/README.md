@@ -56,12 +56,12 @@ Full `syntax-case` with `syntax->datum`, `datum->syntax`. See
 mechanization evaluation transferred from Track H.
 
 ### Phase 4: Gradual Typing
-**Status**: Being built in stages, with a look back after the sixth. The first two are done, and there is a working prototype
+**Status**: Built, with types for ten of the bundled libraries. What could come later is in the plan
 
 `(patina typed)`: write a type above a procedure, and a checker reads the code before it runs. The notation is that of
 Typed Racket, and types can mention values, such as "an index below the length of this vector". It is library work in
 portable Scheme. It needs no `syntax-case`, as was thought before, and nothing from the VM. See the
-[plan](TYPED_PRD.md) and the [design](typed/TYPED_DESIGN.md), which is also a course on how type checkers work.
+[plan](TYPED_PRD.md) and the [manual](../docs/TYPED_LIBRARY.md), which is also a course on how type checkers work.
 
 ### Phase 5: Reactive Streams
 **Status**: Planned
@@ -93,10 +93,8 @@ PRD/
 │   └── README.md                      # Phase 2A completion and follow-ons
 ├── macro/
 │   └── SYNTAX_CASE_DESIGN.md           # Includes deferred mechanization (H5)
-├── typed/
-│   └── TYPED_DESIGN.md                 # How type checkers work, and the design of (patina typed)
 └── study/                              # Research records; study/gc/ backs GC_PRD.md, study/jit/ backs JIT_PRD.md,
-                                        # study/typed/ is the prototype of (patina typed)
+                                        # study/typed/ TYPED_PRD.md
 ```
 
 ## Deferred Ideas

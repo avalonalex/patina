@@ -12,11 +12,10 @@
 ;; what to expect of it, with `believe`.
 ;;
 ;; A library (a b) is looked for as a/b.sld, beside the program, where the library that wants it would
-;; be too, and in the `library-folders`.  It may be in one of them only.  Programs pay nothing for this: they need not even import
-;; `(patina typed)`.
+;; be too, and in the `library-folders`.  It may be in one of them only.  Programs pay nothing for
+;; this: they need not even import `(patina typed)`.
 ;;
-;; An experiment: until #1315 is finished, names here may change without notice.
-;; PRD/typed/TYPED_DESIGN.md explains it, in chapter 19.
+;; docs/TYPED_LIBRARY.md explains it, in chapter 19.
 (define-library (patina typed files)
   (import (scheme base) (scheme char) (scheme eval) (scheme file) (scheme read) (scheme write)
           (patina typed core) (patina typed standard) (patina typed check))

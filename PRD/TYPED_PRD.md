@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| Date | 2026-12-27, repository `main` at `d93e2101` |
-| Status | **Begun.** The stages up to [T8](#t8) are in `lib/` now: a program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes, and with tests of its own; a type can be computed at each call, and a theorem of `(patina proof)` can be a fact for the checker; `(typed (export f) ...)` looks at what other code gives to `f`; and [`check.scm`](../scripts/typed/check.scm) checks files. All decisions are made. The last one was [D4](#d4), on 2026-12-27, and on that day the owner lifted the limit on the size, too. [B1](#b1), which was to break all this, is done as well. Next is [L1](#l1), on the owner's word. For the other stages there is a design, and a prototype that runs |
-| Design | [`PRD/typed/TYPED_DESIGN.md`](typed/TYPED_DESIGN.md) is a course in how type checkers work, up to types that mention values, and the design of this one. This file says what is to be built, in which order, and what has to be decided |
-| Prototype | [`PRD/study/typed/`](study/typed/): the library, its tests, and what came of three other designs that were tried. (Their code was not kept) |
+| Date | 2026-12-28, repository `main` at `88b361e5` |
+| Status | **Built.** All stages up to [L1](#l1) are in `lib/`. A program can import [`(patina typed)`](../lib/patina/typed.sld), and gives a type line to what others use, also with conditions about numbers and sizes, and with tests of its own. A type can be computed at each call, and a theorem of `(patina proof)` can be a fact for the checker. `(typed (export f) ...)` looks at what other code gives to `f`, and [`check.scm`](../scripts/typed/check.scm) checks files. Ten of the libraries that Patina ships have types in files of their own. All decisions are made. One thing is open: no person has read the course as a learner. What could come [later](#later) waits until somebody wants it, and for the owner's word |
+| Manual | [`docs/TYPED_LIBRARY.md`](../docs/TYPED_LIBRARY.md) is a course in how type checkers work, up to types that mention values, and the manual of this one. This file says what was to be built, in which order, and what was decided |
+| First version | [`PRD/study/typed/`](study/typed/README.md): what came of the prototype, and of three other designs that were tried. The code of the prototype is in the history of this repository |
 | Builds on | R7RS-small. No Rust, and no `syntax-case`. Only lemmas need [`(patina proof)`](../docs/PROOF_LIBRARY.md) |
 | Work items | [#1304](https://github.com/avalonalex/patina/issues/1304) and its sub-issues, one for each stage |
 
@@ -15,20 +15,20 @@ collector and the JIT](#6-beside-the-collector-and-the-jit) · [7. Risks](#7-ris
 · [9. Documents](#9-documents)
 
 **Ways to read.** *Owner:* [§1](#1-summary) and [§3](#decisions). *Somebody who builds a stage:* its row in
-[§4](#stages), its issue, and the chapters of the design that the row names. "Chapter 7" always means a chapter of the
-design.
+[§4](#stages), its issue, and the chapters of the manual that the row names. "Chapter 7" always means a chapter of the
+manual.
 
 ## 1. Summary
 
 | Question | Answer | More |
 |---|---|---|
 | What is it? | A library, `(patina typed)`. You write `typed` around a piece of Scheme, and above a procedure a line with its type. A checker reads the code before it runs, and refuses it if something can go wrong. What it accepts runs as ordinary Scheme, and the types are gone | chapters 1, 5 |
-| What is it for? | To find mistakes in Scheme programs before they run. And to understand types, by having a checker that can be read. The design is the course, and the library its second half | chapters 1–15 |
+| What is it for? | To find mistakes in Scheme programs before they run. And to understand types, by having a checker that can be read. The manual is the course, and the library its second half | chapters 1–15 |
 | Has it dependent types? | Yes, in two steps. A type can mention values: "an index below the length of `v`", "a matrix of `w` by `h`", "a list for which my own `sorted?` says yes". The checker settles such conditions by calculating with inequalities. Where that is not enough, somebody gives a reason: a lemma, which is an ordinary procedure, or a theorem of `(patina proof)`, and there the types are those of Lean | chapters 9, 12, 15 |
 | Does Scheme have to change? | No. `typed` is a macro that uses its text twice, once as data for the checker and once as code. `syntax-rules` is enough. The roadmap used to say that types have to wait for `syntax-case`, and they do not | chapters 16, 18 |
-| Does it work? | Yes. The prototype runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) after five type lines, names for four types and one `assert`, and of ten mistakes put into that program it finds nine. Code from four existing libraries is accepted as it is: the inner procedures of a heap sort and of an insertion sort, a list library, a vector editor and a bit vector, 300 lines with 29 type lines in files beside them. In other libraries that Patina ships it found five mistakes that no test had noticed: three in SRFI 128 ([#1290](https://github.com/avalonalex/patina/issues/1290)), one behind SRFI 146 ([#1291](https://github.com/avalonalex/patina/issues/1291)) and one in SRFI 101, which does no harm on Patina. On seven harder pieces of code it refused between 4 and 38 percent of the definitions. Most of these are right, and to find out why they were refused was most of the work | chapters 17, 19, 20, [README](study/typed/README.md#on-code-that-exists) |
-| What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](typed/TYPED_DESIGN.md#c-what-is-left-out) |
-| What does it cost? | Nothing once the program runs. But a program with `(typed ...)` in it is checked at each start: 0.4 seconds to load the checker, and one to four seconds for 120 to 170 lines of code, on the virtual machine. The tree-walker takes about ten times as long. The kernel of `(patina proof)`, 850 lines, takes half a minute. If the file checker looks at a program instead, the program itself pays nothing. And there are 6,750 lines of Scheme that somebody has to look after. That was the first decision | chapter 21, [D0](#d0) |
+| Does it work? | Yes. It runs on Patina's two backends, on chibi and on Gauche, with the same answers. It accepts the sudoku solver of [`examples/`](../examples/sudoku.scm) with a file of eleven lines beside it, and of ten mistakes put into that program it finds nine. Ten libraries that Patina ships, 1,520 lines of code, are accepted with 182 type lines and 32 lines that are only believed. 57 of 68 mistakes that were put into them are refused, and five of nine real ones that these libraries once had. In others that Patina ships, the first version found five mistakes that no test had noticed: three in SRFI 128 ([#1290](https://github.com/avalonalex/patina/issues/1290)), one behind SRFI 146 ([#1291](https://github.com/avalonalex/patina/issues/1291)) and one in SRFI 101, which does no harm on Patina. On seven harder pieces of code it refused between 4 and 38 percent of the definitions. Most of these are right, and to find out why they were refused was most of the work | chapters 17, 19, 20, [README](study/typed/README.md#on-code-that-exists) |
+| What can it not do? | It does not know whether a program ends, or whether it does what you meant. Lists that are changed in place are nothing for it, and it cannot remember that a vector is sorted. What it cannot see it refuses, and then you write a test or a reason. And nobody has proved that the checker is right | chapter 17, [appendix C](../docs/TYPED_LIBRARY.md#c-what-is-left-out) |
+| What does it cost? | Nothing once the program runs. But a program with `(typed ...)` in it is checked at each start: half a second to load the checker, and one or two for 100 to 250 lines of code, on the virtual machine. The tree-walker takes three to twenty times as long. If the file checker looks at a program instead, the program itself pays nothing. And there are 8,800 lines of Scheme that somebody has to look after. That was the first decision | chapter 21, [D0](#d0) |
 | What is there to decide? | Nothing at the moment. Decided are how much of it is built, which programs get types, how far the types go, what happens in doubt, what is promised at the border with other code, where the library lives, and how one writes a type | [§3](#decisions) |
 
 ## 2. Goals and limits
@@ -37,9 +37,9 @@ design.
 
 1. A Scheme program that exists can get types as it is. Only type lines are added, and they can stand in a file of their
    own.
-2. What is accepted keeps the [promise](typed/TYPED_DESIGN.md#17-how-a-checker-goes-wrong): no call of something that is
-   no procedure, no argument of a wrong kind, no index out of range, no division by zero, no variable used before it is
-   defined. The tests hunt for programs that break it.
+2. What is accepted keeps the [promise](../docs/TYPED_LIBRARY.md#17-how-a-checker-goes-wrong): no call of something that
+   is no procedure, no argument of a wrong kind, no index out of range, no division by zero, no variable used before it
+   is defined. The tests hunt for programs that break it.
 3. The checker always answers, and a Scheme programmer who has read chapters 1, 4 and 19 understands the answer.
 4. A reader who knows Scheme and no type theory can say afterwards how a type checker works, what a dependent type is,
    and what Lean's types can do that these cannot.
@@ -55,11 +55,11 @@ design.
 - A machine that finds all types by itself. What others call needs a type line.
 
 **What "accepted" means.** It does not mean "proved". The checker went through everything that it says it has read, and
-found a reason for each step. Are its reasons good? They have been attacked, and that is all one can say. While it was
-built, well over a hundred mistakes were found by which it accepted a wrong program. When these were repaired, three
-attackers who had not seen it before got an hour each, and found fifteen more. Fourteen of them are closed, and the last
-one is in the [list of known gaps](typed/TYPED_DESIGN.md#the-promise-exactly). Then programs changed at random found
-three more, of which repairs had made two. They are closed as well. Who looks for the next one will probably find it.
+found a reason for each step. Are its reasons good? They have been attacked, and that is all one can say. While the
+first version was built, well over a hundred mistakes were found by which it accepted a wrong program. In `lib/` it was
+attacked again in each stage, and in [B1](#b1) five times more. That brought dozens to light, and each round still found
+something. All are closed but those in the [list of known gaps](../docs/TYPED_LIBRARY.md#the-promise-exactly). Who looks
+for the next one will probably find it.
 
 The promise is about the steps that a program takes, and not that it arrives. It is about standard Scheme, and where one
 of the four systems has an answer of its own, the list says so. And it rests on what the program says about itself. An
@@ -77,7 +77,7 @@ then a mistake in it would no longer be an error message, but a read of somebody
 ## 3. Decisions for the owner
 
 Only what is hard to change later. Everything else is decided in [chapter
-18](typed/TYPED_DESIGN.md#18-decisions-and-their-reasons), with reasons, and may be changed by whoever builds a stage.
+18](../docs/TYPED_LIBRARY.md#18-decisions-and-their-reasons), with reasons, and may be changed by whoever builds a stage.
 To decide, write "Decided YYYY-MM-DD" and the option in place of the recommendation.
 
 On 2026-12-25 the owner decided [D0](#d0), [D1](#d1), [D3](#d3), [D5](#d5) and [D6](#d6), each as it was recommended.
@@ -96,7 +96,7 @@ That is all that the stages up to [T5](#t5) need. [D2](#d2) was decided at the l
 
 <a id="d0"></a>**D0. How much of it?** It is large: 6,750 lines of code. `(patina proof)` has 4,000, and all of `lib/`
 has 44,000. What is large is Scheme, and not the theory: for a language of six forms a checker has forty lines ([chapter
-3](typed/TYPED_DESIGN.md#3-a-checker-in-forty-lines)). Four designs were built for this plan, apart from one another
+3](../docs/TYPED_LIBRARY.md#3-a-checker-in-forty-lines)). Four designs were built for this plan, apart from one another
 ([README](study/typed/README.md#other-designs)), and each needed 2,500 lines or more before it could read everyday
 programs. When they were compared, the one who asked what can be learned from each put this one last, because of its
 size. And nearly every line has to be right, since any of them can let a wrong program through. What that costs is an
@@ -206,7 +206,7 @@ argument.
   a value with a ring in it hangs the guard. And some types cannot cross, such as vectors of procedures.
 - **(b) Guards everywhere,** as in Typed Racket. *For:* inside, the types are true whatever others do. *Against:* mixed
   programs have become many times slower where this was
-  [measured](typed/TYPED_DESIGN.md#16-typed-code-meets-other-code). And a procedure or a vector behind a guard is not
+  [measured](../docs/TYPED_LIBRARY.md#16-typed-code-meets-other-code). And a procedure or a vector behind a guard is not
   the same object any more.
 - **(c) No guards at all,** as in TypeScript. *For:* 290 lines less. *Against:* a library could not protect its door.
 - **(d) A look at the outermost layer only,** as in "shallow" Typed Racket: whether it is a list, but not of what.
@@ -255,9 +255,8 @@ keys alive, and R7RS has none. Decided with it: say so.
 <a id="stages"></a>
 ## 4. Stages
 
-The prototype works as a whole. A stage takes a part of it into `lib/`, with its tests on four systems and its chapters.
-"Lines" is what the part has in the prototype, without comments and tests. It says how much there is to read. If a stage
-is built, there is also what it has in `lib/`.
+Each stage took a part of the prototype into `lib/`, with its tests on four systems and its chapters. "Lines" is what
+the part had in the prototype, without comments and tests, and then what it had in `lib/` when the stage was done.
 
 | Stage | What | Lines | After | Chapters | Issue; pull requests |
 |---|---|---|---|---|---|
@@ -271,22 +270,14 @@ is built, there is also what it has in `lib/`.
 | [T7](#t7), built | Guards at the border | 290, built with 619 | T6, [D4](#d4) | 16 | [#1312](https://github.com/avalonalex/patina/issues/1312); [#1440](https://github.com/avalonalex/patina/pull/1440) |
 | [T8](#t8), built | Your own tests in types, computed types, lemmas | 250, built with 940 | T6 | 12, 13, 15 | [#1313](https://github.com/avalonalex/patina/issues/1313); [#1455](https://github.com/avalonalex/patina/pull/1455) |
 | [B1](#b1), built | Try to break it | tests | T7, T8 | 17 | [#1314](https://github.com/avalonalex/patina/issues/1314) |
-| [L1](#l1) | Types for some of the libraries that Patina ships; the course moves to `docs/` | tests | B1 | 14, 20, 21 | [#1315](https://github.com/avalonalex/patina/issues/1315) |
+| [L1](#l1), built | Types for ten of the libraries that Patina ships; the course is in `docs/` | tests, and files of types | B1 | 14, 19, 20, 21 | [#1315](https://github.com/avalonalex/patina/issues/1315) |
 
-A chapter comes with the stage that its last example needs.
+**How long it has become.** The stages up to T5, types for everyday Scheme in programs and in files, were planned with
+4,900 lines and had 5,201. After T6, with types that mention values, there were 6,649, after T7 7,268, after T8 8,208.
+The repairs of B1 made it 8,417, what comes back twice ([#1490](https://github.com/avalonalex/patina/issues/1490)) 8,703,
+and L1 @TOTAL@.
 
-**Where one can stop.** After T5 there are types for everyday Scheme, in programs and in files. That was planned with
-4,900 lines, and there were 5,201. After T6, with 6,649, there are types that mention values. T7 and T8 were
-planned as small ones, and neither needs the other. After T7 there were 7,268, after T8 8,208,
-the repairs of B1 made it 8,417, and what comes back twice
-([#1490](https://github.com/avalonalex/patina/issues/1490)) 8,703.
-
-**The lines are those of whole files,** and the files do not come apart exactly where the stages do. What was tried is
-to switch the numbers off ([D0](#d0) (b)). No other stage was built alone. As it stands, T1 needs 180 lines of
-`texts.scm`, which is counted in T4, and the table of T2 needs 270 of `rules.scm`, which is counted in T6. They come
-when they are needed. Where an early file calls something else of a later stage, the call waits for that stage. And what
-the loops guess about numbers is counted in T4, and can wait for T6.
-
+<a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),
 where they have been tried.
 
@@ -363,11 +354,18 @@ that others can run, and begins again when the parts are in their places. They a
 [`scripts/typed/`](../scripts/typed/) now. Five rounds of attacks found about thirty
 ways past the checker, and all are repaired. The last one, a continuation that goes back into a definition, came after
 the stage, with [#1490](https://github.com/avalonalex/patina/issues/1490). What untyped code does with a continuation
-stays a gap that [chapter 17](typed/TYPED_DESIGN.md#the-promise-exactly) names. Each round still found something, so
+stays a gap that [chapter 17](../docs/TYPED_LIBRARY.md#the-promise-exactly) names. Each round still found something, so
 nobody should say that there are no more.
 
-<a id="l1"></a>**L1. The library.** Type files for some of the libraries that Patina ships, the examples of the course
-in CI, and the course in `docs/`, after somebody who had not seen it has read it and done the exercises.
+<a id="l1"></a>**L1. The library.** Ten of the libraries that Patina ships have a file of types beside them, and
+[`libraries.py`](../scripts/typed/libraries.py) asks in CI whether they still fit. 32 of their lines are only believed:
+17 for procedures that are written in Rust, 7 with a type line beside them that says less and is checked, and 8 for what
+these types cannot say. The course is in [`docs/`](../docs/TYPED_LIBRARY.md), its examples run in CI, and the names are
+settled. Writing the types brought faults in two libraries for bits to light
+([#1495](https://github.com/avalonalex/patina/issues/1495), [#1498](https://github.com/avalonalex/patina/issues/1498)),
+and four in the checker ([#1499](https://github.com/avalonalex/patina/issues/1499) to
+[#1502](https://github.com/avalonalex/patina/issues/1502)). With two of these it accepted wrong programs. All are
+repaired. What is left is that somebody who has not seen the course reads it and does the exercises.
 
 <a id="c1"></a>**C1. A type that looks.** A guard is a test made from a type. `(cast e T)` would use one inside a
 program, for example on what `read` returns. The same for imports: a library without types, with a guard around each
@@ -417,7 +415,7 @@ Until then a program says with `believe` what it uses of them.
    that found three serious mistakes which the tests and hundreds of thousands of random questions had not found. In the
    first part of T1 it found five kinds of programs that were accepted and then failed on one of the systems, and some
    that killed the checker itself. In the second part it was three kinds, of which one stands with the [known
-   gaps](typed/TYPED_DESIGN.md#the-promise-exactly) now, and again some that killed it.
+   gaps](../docs/TYPED_LIBRARY.md#the-promise-exactly) now, and again some that killed it.
    In T3 there were three rounds. The first one found ten kinds. The second one found nine more, and half of them were
    in a rule that had been put in after the first. That rule is gone. The third one was short, and found two.
    In T4 it was two kinds that had to be closed, and one of them was in the middle of what the stage is about: a
@@ -440,7 +438,7 @@ Until then a program says with `believe` what it uses of them.
 | `scripts/run_suite_oracles.sh` | T0: where chibi and Gauche find the library, as for `(patina proof)` | seldom |
 | `scripts/typed/` | T5: `check.scm`, which checks files. The tools of B1. In L1 the script that checks the text | nobody |
 | `docs/TEST_ORGANIZATION.md`, `AGENTS.md`, `README.md` | a line each | collector, often: keep the change to that line |
-| `lib/srfi/`, `lib/r6rs/`, `lib/gleckler/`, `lib/patina/` | L1: a type file next to each library that gets one. No code changes | seldom |
+| `lib/srfi/`, `lib/r6rs/`, `lib/gleckler/`, `lib/patina/` | L1: a type file next to each library that gets one. A change to such a library changes the file too | seldom |
 | `docs/` | L1: the course, as a document of its own | nobody |
 | `.github/workflows/ci.yml` | in B1 one job for its tools, in L1 a step in the job of `(patina proof)` | collector, often: do it last |
 
@@ -482,8 +480,8 @@ and chibi and Gauche put in a replacement character.
 |---|---|
 | somebody finds an accepted program that fails | rule 1. The machine still tests for itself. So the error comes late, or the answer is wrong, and nobody reads somebody else's memory |
 | such programs are found again and again | then the promise is not true. The words in the README get weaker, or [K1](#k1) is taken up |
-| right programs are refused too often | see what the type files of L1 needed. If they are full of `believe`, the owner decides again |
-| nobody but its author can keep it right | that is what the size means. [Chapter 20](typed/TYPED_DESIGN.md#20-how-it-is-built-and-how-it-is-tested) and the tools of B1 are there for whoever comes next, and [D0](#d0) (b) is the way back |
+| right programs are refused too often | see what the type files of L1 needed: 32 lines with `believe` beside 182 type lines ([L1](#l1)). If those for more libraries are full of them, the owner decides again |
+| nobody but its author can keep it right | that is what the size means. [Chapter 20](../docs/TYPED_LIBRARY.md#20-how-it-is-built-and-how-it-is-tested) and the tools of B1 are there for whoever comes next, and [D0](#d0) (b) is the way back |
 | loading takes too long for small scripts | check files instead ([T5](#t5)): then a program does not import the checker at all |
 | readers do not get through the course | the text is the product, so it is mended before the library grows |
 | its tests take too long in CI | the slow ones move to a job with a release build, such as the manual of `(patina proof)` has |
@@ -497,8 +495,6 @@ and chibi and Gauche put in a replacement character.
   three designs, and those who compared the four.
 - Nobody has written a program with it for longer than an hour. What annoys on the third day is not known.
 - Typed Racket was asked through a web service that checks and does not run. TypeScript was run in its playground.
-- Of the stages, only those up to T3 were built alone ([§4](#stages)). What the tests of the others cost
-  in CI is not known.
 - The code of the other three designs was not kept. What is said about them here was measured while it was there.
 - All times are from one machine, an Apple M4 Pro.
 
@@ -508,7 +504,6 @@ and chibi and Gauche put in a replacement character.
 [`PROOF_PRD.md`](PROOF_PRD.md), whose bridge this is, and
 [`macro/SYNTAX_CASE_DESIGN.md`](macro/SYNTAX_CASE_DESIGN.md#backward-compatibility) (what the checker will need then).
 
-**When a stage lands:** its row in [§4](#stages) gets the pull request, and its chapters the final names. With L1 the
-design moves to `docs/`, and the prototype is removed.
+**When a stage lands:** its row in [§4](#stages) gets the pull request, and the manual changes with it.
 
 This file goes to `PRD/ARCHIVE/` when the owner has decided about the later stages.

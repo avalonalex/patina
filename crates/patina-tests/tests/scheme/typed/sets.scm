@@ -10,7 +10,7 @@
 ;; types `minus` can take away exactly.
 ;;
 ;; What a type means is written down here once more, from chapters 2 and 19 of
-;; PRD/typed/TYPED_DESIGN.md, and nothing of it comes from the library.  procedures.scm
+;; docs/TYPED_LIBRARY.md, and nothing of it comes from the library.  procedures.scm
 ;; does the same for what one has to call to know what it is.
 
 (import (scheme base) (scheme complex) (scheme cxr) (scheme eval) (scheme write)

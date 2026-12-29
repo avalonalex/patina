@@ -55,6 +55,7 @@ When switching tools:
 | [VFS_DESIGN.md](VFS_DESIGN.md) | Filesystem abstraction, public `(patina filesystem)` API, and current boundaries |
 | [TEST_ORGANIZATION.md](TEST_ORGANIZATION.md) | Test structure, running tests, and test guidelines |
 | [PROOF_LIBRARY.md](PROOF_LIBRARY.md) | Manual of `(patina proof)`, a small proof assistant, and a course on how Lean 4 works |
+| [TYPED_LIBRARY.md](TYPED_LIBRARY.md) | Manual of `(patina typed)`, a type checker for Scheme programs, and a course on how type checkers work |
 | [reference_impls/](reference_impls/) | Notes on reference Scheme implementations (Chibi, Chez, Gauche, Koka) |
 
 ### VM Backend (Phase 2A — complete)

@@ -1,5 +1,5 @@
 ;; Standard procedures for which a type alone says too little, chapter 19 of
-;; PRD/typed/TYPED_DESIGN.md (#1307): `apply`, `append`, `values`, `map` and others.  How many
+;; docs/TYPED_LIBRARY.md (#1307): `apply`, `append`, `values`, `map` and others.  How many
 ;; arguments there are counts here, and what is in the lists.
 ;;
 ;; (good form ... value)   is accepted and gives the value.  With (car 5) at its end it is refused:

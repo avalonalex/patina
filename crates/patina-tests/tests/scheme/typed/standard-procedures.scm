@@ -1,4 +1,4 @@
-;; The standard procedures, chapter 19 of PRD/typed/TYPED_DESIGN.md (#1307).  Has each of them a
+;; The standard procedures, chapter 19 of docs/TYPED_LIBRARY.md (#1307).  Has each of them a
 ;; type, and is that type right?
 ;;
 ;; Each one is called with values of all types that it says it takes: with those at the borders,

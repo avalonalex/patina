@@ -18,8 +18,7 @@
 ;; is guessed, see texts.scm.  (watch-loops! #t) prints the guesses.  (expand-forms '(form ...)) is
 ;; the program without its macros.
 ;;
-;; An experiment: until #1315 is finished, names here may change without notice.
-;; PRD/typed/TYPED_DESIGN.md explains the code: tests are in chapter 4 (rules.scm), calls in chapters
+;; docs/TYPED_LIBRARY.md explains the code: tests are in chapter 4 (rules.scm), calls in chapters
 ;; 5 and 6 (calls.scm), what can change in chapter 7 (cells.scm), loops in chapters 8 and 11 (texts.scm
 ;; and guesses.scm), and what happens to a program in chapter 20 (definitions.scm), and to its macros
 ;; (expand.scm).
