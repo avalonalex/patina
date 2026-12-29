@@ -1136,13 +1136,6 @@ impl<B: Buffer> FrameStack<B> {
         self.base
     }
 
-    /// The offset in bytes at which the top frame's header starts, or 0
-    /// with no frame: the stack's top before that frame was pushed.
-    #[inline(always)]
-    pub(crate) fn top_frame_bytes(&self) -> usize {
-        self.base.saturating_sub(HEADER_WORDS) * WORD_BYTES
-    }
-
     /// The top frame's next pc.
     #[cfg(test)]
     pub(crate) fn pc(&self) -> usize {
@@ -1513,9 +1506,7 @@ impl<B: Buffer> FrameStack<B> {
     /// what a delimited capture took until its copy went into its object's
     /// words (#945, [`Self::words_to_copy`]), for the tests. Its outermost
     /// frame becomes the copy's bottom one.
-    ///
-    /// One capture takes it still, to write in the copy before the object
-    /// is made (`control::hold_raises_to_region`, #1201).
+    #[cfg(test)]
     pub(crate) fn above(&self, bytes: usize) -> FrameStack {
         let cut = (bytes / WORD_BYTES).min(self.words.len());
         let below = self.frames_from(cut);
@@ -1819,7 +1810,6 @@ mod tests {
         assert_eq!(stack.frame_count(), 3);
         assert_eq!(stack.register_count(), 5);
         assert_eq!(stack.bytes(), 20 * 8);
-        assert_eq!(stack.top_frame_bytes(), 12 * 8);
         assert_eq!(stack.caller_base(), Some(12));
         stack.assert_frames_tile();
     }

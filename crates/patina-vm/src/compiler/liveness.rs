@@ -294,6 +294,7 @@ fn for_each_read(instruction: &Instruction, mut f: impl FnMut(Reg)) {
         | Nop => {}
         ResumeWindJump
         | ResumeComposableInvoke
+        | PopHandler
         | ResumeRaise
         | ResumeForce
         | ResumePrimitive
@@ -352,6 +353,7 @@ pub(crate) fn check_operands(code: &CodeBody, constants: usize, names: usize) {
             MakeClosure { code, .. } => Some(code.constant_index()),
             ResumeWindJump
             | ResumeComposableInvoke
+            | PopHandler
             | ResumeRaise
             | ResumeForce
             | ResumePrimitive
@@ -451,6 +453,7 @@ pub(crate) fn destination(instruction: &Instruction) -> Option<Reg> {
         // A stub's own registers are its runtime's to write.
         ResumeWindJump
         | ResumeComposableInvoke
+        | PopHandler
         | ResumeRaise
         | ResumeForce
         | ResumePrimitive
@@ -543,6 +546,7 @@ pub(super) fn suspends_after(instruction: &Instruction) -> bool {
         | Nop => false,
         ResumeWindJump
         | ResumeComposableInvoke
+        | PopHandler
         | ResumeRaise
         | ResumeForce
         | ResumePrimitive

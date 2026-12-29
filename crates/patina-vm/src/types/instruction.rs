@@ -549,6 +549,12 @@ pub enum Instruction {
     /// `runtime/control.rs`).
     ResumeComposableInvoke,
 
+    /// End the handler of a `with-exception-handler`, whose thunk has returned:
+    /// the middle instruction of `handler_stub`'s three — `Call thunk`, this,
+    /// `Return`. Never emitted by the compiler. As with `ResumeRaise`, where the
+    /// handler ends is a **pc**, which a continuation captured under it keeps.
+    PopHandler,
+
     /// The bookkeeping a `raise` still owes once its handler has returned.
     ///
     /// The middle instruction of `raise_step_stub`'s three — `Call handler`,
@@ -556,10 +562,9 @@ pub enum Instruction {
     /// than Rust code after a nested dispatch loop. What it does depends on
     /// the raise it stands for, which its frame's `CONTINUABLE` register says:
     ///
-    /// - **continuable**: re-push the handler, which R7RS 6.11 keeps
-    ///   installed for the rest of the thunk once the handler has returned,
-    ///   and let the `Return` deliver its value as the value of
-    ///   `(raise-continuable …)`.
+    /// - **continuable**: end the handler's run, so that it is the current one
+    ///   again for the rest of its thunk, as R7RS 6.11 keeps it, and let the
+    ///   `Return` deliver its value as the value of `(raise-continuable …)`.
     /// - **non-continuable**: raise a secondary exception, because R7RS 6.11
     ///   says a handler that returns from `raise` must not simply return.
     ///
@@ -757,6 +762,7 @@ impl Instruction {
             | PopWind
             | ResumeWindJump
             | ResumeComposableInvoke
+            | PopHandler
             | ResumeRaise
             | ResumeForce
             | ResumePrimitive

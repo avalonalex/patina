@@ -1,7 +1,8 @@
 //! The coupled components in VM_RUNTIME §5.6, and the descriptor of the
 //! code the running dispatch loop runs (#942): the register stack, whose
 //! frames and registers are one buffer of words since GC stage 4d.7b
-//! (`types::frame_stack`, #908), and the three extent stacks. Only this
+//! (`types::frame_stack`, #908), the stacks of prompts and winds, and the
+//! chain of exception handlers. Only this
 //! module may push, pop, cut or replace the live stack's frames, or replace
 //! a dynamic-state snapshot. Transfer policy (wind travel, re-entry, error
 //! routing) stays in `control`.
@@ -10,11 +11,11 @@ use super::control::abort_step;
 use crate::error::VmError;
 use crate::types::code_object::{Arity, CodeBody, CodeRef};
 use crate::types::continuation::{
-    DynamicWindRecord, ExceptionHandler, Extent, PromptFrame, VmContinuation,
-    VmDelimitedContinuation,
+    DynamicWindRecord, Extent, PromptFrame, VmContinuation, VmDelimitedContinuation,
 };
 use crate::types::frame_stack::{Buffer, Frames, LiveStack, NoRoom, Top};
 use crate::types::{CallFrame, Depth, FrameStack};
+use patina_core::handler_chain::HandlerChain;
 use patina_core::heap::{Heap, VectorElements};
 use patina_core::{Carrier, CheckCell, GC_CHECK, SlotVisitor, TaggedValue, Trace, ValueSlot};
 use std::cell::Cell;
@@ -49,7 +50,13 @@ pub(super) struct ExecutionState {
     stack: LiveStack,
     prompt_stack: Vec<PromptFrame>,
     dynamic_winds: Vec<DynamicWindRecord>,
-    exception_handlers: HandlerStack,
+    /// The exception handlers in effect ([`HandlerChain`]). A frame takes each
+    /// link off again when the call that it was put on for returns:
+    /// `with-exception-handler`'s (`control::handler_stub`) and a raise's
+    /// (`control::raise_step_stub`). Nothing else has to say where it ends, so
+    /// a return closes prompts alone, and a frame that a continuation brings
+    /// back takes its link off where it comes to stand.
+    handlers: HandlerChain,
     /// The descriptor of the code the innermost running dispatch loop runs
     /// (#836, #942).
     running: RunningCode,
@@ -102,81 +109,6 @@ impl From<DeadReturn> for VmError {
                       over, and its value has no primitive to return to"
                 .into(),
         }
-    }
-}
-
-/// The live handler stack, and the extent last made of it (#944): what
-/// `PushWind`'s record and a full capture take, made once for as long as the
-/// stack does not change, so that a loop of `dynamic-wind` calls under one
-/// handler stack (a `parameterize` inside a `guard`) shares one vector, as
-/// does each capture made under it. The research of 2026-11-28 on #782
-/// recommended reusing an extent while the live stack is unchanged; this is
-/// that reuse, for the one extent a call makes.
-///
-/// The stack is written only through [`HandlerStack::edit`], which drops the
-/// extent, so no write can leave a stale one; a debug build checks the
-/// extent against the stack each time it is reused. An arrival keeps the
-/// extent it read the stack from ([`HandlerStack::arrive`]).
-///
-/// Its trace is derived: the live handlers, and the extent's vector while
-/// one is kept, which nothing else may hold (a capture made under the stack
-/// can have died since).
-#[derive(Default, Trace)]
-pub(super) struct HandlerStack {
-    live: Vec<ExceptionHandler>,
-    extent: Option<Extent<ExceptionHandler>>,
-}
-
-impl std::ops::Deref for HandlerStack {
-    type Target = [ExceptionHandler];
-    #[inline(always)]
-    fn deref(&self) -> &[ExceptionHandler] {
-        &self.live
-    }
-}
-
-impl HandlerStack {
-    /// A stack of `live`, with no extent made of it.
-    #[cfg(test)]
-    fn of(live: Vec<ExceptionHandler>) -> Self {
-        HandlerStack { live, extent: None }
-    }
-
-    /// The stack, to write: the extent made of it goes.
-    #[inline(always)]
-    fn edit(&mut self) -> &mut Vec<ExceptionHandler> {
-        self.extent = None;
-        &mut self.live
-    }
-
-    /// The stack as an extent: the one made last if the stack has not
-    /// changed since, or a new one made in `heap` and kept.
-    fn extent(&mut self, heap: &Heap) -> Extent<ExceptionHandler> {
-        if let Some(extent) = self.extent {
-            debug_assert!(
-                extent.iter(heap).eq(self.live.iter().copied()),
-                "the handler stack changed without dropping its extent (#944)"
-            );
-            return extent;
-        }
-        let extent = Extent::capture(heap, &self.live);
-        self.extent = Some(extent);
-        extent
-    }
-
-    /// Make the stack `extent`'s, read in `heap`, and keep the extent: a
-    /// full arrival's.
-    fn arrive(&mut self, heap: &Heap, extent: Extent<ExceptionHandler>) {
-        extent.read_into(heap, &mut self.live);
-        self.extent = Some(extent);
-    }
-
-    /// Make the stack empty, as the empty extent's: an arrival at a
-    /// snapshot with no handler, which reads nothing in the heap.
-    #[inline(always)]
-    fn arrive_empty(&mut self) {
-        self.live.clear();
-        self.extent = Some(Extent::EMPTY);
     }
 }
 
@@ -334,7 +266,7 @@ impl ExecutionState {
             stack: LiveStack::reserved_on(cap, floor, account),
             prompt_stack: Vec::new(),
             dynamic_winds: Vec::new(),
-            exception_handlers: HandlerStack::default(),
+            handlers: HandlerChain::EMPTY,
             running: RunningCode::default(),
             awaiting: Awaiting::default(),
             answer: Cell::new(None),
@@ -395,7 +327,7 @@ impl ExecutionState {
         stack: FrameStack,
         prompt_stack: Vec<PromptFrame>,
         dynamic_winds: Vec<DynamicWindRecord>,
-        exception_handlers: Vec<ExceptionHandler>,
+        handlers: HandlerChain,
     ) -> Self {
         let mut live = LiveStack::reserved(64 << 20, 2 << 20);
         live.copy_from(&stack).expect("a test's stack fits");
@@ -403,21 +335,13 @@ impl ExecutionState {
             stack: live,
             prompt_stack,
             dynamic_winds,
-            exception_handlers: HandlerStack::of(exception_handlers),
+            handlers,
             running: RunningCode::default(),
             awaiting: Awaiting::default(),
             answer: Cell::new(None),
             answer_floor: Cell::new(NO_ANSWER_FLOOR),
             dead_return: Cell::new(false),
         }
-    }
-
-    /// Keep `extent` as the one made of the handler stack, whatever the
-    /// stack holds: for the sentinel test of the kept extent's trace, which
-    /// puts a value in it that nothing else holds.
-    #[cfg(test)]
-    pub(super) fn keep_handlers_extent(&mut self, extent: Extent<ExceptionHandler>) {
-        self.exception_handlers.extent = Some(extent);
     }
 
     /// The descriptor of the code the innermost running dispatch loop runs
@@ -489,8 +413,8 @@ impl ExecutionState {
         &self.dynamic_winds
     }
     #[inline(always)]
-    pub(super) fn handlers(&self) -> &[ExceptionHandler] {
-        &self.exception_handlers
+    pub(super) fn handlers(&self) -> HandlerChain {
+        self.handlers
     }
 
     /// How deep the register stack is: the one reading of its depth (#903).
@@ -516,13 +440,6 @@ impl ExecutionState {
     #[inline(always)]
     pub(super) fn top_address(&self) -> usize {
         self.stack.top_address()
-    }
-
-    /// The depth the top frame was pushed at: where its header starts, or
-    /// [`Depth::BASE`] with no frame.
-    #[inline(always)]
-    pub(super) fn top_frame_depth(&self) -> Depth {
-        Depth::of_bytes(self.stack.top_frame_bytes())
     }
 
     // ── Register writes (#904) ──────────────────────────────────────────
@@ -817,13 +734,6 @@ impl ExecutionState {
         self.stack.below(depth.bytes())
     }
 
-    /// A copy of the frames above `depth`, as a stack of its own: the region
-    /// a delimited capture takes, for the one that writes in its copy first
-    /// (`control::hold_raises_to_region`).
-    pub(super) fn stack_above(&self, depth: Depth) -> FrameStack {
-        self.stack.above(depth.bytes())
-    }
-
     /// Enter one loaded code object with its matching window, every register
     /// of it [`FILL`]ed (#714). Caller fills operands before the next safe
     /// point. Dynamic extents are unchanged. Refused, with nothing written,
@@ -981,42 +891,30 @@ impl ExecutionState {
             dst,
             stack_depth: self.depth(),
             dynamic_wind_depth: self.dynamic_winds.len(),
-            exception_handler_depth: self.exception_handlers.len(),
-            handlers_below: self.handlers_below(),
+            handlers: self.handlers,
         });
         index
-    }
-    /// How many handlers were installed further down than the stack's top: all
-    /// but the last ones of that very depth, whose thunks end in the call made
-    /// there. Found by halving, as those from further down all come first, and a
-    /// loop whose next round is the tail of a handler's thunk has one more of
-    /// the others in each round.
-    fn handlers_below(&self) -> usize {
-        let depth = self.depth();
-        (self.exception_handlers).partition_point(|h| h.stack_depth != depth)
     }
     pub(super) fn close_prompts(&mut self, index: usize) {
         self.prompt_stack.truncate(index);
     }
-    pub(super) fn push_handler(&mut self, handler: TaggedValue) -> usize {
-        let index = self.exception_handlers.len();
-        let stack_depth = self.depth();
-        self.exception_handlers.edit().push(ExceptionHandler {
-            handler,
-            stack_depth,
-        });
-        index
+    /// Put `handler` in effect, for the thunk of a `with-exception-handler`
+    /// whose frame is on top (`control::handler_stub`).
+    pub(super) fn install_handler(&mut self, heap: &Heap, handler: TaggedValue) {
+        self.handlers = self.handlers.install(heap, handler);
     }
-    pub(super) fn restore_handler(&mut self, handler: ExceptionHandler) {
-        self.exception_handlers.edit().push(handler);
+    /// The handler that a raise made here calls, put to running
+    /// ([`HandlerChain::raise`]); `None`, with nothing changed, where the raise
+    /// is unhandled.
+    pub(super) fn raise_to_handler(&mut self, heap: &Heap) -> Option<TaggedValue> {
+        let (handler, running) = self.handlers.raise(heap)?;
+        self.handlers = running;
+        Some(handler)
     }
-    pub(super) fn pop_handler(&mut self) -> Option<ExceptionHandler> {
-        self.exception_handlers.edit().pop()
-    }
-    pub(super) fn close_handlers(&mut self, index: usize) {
-        if index < self.exception_handlers.len() {
-            self.exception_handlers.edit().truncate(index);
-        }
+    /// The call that the newest link was put on for has returned: a
+    /// `with-exception-handler`'s thunk, or a raise's handler.
+    pub(super) fn pop_handler(&mut self, heap: &Heap) {
+        self.handlers = self.handlers.rest(heap);
     }
     pub(super) fn push_wind(&mut self, record: DynamicWindRecord) {
         self.dynamic_winds.push(record);
@@ -1035,100 +933,92 @@ impl ExecutionState {
             self.prompt_stack.pop();
         }
     }
-    pub(super) fn pop_resolved_handlers(&mut self) {
-        while self
-            .exception_handlers
-            .last()
-            .is_some_and(|h| h.stack_depth >= self.depth())
-        {
-            self.exception_handlers.edit().pop();
+
+    /// Put back what was in effect where the `dynamic-wind` of `record` was
+    /// called, for its `after` thunk, which a jump runs (R7RS 6.10): the handlers,
+    /// and the prompts made outside it. Those made inside go for good. The jump
+    /// has left them with the extent, and nothing may land on one again (#1273).
+    pub(super) fn leave_to_environment(&mut self, record: &DynamicWindRecord) {
+        self.handlers = record.handlers;
+        self.prompt_stack.truncate(record.prompts);
+    }
+
+    /// Put back the handlers there were where the `dynamic-wind` of `record` was
+    /// called, for its `before` thunk, which a jump runs. Until the jump
+    /// arrives the machine is the jump site's, so an abort can still land on a
+    /// prompt that is there and outside every extent left, as in Gauche. One of
+    /// the target's has no frames to land on yet.
+    pub(super) fn enter_to_environment(&mut self, record: &DynamicWindRecord) {
+        self.handlers = record.handlers;
+    }
+
+    /// Push the `record` whose `before` thunk a jump ran and which has returned.
+    /// The prompts that are left are the jump site's, all outside the extent.
+    pub(super) fn push_entered_wind(&mut self, record: DynamicWindRecord) {
+        self.push_wind(DynamicWindRecord {
+            prompts: self.prompt_stack.len(),
+            ..record
+        });
+    }
+
+    /// Put a `record` that a composable continuation carries in effect for its
+    /// `before` thunk, where the continuation is invoked: the region's handlers
+    /// that the `dynamic-wind` was called under, on top of the invoke site's.
+    /// The region's prompts come with its frames, once every thunk has run.
+    pub(super) fn enter_carried_environment(&mut self, heap: &Heap, record: &DynamicWindRecord) {
+        self.handlers = (record.handlers)
+            .region(heap, HandlerChain::EMPTY, self.handlers)
+            .newest();
+    }
+
+    /// Push the carried `record` whose `before` thunk has returned in the
+    /// environment that [`Self::enter_carried_environment`] gave it, and put the
+    /// invoke site's handlers back.
+    pub(super) fn push_carried_wind(&mut self, heap: &Heap, record: DynamicWindRecord) {
+        self.push_wind(DynamicWindRecord {
+            handlers: self.handlers,
+            prompts: self.prompt_stack.len(),
+            ..record
+        });
+        for _ in 0..record.handlers.len(heap) {
+            self.pop_handler(heap);
         }
     }
-    /// Close each handler whose thunk ends exactly where the stack now does:
-    /// what a delivery owes them that is that thunk's return, its tail having
-    /// been the capture (#1200). Not a deeper one, which
-    /// [`Self::pop_resolved_handlers`] would close too: that one is live in
-    /// another's stead ([`Self::displace_handlers`]), and closes at the next
-    /// return, as it always has.
-    pub(super) fn pop_finished_handlers(&mut self) {
-        while self
-            .exception_handlers
-            .last()
-            .is_some_and(|h| h.stack_depth == self.depth())
-        {
-            self.exception_handlers.edit().pop();
-        }
-    }
-    /// Of the first `count` handlers, which an abort to `prompt` keeps since the
-    /// prompt recorded as many, mark each that only has the place of one the
-    /// prompt was made under (#922), so that its depth does not say when that
-    /// one's thunk ends. A running handler installed it, above `landing`; or it
-    /// was installed at `landing`, where the prompt had one from further down.
-    pub(super) fn displace_handlers(&mut self, prompt: &PromptFrame, count: usize, landing: Depth) {
-        let mut index = count;
-        while index > 0 && self.exception_handlers[index - 1].stack_depth >= landing {
-            index -= 1;
-            let depth = self.exception_handlers[index].stack_depth;
-            if depth == landing && index >= prompt.handlers_below {
-                // The prompt's own, as are the others down to its first.
-                index = prompt.handlers_below;
-            } else {
-                self.exception_handlers.edit()[index].stack_depth = depth.inside_frame();
-            }
-        }
-    }
-    /// Make `handlers`, a wind record's extent read in `heap`, the live
-    /// handler stack for a wind step's thunk, each recorded depth clamped to
-    /// the depth the step's stub frame, on top, was pushed at: the depth the
-    /// thunk is called above. The stub stays for the whole travel (#714), so
-    /// that depth is the same at every step. Those that the live stack has too,
-    /// from the bottom up, stay as they are, and the rest are marked (see
-    /// `control::install_thunk_handlers`).
-    pub(super) fn install_thunk_handlers(
-        &mut self,
+
+    /// The dynamic environment of the region that a delimited capture takes:
+    /// what is in effect here and was not where the prompt at `prompt_idx` was
+    /// made, numbered from there ([`VmDelimitedContinuation`]).
+    pub(super) fn capture_region(
+        &self,
         heap: &Heap,
-        handlers: Extent<ExceptionHandler>,
-    ) {
-        let depth = self.top_frame_depth();
-        let live = self.exception_handlers.edit();
-        let common = handlers
-            .iter(heap)
-            .zip(live.iter())
-            .take_while(|(h, l)| h == *l && h.stack_depth <= depth)
-            .count();
-        live.truncate(common);
-        live.extend(handlers.iter(heap).skip(common).map(|h| ExceptionHandler {
-            stack_depth: h.stack_depth.min(depth).inside_frame(),
-            ..h
-        }));
+        prompt_idx: usize,
+    ) -> (Extent<DynamicWindRecord>, Extent<PromptFrame>, HandlerChain) {
+        let prompt = &self.prompt_stack[prompt_idx];
+        let (winds, prompts) = (prompt.dynamic_wind_depth, prompt_idx + 1);
+        let handlers = (self.handlers).region(heap, prompt.handlers, HandlerChain::EMPTY);
+        let carried_winds = self.dynamic_winds[winds..]
+            .iter()
+            .map(|record| DynamicWindRecord {
+                handlers: handlers.of(heap, record.handlers),
+                prompts: record.prompts - prompts,
+                ..*record
+            });
+        let carried_prompts = self.prompt_stack[prompts..].iter().map(|p| PromptFrame {
+            stack_depth: p.stack_depth.relocate(prompt.stack_depth, Depth::BASE),
+            dynamic_wind_depth: p.dynamic_wind_depth - winds,
+            handlers: handlers.of(heap, p.handlers),
+            ..*p
+        });
+        (
+            Extent::capture(heap, carried_winds),
+            Extent::capture(heap, carried_prompts),
+            handlers.newest(),
+        )
     }
 
-    /// The live handler stack as an extent, for the wind record a
-    /// `dynamic-wind` call pushes (#944): a vector made in `heap`, or the
-    /// empty extent where no handler is installed, as most calls run, or the
-    /// one made last while the stack has not changed ([`HandlerStack`]).
-    pub(super) fn capture_handlers(&mut self, heap: &Heap) -> Extent<ExceptionHandler> {
-        self.exception_handlers.extent(heap)
-    }
-
-    /// The handlers in `range` as an extent, for an abort's landing or a
-    /// delimited capture (#944): the one the live stack keeps when `range`
-    /// is the whole stack ([`HandlerStack`]), otherwise a vector of the
-    /// slice made in `heap` (or the empty extent, for an empty one).
-    pub(super) fn capture_handler_range(
-        &mut self,
-        heap: &Heap,
-        range: Range<usize>,
-    ) -> Extent<ExceptionHandler> {
-        if range.start == 0 && range.end == self.exception_handlers.len() {
-            self.exception_handlers.extent(heap)
-        } else {
-            Extent::capture(heap, &self.exception_handlers[range])
-        }
-    }
-
-    /// The head of a full capture of every dynamic component: each extent
-    /// written into a vector made in `heap` (#944). The object's allocation
+    /// The head of a full capture of every dynamic component: the winds and
+    /// the prompts each written into a vector made in `heap` (#944), and the
+    /// handlers' chain, which is in the heap already. The object's allocation
     /// copies the stack's words, clears the copy's dead temporaries and its
     /// hole, `deliver_reg`, and holds the vectors from then on
     /// (`VmState::alloc_vm_continuation`, #945). `stack_reserve_open` is the
@@ -1139,7 +1029,7 @@ impl ExecutionState {
     /// reach as well: its `capture_full` hook has counted `call/cc` alone
     /// since it was added.
     pub(super) fn capture_full(
-        &mut self,
+        &self,
         heap: &Heap,
         deliver_reg: u16,
         stack_reserve_open: bool,
@@ -1147,9 +1037,9 @@ impl ExecutionState {
         let (frames, registers) = self.stack.census_shape();
         patina_core::census::capture_full(frames, registers);
         VmContinuation {
-            dynamic_winds: Extent::capture(heap, &self.dynamic_winds),
-            prompt_stack: Extent::capture(heap, &self.prompt_stack),
-            exception_handlers: self.exception_handlers.extent(heap),
+            dynamic_winds: Extent::capture(heap, self.dynamic_winds.iter().copied()),
+            prompt_stack: Extent::capture(heap, self.prompt_stack.iter().copied()),
+            handlers: self.handlers,
             deliver_reg,
             exit_status: None,
             abort_landing: false,
@@ -1178,18 +1068,14 @@ impl ExecutionState {
         let (frames, registers) = self.stack.census_shape();
         patina_core::census::restore_full(frames, registers);
         // A continuation with no extent, as most are, reads no vector.
-        if cc.dynamic_winds.is_empty()
-            && cc.prompt_stack.is_empty()
-            && cc.exception_handlers.is_empty()
-        {
+        if cc.dynamic_winds.is_empty() && cc.prompt_stack.is_empty() {
             self.dynamic_winds.clear();
             self.prompt_stack.clear();
-            self.exception_handlers.arrive_empty();
         } else {
             cc.dynamic_winds.read_into(heap, &mut self.dynamic_winds);
             cc.prompt_stack.read_into(heap, &mut self.prompt_stack);
-            self.exception_handlers.arrive(heap, cc.exception_handlers);
         }
+        self.handlers = cc.handlers;
         self.mark_awaiting();
         Ok(())
     }
@@ -1197,28 +1083,30 @@ impl ExecutionState {
     /// Abort fast path, only when there is no wind thunk left to run. The
     /// caller installs the handler stub before yielding to the dispatch loop.
     pub(super) fn truncate_to_prompt(&mut self, prompt_idx: usize) {
-        let prompt = &self.prompt_stack[prompt_idx];
-        debug_assert_eq!(
-            self.dynamic_winds.len(),
-            prompt.dynamic_wind_depth.min(self.dynamic_winds.len())
-        );
+        let prompt = self.prompt_stack[prompt_idx];
+        debug_assert_eq!(self.dynamic_winds.len(), prompt.dynamic_wind_depth);
         let landing_depth = prompt.stack_depth.min(self.depth());
         self.stack.truncate(landing_depth.bytes());
-        let handler_depth = prompt.exception_handler_depth;
-        self.close_handlers(handler_depth);
+        self.handlers = prompt.handlers;
         self.prompt_stack.truncate(prompt_idx);
         self.mark_awaiting();
     }
 
     /// Drop the frames above `depth`, with the handlers and prompts past the
-    /// counts given, which only those frames installed: what a library body
+    /// counts given, which only those frames put there: what a library body
     /// that failed on its own terms left above the load stub that ran it
     /// (`control::load_at_call`, #947). Runs no wind: the failure's routing
     /// has run each one it left.
-    pub(super) fn abandon_above(&mut self, depth: Depth, handlers: usize, prompts: usize) {
+    pub(super) fn abandon_above(
+        &mut self,
+        heap: &Heap,
+        depth: Depth,
+        handlers: usize,
+        prompts: usize,
+    ) {
         debug_assert!(depth <= self.depth());
         self.stack.truncate(depth.bytes());
-        self.close_handlers(handlers);
+        self.handlers = self.handlers.oldest(heap, handlers);
         self.prompt_stack
             .truncate(prompts.min(self.prompt_stack.len()));
         self.mark_awaiting();
@@ -1241,7 +1129,7 @@ impl ExecutionState {
         self.stack.clear();
         self.prompt_stack.clear();
         self.dynamic_winds.clear();
-        self.exception_handlers.edit().clear();
+        self.handlers = HandlerChain::EMPTY;
         self.clear_awaiting();
         self.answer.set(None);
     }
@@ -1273,9 +1161,8 @@ impl ExecutionState {
         // Checked, because arbitrary user code has run between the invoke and
         // here — that is what the stub frames are for — and this assumes every
         // captured record is still on top. Unchecked it would wrap in release and
-        // hand `relocate_count` a base near 2^64, producing carried prompts with
-        // garbage wind depths: silent corruption of some later abort's travel
-        // rather than a diagnosis here.
+        // produce carried prompts with garbage wind depths: silent corruption of
+        // some later abort's travel rather than a diagnosis here.
         let wind_base = self
             .dynamic_winds
             .len()
@@ -1287,7 +1174,6 @@ impl ExecutionState {
         // are: each records a distance to its caller, so only the outermost
         // one's is written, for the frame it now sits above (#908).
         let outermost = self.depth();
-        let below_outermost = self.handlers_below();
         if let Err(refused) = self
             .stack
             .append_words(VmDelimitedContinuation::stack(payload))
@@ -1295,45 +1181,23 @@ impl ExecutionState {
             return Ok(Err(refused));
         }
 
-        // The dynamic environment the captured frames ran in comes back with them:
-        // the prompts they established and the handlers they installed. Every
-        // depth in it was recorded against a stack at capture and has to be moved
-        // onto the live one — and a `PromptFrame` records **three**, one per stack
-        // it delimits. Relocating only `stack_depth` left the other two indexing
-        // the invoke site's stacks, so an abort to a carried prompt ran an
-        // enclosing `after` thunk early and uninstalled handlers enclosing the
-        // invoke.
-        let handler_base = self.exception_handlers.len();
+        // The dynamic environment the captured frames ran in comes back with
+        // them, on top of the invoke site's: the prompts they made and the
+        // handlers they are under, each numbered from the region's own prompt
+        // until here. A wind record has been pushed already, before the region's
+        // prompts were here to count.
+        let handlers = (dc.handlers).region(heap, HandlerChain::EMPTY, self.handlers);
+        let prompt_base = self.prompt_stack.len();
+        let entered = &mut self.dynamic_winds[wind_base..];
+        for (record, carried) in entered.iter_mut().zip(dc.dynamic_winds.iter(heap)) {
+            record.prompts = prompt_base + carried.prompts;
+        }
         for p in dc.prompt_stack.iter(heap) {
-            let stack_depth = p.stack_depth.relocate(dc.depth_at_capture, outermost);
-            debug_assert!(
-                stack_depth >= outermost,
-                "a carried prompt is inside the capture"
-            );
+            let stack_depth = p.stack_depth.relocate(Depth::BASE, outermost);
             self.prompt_stack.push(PromptFrame {
                 stack_depth,
-                dynamic_wind_depth: relocate_count(
-                    p.dynamic_wind_depth,
-                    dc.wind_depth_at_capture,
-                    wind_base,
-                ),
-                exception_handler_depth: relocate_count(
-                    p.exception_handler_depth,
-                    dc.handler_depth_at_capture,
-                    handler_base,
-                ),
-                // Beside the carried handlers it counts the invoke site's, and
-                // not the ones of the capture site. A prompt at the outermost
-                // appended frame ends the thunks that the invoke ends.
-                handlers_below: match relocate_count(
-                    p.handlers_below,
-                    dc.handler_depth_at_capture,
-                    handler_base,
-                ) {
-                    below if below > handler_base => below,
-                    _ if stack_depth == outermost => below_outermost,
-                    _ => handler_base,
-                },
+                dynamic_wind_depth: wind_base + p.dynamic_wind_depth,
+                handlers: handlers.of(heap, p.handlers),
                 // A carried prompt sitting at the outermost appended frame — its
                 // `call-with-continuation-prompt` was tail-called, so it shares
                 // that frame's depth — has no captured frame below it to deliver
@@ -1343,26 +1207,18 @@ impl ExecutionState {
                 ..p
             });
         }
-        self.exception_handlers
-            .edit()
-            .extend(dc.exception_handlers.iter(heap).map(|h| ExceptionHandler {
-                stack_depth: h.stack_depth.relocate(dc.depth_at_capture, outermost),
-                ..h
-            }));
-        // Both stacks are swept by frame depth as the resumed frames return
-        // (`pop_resolved_extents`), which is when they stop applying — except at a
+        self.handlers = handlers.newest();
+        // The prompts are swept by frame depth as the resumed frames return
+        // (`pop_resolved_prompts`), which is when they stop applying — except at a
         // dispatch loop's own exit depth, where that sweep does nothing by design
-        // and `run_loop_until_outcome`'s `handlers_at_entry` truncation is the
-        // backstop for both handlers and prompts.
+        // and `dispatch_loop`'s `prompts_at_entry` truncation is the backstop.
         //
         // One whose extent the delivery below ends is swept here instead, as on a
-        // full continuation's arrival (issues #176 and #1200, `step_wind_jump`):
-        // the capture was the tail of a prompt's body or a handler's thunk, which
-        // has no frame to return. The invoke site's own prompts and handlers are
-        // out of the sweep's reach: a capture with a hole has a frame, which now
-        // stands above them all.
+        // full continuation's arrival (issue #176, `step_wind_jump`): the capture
+        // was the tail of a prompt's body, which has no frame to return. The
+        // invoke site's own prompts are out of the sweep's reach: a capture with a
+        // hole has a frame, which now stands above them all.
         self.pop_resolved_prompts();
-        self.pop_finished_handlers();
 
         self.stack.set_return_reg_at(outermost.bytes(), dst);
         let deliver_reg = dc
@@ -1432,15 +1288,6 @@ pub(super) enum ReturnFrame {
     TopAt(usize),
     /// The frame below the top: the one the top frame returns into.
     Caller,
-}
-
-/// Move a count recorded against one wind or handler stack onto another:
-/// `value` sat `from` records up that stack, and the same position is `to`
-/// records up this one. Saturating rather than wrapping, as
-/// [`Depth::relocate`] is for frame depths, so a count recorded below `from`
-/// lands at `to` rather than near 2^64.
-fn relocate_count(value: usize, from: usize, to: usize) -> usize {
-    (to + value).saturating_sub(from)
 }
 
 /// The panic of a write into a top frame that awaits a value made by its own

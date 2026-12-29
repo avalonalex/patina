@@ -70,6 +70,7 @@ pub mod debug_format;
 pub mod environment;
 pub mod error;
 pub mod features;
+pub mod handler_chain;
 pub mod heap;
 pub mod instance;
 mod introduced;

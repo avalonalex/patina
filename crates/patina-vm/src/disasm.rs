@@ -324,6 +324,7 @@ pub fn format_instruction(
         Instruction::PopWind => "PopWind".to_string(),
         Instruction::ResumeWindJump => "ResumeWindJump".to_string(),
         Instruction::ResumeComposableInvoke => "ResumeComposableInvoke".to_string(),
+        Instruction::PopHandler => "PopHandler".to_string(),
         Instruction::ResumeRaise => "ResumeRaise".to_string(),
         Instruction::ResumeForce => "ResumeForce".to_string(),
         Instruction::ResumePrimitive => "ResumePrimitive".to_string(),

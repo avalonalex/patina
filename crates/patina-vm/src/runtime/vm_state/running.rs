@@ -60,9 +60,9 @@ pub(super) struct Running<'s> {
     /// register's reload at every instruction.
     code: CodeRef,
     /// A frame whose header is here or below does not return inside: its
-    /// return ends the loop, or closes a prompt or a handler. The deepest of
-    /// the loop's exit depth and the innermost prompt's and handler's, as
-    /// `Return` and `pop_resolved_extents` compare them.
+    /// return ends the loop, or closes a prompt. The deeper of the loop's exit
+    /// depth and the innermost prompt's, as `Return` and `pop_resolved_prompts`
+    /// compare them.
     floor: *const ValueSlot,
     /// Whether any primitive's name has been rebound, or any primitive
     /// replaced: while none has, no instruction asks about its own.
@@ -103,9 +103,6 @@ impl<'s> Running<'s> {
         let mut floor = exit_depth;
         if let Some(prompt) = state.execution.prompts().last() {
             floor = floor.max(prompt.stack_depth);
-        }
-        if let Some(handler) = state.execution.handlers().last() {
-            floor = floor.max(handler.stack_depth);
         }
         Running {
             heap,
@@ -239,18 +236,16 @@ impl<'s> Running<'s> {
     }
 
     /// Whether the top frame may go on in compiled code, whose returns close no
-    /// prompt and no handler, and end no loop. They need not: the frame that a
-    /// runtime's function pushed for one is at the floor or above it, has no
-    /// return address, and so returns through the interpreter. But an abort can
-    /// leave a handler in another's stead (`ExecutionState::displace_handlers`),
-    /// which the next return from below its depth closes, whichever frame's that
-    /// is: hence no frame below the floor.
+    /// prompt and end no loop. They need not: the frame that a runtime's function
+    /// pushed for one is at the floor, has no return address, and so returns
+    /// through the interpreter, and no frame is below the floor.
     #[cfg(feature = "jit")]
     #[inline(always)]
     fn may_run_compiled(&self) -> bool {
         let header = self.top.header_address();
+        debug_assert!(header >= self.floor);
         debug_assert!(header != self.floor || self.return_address() == 0);
-        header >= self.floor && !switches::collect_at_returns()
+        !switches::collect_at_returns()
     }
 
     /// Run the compiled code at `entry` until it leaves, and take up the frame
@@ -623,7 +618,7 @@ impl<'s> Running<'s> {
 
     /// Return `value` to the frame below, which runs on. `false`, with
     /// nothing done, where that takes the machine: this loop ends there, or a
-    /// prompt or a handler does, or the call asked for no value.
+    /// prompt does, or the call asked for no value.
     #[inline(always)]
     pub(super) fn return_value(&mut self, value: TaggedValue) -> bool {
         let header = self.top.header_address();

@@ -25,9 +25,9 @@
 
 use super::{CaptureFrames, VmState};
 use crate::types::{
-    CallFrame, Depth, ExceptionHandler, Extent, FrameStack, PromptFrame, VmContinuation,
-    VmDelimitedContinuation,
+    CallFrame, Depth, Extent, FrameStack, PromptFrame, VmContinuation, VmDelimitedContinuation,
 };
+use patina_core::handler_chain::HandlerChain;
 use patina_core::heap::gc::collect_for_tests;
 use patina_core::tagged_value::TaggedValue;
 use std::rc::Rc;
@@ -71,7 +71,7 @@ fn full_head() -> VmContinuation {
     VmContinuation {
         dynamic_winds: Extent::EMPTY,
         prompt_stack: Extent::EMPTY,
-        exception_handlers: Extent::EMPTY,
+        handlers: HandlerChain::EMPTY,
         // No hole in the window: a capture clears the register its
         // `deliver_reg` names (#906), and this one holds the payload.
         deliver_reg: CallFrame::NO_RETURN,
@@ -86,11 +86,8 @@ fn delimited_head() -> VmDelimitedContinuation {
     VmDelimitedContinuation {
         dynamic_winds: Extent::EMPTY,
         deliver_reg: None,
-        depth_at_capture: Depth::BASE,
-        wind_depth_at_capture: 0,
-        handler_depth_at_capture: 0,
         prompt_stack: Extent::EMPTY,
-        exception_handlers: Extent::EMPTY,
+        handlers: HandlerChain::EMPTY,
     }
 }
 
@@ -135,61 +132,57 @@ fn baseline(state: &mut VmState) -> usize {
 /// just its registers.
 ///
 /// A prompt tag, a prompt handler and an exception handler reachable from
-/// **nothing else** but the continuation's extents, so the object's trace
+/// **nothing else** but the continuation's environment, so the object's trace
 /// is all that keeps them alive, and the failure mode of losing one is a
 /// use-after-free.
 ///
 /// The registers are deliberately empty. Pinning the same value through the
-/// registers *and* the extents — the obvious way to write this — passes
-/// with the extents' trace deleted, because the registers reach it anyway.
+/// registers *and* the environment — the obvious way to write this — passes
+/// with the environment's trace deleted, because the registers reach it anyway.
 #[test]
 fn a_carried_prompt_and_handler_are_traced() {
     let mut state = bare_state();
     let before = baseline(&mut state);
-    let (tag, prompt_handler, exception_handler, prompt_stack, exception_handlers) = {
+    let (tag, prompt_handler, exception_handler, prompt_stack, handlers) = {
         let heap = state.heap.borrow();
         let tag = heap.alloc_pair(TaggedValue::fixnum(1), TaggedValue::NULL);
         let prompt_handler = heap.alloc_pair(TaggedValue::fixnum(2), TaggedValue::NULL);
         let exception_handler = heap.alloc_pair(TaggedValue::fixnum(3), TaggedValue::NULL);
-        // The extents are heap vectors (#944), reached only through the
-        // continuation's words as the values in them are.
+        // The prompts' extent (#944) and the handler's link (#922) are heap
+        // vectors, reached only through the continuation's words as the values in
+        // them are.
         let prompt_stack = Extent::capture(
             &heap,
-            &[PromptFrame {
+            [PromptFrame {
                 tag,
                 stack_depth: Depth::BASE,
                 handler: prompt_handler,
                 dst: 0,
                 dynamic_wind_depth: 0,
-                exception_handler_depth: 0,
-                handlers_below: 0,
-            }],
+                handlers: HandlerChain::EMPTY,
+            }]
+            .into_iter(),
         );
-        let exception_handlers = Extent::capture(
-            &heap,
-            &[ExceptionHandler {
-                handler: exception_handler,
-                stack_depth: Depth::BASE,
-            }],
-        );
+        let handlers = HandlerChain::EMPTY.install(&heap, exception_handler);
         (
             tag,
             prompt_handler,
             exception_handler,
             prompt_stack,
-            exception_handlers,
+            handlers,
         )
     };
     let head = VmDelimitedContinuation {
         prompt_stack,
-        exception_handlers,
+        handlers,
         ..delimited_head()
     };
     let cont_ref =
         state.alloc_vm_delimited_continuation(head, CaptureFrames::Copy(&FrameStack::default()));
     pin_in_register(&mut state, cont_ref);
 
-    // The continuation, its two extents' vectors and the three pairs.
+    // The continuation, the prompts' vector, the handler's link and the three
+    // pairs.
     assert_eq!(
         live_after_collecting(&state),
         before + 6,
