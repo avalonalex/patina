@@ -1438,6 +1438,51 @@ fn introduced_globals_are_private_but_their_accessors_can_be_exported() {
     assert_eq!(eval_program_tree_walker(public_accessors), "(11 17)");
 }
 
+/// The same holds for a keyword (#1448): the one that a template names is
+/// private to the use, so a library that exports it by that name is refused,
+/// under its own name or another. Both backends loaded it until 2026-12-29,
+/// with the keyword of the last use. A macro that the expansion defines, by a
+/// name the use gives, is exported and reaches the keyword of its own use.
+/// Chez 10.4.1 refuses the first two libraries too. Chibi 0.12 and Gauche
+/// 0.9.15 load them, as they do a library that exports a name it does not
+/// define, and the importer finds `hidden` unbound. All three answer the last
+/// program as asserted.
+#[test]
+fn introduced_keywords_are_private_but_macros_over_them_can_be_exported() {
+    let library = |exports: &str| {
+        format!(
+            "(define-library (hm keyword-export)
+               (export {exports})
+               (import (scheme base))
+               (begin
+                 (define-syntax install
+                   (syntax-rules ()
+                     ((_ public tag)
+                      (begin
+                        (define-syntax hidden (syntax-rules () ((_ x) (list 'tag x))))
+                        (define-syntax public (syntax-rules () ((_ x) (hidden x))))))))
+                 (install first one)
+                 (install second two)))
+             (import (scheme base) (hm keyword-export))
+             (define (hidden x) (list 'mine x))"
+        )
+    };
+    for exports in ["hidden", "first (rename hidden shown)"] {
+        let program = library(exports);
+        for (backend, result) in [
+            ("vm", try_eval_program_vm(&program)),
+            ("tree-walker", try_eval_program_tree_walker(&program)),
+        ] {
+            let error = result.expect_err("no name of the library's reaches the keyword");
+            assert!(error.contains("hidden"), "{backend}: {error}");
+        }
+    }
+    let program = library("first (rename second other)") + "(list (first 1) (other 2) (hidden 3))";
+    let expected = "((one 1) (two 2) (mine 3))";
+    assert_eq!(eval_program_vm(&program), expected);
+    assert_eq!(eval_program_tree_walker(&program), expected);
+}
+
 /// #427's top-level policy holds for a definition a macro introduces in an
 /// expression position at top level (inside `when`, an `if` branch, an
 /// operand) as it does for one in a body: each expansion binds at its own
@@ -2884,9 +2929,9 @@ fn tree_walker_code_keeps_the_definition_it_reaches() {
 /// 3. a **keyword defined under a relinked spelling**, `helper`, the name of
 ///    a private keyword of the library's, is a scoped entry on both backends,
 ///    and its macro holds the generating library's namespace, so that the
-///    entry's release lets the namespace go. (Under any other spelling an
-///    introduced keyword is bound by its bare name, one slot that each
-///    expansion writes over, and the last one stays with what it reaches.)
+///    entry's release lets the namespace go. (Under any other spelling it is
+///    held the same way since #1448: see
+///    [`an_introduced_keyword_lives_as_long_as_a_macro_that_names_it`].)
 ///
 /// While the program holds what reaches them the definitions stay; once it
 /// lets go, the definitions, their records and cells, and the namespace of
@@ -2958,6 +3003,46 @@ fn the_three_cases_of_relinked_definitions_are_released() {
     run(common::tree_walker_interpreter(), &cycle, "tree-walker");
 }
 
+/// A keyword that an expansion defines at top level is held as a variable of
+/// one is (#1448): a collection keeps it while a macro whose template names it
+/// is bound, and drops it with the last of them, its record and cell with it.
+/// So a program can use a definer again and again and hold no more than what
+/// it still names. The keyword's own macro, which here names itself, does not
+/// keep it.
+#[test]
+fn an_introduced_keyword_lives_as_long_as_a_macro_that_names_it() {
+    const DEFINER: &str = "(import (scheme base) (patina debug))
+        (define-syntax def-counted
+          (syntax-rules ()
+            ((_ name tag)
+             (begin
+               (define-syntax helper
+                 (syntax-rules () ((_) '(tag)) ((_ x . rest) (cons x (helper . rest)))))
+               (define-syntax name (syntax-rules () ((_ . xs) (helper . xs))))))))";
+    fn run<B: patina_interpreter::Backend>(interp: patina_interpreter::Interpreter<B>, what: &str) {
+        let held = |program: &str| {
+            run_owned(&interp, &format!("{program} (gc)"));
+            let heap = interp.backend().heap().borrow();
+            (heap.binding_records(), heap.cells())
+        };
+        run_owned(&interp, DEFINER);
+        let one = held("(def-counted kept one) (def-counted again two)");
+        for i in 0..5 {
+            assert_eq!(held("(def-counted again three)"), one, "{what}, use {i}");
+        }
+        let kept = "(list (kept 1 2) (again 3))";
+        assert_eq!(run_owned(&interp, kept), "((1 2 one) (3 three))", "{what}");
+        // `again`'s own record and cell are the namespace's for good.
+        let less = held("(define again #f)");
+        assert_eq!((less.0 + 1, less.1 + 1), one, "{what}: `again` let go");
+        assert_eq!(run_owned(&interp, "(kept 4)"), "(4 one)", "{what}");
+        let none = held("(define kept #f)");
+        assert_eq!((none.0 + 2, none.1 + 2), one, "{what}: both let go");
+    }
+    run(common::vm_interpreter(), "vm");
+    run(common::tree_walker_interpreter(), "tree-walker");
+}
+
 /// Shapes that run a definition again, or run it after code that reads it
 /// has, with a collection between: the reference and the definition must
 /// stay one binding. The VM's `Define` names its global and its other
@@ -3026,6 +3111,22 @@ const DEFINED_AGAIN: &[(&str, &str, &str)] = &[
          (gc)
          (thunk)",
         "1",
+    ),
+    (
+        "a keyword, and then a variable of its name",
+        "(define-syntax def-both
+           (syntax-rules ()
+             ((_ early late)
+              (begin (define-syntax h (syntax-rules () ((_) 'keyword)))
+                     (define early (h)) (gc)
+                     (define h 'variable) (gc)
+                     (define-syntax late (syntax-rules () ((_) h)))))))
+         (def-both early-1 late-1)
+         (gc)
+         (def-both early-2 late-2)
+         (gc)
+         (list early-1 (late-1) early-2 (late-2))",
+        "(keyword variable keyword variable)",
     ),
     (
         "found by eval in a kept environment",

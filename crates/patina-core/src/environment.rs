@@ -3605,8 +3605,13 @@ impl Environment {
     /// n = 12000. A repeated identical `(name, scopes)` overwrites, which
     /// happens when one expansion is compiled twice.
     ///
+    /// A scope set names one definition. If the expansion defined `name` as a
+    /// keyword too, the keyword goes: it is a scoped entry, which every lookup
+    /// would find before the global. On the tree-walker the variable's own
+    /// `define` writes over that entry.
     pub fn define_introduced_global(&self, name: Rc<str>, scopes: ScopeSet, renamed_to: Rc<str>) {
         debug_assert!(self.is_namespace(), "an introduced global is a namespace's");
+        self.drop_scoped(&name, &scopes);
         let grew = {
             let mut table = self
                 .rare
@@ -5007,6 +5012,31 @@ impl Environment {
             table.shrink_to(kept * 2);
         }
         released
+    }
+
+    /// Take the scoped binding of `name` at exactly `scopes` out of this
+    /// namespace, if it holds one.
+    fn drop_scoped(&self, name: &str, scopes: &ScopeSet) {
+        let mut table = self.scoped_bindings.borrow_mut();
+        let Some(list) = table.get_mut(name) else {
+            return;
+        };
+        let Some(position) = self.scoped_position(name, list, scopes) else {
+            return;
+        };
+        let before = list_bytes(list);
+        list.remove(position);
+        list.shrink_to_fit();
+        self.charge_entries(before, list_bytes(list));
+        self.index_again(name, list);
+        if list.is_empty() {
+            table.remove(name);
+        }
+        drop(table);
+        if let Some(charge) = self.rare.get().and_then(|rare| rare.namespace.as_ref()) {
+            charge.let_go(1, 1);
+            self.settle_charge(charge);
+        }
     }
 
     /// Index `bindings`, the scoped bindings of `name`, again after some
@@ -7848,6 +7878,37 @@ mod namespace_charge_tests {
 
         drop(env);
         assert_eq!(external(&heap), 0);
+    }
+
+    /// A renamed global takes the place of a keyword of its name and scopes
+    /// (#1448), be it the spelling's only scoped binding, one of a few or one
+    /// of an indexed list. The namespace counts and charges the keyword no
+    /// more, and still finds the others.
+    #[test]
+    fn a_keyword_that_a_renamed_global_replaces_is_charged_no_more() {
+        for others in [0, 3, 2 * INDEX_ABOVE] {
+            let heap = new_shared_heap();
+            let env = Rc::new(Environment::with_heap(&heap));
+            let read = |i: usize| env.get_with_scopes(&heap, "h", &one_scope(100 + i));
+            for i in 0..=others {
+                env.define_with_scopes(&heap, "h", one_scope(100 + i), n(i as i64));
+            }
+            let replaced = others / 2;
+            env.define_introduced_global("h".into(), one_scope(100 + replaced), "h #".into());
+            for i in 0..=others {
+                let want = (i != replaced).then(|| n(i as i64));
+                assert_eq!(read(i), want, "binding {i} beside {others} others");
+            }
+            assert_eq!(env.counted(), (others, others));
+            assert_eq!(env.counted(), env.recount(&heap.borrow()));
+            assert_eq!(entries(&env), walked(&env));
+            let charge = env.rare.get().and_then(|rare| rare.namespace.as_ref());
+            let now = env.table_bytes(charge.expect("an account"));
+            assert_eq!(env.charged_bytes(), Some(now));
+
+            env.define(&heap, "h #", n(-1));
+            assert_eq!(read(replaced), Some(n(-1)));
+        }
     }
 
     /// The running sum is what a walk of the spellings finds, and the

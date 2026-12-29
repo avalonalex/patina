@@ -89,13 +89,17 @@
 ;; **#1296 added one row that failed before it**, on both backends, after those
 ;; of #1508. Gauche and chibi answer it as asserted.
 ;;
+;; **#1448 added six rows**, those under "A keyword that an expansion defines at
+;; top level". Five failed before it on both backends, and the last on the VM.
+;; Gauche answers all six as asserted, and chibi five (below).
+;;
 ;; ── Why this file needs libraries, and what that costs ─────────────────────
 ;;
 ;; Relinking applies to a macro from *another* library, so the macros are
 ;; defined in libraries inline. **chibi 0.12 cannot run this file** — it does
 ;; not take `define-library` in a script; `expansion/template-references.scm`
 ;; has the measurement — and is registered `*` / `incomplete` in
-;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all eighty-two rows as
+;; `DIVERGENCES.tsv`. Gauche 0.9.15 runs it and answers all eighty-eight rows as
 ;; asserted.
 ;;
 ;; Every row was also run under chibi 0.12 with the libraries as `.sld`
@@ -105,12 +109,12 @@
 ;; macro, and the whole file again, 2026-11-20; the rows of #1285, #1295,
 ;; #887 and #1394, and the whole file again, 2026-12-26; the rows of #1406,
 ;; and the whole file again, 2026-12-27; those of #1508, then that of #1296,
-;; and the whole file again both times, 2026-12-29). It agrees on
-;; seventy-one of the eighty-two. The eleven it does not are seven of the
-;; nine rows on a keyword an expansion introduces under its library's
+;; then those of #1448, and the whole file again each time, 2026-12-29). It
+;; agrees on seventy-six of the eighty-eight. The twelve it does not are seven
+;; of the nine rows on a keyword an expansion introduces under its library's
 ;; private spelling, the generated definer's row, the row on a
-;; definer's keyword beside an earlier generated macro and the two of
-;; #1508; the comment above the first of
+;; definer's keyword beside an earlier generated macro, the two of
+;; #1508 and the second of #1448; the comment above the first of
 ;; those rows counts them. chibi's top-level `define-syntax` lands on the
 ;; *library's* keyword, so the library's own macro and every earlier
 ;; generated macro expand the newest definition: `((introduced 2)
@@ -122,7 +126,8 @@
 ;; beside a generated macro `((kc-tag 1) (kc-tag 2) (kc-tag 3))`, in the
 ;; file's order. A body's `define-syntax` does the same there, so the #1508
 ;; rows have `(inside outside outside outside (the-librarys inside))`: right
-;; for the library's variable, and not for its keyword. Gauche keeps each
+;; for the library's variable, and not for its keyword. The row of #1448 has
+;; `(two 1)` for the library's own keyword and for the first definer's. Gauche keeps each
 ;; expansion's keyword its own, as Patina does, and it is the arbiter of these
 ;; rows.
 ;;
@@ -1633,6 +1638,179 @@
 (test-equal "a letrec-syntax keyword of a private name is what a literal beside it means"
   '((same other the-forms) (same other the-librarys the-forms))
   (keyword-forms))
+
+;; ─── A keyword that an expansion defines at top level (#1448) ───────────────
+
+;; A template that defines a keyword under a name of its own defines one for
+;; each use, in its library as in a program. Until 2026-12-29 the keyword was
+;; bound by its plain name, and the last use won. `introduced-keywords.scm` has
+;; the rows that need no library.
+
+;; #874's shape. The library has no other binding of `kt-helper`.
+(define-library (probe keywordtop)
+  (import (scheme base))
+  (export kt-define kt-one kt-two)
+  (begin
+    (define-syntax kt-define
+      (syntax-rules ()
+        ((_ name tag)
+         (begin
+           (define-syntax kt-helper (syntax-rules () ((_ x) (list 'tag x))))
+           (define-syntax name (syntax-rules () ((_ x) (kt-helper x))))))))
+    (kt-define kt-one one)
+    (kt-define kt-two two)))
+
+(import (probe keywordtop))
+
+(kt-define kt-three three)
+(define (kt-helper x) (list 'the-programs x))
+(kt-define kt-four four)
+
+(test-equal "each use of a definer has a keyword of its own, in a library and out of it"
+  '((one 1) (two 2) (three 3) (four 4) (the-programs 5))
+  (list (kt-one 1) (kt-two 2) (kt-three 3) (kt-four 4) (kt-helper 5)))
+
+;; This library has a keyword of the name, and so has one that uses its macros.
+(define-library (probe keywordtop own)
+  (import (scheme base))
+  (export ko-define ko-one ko-own)
+  (begin
+    (define-syntax ko-helper (syntax-rules () ((_ x) (list 'the-librarys x))))
+    (define-syntax ko-own (syntax-rules () ((_ x) (ko-helper x))))
+    (define-syntax ko-define
+      (syntax-rules ()
+        ((_ name tag)
+         (begin
+           (define-syntax ko-helper (syntax-rules () ((_ x) (list 'tag x))))
+           (define-syntax name (syntax-rules () ((_ x) (ko-helper x))))))))
+    (ko-define ko-one one)))
+
+(define-library (probe keywordtop user)
+  (import (scheme base) (probe keywordtop own))
+  (export ku-all ku-procedure)
+  (begin
+    (define-syntax ko-helper (syntax-rules () ((_ x) (list 'the-users x))))
+    (ko-define ku-two two)
+    (define-syntax ku-all
+      (syntax-rules () ((_ x) (list (ko-one x) (ku-two x) (ko-own x) (ko-helper x)))))
+    (define (ku-procedure x) (ku-all x))))
+
+(import (probe keywordtop own) (probe keywordtop user))
+
+(define-syntax ko-helper (syntax-rules () ((_ x) (list 'the-programs x))))
+
+(test-equal "and the libraries' and the program's own keywords of the name stay"
+  '(((one 1) (two 1) (the-librarys 1) (the-users 1))
+    ((one 2) (two 2) (the-librarys 2) (the-users 2))
+    ((one 3) (the-librarys 3) (the-programs 3)))
+  (list (ku-all 1) (ku-procedure 2) (list (ko-one 3) (ko-own 3) (ko-helper 3))))
+
+;; The first library's template defines a keyword named `when`, which the
+;; program imports as it does. The second has a macro of a third library define
+;; one, under a name that only the program has.
+(define-library (probe keywordtop when)
+  (import (scheme base))
+  (export kw-define)
+  (begin
+    (define-syntax kw-define
+      (syntax-rules ()
+        ((_ name)
+         (begin
+           (define-syntax when (syntax-rules () ((_ x) (list 'hidden x))))
+           (define-syntax name (syntax-rules () ((_ x) (when x))))))))))
+
+(define-library (probe keywordtop constants)
+  (import (scheme base))
+  (export kc-constant)
+  (begin
+    (define-syntax kc-constant
+      (syntax-rules () ((_ name value) (define-syntax name (syntax-rules () ((_) value))))))))
+
+(define-library (probe keywordtop through)
+  (import (scheme base) (probe keywordtop constants))
+  (export kc-define)
+  (begin
+    (define-syntax kc-define
+      (syntax-rules ()
+        ((_ name value)
+         (begin
+           (kc-constant kc-name value)
+           (define-syntax name (syntax-rules () ((_) (kc-name))))))))))
+
+(import (probe keywordtop when) (probe keywordtop through))
+
+(define (kc-name) 'the-programs)
+(kw-define kw-one)
+(kc-define kc-one 1)
+(kc-define kc-two 2)
+
+(test-equal "nor does a library's macro take a name that the program imports or defines"
+  '((hidden 1) 2 (1 2 the-programs))
+  (list (kw-one 1) (when #t 2) (list (kc-one) (kc-two) (kc-name))))
+
+;; The name as a literal. The literal is in the library that made it, and in
+;; the program the name comes out of a macro, relinked to the same definition,
+;; so the two are spelled otherwise. The answers were all `yes` before for a
+;; keyword, and all `no` for a variable.
+(define-library (probe keywordtop literals)
+  (import (scheme base))
+  (export kl-test kl-ask kl-test-2 kl-ask-2 kl-with kl-test-variable kl-ask-variable)
+  (begin
+    (define-syntax kl-define
+      (syntax-rules ()
+        ((_ test ask)
+         (begin
+           (define-syntax kl-name (syntax-rules () ((_ x) x)))
+           (define-syntax test (syntax-rules (kl-name) ((_ kl-name) 'yes) ((_ x) 'no)))
+           (define-syntax ask (syntax-rules () ((_ m) (m kl-name))))))))
+    (kl-define kl-test kl-ask)
+    (kl-define kl-test-2 kl-ask-2)
+    (define-syntax kl-with
+      (syntax-rules () ((_ x) (list (kl-ask kl-test) (kl-ask-2 kl-test) (kl-test x)))))
+    (define-syntax kl-define-variable
+      (syntax-rules ()
+        ((_ test ask)
+         (begin
+           (define kl-name 5)
+           (define-syntax test (syntax-rules (kl-name) ((_ kl-name) 'yes) ((_ x) 'no)))
+           (define-syntax ask (syntax-rules () ((_ m) (m kl-name))))))))
+    (kl-define-variable kl-test-variable kl-ask-variable)))
+
+(import (probe keywordtop literals))
+
+(test-equal "a literal is the name that its own expansion defines, and no other of the name"
+  '((yes no no) (no yes no) (yes no no))
+  (list (list (kl-ask kl-test) (kl-ask kl-test-2) (kl-ask kl-test-variable))
+        (list (kl-ask-2 kl-test) (kl-ask-2 kl-test-2) (kl-ask-2 kl-test-variable))
+        (kl-with kl-name)))
+(test-equal "and a variable's name is held so too" '(yes no no no)
+  (list (kl-ask-variable kl-test-variable) (kl-ask-variable kl-test)
+        (kl-test-variable kl-name) (kl-test-variable 5)))
+
+;; A variable that the expansion defines after the keyword takes its place, for
+;; the library's importers too. On the VM this was right before for the
+;; library's use of the definer, and refused for the program's.
+(define-library (probe keywordtop variable)
+  (import (scheme base))
+  (export kv-define kv-get kv-put)
+  (begin
+    (define-syntax kv-define
+      (syntax-rules ()
+        ((_ get put)
+         (begin
+           (define-syntax kv-name (syntax-rules () ((_) 'keyword)))
+           (define kv-name 'variable)
+           (define-syntax get (syntax-rules () ((_) kv-name)))
+           (define-syntax put (syntax-rules () ((_ x) (set! kv-name x))))))))
+    (kv-define kv-get kv-put)))
+
+(import (probe keywordtop variable))
+
+(kv-define kv-get-2 kv-put-2)
+(kv-put 1)
+
+(test-equal "a variable of the name, defined after the keyword, is what the name means"
+  '(1 variable) (list (kv-get) (kv-get-2)))
 
 ;; Last but one in the file: the program defines `else`. The generated macro's
 ;; literal is the library's `else`, which is `cond`'s; the program's is not.

@@ -9,7 +9,7 @@
 //! enters (`enter_binding_form`).
 
 use crate::macro_expander::Site;
-use patina_core::{Cx, NamespaceView, Value};
+use patina_core::{Cx, NamespaceView, RelinkTarget, Value};
 use patina_runtime::{ScopeId, ScopeSet};
 
 /// Does `input` match the pattern literal `lit`?
@@ -36,6 +36,12 @@ use patina_runtime::{ScopeId, ScopeSet};
 /// So a program's own binding of the spelling, or no binding at all, never
 /// matches a relinked identifier by being spelled like it, and two
 /// identifiers relinked to one binding match however each is spelled.
+///
+/// One binding that scopes select can be what an identifier was relinked to: a
+/// top-level definition that a library's macro introduced. The library's own
+/// literal reaches it by its scopes, and a name from another place by its
+/// record. The two are spelled otherwise, and match by the definition
+/// ([`is_binding`]).
 ///
 /// [`RelinkedNames`]: crate::macro_expander::RelinkedNames
 ///
@@ -95,18 +101,26 @@ pub fn matches_literal<'gc>(
     }
     // Spelled differently, the two can still be one binding — a global
     // imported under a rename, or one binding two expansions relinked.
-    // Either side reaching a local binding rules it out. That is wrong in
-    // one case: an identifier is also relinked to a binding that has scopes,
-    // such as a library's `splicing-let-syntax` keyword or a definition its
-    // macro introduced, and the library's own literal reaches that binding
-    // as a local one.
-    let same = match (lit_relinked(), input_relinked()) {
-        (None, None) => denotes_same_binding(lit_name, input_name, definition, use_site, cx),
-        (Some(lit), Some(input)) => one_relinked_binding(&lit, &input, cx),
-        (Some(lit), None) => is_named_by(&lit, input_name, use_site, true, cx),
-        (None, Some(input)) => is_named_by(&input, lit_name, definition, true, cx),
-    };
-    same && lit_binding().is_none() && input_binding().is_none()
+    // A binding that scopes select is another one, unless the other side was
+    // relinked to it.
+    match (lit_relinked(), input_relinked()) {
+        (None, None) => {
+            denotes_same_binding(lit_name, input_name, definition, use_site, cx)
+                && lit_binding().is_none()
+                && input_binding().is_none()
+        }
+        (Some(lit), Some(input)) => {
+            one_relinked_binding(&lit, &input, cx)
+                && lit_binding().is_none()
+                && input_binding().is_none()
+        }
+        (Some(lit), None) => {
+            lit_binding().is_none() && is_binding(&lit, input_name, input_binding(), use_site, cx)
+        }
+        (None, Some(input)) => {
+            input_binding().is_none() && is_binding(&input, lit_name, lit_binding(), definition, cx)
+        }
+    }
 }
 
 /// What a relinked identifier means: where its record's cell is, and what
@@ -135,6 +149,45 @@ fn one_relinked_binding<'gc>(
     cx: &Cx<'gc>,
 ) -> bool {
     lit.0 == input.0 || one_keyword(lit.1, input.1, cx)
+}
+
+/// Whether an identifier that was not relinked, spelled otherwise than one
+/// that was, is the binding `relinked` means. `scopes` is what its own scopes
+/// select in `site`; without that it is what the name `name` means there.
+///
+/// The library's own mention of a definition that one of its macros
+/// introduced, as in a literal of a macro that the same expansion defines,
+/// reaches the definition by its scopes. A mention of it that comes out of an
+/// expansion somewhere else is relinked to it. So the two are compared by
+/// where the definition is.
+fn is_binding<'gc>(
+    relinked: &RelinkedBinding<'gc>,
+    name: &str,
+    scopes: Option<ScopeSet>,
+    site: Option<Site<'_>>,
+    cx: &Cx<'gc>,
+) -> bool {
+    let Some(scopes) = scopes else {
+        return is_named_by(relinked, name, site, true, cx);
+    };
+    site.and_then(|site| introduced_binding(name, &scopes, site, cx))
+        .is_some_and(|introduced| one_relinked_binding(relinked, &introduced, cx))
+}
+
+/// The top-level definition of `name` at `scopes` that a macro introduced in
+/// `site`'s program or library, as a mention of it is relinked to it; `None`
+/// for a local binding.
+fn introduced_binding<'gc>(
+    name: &str,
+    scopes: &ScopeSet,
+    site: Site<'_>,
+    cx: &Cx<'gc>,
+) -> Option<RelinkedBinding<'gc>> {
+    let found = cx.introduced_definition(NamespaceView::of(site.env), name, scopes)?;
+    let root = site.env.root();
+    let target = RelinkTarget::Introduced(&found);
+    let link = cx.relink_link(NamespaceView::of(&root), name, target)?;
+    Some((cx.linked_location(link), cx.linked_value(link)))
 }
 
 /// Whether the name `name`, resolved by name in `site`, is the binding
@@ -624,6 +677,102 @@ mod relinked_tests {
                 expected,
                 "a relinked input, and a literal that is {what}"
             );
+        }
+    }
+
+    /// A definition that a macro introduced is mentioned by its scopes in the
+    /// library that holds it, and by a relinked identifier elsewhere: the two
+    /// match by the definition's location, or where two hold one keyword
+    /// (#1448). A binding of a frame, which nothing is relinked to, is none.
+    #[test]
+    fn a_relinked_identifier_and_a_mention_by_scopes_match_by_the_definition() {
+        /// Each relinked identifier, by spelling, with the definition it was
+        /// relinked to.
+        struct Introduced<'a>(
+            &'a Rc<Environment>,
+            &'a [(&'static str, &'static str, usize)],
+        );
+        impl RelinkedNames for Introduced<'_> {
+            fn binding<'gc>(
+                &self,
+                name: &str,
+                _: &ScopeSet,
+                cx: &Cx<'gc>,
+            ) -> Option<(BindingLocation, Option<Value<'gc>>)> {
+                let (_, bound, scope) = self.1.iter().find(|(spelling, ..)| *spelling == name)?;
+                let library = NamespaceView::of(self.0);
+                let found = cx.introduced_definition(library, bound, &one(*scope))?;
+                let link = cx.relink_link(library, bound, RelinkTarget::Introduced(&found))?;
+                Some((cx.linked_location(link), cx.linked_value(link)))
+            }
+        }
+
+        let heap = patina_core::new_shared_heap();
+        let library = Rc::new(Environment::with_heap(&heap));
+        let mac = || NoGcScope::with_cx(&heap, |cx| test_macro_object(cx, vec![]).tagged());
+        let (shared, zero) = (mac(), TaggedValue::fixnum(0));
+        for (name, scope, value) in [
+            ("helper", 3, shared),
+            ("helper", 4, mac()),
+            ("alias", 5, shared),
+            ("count", 3, zero),
+            ("count", 4, zero),
+        ] {
+            library.define_with_scopes(&heap, name, one(scope), value);
+        }
+        library.define_introduced_global("state".into(), one(3), "state #3".into());
+        library.define(&heap, "state #3", zero);
+        let frame = Rc::new(Environment::child_frame(Rc::clone(&library)));
+        frame.define_with_scopes(&heap, "helper", one(6), shared);
+
+        let names = [
+            ("k.1", "helper", 3),
+            ("c.1", "count", 3),
+            ("s.1", "state", 3),
+        ];
+        let names = Introduced(&library, &names);
+        for (relinked, name, scope, expected, what) in [
+            ("k.1", "helper", 3, true, "the keyword"),
+            (
+                "k.1",
+                "helper",
+                4,
+                false,
+                "another use's keyword of the name",
+            ),
+            ("k.1", "alias", 5, true, "another binding of the same macro"),
+            ("k.1", "helper", 6, false, "a frame's binding"),
+            ("k.1", "helper", 9, false, "a name that no scope binds"),
+            ("k.1", "count", 3, false, "a variable"),
+            ("c.1", "count", 3, true, "the variable"),
+            (
+                "c.1",
+                "count",
+                4,
+                false,
+                "another that holds the same number",
+            ),
+            ("s.1", "state", 3, true, "the variable, a renamed global"),
+            (
+                "s.1",
+                "count",
+                3,
+                false,
+                "one that is not, and holds the same",
+            ),
+        ] {
+            NoGcScope::with_cx(&heap, |cx| {
+                let relinked = cx.alloc_identifier(Rc::from(relinked), one(7));
+                let name = cx.alloc_identifier(Rc::from(name), one(scope));
+                let site = Some(Site {
+                    env: &frame,
+                    scopes: &ScopeSet::new(),
+                    relinked: Some(&names as &dyn RelinkedNames),
+                });
+                let matches = |lit, input| matches_literal(lit, input, cx, site, site, None);
+                assert_eq!(matches(name, relinked), expected, "a literal, {what}");
+                assert_eq!(matches(relinked, name), expected, "an input, {what}");
+            });
         }
     }
 
