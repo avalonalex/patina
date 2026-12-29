@@ -9,7 +9,8 @@
 ;;;     patina scripts/typed/lines.scm 2 lib/srfi/151.types
 ;;;
 ;;; This sees only what the library exports.  libraries.py makes copies that export all that has a line,
-;;; and runs this on them.
+;;; and runs this on them.  A line that is not asked is named, with the reason, and libraries.txt has to
+;;; name it too.
 ;;;
 ;;; What a type means is written down once more here, and nothing here knows how the checker works.  A
 ;;; new kind of record needs an entry in `records`.  The exit status is 1 if a line is not true, or never
@@ -285,16 +286,23 @@
   (define lines (filter (lambda (f) (memq (car f) '(: believe))) forms))
   (define (for-nobody? l)               ; no value has the type Nothing
     (let ((t (caddr l))) (and (pair? t) (eq? '-> (car t)) (memq 'Nothing (needs-of (parts-of t))) #t)))
-  (define (left-out? l) (memq (cadr l) not-asked))
+  (define (changes-others? l) (memq (cadr l) not-asked))
+  (define (not-there? l) (not (bound? (cadr l))))
   (define asked-lines '())
   (define all 0)
-  (define (say n words) (if (> n 0) (for-each display (list "; " n words))))
+  (define (say why left-out?)
+    (let ((l (filter left-out? lines)))
+      (if (pair? l)
+          (begin (for-each display (list "  not asked, for " why ":"))
+                 (for-each (lambda (l) (display " ") (write (cadr l))) l)
+                 (newline)))))
   (set! library (environment (library-of file)))
   (set! conditions (environment '(scheme base) '(scheme cxr) (library-of file)))
   (set! asked '())
   (set! types (map (lambda (f) (list (name-of (cadr f)) (rest-of-type (cadr f)) (caddr f)))
                    (filter (lambda (f) (and (eq? 'define-type (car f)) (pair? (cddr f)))) forms)))
-  (set! asked-lines (filter (lambda (l) (and (bound? (cadr l)) (not (for-nobody? l)) (not (left-out? l)))) lines))
+  (set! asked-lines
+        (filter (lambda (l) (not (or (not-there? l) (for-nobody? l) (changes-others? l)))) lines))
   (for-each
    (lambda (l)
      (define end (+ (now) (/ seconds (length asked-lines))))
@@ -307,11 +315,11 @@
          (set! all (+ all (if r 1 0))))))
    asked-lines)
   (for-each display (list file ": " (length asked-lines) " lines asked, " all " calls"))
-  (say (length (filter (lambda (l) (not (bound? (cadr l)))) lines)) " for what is not exported")
-  (say (length (filter for-nobody? lines)) " for what nobody may call")
-  (say (length (filter left-out? lines)) " that changes the others")
-  (if (null? asked-lines) (set! failures (+ failures 1)))
-  (newline))
+  (newline)
+  (say "it is not exported" not-there?)
+  (say "nobody may call it" for-nobody?)
+  (say "it changes the others" changes-others?)
+  (if (null? asked-lines) (set! failures (+ failures 1))))
 
 (define-values (numbers files)
   (let next ((l (cdr (command-line))) (numbers '()))

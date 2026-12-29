@@ -3,8 +3,8 @@
 the code in examples/ that has one.
 
 libraries.txt has an entry for each: a NAME, which is that of a library in lib/, or files of examples/.
-It says what the checker of (patina typed) answers, how many of its types are only believed, and which
-libraries pass its names on.  Then come programs:
+It says what the checker of (patina typed) answers, how many of its types are only believed, which of its
+lines nobody asks (see below), and which libraries pass its names on.  Then come programs:
 
   right     together they use every procedure and macro that the library exports.  The checker accepts
             them, and each line gives the value after =>
@@ -15,7 +15,8 @@ libraries pass its names on.  Then come programs:
             its right uses are refused with the words after =.  Or all is accepted, and there it
             says why.  The FILE is in lib/, or it begins with examples/
 
-And lines.scm asks each line of a file of types in lib/ with random values whether it is so.
+And lines.scm asks each line of a file of types in lib/ with random values whether it is so.  A few it
+cannot ask, and says why.
 
 So who changes a library changes its types too, and sees what the types find.  A new file of types
 needs an entry.  PATINA is the binary (default: target/release/patina of this checkout); JOBS runs
@@ -44,9 +45,11 @@ class Entry:
             if not found: sys.exit('%s: I see no names that it exports' % self.name)
             self.exports = set(re.sub(r'\(\s*rename\s+\S+\s+(\S+?)\s*\)', r'\1', ' '.join(found)).split())
         head, *parts = re.split(r'(?m)^(right|wrong|strict|in .*)\n', rest)
-        said = re.fullmatch(r'(accepted.*?)\. +(\d+) believed\.(?: +Passed on by (.*)\.)?', ' '.join(head.split()))
+        said = re.fullmatch(r'(accepted.*?)\. +(\d+) believed\.(?: +Not asked: (.*?)\.)?(?: +Passed on by (.*)\.)?',
+                            ' '.join(head.split()))
         if not said: sys.exit('%s: it does not say what the checker answers' % self.name)
-        self.verdict, self.believed, self.passed_on = said[1], int(said[2]), (said[3] or '').split()
+        self.verdict, self.believed = said[1], int(said[2])
+        self.not_asked, self.passed_on = set((said[3] or '').split()), (said[4] or '').split()
         self.right, self.wrong, self.strict, self.versions, self.asked = [], [], [], [], 0
         for kind, text in zip(parts[::2], parts[1::2]):
             if kind[:3] == 'in ':
@@ -108,7 +111,8 @@ def the_lines(e, folder):
     said = run('-I', folder / 'lib', root / 'scripts/typed/lines.scm', 2, new.with_suffix('.types'))
     asked = re.search(r': (\d+) lines asked', said)
     e.asked = int(asked[1]) if asked else 0
-    if 'each line says what is so' not in said or 'for what is not exported' in said: yield said
+    left_out = set(' '.join(re.findall(r'(?m)^  not asked, .*?:(.*)', said)).split())
+    if 'each line says what is so' not in said or left_out != e.not_asked: yield said
 def right_uses(e, folder):
     words = set(re.findall(r'[^\s()"\';`,]+', re.sub(r'"[^"]*"', '', '\n'.join(l[0] for l in e.right))))
     if e.exports - words: yield 'nobody uses ' + ' '.join(sorted(e.exports - words))

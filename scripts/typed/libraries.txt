@@ -292,7 +292,9 @@ in srfi/60.sld
 = nobody knows how many elements bools has, and this does not take any number of Any
 
 # srfi/128
-accepted; 49 procedures with type lines; 5 without.  17 believed.  Passed on by scheme/comparator.
+accepted; 49 procedures with type lines; 5 without.  17 believed.
+Not asked: comparator-register-default! registered-comparator dispatch-equality dispatch-ordering.
+Passed on by scheme/comparator.
 right
 (define-record-type point (make-point x y) point? (x point-x) (y point-y))
 (: make-point (-> Real Real point))

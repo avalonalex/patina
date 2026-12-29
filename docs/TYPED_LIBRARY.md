@@ -5178,7 +5178,9 @@ comparison looks for a letter that is not there. The lines ask for more now.
 But it asked only what a library exports. Somebody who then read all lines found five more that were false. One of
 them said that every value has a record type, and that is so for records only. These five were about procedures that
 are used only inside of their library, and there nobody called them with anything that they do not take. Now they are
-asked too. **A line that is only believed can be wrong like any other, and nobody tells you. So ask.**
+asked too. Four lines are still left out: three because no value fits what they take, and one because its procedure
+changes what the others do. [The list](../scripts/typed/libraries.txt) has to name them, so that nobody takes them for
+tested. **A line that is only believed can be wrong like any other, and nobody tells you. So ask.**
 
 And if a line and a procedure do not agree, the line may be the one that is right. `bit-set?` asks for one bit of a
 number, and its line allows every position. Somebody who was looking for a wrong line tried `(bit-set? (expt 2 60)
