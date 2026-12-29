@@ -4395,7 +4395,7 @@ program for most of them, which is accepted and fails:
 | Untyped code calls what no guard protects | what a plain `(typed ...)` defines can be called from outside with anything. So can the maker of its records: `(make-span 10 3)` gives a span that typed code could not make ([chapter 9](#two-fields-that-belong-together)), and then the guard of an exported `width` only asks `span?`. If the maker is exported too, its arguments are looked at |
 | Untyped code gives one vector to typed code twice, as two things, or a record that can be changed | one exported procedure keeps a vector of integers for later, and another one, with the type `(-> (Vectorof Any) Void)`, fills any vector with `'()`. Typed code cannot give the same vector to both ([chapter 7](#7-things-that-change)). The outside can, and no guard finds anything wrong |
 | A procedure gets out where no guard looks | it is thrown with `raise`, lies in a list that goes out as `Any`, or is given to a procedure from outside that `believe` names, or to `eval`. Then the outside can call it with anything. And with how many arguments a procedure from outside may be called, no guard can see |
-| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. In a file of types, a `believe` can let a procedure take more than its type line says, and nobody has looked at what it does with that. A `trust` can do so only with a value of which nothing is known, as one with the type `Any`. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
+| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. A `believe` in a file of types, or in another form, can let a procedure take more than its type line says, and nobody has looked at what it does with that. A `trust` can do so only with a value of which nothing is known, as one with the type `Any`. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
 | A program changes a constant, such as a string that stands in it, or one that `symbol->string` has returned | standard Scheme does not allow it, and not every system notices |
 | Untyped code gives a name another value | with `set!`, or by defining it again. What came through `use` keeps its type, and what was checked in a plain `(typed ...)` calls the new one. (A typed form that does this is refused, and what stands in a `(typed (export ...) ...)` cannot be reached from outside) |
 | An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant |
@@ -4967,9 +4967,9 @@ the new vector is, has been seen. That its elements come from the old one is bel
 The second line can also let in more than the first one. Say the first is for an `Integer` and the second for `Any`,
 and the procedure begins with `(if (string? x) ...)`. By the first line nothing gets into that branch, so nobody looks
 at it. By the second line something does. So the second line says that this branch is right, too. Of such a branch the
-checker knows only one thing: which variables it assigns. They need a type line, like all others that are assigned.
-Only a file of types can do this. In a program, a `trust` that lets a procedure take more than its type says is
-refused.
+checker knows only one thing: which variables it assigns. They need a type line, like all others that are assigned. In
+one `typed` form nobody can do this. What it defines it cannot also believe, and a `trust` that lets a procedure take
+more than its type says is refused.
 
 **What it refuses.** It has the same rule as everywhere: if the systems do not agree, the answer is no. For files that
 is above all:
