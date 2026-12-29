@@ -24,7 +24,7 @@ use super::control::{
     tail_call_value, tail_call_value_with_probe, tail_invoke_delimited, unpack_values,
     vm_raise_value, wind_step,
 };
-use super::execution_state::ReturnFrame;
+use super::execution_state::{DeadReturn, ReturnFrame};
 use crate::compiler::liveness::{check_operands, destination};
 use crate::error::{VmError, frame_refusal};
 use crate::types::code_object::{CodeBody, CodeObject, CodeRef, RegisterMapCensus, RegisterMaps};
@@ -2742,10 +2742,14 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
         };
         match step {
             Ok(Some(val)) => {
+                // Not in a callback of a Rust primitive: what returns at its exit
+                // can be a callback whose primitive has returned, taken for it
+                // (#1066), with the handlers of the place that one was called at.
                 #[cfg(debug_assertions)]
-                assert_eq!(
-                    state.execution.handlers().len(&state.heap.borrow()),
-                    handlers_at_entry,
+                assert!(
+                    reentry_level > 0
+                        || state.execution.handlers().len(&state.heap.borrow())
+                            == handlers_at_entry,
                     "a frame that returned left its handler in effect"
                 );
                 state.execution.close_prompts(prompts_at_entry);
@@ -2760,7 +2764,10 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                 if let Some(value) = state.pending_escape.take() {
                     let left = state.reentry_kept.is_some_and(|kept| kept < reentry_level);
                     let landed = state.execution.depth();
-                    if left || landed <= exit_depth {
+                    // A refused return has answered nobody, so one that landed
+                    // at this loop's exit is no answer of its callback either.
+                    let refused = state.execution.return_was_refused();
+                    if left || landed < exit_depth || (landed == exit_depth && !refused) {
                         // A callback that tail-called `call/cc` and was left
                         // through the continuation has returned, as if by its
                         // `Return`: what it opened closes here too (#1200).
@@ -2788,6 +2795,12 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                     // or this loop could not be running.
                     state.pending_transfer = false;
                     state.reentry_kept = None;
+                    // A return was refused further in, and left to be raised
+                    // here (below).
+                    if refused {
+                        route_error(state, DeadReturn.into(), exit_depth)?;
+                        continue;
+                    }
                     // A continuation reinstated: a poll site (§12), since the
                     // frame it landed in resumes at a pc no entry poll sees.
                     if let Err(e) = poll(state) {
@@ -2796,6 +2809,15 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
                     continue;
                 }
 
+                // A return that was refused may have been into a frame below
+                // this loop's: a continuation brought back a smaller stack. The
+                // error is that frame's, so the loop that owns it raises it.
+                // Raised here, its handler would run in a loop that the escape
+                // abandons, and the raise's own frame be left for the owner to
+                // go on in.
+                if state.execution.return_was_refused() && state.execution.depth() < exit_depth {
+                    return Err(e);
+                }
                 route_error(state, e, exit_depth)?;
             }
         }
@@ -2807,7 +2829,7 @@ fn dispatch_loop(state: &mut VmState, exit_depth: Depth) -> Result<LoopExit, VmE
 /// with the handler's call, or answered when it is not catchable or no
 /// handler is installed, for the loop to return.
 ///
-/// A refused return ([`DeadReturn`](super::execution_state::DeadReturn)) is
+/// A refused return ([`DeadReturn`]) is
 /// raised after the returned frame's prompts have closed, as they close after
 /// any return: the delivering site left before its own close-out.
 fn route_error(state: &mut VmState, e: VmError, exit_depth: Depth) -> Result<(), VmError> {

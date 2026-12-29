@@ -881,7 +881,10 @@ other return goes on outside it:
    other re-entry boundary clears), and the delivering site raises it as an
    error a program can catch, in the frame that called the primitive (#972,
    #1048), after the returned frame's prompts have closed
-   (`route_error`). A full continuation whose own delivery is the
+   (`route_error`). The stack brought back can be smaller than that of the
+   callback it was brought back in; the loop that meets the refusal then
+   leaves it, unraised, to the loop that owns the frame (`dispatch_loop`).
+   A full continuation whose own delivery is the
    callback's return (the callback tail-called `call/cc`) is judged where
    it arrives by whether its boundaries are all still live
    (`deliver_arrival`), since a jump out of a nested boundary arrives

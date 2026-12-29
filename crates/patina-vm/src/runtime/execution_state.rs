@@ -615,6 +615,12 @@ impl ExecutionState {
         Ok(())
     }
 
+    /// Whether a delivery has been refused ([`DeadReturn`]) and the error is
+    /// still to be routed ([`Self::take_dead_return`]).
+    pub(super) fn return_was_refused(&self) -> bool {
+        self.dead_return.get()
+    }
+
     /// Whether a delivery has been refused ([`DeadReturn`]) since this was
     /// last asked. For the dispatch loop that routes the error: the frame
     /// whose value it was has returned, so the prompts of its extent close
