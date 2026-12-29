@@ -19,7 +19,8 @@
                  (let ((ok? (begin (begin-files! standard-names)
                                    (set! libraries-seen '()) (set! libraries-here '())
                                    (set! files-read 0)
-                                   (check-one (car files) (reverse types)))))
+                                   (with-nothing-asked
+                                    (lambda () (check-one (car files) (reverse types)))))))
                    (next others (and ok? fine?))))))))
    (lambda () (end-files!) (splice! '()))))
 (define libraries-seen '())             ; ((name . what) ...): a library, or `refused`, or `open` while

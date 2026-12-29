@@ -13,7 +13,7 @@
 (define (conj . fs) (combined 'and no fs))
 (define (disj . fs)
   (let ((others (filter (lambda (f) (not (or (eq? f failed) (memq failed f)))) fs)))
-    (combined 'or yes (if (null? others) fs others))))
+    (if (and (null? others) (pair? fs)) failed (combined 'or yes others))))
 (define (combined tag decides fs)       ; each of them once
   (define (add f all)                   ; what is in one f is different already
     (fold (lambda (f new) (if (member f all) new (cons f new))) all

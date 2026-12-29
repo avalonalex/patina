@@ -32,6 +32,7 @@
           ((not (pair? e)) '())
           ((form-of? e 'quote ': 'define-type) '())
           ((form-of? e 'ann 'trust) (look (second e) inside?))
+          ((form-of? e 'quasiquote 'case) (each (code-in e) inside?))
           ((and (not inside?) (or (form-of? e 'lambda 'case-lambda 'delay 'delay-force)
                                   (and (form-of? e 'define) (pair? (cdr e)) (pair? (second e)))))
            (each (cdr e) #t))
@@ -48,6 +49,16 @@
   (define (each es inside?)
     (if (pair? es) (append (look (car es) inside?) (each (cdr es) inside?)) (look es inside?)))
   (look e #f))
+(define (code-in e)                     ; the rest of a template, or of a `case`, is data
+  (define (in-template d depth)
+    (cond ((vector? d) (in-template (vector->list d) depth))
+          ((not (pair? d)) '())
+          ((form-of? d 'quasiquote) (in-template (cdr d) (+ depth 1)))
+          ((not (form-of? d 'unquote 'unquote-splicing))
+           (append (in-template (car d) depth) (in-template (cdr d) depth)))
+          ((= depth 1) (cdr d))
+          (else (in-template (cdr d) (- depth 1)))))
+  (if (form-of? e 'case) (cons (second e) (append-map cdr (cddr e))) (in-template (second e) 1)))
 ;; For the top of a program.  This comes before all else: a test in a type can read these variables.
 (define (look-for-kept! items sc)
   (define inside
@@ -91,6 +102,7 @@
            ((parameterize) (and (every? all? (second e)) (all? (cddr e))))
            ((cond) (clauses (cdr e)))
            ((case) (and (fine? (second e)) (clauses (map cdr (cddr e)))))
+           ((quasiquote) (all? (code-in e)))
            ((guard) (and (clauses (cdr (second e))) (all? (cddr e))))
            (else
             (let ((n (and (symbol? (car e)) (any? (lambda (p) (and (standard? (car e) (car p) sc) (cdr p)))

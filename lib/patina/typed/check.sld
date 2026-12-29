@@ -32,7 +32,7 @@
           all-names                     ; for a test, of the names that `typed` finds
           ;; the rest is for `(patina typed files)`
           begin-files! end-files! note-place! place-in-a-file place-now at splice! note-behind! wrong code as-data
-          complaints-of quiet separate-look typed-word print print-place last
+          complaints-of with-nothing-asked quiet separate-look typed-word print print-place last
           standard-library unchecked-library unchecked-meaning import-names library-in
           import-all library? library-unchecked? look-at-part)
   (include "complain.scm" "look.scm" "hints.scm" "cells.scm" "calls.scm" "texts.scm"

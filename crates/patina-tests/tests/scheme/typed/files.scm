@@ -1556,6 +1556,41 @@
      "   this is in the way: limit"
      "other.scm: refused, 1 complaint; 1 without"))
 
+(test-group "a believed procedure, and code in a vector of a template"                 ; #1502
+  (refused "it assigns there" ("a.scm" "a.types")
+     (("a.scm" "(import (scheme base))" "(define x 1)" "(define (f) `#(,(set! x \"a\")))" "(f)" "(+ x 1)")
+      ("a.types" "(believe f (-> Any))"))
+     "a.types:1:1: in (believe f (-> Any))"
+     "   nobody looks at f then, and it gives other values to x"
+     "   give it a type line, and put a trust where one is needed"
+     "a.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    a.types:1:1: (believe f (-> Any))")
+  (refused "it needs what comes later" ("a.scm" "a.types")
+     (("a.scm" "(import (scheme base))" "(define (f) `(1 #(,y) . 2))" "(f)" "(define y 1)")
+      ("a.types" "(believe f (-> Any))"))
+     "a.types:1:1: in (believe f (-> Any))"
+     "   nobody looks at f then, and it needs y which comes further down: put it below that"
+     "a.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    a.types:1:1: (believe f (-> Any))"))
+
+(test-group "one file after the other"                  ; #1501
+  (refused "the first asks for a test, and that is nothing to the second" ("asks.scm" "at.scm")
+     (("asks.scm" "(import (scheme base) (patina typed notation))"
+       "(: small? (-> Integer Boolean))"
+       "(define (small? n) (< n 10))"
+       "(: f (-> (n : Integer where (small? n)) Integer))"
+       "(define (f n) n)")
+      ("at.scm" "(import (scheme base) (patina typed notation))"
+       "(: at (-> (v : (Vectorof Integer)) (i : Natural where (< i (vector-length v))) Integer))"
+       "(define (at v i) (let ((p (cons i v))) (vector-ref (cdr p) (car p))))"))
+     "asks.scm: accepted; 2 procedures with type lines"
+     "at.scm:3:40: at: in (vector-ref (cdr p) (car p))"
+     "   I cannot see that (< (car p) (vector-length (cdr p)))"
+     "   it is not so if (= (vector-length (cdr p)) 0) and (= (car p) 0)"
+     "at.scm: refused, 1 complaint; 1 procedure with a type line"))
+
 (test-group "a library that only defines macros"        ; #1449
   (accepted "it cannot be read, but what it imports is in the summary all the same" ("main.scm")
      (("swap.sld" "(define-library (swap) (export swap)"

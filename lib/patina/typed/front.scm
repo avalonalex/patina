@@ -1,8 +1,7 @@
 ;;; (check-forms '(form ...)) says what is wrong with a program, and nothing else happens to it.
 ;;; The answer is #t if nothing is wrong.
 (define (check-forms forms)
-  (let ((before sources))
-    (as-asked-before before (lambda () (listen (lambda () (look-at-program forms (lambda () start))) forms)))))
+  (with-nothing-asked (lambda () (listen (lambda () (look-at-program forms (lambda () start))) forms))))
 (define (listen look forms)             ; prints the complaints of this look.  Were there none?
   (= 0 (complaints-of look forms)))
 (define (complaints-of look forms)      ; how many were there?
@@ -65,9 +64,8 @@
 ;; another value to a variable, or need one that is not there yet when somebody calls it.
 (define (check-believed! d items)
   (define (assigned-in e)
-    (cond ((or (not (pair? e)) (eq? 'quote (car e))) #f)
-          ((and (form-of? e 'set!) (defined-by (second e) items)) (second e))
-          (else (any? assigned-in (as-list e)))))
+    (cond ((and (form-of? e 'set!) (defined-by (second e) items)) (second e))
+          (else (any? assigned-in (code-parts e)))))
   (define needed (needed-by d items))
   (define x (car (item-names d)))
   (cond ((assigned-in (item-expression d))
@@ -84,12 +82,13 @@
           (next (cdr l) (or runs? (not (or ((kind? 'procedure 'line 'type 'belief 'record) (car l))
                                              (and ((kind? 'value) (car l))
                                                   (not (pair? (item-expression (car l)))))))))))))
-(define (as-list e) (cond ((pair? e) (cons (car e) (as-list (cdr e)))) ((null? e) '()) (else (list e))))
+(define (code-parts e)                  ; in a template a list can end with a dot, and a vector has code in it
+  (define (as-list e) (cond ((pair? e) (cons (car e) (as-list (cdr e)))) ((null? e) '()) (else (list e))))
+  (cond ((vector? e) (vector->list e)) ((or (not (pair? e)) (eq? 'quote (car e))) '()) (else (as-list e))))
 (define (defined-by x items)
   (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) items))
 (define (needed-by i items)             ; the definitions of all that it mentions, and of what these do
-  (define (names-in e) (cond ((not (pair? e)) (list e)) ((eq? 'quote (car e)) '())
-                             (else (append-map names-in (as-list e)))))
+  (define (names-in e) (if (symbol? e) (list e) (append-map names-in (code-parts e))))
   (let next ((l (list i)) (found '()))
     (cond ((null? l) found) ((memq (car l) found) (next (cdr l) found))
           (else (next (append (filter (lambda (i) i)

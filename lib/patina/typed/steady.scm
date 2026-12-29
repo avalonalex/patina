@@ -73,9 +73,16 @@
 (define (ask-for! s)
   (if (not (source-asked? s))
       (begin (set-source-asked?! s #t) (set-source-id! s (fresh (source-name s)))
-             (set! sources (cons (cons (source-id s) s) sources))
-             (set-meaning-of! answer-means))))
-;; A program that is refused has asked for nothing.
+             (asked! (cons (cons (source-id s) s) sources)))))
+(define (asked! l) (set! sources l) (set-meaning-of! (and (pair? l) answer-means)))
+;; What stands alone does not see what others have asked for.
+(define (with-nothing-asked thunk)
+  (let ((before sources) (rules rules-of-sources))
+    (dynamic-wind
+     (lambda () (asked! '()) (set! rules-of-sources '()))
+     thunk
+     (lambda () (asked! before) (set! rules-of-sources rules)))))
+;; A form that is refused has asked for nothing.
 (define (as-asked-before before thunk)  ; before: `sources` then.  thunk: was it accepted?
   (let ((fine? (thunk)))
     (if (not fine?)
@@ -84,7 +91,7 @@
               (let ((s (cdar sources)))
                 (set-source-asked?! s #f) (set-source-id! s #f) (set-source-verdict! s #f)
                 (set-source-meaning! s #f) (set-source-tries! s 0)
-                (set! sources (cdr sources)) (next)))))
+                (asked! (cdr sources)) (next)))))
     fine?))
 ;; Code that calls the procedure of this rule gets a new one from now on, and s is the old text.
 (define (note-replaced! rule)
@@ -100,7 +107,8 @@
           (set-source-calls! s #f) (set-source-verdict! s #f)))))
 (define (assigned-in-home? x home)
   (define (assigned e)
-    (cond ((or (not (pair? e)) (eq? 'quote (car e))) '())
+    (cond ((vector? e) (assigned (vector->list e)))
+          ((or (not (pair? e)) (eq? 'quote (car e))) '())
           ((and (form-of? e 'set!) (pair? (cdr e))) (cons (second e) (assigned (cddr e))))
           (else (append (assigned (car e)) (assigned (cdr e))))))
   (if (not (home-assigned home))

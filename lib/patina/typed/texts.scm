@@ -175,7 +175,9 @@
                                                (cons (place) (readings)))))
                   (if (or (calls-itself? t c) (pair? (or (text-lines t) '()))) (rounds) (single)))))))
 (define (mentions? x e)                 ; each name means one thing in the whole program
-  (if (pair? e) (or (mentions? x (car e)) (mentions? x (cdr e))) (eq? x e)))
+  (cond ((pair? e) (or (mentions? x (car e)) (mentions? x (cdr e))))
+        ((vector? e) (mentions? x (vector->list e)))    ; in a template it can have code in it
+        (else (eq? x e))))
 ;; A loop often collects something and gives it back at the end.  If it is refused, it is read again as
 ;; if a variable that starts with () or #f had the type that is wanted of the loop.
 (define (in-rounds t c given sc want inside)

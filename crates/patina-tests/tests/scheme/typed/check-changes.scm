@@ -557,6 +557,11 @@
         (call/cc (lambda (k) (cond (k => (lambda (j) (set! s (list j)) 0)) (else 0))))
         (call/cc (lambda (k) (or k 1)))
         (call/cc (lambda (k) `(1 ,k)))
+        (call/cc (lambda (k) `(1 . ,k)))
+        (call/cc (lambda (k) `#(1 ,k)))
+        (call/cc (lambda (k) `(1 ,@(list k))))
+        (call/cc (lambda (k) `(1 `(2 ,(3 ,k)))))
+        (call/cc (lambda (k) (case 1 ((1) k) (else 0))))
         (call/cc (lambda (k) (let loop ((i 0)) (set! s (list (lambda () (loop 1)))) (if (< i 1) 0 (k 1)))))
         (call/cc (lambda (k) (define (h) (k 1)) (set! s (list h)) 0))
         (call/cc (lambda (k) (delay (k 1))))
@@ -565,6 +570,26 @@
         (call/cc (lambda (k) (case 1 ((1) => (lambda (x) k)) (else 0))))
         ((lambda (cc) (cc (lambda (k) (set! s (list k)) 0))) call/cc)
         (let ((k (call/cc (lambda (k) k)))) 0)))
+;; And what stands in a vector of a template is code (#1502).
+(test-group "code in a vector"
+  (bad (: back (U #f (-> Integer Nothing))) (define back #f)
+       (: first? Boolean) (define first? #t)
+       (: later (-> Any)) (define later (lambda () 0))
+       (: x Integer) (define x (call/cc (lambda (k) (set! back (vector-ref `#(,k) 0)) 1)))
+       (: y (U Integer String)) (define y (if first? "a" 5))
+       (if (string? y) (set! later (lambda () (string-length y))))
+       (let ((k back)) (set! back #f) (set! first? #f) (if k (k 2)))
+       (later))
+  (good (define x 1) (define v `#(a ,x ,@(list x x))) (vector->list v) (a 1 1 1)))
+;; What stands in a template or in a `case` is data, whatever its name is (#1501).
+(test-group "data that looks like code"
+  (good `(ann) (ann))
+  (good (case 'a ((ann) 1) (else 2)) 2)
+  (good (case 'trust ((ann trust) 1) (else 2)) 1)
+  (good (define x `(call/cc (ann))) x (call/cc (ann)))
+  (good (define x (case 'b ((call/cc (trust)) 1) (else 2))) x 2)
+  (good (define x `(1 `(2 ,(call/cc) ,(3 ,(+ 2 2))))) x (1 `(2 ,(call/cc) ,(3 4))))
+  (good (define x (ann (call/cc (lambda (k) `(k ,(if (null? '(1)) (k 1) 2)))) Any)) x (k 2)))
 (test-group "what a body has read before it calls something"
   ;; if it runs again, then the test runs again too
   (good (: f (-> (-> Any) (-> Any Any) Any))

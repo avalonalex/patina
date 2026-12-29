@@ -574,4 +574,38 @@
           (if (pair? x) (next (car x) (+ n 1)) n))
         12))
 
+;; What stands in a vector of a template is code (#1502).
+(test-group "a test that reads what somebody assigns in a vector"
+  (bad "it is not steady" (: limit Integer) (define limit 10)
+       (: small? (-> Integer Boolean)) (define (small? n) (< n limit))
+       (: f (-> (n : Integer where (small? n)) Integer)) (define (f n) (if (small? n) 1 (car '())))
+       (: g (-> Integer Integer))
+       (define (g n) (if (small? n) (begin `#(,(set! limit 5)) (f n)) 0))
+       (g 7)))
+
+;; What is known after two branches that both go wrong is said of the elements of the list, too (#1501).
+(test-group "a list, after two branches that go wrong"
+  (says "nothing more to say"
+        ("g: in (vector-set! it 0 1)"
+         "   it is Real and has to be (Vectorof 1)"
+         "   this is what it does for (g (ann 1/2 Real))"
+         "g: in (vector-set! it 0 2)"
+         "   it is Real and has to be (Vectorof 2)"
+         "   this is what it does for (g (ann 1/2 Real))")
+        (: small? (-> Integer Boolean)) (define (small? n) (< n 10))
+        (: f (-> (n : Integer where (small? n)) Integer)) (define (f n) n)
+        (define (g it) (if (> it 0) (vector-set! it 0 1) (vector-set! it 0 2)) (list it 1))
+        (g (ann 1/2 Real))))
+
+;; Only a program with a test in its types follows the parts of a pair.  Another program with one
+;; changes nothing (#1501).
+(test-group "one program after the other"
+  (define at '((: at (-> (v : (Vectorof Integer)) (i : Natural where (< i (vector-length v))) Integer))
+               (define (at v i) (let ((p (cons i v))) (vector-ref (cdr p) (car p))))))
+  (define asks '((: small? (-> Integer Boolean)) (define (small? n) (< n 10))
+                 (: f (-> (n : Integer where (small? n)) Integer)) (define (f n) n)))
+  (define refused (append asks '((car 5))))
+  (test-equal "each for itself" '(#f #t #f #f #f #t)
+    (map accepted? (list at asks at refused at (append asks at)))))
+
 (test-end)
