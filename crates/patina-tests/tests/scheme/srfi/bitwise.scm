@@ -127,6 +127,25 @@
 
 (test-equal "bitwise-fold" 3
   (bitwise-fold (lambda (b acc) (if b (+ acc 1) acc)) 0 #b1011))
+(test-equal "bitwise-fold visits no bit of 0" 'none
+  (bitwise-fold (lambda (b acc) b) 'none 0))
+;; SRFI 151 stops at `integer-length`, which is finite for a negative integer
+;; too (#1495). chibi 0.12 shifts until the number is 0, and never ends.
+(cond-expand (chibi (test-skip 1)) (else))
+(test-equal "bitwise-fold of a negative integer ends" '((#f #f) () (#f #t))
+  (map (lambda (i) (bitwise-fold cons '() i)) '(-4 -1 -3)))
+(cond-expand (chibi (test-skip 1)) (else))
+(test-equal "bitwise-for-each of a negative integer ends" '(#f #t)
+  (let ((seen '()))
+    (bitwise-for-each (lambda (b) (set! seen (cons b seen))) -3)
+    seen))
+
+(test-equal "bit-field-rotate" '(6 5 3)
+  (list (bit-field-rotate #b110 0 0 3) (bit-field-rotate #b110 1 0 3)
+        (bit-field-rotate #b110 -1 0 3)))
+;; The other procedures take an empty field, so this one does (#1495).
+(test-equal "bit-field-rotate of an empty field" '(6 6)
+  (list (bit-field-rotate 6 1 3 3) (bit-field-rotate 6 0 0 0)))
 
 ;; R7RS-large names this `(scheme bitwise)`. Imported with a prefix, so the
 ;; row holds whether or not an implementation's two names share bindings.
@@ -288,14 +307,22 @@
 (cond-expand ((library (srfi 33))) (else (test-skip 1)))
 (test-equal "replace-bit-field" 245 (srfi-33:replace-bit-field 4 0 5 255))
 (cond-expand ((library (srfi 33))) (else (test-skip 1)))
+(test-equal "replace-bit-field takes no more than the field" '(14 241 #b1010110)
+  (list (srfi-33:replace-bit-field 3 1 255 0) (srfi-33:replace-bit-field 3 1 8 255)
+        (srfi-33:replace-bit-field 3 1 -5 #b1010000)))
+(cond-expand ((library (srfi 33))) (else (test-skip 1)))
 (test-equal "copy-bit-field copies FROM's field into TO" '(15 240)
   (list (srfi-33:copy-bit-field 4 0 255 0) (srfi-33:copy-bit-field 4 4 255 0)))
-;; test-bit-field? / clear-bit-field are renames of SRFI 151's bit-field-any? /
-;; bit-field-clear, so they take (n start end) — chibi's (srfi 33) makes the
-;; same choice.
+;; test-bit-field? / clear-bit-field take `size position` too. They were SRFI
+;; 151's bit-field-any? / bit-field-clear under other names until #1498, and
+;; those take (n start end); chibi's (srfi 33) still has them so.
 (cond-expand ((library (srfi 33))) (else (test-skip 1)))
-(test-equal "test-bit-field? and clear-bit-field" '(#t #f 12)
-  (list (srfi-33:test-bit-field? 10 1 2) (srfi-33:test-bit-field? 10 2 3)
-        (srfi-33:clear-bit-field 15 0 2)))
+(test-equal "test-bit-field? takes the size and the position" '(#t #f #t #f)
+  (list (srfi-33:test-bit-field? 2 6 128) (srfi-33:test-bit-field? 2 0 128)
+        (srfi-33:test-bit-field? 1 3 10) (srfi-33:test-bit-field? 0 3 10)))
+(cond-expand ((library (srfi 33))) (else (test-skip 1)))
+(test-equal "clear-bit-field takes the size and the position" '(241 12 15)
+  (list (srfi-33:clear-bit-field 3 1 255) (srfi-33:clear-bit-field 2 0 15)
+        (srfi-33:clear-bit-field 0 2 15)))
 
 (test-end)
