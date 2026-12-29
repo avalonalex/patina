@@ -1,0 +1,8 @@
+;; For lib/srfi/143/fixnum.scm.  A fixnum is an Integer here: no type says how large a number may be.
+(believe fixnum? (-> Any Boolean))
+(: fxneg (-> Integer Integer))
+(: fx+/carry (-> Integer Integer Integer (Values Integer Integer)))
+(: fx-/carry (-> Integer Integer Integer (Values Integer Integer)))
+(: fx*/carry (-> Integer Integer Integer (Values Integer Integer)))
+(: balanced/ (-> Integer (Values Integer Integer)))
+(: fxarithmetic-shift-right (-> Integer Integer Integer))

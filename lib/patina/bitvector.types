@@ -1,6 +1,5 @@
-;; For lib/patina/bitvector.sld.  That there are enough bytes for all
-;; bits is so in every bit vector, but a type cannot compare two fields of a record.  So what goes to
-;; the bytes is believed, and make-u1vector is looked at.
+;; For lib/patina/bitvector.scm.  In every bit vector there are enough bytes for all bits, but a type
+;; cannot compare two fields of a record.  So what goes to the bytes is believed.
 (: %make-u1vector (-> (length : Natural) Bytevector <u1vector>))
 (: %check-index (-> <u1vector> Any Any Any))
 (: make-u1vector (-> Any Any * <u1vector>))
@@ -10,7 +9,3 @@
 (: list->u1vector (-> (Listof Any) <u1vector>))
 (: u1vector (-> Any * <u1vector>))
 (: u1? (-> Any Boolean : (U 0 1)))
-(believe bitwise-and (-> Integer * Integer))
-(believe bitwise-ior (-> Integer * Integer))
-(believe arithmetic-shift (-> Integer Integer Integer))
-(believe bitwise-not (-> Integer Integer))
