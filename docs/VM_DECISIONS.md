@@ -191,24 +191,30 @@ handles, whose `bytes` charged the snapshot to the trigger (#606); they kept
 `patina-core` free of the VM's types, which the words do too.
 
 **Captured extents are heap data** (GC stage 4e.4, #944; decision 18's
-interim shape, ruled 2026-11-28 on #782). A snapshot's wind, prompt and
-handler stacks are each one immutable heap vector of its records' words
-(`types::continuation::Extent`), or `()` when empty, and a wind record's
-handler stack is one too: the VM has a wind record of its own
-(`DynamicWindRecord`), and core's `WindRecord<H>` is the tree-walker's
-(D5). The live stacks stay Rust `Vec`s; a capture writes vectors,
-charged as heap bytes, and an arrival reads them back. A delimited capture
-keeps only the handlers and winds above its prompt (D7), which the
-control-flow matrix's `resume+outer-handler` rows pin for a raise in the
-resumed body; a wind record it keeps still carries the whole handler stack
-of its own `dynamic-wind` call, outer handlers included, which an escape out
-of a resumed region runs its `after` under (both backends; whether to trim
-it is the owner's question on #945, unchanged by 4e.5).
-The live handler stack keeps the extent it last made until a handler is
-pushed or popped (`HandlerStack`), and a wind record, a full capture, an
-abort's landing and a delimited capture whose slice is the whole stack take
-that one. The extents are words of the continuation's head since 4e.5 (#945),
-which made the continuation itself a heap object.
+interim shape, ruled 2026-11-28 on #782). A snapshot's winds and prompts
+are each one immutable heap vector of its records' words
+(`types::continuation::Extent`), or `()` when empty. The live stacks stay Rust
+`Vec`s; a capture writes vectors, charged as heap bytes, and an arrival reads them
+back. The extents are words of the continuation's head since 4e.5 (#945), which made
+the continuation itself a heap object. The handlers were a third such stack until
+#922.
+
+**The exception handlers belong to the continuation** (#922, #1212). The handlers in
+effect are a chain of immutable heap objects, one word, which both backends share
+(`patina_core::handler_chain`), and everything that has to come back to an
+environment keeps that word: a prompt, a wind record, a captured continuation. A
+raise marks its handler as running and does not take it off, and a handler ends at
+an instruction of the frame that installed it. So nothing asks for a count of
+handlers or for the depth one was installed at, which is how #162, #1200, #1201 and
+#1210 were each fixed and the next one left. A delimited capture has only the
+handlers installed inside its prompt (D7 on #782), and so has a wind record it
+carries: what was outside is the invoke site's, for the region's raises, its
+handlers' and its wind thunks' alike (#945's question). The control-flow matrix's
+`resume+outer-handler` and `abort-from-handler` rows and `prompts.scm` pin it.
+
+**A wind thunk that a jump runs has the prompts of its `dynamic-wind` call**
+(#1273): an `after` thunk cannot abort into the extent being left. A `before` thunk
+still has the jump site's, since the jump has not arrived, as Gauche has it.
 
 ---
 

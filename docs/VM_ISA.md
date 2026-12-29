@@ -467,14 +467,15 @@ and went stale when a `values` call's result was discarded.
 |---|---|
 | `Nop` | No operation. Used for patching. |
 | `ResumeWindJump` | Take the next step of a continuation jump that is running wind thunks (§7.3). Never emitted by the compiler: it is the whole body of the stub frame the runtime pushes under each thunk. |
-| `ResumeComposableInvoke` | Take the next step of a composable-continuation invoke that is running the `before` thunks of the extents it re-enters. Never emitted by the compiler, and the analogue of `ResumeWindJump`: it is the whole body of the stub frame pushed under each of those thunks, so that the rest of the invoke is a pc a re-entering continuation restores. It is a separate mechanism rather than a use of the jump's because a jump's target *replaces* the machine and a composable invoke's *extends* it — the handler stack a thunk runs under differs accordingly (see `install_thunk_handlers`). |
-| `ResumeRaise` | The bookkeeping a `raise` owes once its handler has returned: re-push the handler for a `raise-continuable` (R7RS 6.11 reinstalls it for the rest of the thunk), or raise the secondary exception for a non-continuable one. Never emitted by the compiler — the middle instruction of `raise_step_stub`. A frame rather than Rust, so that a continuation captured inside the handler carries the debt: `guard`'s `handler-k` and a composable continuation captured in the handler both replay it (issue #178). |
+| `ResumeComposableInvoke` | Take the next step of a composable-continuation invoke that is running the `before` thunks of the extents it re-enters. Never emitted by the compiler, and the analogue of `ResumeWindJump`: it is the whole body of the stub frame pushed under each of those thunks, so that the rest of the invoke is a pc a re-entering continuation restores. It is a separate mechanism rather than a use of the jump's because a jump's target *replaces* the machine and a composable invoke's *extends* it — the handlers a thunk runs under differ accordingly (`VM_RUNTIME.md` §5.3). |
+| `PopHandler` | End the handler of a `with-exception-handler`, whose thunk has returned: take the newest link off the chain of handlers (`VM_RUNTIME.md` §2.5). Never emitted by the compiler — the middle instruction of `handler_stub`. A frame rather than a depth of the stack, so that a continuation captured under the handler ends it where it comes to stand (issue #922). |
+| `ResumeRaise` | The bookkeeping a `raise` owes once its handler has returned: end the handler's run, so that it is the current one again for the rest of its thunk (R7RS 6.11), and for a non-continuable raise raise the secondary exception. Never emitted by the compiler — the middle instruction of `raise_step_stub`. A frame rather than Rust, so that a continuation captured inside the handler carries the debt: `guard`'s `handler-k` and a composable continuation captured in the handler both replay it (issue #178). |
 | `ResumeForce` | What `force` owes once a delayed promise's thunk has returned (R7RS 7.3): keep the promise's value if the thunk forced it re-entrantly; take the returned promise's state for a `delay-force`, and go round again from the top of the frame if that is not done; otherwise make the promise done with what the thunk returned. Never emitted by the compiler — the middle instruction of `force_stub`. A frame rather than Rust, so that a continuation captured inside the thunk, re-entered after `force` returned, still settles the promise and returns its first value (issue #476). |
 | `ResumePrimitive` | A resumable primitive's call (or collection) has returned: resume the primitive (`PrimitiveRegistry::resume`) with the state it kept and the result. If it is done, its value is what the frame returns; if it asks for another call (`patina_primitives::Step::Call`), the frame goes round again from the top with the new callee and arguments, switching to the stub for their count. Never emitted by the compiler — the middle instruction of `resume_stub`. The general form of `ResumeForce`: a primitive that calls a procedure the program gave it hands the call to the machine rather than making it from Rust, so that a continuation captured inside the call, re-entered after the primitive returned, resumes the primitive again — a parameter's converter (issue #478). A `Step::Eval`, `eval`'s or `load`'s datum, is compiled into a unit linked in its environment (#836), whose top descriptor the frame enters with no closure (#943); this instruction then releases the unit, unless it escaped, so that the code is let go as soon as nothing else needs it (issue #477). After a `CollectAtCall` it resumes the primitive with whether the collection ran in place of a result; after a `LoadLibraryAtCall`, with the library or the error its load failed with (`PrimitiveRegistry::resume_loaded`, #947), and, finding the load still in flight, as when a continuation captured in the library's body is re-entered after the load, with the library from the registry, or an error where the load never finished, so that the call returns again (#981). |
 | `CollectAtCall { at }` | Collect at a resumable primitive's call (`patina_primitives::Step::Collect`, issue #639): `(gc)`'s full collection, and the collection an open that ran out of descriptors, `load`'s read of its file among them, retries after (#607). Never emitted by the compiler — the first instruction of `collect_stub`, `resume_stub`'s collecting variant. The caller waits at the call's return pc beneath the frame, which holds the primitive's state. It clears the register the call's value goes to (a liveness map keeps a call's destination from the call on), collects through `GcController::collect_at_call` — only with the defer depth at 1, and in every GC mode; elsewhere it posts the collection for the next safe point that may collect and counts it as deferred — and leaves whether it collected in the frame's `RESULT` register for the `ResumePrimitive` that follows. So `(gc)` collects before its caller's next instruction whether or not a safe point comes between. `at` is that collection's kind (`AtCall::Asked`), or `AtCall::Idle` for the one that comes before a read of standard input that would wait (5e.6, #1057), in a stub code object of its own (`resume_step::IDLE`); it is never posted, and the `ResumePrimitive` calls the read again. Or `AtCall::Room`, for the one that makes room for something large (5e.8), never posted either: in a stub of its own (`resume_step::ROOM`), whose `ResumePrimitive` calls the primitive again, or before a capture (`resume_step::CAPTURE`), followed by a `TailApply` of the capturing procedure in the `ResumePrimitive`'s place. |
 | `LoadLibraryAtCall` | Load a library at a built-in primitive's call (`patina_primitives::BuiltinStep::LoadLibrary`, issue #947): the loads of `environment`, `null-environment` and `scheme-report-environment`. Never emitted by the compiler — the first instruction of `load_stub`, a variant of the resume stubs' layout (`resume_step::LOAD`). The caller waits at the call's return pc beneath the frame, which holds the primitive's state and, in `CALLEE`, the library's name. It runs the machine's loader across a re-entry boundary, with the dispatching loop's driver lent to it, so that the load collects (4e.8b, #948; `docs/GC_DESIGN.md` §7), marks the load in flight in the frame's `EVAL` register while it runs, with a mark of the load's own, and leaves the library, or the error its load failed with, for the `ResumePrimitive` that follows — only in the frame that still holds that mark: where a continuation re-entered during the load restored another call's frames in its place, the call this load was for has been left: nothing is delivered for it, and control goes on in the restored frames as after an escape, or with the error of a load that failed (#981). A body that fails leaves its frames above the stub: the instruction resumes the primitive with the failure itself, raises an error it answers over them, and otherwise drops them, with the handlers and prompts they installed, and goes on in the stub frame. It clears nothing of the caller's. |
 
-**Ten** instruction sequences are likewise never emitted by the compiler but
+**Eleven** instruction sequences are likewise never emitted by the compiler but
 built by the runtime as whole code objects: the two one-instruction stubs
 above (`wind_jump_stub`, `invoke_step_stub`), the two-instruction stub an
 **abort** lands on (`abort_handler_stub`, #1029 — one code object per shape
@@ -483,7 +484,9 @@ handler(val, val2)` for two, which spares the protocol's usual abort of a
 value and a continuation a list, and `TailApply handler(vals)` for any other
 count; the handler called in tail position of its prompt's call with the
 abort's values; until then `Call handler(val, k)` / `Return`; and since
-#981 a `Return` after the tail call, below), the three-instruction stub a
+#981 a `Return` after the tail call, below), the three-instruction stub
+`with-exception-handler` runs its thunk in (`handler_stub`, #922 — `Call thunk` /
+`PopHandler` / `Return`), the three-instruction stub a
 **raise** runs its handler in (`raise_step_stub` — `Call handler(exception)` /
 `ResumeRaise` / `Return`, which is what makes everything the raise still owes
 a pc), the three-instruction stub `force` runs a delayed promise's thunk in
@@ -567,11 +570,12 @@ tail-recursive loops.
 ### 7.1 Stack Snapshot Model
 
 A capture copies the register stack's words, frames and registers together,
-and the winds, prompts and exception handlers, each an extent (a heap
-vector), into the payload of one heap object (§7.4, #945).
+and the winds and prompts, each an extent (a heap
+vector), and the exception handlers' chain, a word, into the payload of one heap
+object (§7.4, #945).
 
 ```
-capture:  one heap object: head (extents, fixnums), re-entry ids, copy of the stack's words
+capture:  one heap object: head (extents, handlers, fixnums), re-entry ids, copy of the stack's words
 invoke:   copy the words back, restore the extents, run wind transitions, deliver value
 ```
 
@@ -584,22 +588,25 @@ pub struct PromptFrame {
     pub handler:                 TaggedValue,
     pub dst:                     Reg,
     pub dynamic_wind_depth:      usize,
-    pub exception_handler_depth: usize,  // the boundary an abort unwinds to
-    pub handlers_below:          usize,  // how many of those are from further down
+    pub handlers:                HandlerChain,  // in effect where the prompt was made
 }
 ```
+
+`HandlerChain` is the exception handlers in effect as one word, the newest link of a
+chain of immutable heap objects (`VM_RUNTIME.md` §2.5).
 
 ### 7.3 Dynamic Wind
 
 The VM maintains a `Vec<DynamicWindRecord>`. Each record is one `dynamic-wind`
-call: its thunks and the exception handler stack that call had.
+call: its thunks, and the exception handlers and prompts that call had.
 
 ```rust
 pub struct DynamicWindRecord {
     pub id:       u64,
     pub before:   TaggedValue,
     pub after:    TaggedValue,
-    pub handlers: Extent<ExceptionHandler>,  // a heap vector, or `()` for none
+    pub handlers: HandlerChain,
+    pub prompts:  usize,          // how many were live
 }
 ```
 
@@ -617,17 +624,19 @@ runs as an ordinary call under a one-instruction stub frame
 frame rather than a Rust call — a continuation captured inside a thunk
 captures the stub, and re-entering it finishes the thunk and then the jump.
 
-Each thunk also runs under `handlers` — its *own* call's stack, not the one
-live at the jump. R7RS 6.10 puts the thunks in the dynamic environment of the
-`dynamic-wind` call, and 6.11 puts the handler stack in that environment;
-together they are the `finally` rule of Track L §6.
+Each thunk also runs under `handlers` — its *own* call's, not those in effect
+at the jump. R7RS 6.10 puts the thunks in the dynamic environment of the
+`dynamic-wind` call, and 6.11 puts the exception handlers in that environment;
+together they are the `finally` rule of Track L §6. The prompts are in it as well:
+an `after` thunk that a jump runs finds only the first `prompts` of them (#1273).
 
 ### 7.4 Continuation Storage
 
 A continuation is one heap object whose payload is words (GC stage 4e.5,
 #945; in the collector's blocks since 5d.6, #1056), of one kind for a full one
-and another for a delimited one, written at the capture and never again. The VM lays the words out (`types::continuation`): an eight-word
-head of extents and fixnums, a full one's re-entry boundary ids, then the copy
+and another for a delimited one, written at the capture and never again. The VM lays the words out (`types::continuation`): a
+head of extents, the handlers' word and fixnums, eight words of a full one and five
+of a delimited one, a full one's re-entry boundary ids, then the copy
 of the register stack. Core traces every word and charges the words as heap
 bytes (`VM_RUNTIME.md` §2.6). Until 4e.5 continuations lived in weak side
 tables on VmState behind opaque `VmContinuationRef { id, bytes }` handles.

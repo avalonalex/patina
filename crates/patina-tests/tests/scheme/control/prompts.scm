@@ -752,11 +752,10 @@
 ;; rest of the thunk's extent, so a replay of that debt has to end where the
 ;; replayed region does — otherwise a handler answers a raise long after its
 ;; `with-exception-handler` returned, and which one answers depends on frame
-;; counts nobody wrote down. The VM holds the entry's depth, in the copy a
-;; delimited capture makes, to the floor of the region it copies
-;; (`hold_raises_to_region`); the tree-walker sweeps back to the prompt
-;; frame's `handler_depth` at the boundary. Where the raise happened the entry
-;; keeps its own depth: that is the section after this one.
+;; counts nobody wrote down. Since #922 there is nothing to put back: a raise
+;; leaves its handler where it is, and marks it as running until its frame
+;; returns. A delimited capture takes the handlers and marks made inside its
+;; prompt, so a handler from outside does not come along, running or not.
 ;;
 ;; Finding programs that can see this is most of the work, and the ones that
 ;; cannot are worth naming, because each looks like it tests the property:
@@ -823,11 +822,14 @@
                (lambda () (let ((r (k* 'resumed))) (list r (raise-continuable 'after))))))))
        '(0 1 2 5 20)))
 
-;; Until the region ends the handler does answer, as it would have for the
-;; rest of the thunk. That is this section's rule applied, on both backends;
-;; no reference was run for it.
-(test-equal "but answers the rest of the region's own raises"
-  '(cap ((body resumed (INNER rc2)) (OUTER after)))
+;; Nor for the rest of the region. It was installed outside the prompt, so it is
+;; not in the continuation, whether it was running at the capture or not; the
+;; rows `resume+outer-handler` of `control_flow_matrix.rs` have the case where it
+;; was not. Until #1212 both backends brought it along here. By its source
+;; Racket, whose handler is a mark on the frame that installed it, answers as
+;; here; no reference was run for it.
+(test-equal "nor does it answer the rest of the region's raises"
+  '(cap ((body resumed (OUTER rc2)) (OUTER after)))
   (let* ((t (make-continuation-prompt-tag 'raise-remainder))
          (k* #f)
          (cap (with-exception-handler
@@ -878,12 +880,10 @@
             (lambda (e) (if (eq? e 'rc) (list 'first (raise-continuable 'again)) (list 'INNER1 e)))
             thunk))))))
 
-;; The VM finds such raises by their frames, since the handlers do not always
-;; say. In the rows above there are fewer than the prompt recorded. Here the
-;; running handler has installed one of its own, so the count is right and the
-;; handler in that place is not. On the tree-walker the resumed region takes
-;; OUTER with it and leaves INNER, which is issue #1212.
-(cond-expand (patina-tree-walker (test-expect-fail 1)) (else))
+;; Here the running handler has installed one of its own. Both backends told what
+;; is the region's by a count of the handlers until #1212, and the running one
+;; was off the stack, so the count was right and the handler in that place was
+;; not: on the tree-walker the resumed region took OUTER with it and left INNER.
 (test-equal "nor is one whose body had installed another"
   '((body (own resumed)) (OUTER after))
   (replay-under-outer
@@ -898,9 +898,8 @@
 
 ;; What the running handler installed is inside the region, so it goes with the
 ;; capture and answers there. Gauche 0.9.15, with `reset` and `call/pc` from
-;; `(gauche partcont)`, answers `in` with `own` too; both backends count it as
-;; the prompt's and leave it out (#1212).
-(cond-expand (patina (test-expect-fail 1)) (else))
+;; `(gauche partcont)`, answers `in` with `own` too; both backends counted it as
+;; the prompt's and left it out until #1212 was fixed.
 (test-equal "and the one it installed is the region's own"
   '(((region (body (own in))) (invoker after)))
   (let* ((t (make-continuation-prompt-tag 'raise-own))
@@ -920,10 +919,10 @@
       (lambda ()
         (list (let ((v (saved #f))) (list v (raise-continuable 'after))))))))
 
-;; The region carries prompts. A second raise in a replay takes the same handler
-;; as the first, and what is captured while it runs, up to the prompt carried,
-;; owes it back at its own floor. The nesting gives the first run more frames
-;; than the replays have.
+;; The region carries prompts. A second raise in a replay goes to the same handler
+;; as the first, which is inside the region, and what is captured while it runs,
+;; up to the prompt carried, is without it again. The nesting gives the first run
+;; more frames than the replays have.
 (test-equal "nor by a capture made in a replay of such a region"
   '((((o r1) (b r2)) (OUTER after)))
   (let* ((t (make-continuation-prompt-tag 'outer))
@@ -932,28 +931,28 @@
          (k2 #f)
          (first
            (letrec ((nest (lambda (n f) (if (= n 0) (f) (list (nest (- n 1) f))))))
-             (with-exception-handler
-               (lambda (e)
-                 (cond ((eq? e 'a)
-                        (with-exception-handler (lambda (e) (list 'own e))
-                          (lambda ()
-                            (list 'o (call-with-composable-continuation
-                                       (lambda (k) (set! k1 k) 'one) t)))))
-                       ((eq? e 'b)
-                        (list 'b (call-with-composable-continuation
-                                   (lambda (k) (set! k2 k) 'two) u)))
-                       (else (list 'h e))))
+             (nest 8
                (lambda ()
-                 (nest 8
+                 (call-with-continuation-prompt
                    (lambda ()
-                     (call-with-continuation-prompt
+                     (with-exception-handler
+                       (lambda (e)
+                         (cond ((eq? e 'a)
+                                (with-exception-handler (lambda (e) (list 'own e))
+                                  (lambda ()
+                                    (list 'o (call-with-composable-continuation
+                                               (lambda (k) (set! k1 k) 'one) t)))))
+                               ((eq? e 'b)
+                                (list 'b (call-with-composable-continuation
+                                           (lambda (k) (set! k2 k) 'two) u)))
+                               (else (list 'h e))))
                        (lambda ()
                          (list 'L (call-with-continuation-prompt
                                     (lambda ()
                                       (let* ((x (raise-continuable 'a)) (y (raise-continuable 'b)))
                                         (list x y)))
-                                    u)))
-                       t)))))))
+                                    u)))))
+                   t)))))
          (second (with-exception-handler (lambda (e) (list 'other e))
                    (lambda () (list (k1 'r1))))))
     (with-exception-handler (lambda (e) (list 'OUTER e))
@@ -961,10 +960,10 @@
         (list (let* ((v (k2 'r2)) (w (raise-continuable 'after))) (list v w)))))))
 
 ;; And an abort to the prompt carried leaves the running handler's extent, so
-;; what that installed does not answer for the prompt's handler. (In the first
-;; run it is the taken handler that should, and does not: #922.)
-(test-equal "nor does it answer once an abort in a replay has left it"
-  '(((L (ab r1 (OUTER in-ab))) (OUTER after)))
+;; what that installed does not answer for the prompt's handler: in the first run
+;; the handler that ran does, which is installed there (#922).
+(test-equal "nor does it answer once an abort has left it, in a replay either"
+  '(((L (ab one (h in-ab)))) (((L (ab r1 (OUTER in-ab))) (OUTER after))))
   (let* ((t (make-continuation-prompt-tag 'outer))
          (u (make-continuation-prompt-tag 'inner))
          (saved #f)
@@ -983,11 +982,12 @@
                               (list 'L (call-with-continuation-prompt
                                          (lambda () (list 'body (raise-continuable 'a)))
                                          u (lambda (x)
-                                             (list 'ab x (if (eq? x 'one) 1 (raise-continuable 'in-ab)))))))
+                                             (list 'ab x (raise-continuable 'in-ab))))))
                             t))))))
-    (with-exception-handler (lambda (e) (list 'OUTER e))
-      (lambda ()
-        (list (let* ((v (saved 'r1)) (w (raise-continuable 'after))) (list v w)))))))
+    (list first
+      (with-exception-handler (lambda (e) (list 'OUTER e))
+        (lambda ()
+          (list (let* ((v (saved 'r1)) (w (raise-continuable 'after))) (list v w))))))))
 
 ;; A replay captured again, to a prompt it carries. The handler is inside the
 ;; first region and outside the second.
@@ -1186,9 +1186,8 @@
 (test-equal "…also in an after thunk that a jump runs" '(((h 1)) (h 2))
   (raises-in-an-after-thunk (lambda (k) (k #f))))
 
-;; Where the handler itself jumps, it is off the stack, and the VM still answers
-;; so: it cannot tell the thunk's from one that is not where it was (#922).
-(cond-expand (patina-vm (test-expect-fail 1)) (else))
+;; Where the handler itself jumps, it is the running one, and it is not in the
+;; thunk (#922).
 (test-equal "…and where the handler made the jump" '(((h 1)) (h 2))
   (raises-in-an-after-thunk (lambda (k) (raise-continuable 'go))))
 
@@ -1221,22 +1220,22 @@
                 (list v r)))))
         (list (test))))))
 
-;; ─ An abort keeps as many handlers as its prompt recorded (#1201, #922)
+;; ─ An abort lands with its prompt's own handlers (#1201, #922)
 ;;
-;; They are not always the ones the prompt was made under. A wind thunk that a
-;; jump runs has the handlers of its `dynamic-wind` call, and an abort out of it
-;; keeps those. A running handler is off the stack, and an abort out of it keeps
-;; one that it installed. Where a program has one handler for all of them, as
-;; here, the count leaves it that one for the raise in the prompt's handler.
-;; Going by the depth each was installed at, which was tried for #1201, loses
-;; it: for these that is a depth of another place. How long it then stays is
-;; #922, and so is what it answers where a program has several.
+;; They are what was in effect where the prompt was made, whatever is in effect
+;; where the abort is made. A wind thunk that a jump runs has the handlers of its
+;; `dynamic-wind` call. A handler runs with itself taken off, and may have
+;; installed another. Until #922 both backends kept a *count* of handlers in the
+;; prompt, and an abort kept that many of the ones there were: a handler that
+;; aborted stayed off, inside its own extent, and one that did not belong there
+;; could take its place, for good.
 ;;
 ;; Each raise is owed to the handler of the thunk it is made in: 1 in the
 ;; prompt's handler, 2 after the prompt in the same thunk, 3 after that thunk.
 ;; Gauche 0.9.15, with the three procedures from `(gauche base)` and each row in
-;; a process of its own, answers as here, except in the rows with a composable
-;; continuation, for which it has no procedure.
+;; a process of its own, answers as here (all run again 2026-12-28), except in
+;; the rows with a composable continuation, for which it has no procedure, and
+;; in two that say so.
 
 (define t-kept (make-continuation-prompt-tag 'kept))
 (define u-kept (make-continuation-prompt-tag 'kept-too))
@@ -1290,8 +1289,7 @@
   '((x (h 1)) (x (h 1)) (x (h 1)))
   (map caar (at-three-depths (left-before raises-to-a-thunks-handler))))
 
-;; The same where a running handler makes the jump. Its own place on the stack is
-;; empty then, and the thunk's handler that stands in for it must not outlive it.
+;; The same where a running handler makes the jump.
 (test-equal "…and it does not outlive its thunk where a running handler jumped"
   '(((x (h 2)) (outer 3)) ((x (h 2)) (outer 3)) ((x (h 2)) (outer 3)))
   (map
@@ -1326,11 +1324,8 @@
     '(0 3 9) '(9 3 0)))
 
 ;; The extent has another procedure above the program's handler, nine frames up,
-;; where the prompt was made under that handler twice. An abort keeps two, so
-;; this one comes along for the second (#922). It goes by its own depth, when the
-;; prompt returns. With the second's depth it would answer the raise after that,
-;; as it does on the tree-walker.
-(cond-expand (patina-tree-walker (test-expect-fail 1)) (else))
+;; where the prompt was made under that handler twice. An abort that kept two of
+;; the thunk's had this one for the second.
 (test-equal "…and one that only the thunk has does not take the place of the prompt's"
   '((x) (h 2))
   (let ((handler (lambda (e) (list 'h e))))
@@ -1373,9 +1368,6 @@
   '((x (h 1)) (x (h 1)) (x (h 1)))
   (map caar (at-three-depths left-after)))
 
-;; The VM keeps it by its depth in the other place, so for these it can be gone
-;; at 2, or still there at 3 (#922).
-(cond-expand (patina-vm (test-expect-fail 1)) (else))
 (test-equal "…for as long as the prompt's own would have stayed"
   (let ((right '(((x (h 1)) (h 2)) (outer 3))))
     (make-list 3 (make-list 3 right)))
@@ -1441,9 +1433,8 @@
 
 ;; A prompt that a composable continuation brings along is then under the handlers of
 ;; the place where that one is resumed. Here the capture is made where the prompt
-;; ends a handler's thunk, and is resumed where it ends none. In the second the
-;; capture has left that handler out (#1212), and on the tree-walker the raise finds
-;; none (#922).
+;; ends a handler's thunk, and is resumed where it ends none. In the second an
+;; abort out of that handler came before the capture.
 (define s-kept (make-continuation-prompt-tag 'kept-outside))
 (define (resumed-in-a-prompt region site)
   (let ((saved #f))
@@ -1460,7 +1451,6 @@
 
 (test-equal "…also in a prompt of a composable continuation" '(y (h 1))
   (resumed-in-a-prompt (lambda (f) (f)) and-raise))
-(cond-expand (patina-tree-walker (test-expect-fail 1)) (else))
 (test-equal "…where the capture has left a handler out" '(y (h 1))
   (resumed-in-a-prompt
     (lambda (f)
@@ -1468,10 +1458,8 @@
       (and-raise (lambda () (with-exception-handler to-u f))))
     (lambda (f) (f))))
 
-;; A handler of a wind thunk that is brought along goes back no further down than
-;; the innermost prompt after a raise, as in the thunk. Put back at its depth, which
-;; is from far below the capture's prompt, it would be there for good, and an abort
-;; would keep it for one that is lost.
+;; A wind thunk is captured in, and the handler it runs under is brought along to
+;; where it is not installed. It goes with the region.
 (test-equal "…and one brought along from a wind thunk is not there for good" '((x) (outer 2))
   (let* ((saved #f)
          (in-thunk (lambda ()
@@ -1494,8 +1482,7 @@
 
 ;; One kept so can have been installed further up than the frames that are left. A
 ;; wind thunk that has it keeps it to its end all the same, whatever returns
-;; there. (The before thunk is a primitive: the return of a procedure would take
-;; the handler off, #922.)
+;; there.
 (test-equal "…and a wind thunk that runs further down keeps it to its end"
   '((h 1) (h 2))
   (let ((seen #f))
@@ -1514,9 +1501,7 @@
                       (set! seen (list a b))))))))))))
     seen))
 
-;; The same where that continuation is a composable one, resumed later. (The run
-;; that captures it returns from the prompt's handler, and there the VM loses
-;; the handler: #922.)
+;; The same where that continuation is a composable one, resumed later.
 (test-equal "…in a composable continuation captured there" '((y (h 2)) (outer 3))
   (let ((saved #f))
     (or-lost again-and-abort
@@ -1538,11 +1523,10 @@
     (or-lost (lambda (e) (list 'outer e))
       (lambda () (let* ((a (saved 'y)) (b (raise-continuable 3))) (list a b))))))
 
-;; A handler that aborts with none of its own installed has no such stand-in. It is
-;; lost, and the raise after the prompt finds the next one out (#922). In the
-;; second the prompt's handler leaves one through a continuation. While that one
-;; stayed for good (#1200), it answered for the lost one.
-(test-expect-fail 1)
+;; A handler that aborts with none of its own installed had no other to stand in
+;; for it, and the raise after the prompt found the next one out. In the second
+;; the prompt's handler leaves one through a continuation. While that one stayed
+;; for good (#1200), it answered for the lost one.
 (test-equal "an abort out of a handler leaves that handler installed" '((x (h 1)) (x (h 1)))
   (map
     (lambda (then)
@@ -1553,10 +1537,9 @@
     (list (lambda (x) x)
           (lambda (x) (with-exception-handler to-u (lambda () (call/cc (lambda (k) (k x)))))))))
 
-;; An arrival closes the handlers whose thunk ends where it lands (#1200), and
-;; knows them by their depth. A handler kept as above has the depth of another
-;; place, which can be the same one by chance. So these try 17 depths, a register
-;; apart, and answer each different answer once. `f` runs under 17 frames, `k` of
+;; Until #922 the VM closed a handler by its frame's depth, and one kept as above
+;; had the depth of another place, which could be the same one by chance. So these
+;; try 17 depths, a register apart, and answer each different answer once. `f` runs under 17 frames, `k` of
 ;; them `wide`: that one holds `n` in a register during the call. (They call each
 ;; other with nothing between, since a tail call would keep the larger frame.)
 (define (narrow k n f) (car (cons (if (= n 0) (f) ((if (< k n) narrow wide) k (- n 1) f)) n)))
@@ -1625,6 +1608,231 @@
                   t-kept (lambda (x) (call/cc (lambda (k) (k x))))))
              (b (raise-continuable 2)))
         (list a b)))))
+
+;; The issue's own program. It aborts twice, out of one handler: once to the
+;; prompt inside its thunk and, from that prompt's handler, to the one outside.
+;; Gauche's own prompts lose the handler as Patina's did. With a prompt that is a
+;; `call/cc` whose continuation the abort invokes, which is all this program
+;; needs (`ESCAPE_PROMPT_SHIM` in `control_flow_matrix.rs`), Gauche and chibi
+;; 0.12 both answer as here, and so they do for the next two rows and the loop.
+(test-equal "a handler that aborted answers a raise in the prompt's handler" '(outer second 2)
+  (let* ((tag (make-continuation-prompt-tag 'p)) (calls 0))
+    (define (inside raise)
+      (call-with-continuation-prompt
+        (lambda ()
+          (with-exception-handler
+            (lambda (e) (set! calls (+ calls 1)) (abort-current-continuation tag e))
+            (lambda ()
+              (call-with-continuation-prompt (lambda () (raise 'first))
+                tag (lambda (v) (raise 'second))))))
+        tag
+        (lambda (v) (list 'outer v calls))))
+    (let ((answer (inside raise)))
+      (set! calls 0)
+      (if (equal? answer (inside raise-continuable)) answer 'raise-continuable-differs))))
+
+(test-equal "…and the one it had installed is gone" '((aborted x) (h c))
+  (let ()
+    (define (h e)
+      (if (eq? e 'a)
+          (with-exception-handler (lambda (e) (list 'own e))
+            (lambda () (list (abort-current-continuation t-kept 'x))))
+          (list 'h e)))
+    (or-lost (lambda (e) (list 'outer e))
+      (lambda ()
+        (car (list (with-exception-handler h
+                     (lambda ()
+                       (let ((v (call-with-continuation-prompt
+                                  (lambda () (list (raise-continuable 'a)))
+                                  t-kept (lambda (x) (list 'aborted x)))))
+                         (list v (raise-continuable 'c)))))))))))
+
+(test-equal "…and the next one out is there when its thunk is over" '(x (top mid))
+  (or-lost (lambda (e) (list 'top e))
+    (lambda ()
+      (let* ((a (with-exception-handler (lambda (e) (abort-current-continuation t-kept e))
+                  (lambda ()
+                    (call-with-continuation-prompt (lambda () (raise 'x)) t-kept (lambda (v) v)))))
+             (b (raise-continuable 'mid)))
+        (list a b)))))
+
+;; The extent is captured under `h`, installed outside the prompt and inside it,
+;; and resumed where `h` is installed nowhere. The after thunk that the abort runs
+;; raises to the one inside, which aborts in its turn, and what is then in effect
+;; is `g`.
+(test-equal "an abort out of a resumed extent does not leave its handler" '((x (g 1)) (top 2))
+  (let ((saved #f))
+    (define (h e) (if (eq? e 'go) (abort-current-continuation t-kept 'x) (list 'h e)))
+    (define (region)
+      (dynamic-wind
+        (lambda () #f)
+        (lambda ()
+          (call-with-composable-continuation (lambda (k) (if (not saved) (set! saved k))) t-kept)
+          (abort-current-continuation t-kept 'left))
+        (lambda () (raise-continuable 'go))))
+    (with-exception-handler h
+      (lambda ()
+        (list (call-with-continuation-prompt
+                (lambda () (list (with-exception-handler h (lambda () (list (region))))))
+                t-kept (lambda (x) x)))))
+    (under 5
+      (lambda ()
+        (or-lost (lambda (e) (list 'top e))
+          (lambda ()
+            (let* ((a (with-exception-handler (lambda (e) (list 'g e))
+                        (lambda ()
+                          (let* ((x (call-with-continuation-prompt (lambda () (list (saved 1)))
+                                      t-kept (lambda (x) x)))
+                                 (y (raise-continuable 1)))
+                            (list x y)))))
+                   (b (raise-continuable 2)))
+              (list a b))))))))
+
+;; A loop whose handler installs itself again and aborts. Each abort left one more
+;; handler behind, and passed over all that were there (#922). (Gauche's own
+;; prompts end it in a failed assertion.)
+(test-equal "an abort leaves nothing behind: a loop of 20,000" 'done
+  (letrec ((h (lambda (e)
+                (with-exception-handler h (lambda () (abort-current-continuation t-kept 'x)))))
+           (rounds (lambda (n)
+                     (if (> n 0)
+                         (with-exception-handler h
+                           (lambda ()
+                             (call-with-continuation-prompt (lambda () (list (raise-continuable 'go)))
+                               t-kept (lambda (x) (rounds (- n 1))))))
+                         'done))))
+    (car (list (rounds 20000)))))
+
+;; ─ The handlers of a wind thunk that a composable continuation brings along
+;;
+;; A `before` or `after` thunk is called in the dynamic environment of its
+;; `dynamic-wind` call (R7RS 6.10). Of the handlers there, the continuation holds
+;; those installed inside its prompt. What was outside is the invoke site's now.
+
+;; Resumes, under `invoker`, an extent captured under `region` inside the prompt
+;; and `outside` around it. Its thunks note what a raise in them is answered.
+(define (resumed-thunks in-region leave)
+  (let* ((saved #f) (armed #f) (log '())
+         (thunk (lambda (which)
+                  (lambda () (if armed (set! log (cons (raise-continuable which) log))))))
+         (extent (lambda ()
+                   (list (dynamic-wind (thunk 'before)
+                           (lambda ()
+                             (call-with-composable-continuation (lambda (k) (set! saved k)) u-kept)
+                             (if armed (leave 'left)))
+                           (thunk 'after))))))
+    (or-lost (lambda (e) (list 'outside e))
+      (lambda ()
+        (list (call-with-continuation-prompt (lambda () (in-region extent)) u-kept))))
+    (set! armed #t)
+    (or-lost (lambda (e) (list 'invoker e))
+      (lambda () (list (call-with-continuation-prompt (lambda () (saved #f)) t-kept list))))
+    (reverse log)))
+
+;; Gauche 0.9.15, with `reset` and `call/pc` for the prompt and the capture,
+;; answers as here. The before thunk had the invoke site's until #1212.
+(define (in-its-own-handler f)
+  (list (with-exception-handler (lambda (e) (list 'region e)) f)))
+(test-equal "a resumed extent's thunks raise to the handler inside the region"
+  '(((region before) (region after)) ((region before) (region after)))
+  (list (resumed-thunks in-its-own-handler (lambda (x) x))
+        (resumed-thunks in-its-own-handler
+          (lambda (x) (abort-current-continuation t-kept x)))))
+
+;; With none there, the raise goes to the invoke site's handler, whether the after
+;; thunk runs because the region returned or because an abort left it. In the
+;; second it had the handler outside the capture's prompt, whose extent may be
+;; over (#945 asked). Gauche answers `outside` for all four, its partial
+;; continuations carrying every handler; by its source Racket answers as here.
+(test-equal "…and with none there to the invoke site's"
+  '(((invoker before) (invoker after)) ((invoker before) (invoker after)))
+  (list (resumed-thunks (lambda (f) (f)) (lambda (x) x))
+        (resumed-thunks (lambda (f) (f)) (lambda (x) (abort-current-continuation t-kept x)))))
+
+;; ─ A prompt inside an extent goes when the extent is left (issue #1273)
+;;
+;; An after thunk that a transfer runs could abort to a prompt made inside the
+;; extent, and the body it had just left went on from there. The prompt is not in
+;; the environment of the `dynamic-wind` call, and when the body returns by itself
+;; it is gone. Gauche 0.9.15 and chibi 0.12 answer as here with the prompts of
+;; `ESCAPE_PROMPT_SHIM`; with its own, Gauche ends the third in a failed
+;; assertion.
+(define (abort-from-the-after-thunk leave)
+  (let ((inner (make-continuation-prompt-tag 'inner)) (left #f) (seen '()))
+    (define (note x) (set! seen (cons x seen)) x)
+    (let ((answer
+            (guard (e ((error-object? e) 'no-prompt))
+              (call-with-continuation-prompt
+                (lambda ()
+                  (call/cc
+                    (lambda (k)
+                      (dynamic-wind
+                        (lambda () #f)
+                        (lambda ()
+                          (list 'body
+                            (call-with-continuation-prompt (lambda () (leave k))
+                              inner (lambda (v) (note (list 'in-inner v))))))
+                        (lambda ()
+                          (if (not left)
+                              (begin (set! left #t) (abort-current-continuation inner 'second))))))))
+                t-kept (lambda (v) (list 'landed v))))))
+      (list answer seen))))
+
+(test-equal "an after thunk cannot abort to a prompt inside its extent"
+  '((no-prompt ()) (no-prompt ()) (no-prompt ()))
+  (map abort-from-the-after-thunk
+    (list (lambda (k) 'returned)
+          (lambda (k) (abort-current-continuation t-kept 'first))
+          (lambda (k) (k 'first)))))
+
+;; The same in a resumed region, whose prompts are at another place in the invoke
+;; site's stack: one outside the extent is still there, and one inside is not.
+(test-equal "…in a resumed region either, where one outside it is found"
+  '((site (in-outer again)) no-prompt)
+  (map
+    (lambda (which)
+      (let ((outer (make-continuation-prompt-tag 'outer))
+            (inner (make-continuation-prompt-tag 'inner))
+            (saved #f) (armed #f))
+        (call-with-continuation-prompt
+          (lambda ()
+            (call-with-continuation-prompt
+              (lambda ()
+                (list (dynamic-wind
+                        (lambda () #f)
+                        (lambda ()
+                          (list (call-with-continuation-prompt
+                                  (lambda ()
+                                    (call-with-composable-continuation
+                                      (lambda (k) (set! saved k)) u-kept)
+                                    (if armed (abort-current-continuation t-kept 'first)))
+                                  inner)))
+                        (lambda ()
+                          (if armed
+                              (begin (set! armed #f)
+                                     (abort-current-continuation (if (eq? which 'outer) outer inner)
+                                       'again)))))))
+              outer (lambda (v) (list 'in-outer v))))
+          u-kept)
+        (set! armed #t)
+        (guard (e ((error-object? e) 'no-prompt))
+          (call-with-continuation-prompt
+            (lambda ()
+              (call-with-continuation-prompt (lambda () (list 'site (saved #f))) inner))
+            t-kept (lambda (v) (list 'landed v))))))
+    '(outer inner)))
+
+;; A before thunk is still at the place the jump comes from, as in Gauche: nothing
+;; there has been left yet, and the place the jump goes to is not there yet.
+(test-equal "a before thunk can abort to a prompt where the jump was made" '(site (landed x))
+  (let* ((armed #f)
+         (k (dynamic-wind
+              (lambda () (if armed (abort-current-continuation t-kept 'x)))
+              (lambda () (call/cc (lambda (k) k)))
+              (lambda () #f))))
+    (set! armed #t)
+    (list 'site (call-with-continuation-prompt (lambda () (list (k 'resumed)))
+                  t-kept (lambda (v) (list 'landed v))))))
 
 ;; ── VM defects found by the review of #175 (issues #176–#179) ──────────────
 ;;

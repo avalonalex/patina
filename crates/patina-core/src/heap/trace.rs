@@ -463,15 +463,25 @@ mod tests {
 
     /// A chain of continuation values is walked in a loop, through each
     /// variant's `tail`: one as deep as a program's recursion traces on a
-    /// stack that a call per link would overflow (#617). The links are
-    /// `RaiseHandlerReturn`s, whose tail is not their last traced field, so a
-    /// call per link could not be turned into a loop by the optimizer: this
-    /// test overflows if the `tail` is taken off.
+    /// stack that a call per link would overflow (#617). A build of tests is
+    /// optimized, which can make a call in tail position a loop by itself, and
+    /// the tail of every variant is its last traced field since #922. So a
+    /// second chain has a field after its tail: this test overflows if that
+    /// `tail` is taken off.
     #[test]
     fn a_continuation_chain_is_traced_in_a_loop() {
         // Miri gives a thread no stack to overflow, so there the test only
         // walks the chain, and 100,000 links take it 107 s (2026-12-06).
         const LINKS: usize = if cfg!(miri) { 2_000 } else { 100_000 };
+        #[derive(patina_trace_derive::Trace)]
+        enum Link {
+            End,
+            Next {
+                #[trace(tail)]
+                rest: Box<Link>,
+                value: TaggedValue,
+            },
+        }
         let traced = std::thread::Builder::new()
             .stack_size(128 * 1024)
             .spawn(|| {
@@ -490,12 +500,23 @@ mod tests {
                 while let ContValue::RaiseHandlerReturn { original_cont, .. } = chain {
                     chain = *original_cont;
                 }
+                let mut chain = Link::End;
+                for i in 0..LINKS {
+                    chain = Link::Next {
+                        rest: Box::new(chain),
+                        value: TaggedValue::fixnum(i as i64),
+                    };
+                }
+                chain.trace(&mut count);
+                while let Link::Next { rest, .. } = chain {
+                    chain = *rest;
+                }
                 count.0
             })
             .expect("the thread starts")
             .join()
             .expect("the trace does not overflow the thread's stack");
-        // Each link's exception and handler.
+        // Each link's exception, and each one's value.
         assert_eq!(traced, 2 * LINKS);
     }
 
