@@ -4291,12 +4291,10 @@ absence:
   `ResumePrimitive`, which resumes the primitive with it
   (`PrimitiveRegistry::resume_loaded`). It clears nothing of the caller's,
   unlike `CollectAtCall`. It delivers only into the frame that holds the
-  load's own in-flight mark, and holds the stub's index, a fixnum, and a
-  handle (`Heap::hold`) on its state word across the load, for a load whose
-  frame a re-entered continuation displaced or whose body failed: on the
-  displaced path the handle is the word's only place, and it is dropped once
-  `resume_loaded` has taken the word into a context (until 4e.8b a
-  `GcDeferGuard::holding` over the load kept it instead, #948).
+  load's own in-flight mark, and holds nothing of the heap's across the load:
+  the primitive's state is in the stub frame, where a body that failed leaves
+  it too, and a load whose frame a re-entered continuation displaced finishes
+  nothing (#981; until then a handle held the state for it, #948).
   `pending_load` holds a library, which the library registry keeps, or an
   error, which holds no value, so nothing about it rests on where the safe
   points are. Since 4e.8b the instruction lends the load the dispatching
@@ -4336,7 +4334,7 @@ between the dispatching loop and the lent loop holds across a collection:
 | frame | holds | kept by |
 |---|---|---|
 | `dispatch_loop`, `run_bytecode` | nothing of its own: the loop gave the machine back before it (`Running::outside`); the stub's instruction and the frame's base | `resume_codes[LOAD]`, a traced root for the machine's life, and the stub frame's code word; stub bodies are never released |
-| `load_at_call` | the name, as strings; the index, a fixnum; the state | a handle (`Heap::hold`) |
+| `load_at_call` | the name, as strings | no value |
 | `across_reentry` | boundary ids | no value |
 | `vm_load_library`, `vm_evaluate_parsed_library` | the registry's `Rc`s, `lib_env`, the body's later forms | the load's registry entry (`hand_to`) |
 | `run_loop_until_outcome` (lent) | the outer loop's running code | `resume_codes[LOAD]`: it is always the load stub's descriptor (asserted) |
@@ -4374,15 +4372,12 @@ libraries each churning about 16 MB in their bodies, loaded by one
 has no safe point between `ResumePrimitive` going round and the next
 `LoadLibraryAtCall`, but since 4e.8b each load collects inside its own body,
 so its windows are each library's body's at most.
-What a displaced load's primitive does is what it did when it loaded from
-Rust; when the load ends is not, since the body's nested loops exit at the
-stub frame's top (`docs/VM_RUNTIME.md`, `finish_displaced_load`).
 A continuation captured in the library's body and re-entered after the load
-keeps today's answer, #779's part 2, which its own PR changes: on the VM the
-stub finds its load still in flight and returns the re-entered form's value
-into the frame below's register 0, leaving the call's destination
-unspecified, as the call left it, and as the form's return did when the
-primitive loaded from Rust.
+finds the load still in flight in the stub frame it carries, and the
+primitive is resumed with the library, so that the call returns again (#981,
+`docs/VM_RUNTIME.md` §4.5); what was left of the body is #779's part 2. The
+frame holds that load's state, a vector nothing writes again, so the
+continuation keeps it alive and as it was.
 
 Both go through `GcController::collect_at_call` with the running loop's
 driver, a poll site like a safe point. The loaders' collection after a read
@@ -4460,8 +4455,7 @@ these checks except the defer balance, which every build checks.
   the loop a stub frame's load instruction starts may collect (#948), but a
   lent loop beneath an open scope collects nothing, since collection runs
   only at depth 0, so the guard cannot fire. The load stub keeps its own
-  state through a `Heap::hold` handle, not a holder (§7, "Loads at a call").
-  It does not reach the values a
+  state in its frame (§7, "Loads at a call"). It does not reach the values a
   primitive holds across `ApplyContext::apply_in`, which takes no guard of its
   own: they are its context's, and nothing beneath a context collects.
 - *The scopes' balance* (`Carrier::exit_no_gc`) is an `assert!` in **every**

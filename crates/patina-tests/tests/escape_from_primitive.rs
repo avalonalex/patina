@@ -1121,8 +1121,8 @@ fn test_reentering_a_loaded_form_after_load_returned() {
 /// `define-library` in the program, and a second library's body re-entering
 /// it during its own load, by a top-level `import` and by `environment`. A
 /// load through `environment` or `eval` is a form of its own, whose value
-/// nothing reads: on the VM the re-entered form returns from it a second
-/// time, with a stale value, which is part 2's.
+/// nothing reads: on the VM it returns a second time (#981), which these
+/// programs do not look at.
 ///
 /// Measured 2026-11-01 with chibi 0.12.0 and Gauche 0.9.15, each program
 /// writing what it answers here. chibi answers so on every route but the
@@ -1260,16 +1260,12 @@ fn test_reentering_a_library_body_form_after_the_load() {
 /// re-entered are never left, so the parameter keeps its inner value. chibi
 /// runs the rest of the body and returns from `environment` again, leaving
 /// the extents (#779's table, measured 2026-10-23). What `environment`
-/// returns the second time on the VM is not read: it is what the call's
-/// destination register held at the capture, which a check build has
-/// retired there.
+/// returns the second time is the next test's.
 ///
 /// Since #947 the VM loads from a stub frame's `LoadLibraryAtCall` rather
-/// than from Rust beneath the primitive. The re-entered form returns into that
-/// frame, which finds its load in flight and returns to the caller as the
-/// form did before (`reenter_after_the_load`), so the answers stay; the
-/// tree-walker's load runs at the top of its trampoline, and its answer
-/// stays too. Rust because it needs a library on disk.
+/// than from Rust beneath the primitive, and the re-entered form returns into
+/// that frame; the tree-walker's load runs at the top of its trampoline. Rust
+/// because it needs a library on disk.
 #[test]
 fn reentering_an_environment_loaded_body_keeps_779_part_2_s_answers() {
     use patina_interpreter::Interpreter;
@@ -1329,6 +1325,380 @@ fn reentering_an_environment_loaded_body_keeps_779_part_2_s_answers() {
         "(1 (in returned out in) inside 1)",
         "tree-walker"
     );
+}
+
+/// Libraries whose bodies capture a continuation, for the tests of #981:
+/// `(re981 box)` keeps the last one (`k!`), hands it over once (`k`), and
+/// counts (`n!`); `(re981 b)`'s last form captures one, `(re981 composable)`'s
+/// a composable one; `(re981 f)`'s fails after the capture, and `(re981 left)`'s
+/// form jumps out of its load to the continuation `out!` was given; and
+/// `(re981 v)`'s last form calls the one kept.
+fn libraries_that_capture() -> TempDir {
+    let root = TempDir::new().expect("temp dir");
+    let dir = root.path().join("re981");
+    std::fs::create_dir_all(&dir).expect("library dir");
+    for (name, export, body) in [
+        (
+            "box",
+            "k! k n! out! out",
+            "(define kept #f) (define (k! c) (set! kept c))
+             (define (k) (let ((c kept)) (set! kept #f) c))
+             (define n 0) (define (n!) (set! n (+ n 1)) n)
+             (define o #f) (define (out! c) (set! o c)) (define (out v) (o v))",
+        ),
+        ("b", "x", "(define x (call/cc (lambda (c) (k! c) 1)))"),
+        (
+            "composable",
+            "x",
+            "(define x (call-with-composable-continuation (lambda (c) (k! c) 1)))",
+        ),
+        (
+            "f",
+            "x",
+            "(define x (call/cc (lambda (c) (k! c) 1))) (error \"the body fails\")",
+        ),
+        (
+            "left",
+            "x",
+            "(define x (call/cc (lambda (c) (k! c) (out 'left))))",
+        ),
+        ("v", "y", "(define y 'v) (let ((c (k))) (if c (c 5)))"),
+    ] {
+        let imports = if name == "box" { "" } else { "(re981 box)" };
+        std::fs::write(
+            dir.join(format!("{name}.sld")),
+            format!(
+                "(define-library (re981 {name}) (import (scheme base) {imports}) (export {export})
+                   (begin {body}))"
+            ),
+        )
+        .expect("library file");
+    }
+    root
+}
+
+/// What the programs of #981's tests start with: `note` keeps what the
+/// program answers, in order, and `again` calls the continuation a body
+/// captured, once.
+const RE981: &str = "(import (scheme base) (scheme eval) (scheme repl) (scheme load) (re981 box))
+    (define notes '())
+    (define (note x) (set! notes (cons x notes)))
+    (define (again v) (let ((c (k))) (if c (c v))))
+    (define here (interaction-environment))";
+
+/// A continuation captured in the body of a library `environment` loads,
+/// re-entered once `environment` has returned: `environment` returns again,
+/// with the same environment, and the program carries on from there (#981).
+///
+/// Until then the VM wrote the re-entered form's value into register 0 of
+/// the frame that called `environment`, a variable of the caller's, and the
+/// call's own answer was never written: the program read a word nothing had
+/// put there, unspecified since #1410. chibi 0.12.0 answers as the VM does,
+/// measured 2026-12-28, and runs the rest of the library's body besides (#779),
+/// which these libraries have none of. The tree-walker ends the form that
+/// re-entered it, so nothing is noted a second time (#779). Rust because it
+/// needs libraries on disk, and neither oracle answers for the tree-walker.
+#[test]
+fn environment_returns_again_when_a_body_it_loaded_is_reentered() {
+    let root = libraries_that_capture();
+    let rows = [
+        (
+            "a definition",
+            "(define e (environment '(re981 b) '(scheme base)))
+             (note 'after)
+             (again '(once more))
+             (note (eval 'x e))",
+            // `after` is a form of its own, which nothing runs again.
+            "(after (once more))",
+            "(after (once more))",
+        ),
+        (
+            "an internal definition, a cell in the caller's register 0",
+            "(define (p)
+               (define e (environment '(re981 b)))
+               (note (eval 'x e))
+               (again 5)
+               (set! e (list 'then (eval 'x e)))
+               e)
+             (note (p))",
+            "(1 5 (then 5))",
+            "(1)",
+        ),
+        (
+            "a tail call",
+            "(define (p a) (environment '(re981 b)))
+             (define (q) (let ((e (p 1))) (note (eval 'x e)) (again 5)))
+             (q)",
+            "(1 5)",
+            "(1)",
+        ),
+        (
+            "libraries after it, and the caller's variables",
+            "(define (p a)
+               (let* ((b (list a))
+                      (e (environment '(re981 b) '(prefix (scheme base) s:) '(only (re981 box) n!)))
+                      (c (vector b)))
+                 (note (list a b c (eval '(s:list x (n!)) e)))
+                 (again 5)))
+             (p 'mine)",
+            "((mine (mine) #((mine)) (1 1)) (mine (mine) #((mine)) (5 2)))",
+            "((mine (mine) #((mine)) (1 1)))",
+        ),
+        (
+            "three times, the environment the same",
+            "(define kept #f)
+             (define seen '())
+             (define (p a)
+               (let ((e (environment '(scheme base) '(re981 b))))
+                 (if (not kept) (set! kept (k)))
+                 (set! seen (cons e seen))
+                 (note (eval 'x e))
+                 (if (< (length seen) 4) (kept (* 10 (length seen))))
+                 (note (list a (map (lambda (s) (eq? s e)) seen)))))
+             (p 'mine)",
+            "(1 10 20 30 (mine (#t #t #t #t)))",
+            "(1)",
+        ),
+        (
+            "a composable continuation",
+            "(define (p a) (let ((e (environment '(re981 composable)))) (list a (eval 'x e))))
+             (note (call-with-continuation-prompt (lambda () (p 'mine))))
+             (note (guard (c (#t 'refused)) (let ((c (k))) (list 'again (c 7) (c 8)))))",
+            "((mine 1) (again (mine 7) (mine 8)))",
+            // It refuses one captured across a nested trampoline.
+            "((mine 1) refused)",
+        ),
+    ];
+    for (what, program, vm, tw) in rows {
+        let answers =
+            on_both_with_libraries(root.path(), &format!("{RE981} {program} (reverse notes)"));
+        assert_eq!(answers, (vm.into(), tw.into()), "{what}: (VM, tree-walker)");
+    }
+}
+
+/// `scheme-report-environment` returns again too, and goes on to the library
+/// after the one whose body was re-entered (#981): its state says which it is
+/// waiting for, and is that load's own. That library, `(scheme complex)`, is
+/// optional, and fails the first time here, so asking for it again shows.
+#[test]
+fn scheme_report_environment_returns_again_when_a_body_is_reentered() {
+    let root = libraries_that_capture();
+    let dir = root.path().join("scheme");
+    std::fs::create_dir_all(&dir).expect("library dir");
+    std::fs::write(
+        dir.join("inexact.sld"),
+        "(define-library (scheme inexact) (import (scheme base) (re981 box)) (export sin)
+           (begin (define v (call/cc (lambda (c) (k! c) 1))) (define (sin x) v)))",
+    )
+    .expect("library file");
+    std::fs::write(
+        dir.join("complex.sld"),
+        "(define-library (scheme complex) (import (scheme base) (re981 box)) (export magnitude)
+           (begin (if (= (n!) 1) (error \"not yet\")) (define (magnitude z) 'loaded)))",
+    )
+    .expect("library file");
+    let program = format!(
+        "{RE981} (import (patina internal r5rs))
+         (define (p a)
+           (let ((e (scheme-report-environment 5)))
+             (note (list a (eval '(+ 1 (sin 0)) e)
+                         (guard (c (#t 'failed)) (eval '(magnitude -3) e))))
+             (again 5)))
+         (p 'mine)
+         (reverse notes)"
+    );
+    let (vm, tw) = on_both_with_libraries(root.path(), &program);
+    assert_eq!(vm, "((mine 2 failed) (mine 6 loaded))", "VM");
+    assert_eq!(tw, "((mine 2 failed))", "tree-walker");
+}
+
+/// The same after an `import` that `eval` or `load` evaluates (#981): the
+/// call returns again, into the register its value goes to, or, where it was
+/// a tail call, the one the procedure returns. The VM wrote the caller's
+/// register 0 there too, and a tail call returned a register nothing had
+/// written, which a check build refused with a panic. chibi 0.12.0 answers so
+/// (2026-12-28), with what `eval` or `load` had still to evaluate evaluated
+/// (#779). `eval` is bound to a variable where the call is to be a tail call:
+/// one to the imported name is an instruction with a destination.
+///
+/// A tail call the compiler follows with something else, the call of a
+/// rebound `call-with-values`, has no such register, and its return is
+/// refused, as a callback's is once its primitive has returned (#972).
+#[test]
+fn eval_and_load_return_again_when_a_body_they_loaded_is_reentered() {
+    let root = libraries_that_capture();
+    let file = root.path().join("imports.scm");
+    std::fs::write(&file, "(import (re981 b))").expect("a file to load");
+    let file = file.display();
+    let rows = [
+        (
+            "eval, a cell in the caller's register 0",
+            "(define (p)
+               (define e 'none)
+               (eval '(import (re981 b)) here)
+               (note (list e (eval 'x here)))
+               (again 5)
+               (set! e 'end)
+               e)
+             (note (p))"
+                .to_string(),
+            "((none 1) (none 5) end)",
+            "((none 1))",
+        ),
+        (
+            "eval in tail position",
+            "(define (p ev a) (if a (ev '(import (re981 b)) here) (note 'the-other-branch)))
+             (define (q a) (p eval a) (note (list a (eval 'x here))) (again 5))
+             (q 'mine)"
+                .to_string(),
+            "((mine 1) (mine 5))",
+            "((mine 1))",
+        ),
+        (
+            "eval applied in tail position",
+            "(define (p ap a) (ap eval (list '(import (re981 b)) here)))
+             (define (q a) (p apply a) (note (list a (eval 'x here))) (again 5))
+             (q 'mine)"
+                .to_string(),
+            "((mine 1) (mine 5))",
+            "((mine 1))",
+        ),
+        (
+            "load",
+            format!(
+                "(define (p a) (load \"{file}\" here) (note (list a (eval 'x here))) (again 5))
+                 (p 'mine)"
+            ),
+            "((mine 1) (mine 5))",
+            "((mine 1))",
+        ),
+        (
+            "load in tail position",
+            format!(
+                "(define (p ld a) (if a (ld \"{file}\" here) (note 'the-other-branch)))
+                 (define (q a) (p load a) (note (list a (eval 'x here))) (again 5))
+                 (q 'mine)"
+            ),
+            "((mine 1) (mine 5))",
+            "((mine 1))",
+        ),
+        (
+            "eval under call-with-values's name",
+            "(define old call-with-values)
+             (define (p) (call-with-values '(import (re981 b)) here))
+             (define (q)
+               (set! call-with-values eval)
+               (p)
+               (set! call-with-values old)
+               (note (eval 'x here))
+               (again 5))
+             (note (call/cc (lambda (out)
+                     (with-exception-handler (lambda (c) (out (error-object? c))) q))))"
+                .to_string(),
+            "(1 #t)",
+            "(1)",
+        ),
+    ];
+    for (what, program, vm, tw) in rows {
+        let answers =
+            on_both_with_libraries(root.path(), &format!("{RE981} {program} (reverse notes)"));
+        assert_eq!(answers, (vm.into(), tw.into()), "{what}: (VM, tree-walker)");
+    }
+}
+
+/// A continuation captured in the body of a library that never finished
+/// loading, because the body failed or because it left the load by a jump:
+/// what was left of the body went with the load, so `environment` has no
+/// library to import from, and raises an error a program can catch (#981). On
+/// the VM it returned an unspecified value. chibi 0.12.0 runs the rest of the
+/// body (2026-12-28), which is #779's question; the tree-walker ends the form
+/// that re-entered it.
+#[test]
+fn environment_refuses_to_return_a_library_whose_load_never_finished() {
+    let root = libraries_that_capture();
+    let refused = "the library (re981 NAME) is not loaded: a continuation captured in its body \
+                   was resumed after its load had failed or been left";
+    let program = |load: &str| {
+        format!(
+            "{RE981}
+             (define (message c) (error-object-message c))
+             (define (p) (guard (c (#t (note (message c)))) (note {load})))
+             (p)
+             (again 5)
+             (note 'end)
+             (reverse notes)"
+        )
+    };
+
+    let (vm, tw) = on_both_with_libraries(root.path(), &program("(environment '(re981 f))"));
+    assert!(vm.starts_with("(\"the body fails\" "), "VM: {vm}");
+    assert!(vm.contains(&refused.replace("NAME", "f")), "VM: {vm}");
+    assert!(vm.ends_with(" end)"), "VM: {vm}");
+    assert_eq!(tw, "(\"the body fails\" end)", "tree-walker");
+
+    let load = "(call/cc (lambda (c) (out! c) (environment '(re981 left))))";
+    let (vm, tw) = on_both_with_libraries(root.path(), &program(load));
+    assert!(vm.starts_with("(left "), "VM: {vm}");
+    assert!(vm.contains(&refused.replace("NAME", "left")), "VM: {vm}");
+    assert!(vm.ends_with(" end)"), "VM: {vm}");
+    assert_eq!(tw, "(left end)", "tree-walker");
+}
+
+/// Code a host's primitive evaluates from Rust (`ApplyContext::eval_expr`)
+/// has the primitive's Rust frame to return to, and nobody once that has
+/// returned: a continuation captured in it and resumed later is refused where
+/// it returns, as a callback's is (#972), and the caller's variables stay as
+/// they were. The VM wrote the code's value into the caller's register 0, and
+/// went on past the call (#981).
+#[test]
+fn code_a_host_primitive_evaluates_does_not_return_to_a_primitive_that_has_returned() {
+    use patina_core::{Cx, Value};
+    use patina_interpreter::{ApplyContext, Arity, EvalError, Step};
+
+    fn start<'gc>(
+        cx: &mut Cx<'gc>,
+        ctx: &dyn ApplyContext,
+        args: &[Value<'gc>],
+    ) -> Result<Step<'gc>, EvalError> {
+        let (env, _) = cx
+            .get_environment_specifier(args[1])
+            .ok_or_else(|| EvalError::TypeError("host-eval: no environment".to_string()))?;
+        ctx.eval_expr(args[0].tagged(), &env)?;
+        Ok(Step::Done(Value::fixnum(0)))
+    }
+    fn resume<'gc>(
+        _: &mut Cx<'gc>,
+        _: &dyn ApplyContext,
+        _: Value<'gc>,
+        value: Value<'gc>,
+    ) -> Result<Step<'gc>, EvalError> {
+        Ok(Step::Done(value))
+    }
+
+    let root = libraries_that_capture();
+    let mut vm = common::vm_interpreter();
+    vm.backend()
+        .prepend_library_search_path(root.path().to_path_buf());
+    vm.register_resumable(
+        &["host", "re981"],
+        "host-eval",
+        Arity::Exact(2),
+        start,
+        resume,
+    )
+    .expect("a host's primitive");
+    let program = format!(
+        "{RE981} (import (host re981))
+         (define (p a)
+           (let ((v (host-eval '(list (call/cc (lambda (c) (k! c) 1))) here)))
+             (note (list a v))
+             (guard (c (#t (note (list a 'inside)))) (again 5))
+             (note a)))
+         (guard (c (#t (note (error-object? c)))) (p 'mine))
+         (reverse notes)"
+    );
+    let value = vm.eval_program(&program).expect("the program");
+    assert_eq!(vm.display_tagged(value), "((mine 0) #t)");
 }
 
 /// Runs `program` on both backends with `root` searched for libraries first,
@@ -1431,23 +1801,18 @@ fn scheme_report_environment_does_without_an_optional_library_that_fails() {
 /// A continuation captured in the body of a library one `environment` call
 /// loaded, re-entered from the body of a library a later call loads, after
 /// the first call has returned. On the VM the restored frames take the place
-/// of the later call's stub frame, which since #947 holds the call: the load
-/// delivers nothing into the other call's frame, finishes the call from a
-/// copy taken before the load, and writes its value where the primitive,
-/// going on from Rust, wrote it, into the destination register at its
-/// caller's window, which the first call's caller now holds; the first call's
-/// stub, its load still in flight, returns as #779's part 2 does. So the first
-/// definition is made again, with the later call's environment, and the later
-/// definition is never made. Delivered into the first call's stub, the
-/// outcome had resumed the first call with the second's library (review of
-/// #947). The tree-walker's answer differs, as #779's do, and is pinned with
-/// it: neither definition is made again, and the later one is not made.
-/// Both answers are the ones of the commit before #947, run as scripts. What
-/// is kept is the primitive's part; when the load ends is not, so a program
-/// whose re-entered caller makes a call of its own during the load can answer
-/// otherwise (`finish_displaced_load`).
+/// of the later call's stub frame, which since #947 holds the call: that call
+/// has been left, and its load delivers nothing, as the first call returns
+/// again (#981). So the first definition is made again, with its own
+/// environment, and the later one is never made. Until #981 the later call's
+/// environment was written into its destination register all the same, at its
+/// caller's window, which the first call's caller holds now: the first
+/// definition got it, and in the second program the caller's `who` did, whose
+/// register the later call had used. The tree-walker makes neither call
+/// again. chibi 0.12.0 defines `e2` in the first program, and refuses the
+/// second as a circular load (2026-12-28).
 #[test]
-fn a_load_whose_frame_a_continuation_displaces_keeps_today_s_answer() {
+fn a_load_whose_frame_a_continuation_displaces_delivers_nothing() {
     let root = TempDir::new().expect("temp dir");
     let dir = root.path().join("displaced947");
     std::fs::create_dir_all(&dir).expect("library dir");
@@ -1477,8 +1842,30 @@ fn a_load_whose_frame_a_continuation_displaces_keeps_today_s_answer() {
         (list (guard (c (#t 'no-bv)) (eval 'bv e))
               (guard (c (#t 'no-e2)) (eval 'e2 (interaction-environment))))";
     let (vm, tw) = on_both_with_libraries(root.path(), program);
-    assert_eq!(vm, "(b0 no-e2)", "VM");
+    assert_eq!(vm, "(no-bv no-e2)", "VM");
     assert_eq!(tw, "(no-bv no-e2)", "tree-walker");
+
+    let root = libraries_that_capture();
+    let program = format!(
+        "{RE981}
+         (define (get name e) (guard (c (#t 'none)) (eval name e)))
+         (define (show who a e)
+           (note (list who (if (symbol? a) a 'an-environment) (get 'x e) (get 'y e))))
+         (define (p a)
+           (show 'first a (environment '(re981 b)))
+           (show 'second (environment '(re981 v)) (environment '(re981 b))))
+         (p 'mine)
+         (reverse notes)"
+    );
+    let (vm, tw) = on_both_with_libraries(root.path(), &program);
+    assert_eq!(
+        vm, "((first mine 1 none) (first mine 5 none) (second an-environment 5 none))",
+        "VM"
+    );
+    assert_eq!(
+        tw, "((first mine 1 none) (second an-environment 5 none))",
+        "tree-walker"
+    );
 }
 
 /// A closure that a library's body form makes after a continuation captured

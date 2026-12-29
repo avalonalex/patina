@@ -12,7 +12,7 @@ mod running;
 pub(crate) use gc_roots::collect_with_a_frame_at_an_unmapped_pc;
 use gc_roots::switches;
 pub(crate) use lent::LentDriver;
-pub(super) use lent::{lend_for_load, would_lend};
+pub(super) use lent::lend_for_load;
 use running::{Running, Step};
 
 use super::control::{
@@ -20,9 +20,9 @@ use super::control::{
     call_value_with_probe, capture_delimited, captured_handlers, classify_error, cx_call_failed,
     exec_call_primitive, exec_call_primitive_direct, find_prompt, finish_delimited_invoke,
     invoke_step, is_catchable, park_escape, park_transfer, pop_resolved_extents, push_invoke_step,
-    raise_step, resume_step, spread_apply_args, step_wind_jump, step_wind_jump_with,
-    tail_call_value, tail_call_value_with_probe, tail_invoke_delimited, unpack_values,
-    vm_raise_value, wind_step,
+    raise_step, register_after_the_load, resume_step, spread_apply_args, step_wind_jump,
+    step_wind_jump_with, tail_call_value, tail_call_value_with_probe, tail_invoke_delimited,
+    unpack_values, vm_raise_value, wind_step,
 };
 use super::execution_state::ReturnFrame;
 use crate::compiler::liveness::{check_operands, destination};
@@ -1781,6 +1781,12 @@ use patina_runtime::Library;
 use patina_runtime::library_loader::{ImportSet, build_library};
 use patina_runtime::library_registry::LibraryError;
 
+/// The library `name`, where the machine's registry holds it loaded.
+pub(super) fn loaded_library(state: &VmState, name: &[String]) -> Option<Library> {
+    let registry = state.library_registry.as_ref()?;
+    registry.borrow().get(name).cloned()
+}
+
 /// Load a Scheme library by name using the shared registries on `VmState`.
 ///
 /// This mirrors `VmBackend::load_library()` but operates through the
@@ -1809,12 +1815,8 @@ pub(super) fn vm_load_library(
         .ok_or_else(|| LibraryError::not_found(name))?
         .clone();
 
-    // Check if already loaded
-    {
-        let registry = library_registry.borrow();
-        if let Some(lib) = registry.get(name) {
-            return Ok(lib.clone());
-        }
+    if let Some(library) = loaded_library(state, name) {
+        return Ok(library);
     }
 
     // Circular dependency detection, ended on every way out (#436): a
@@ -2030,6 +2032,7 @@ fn vm_evaluate_parsed_library(
             let unit = state.load_unit(top, nested, &lib_env, literals);
             let top_id = unit.id();
             let depth_before = state.execution.depth();
+            let returns_into = register_after_the_load(state);
             #[expect(
                 clippy::disallowed_methods,
                 reason = "[may-collect][stub-lent][rooted] holds `lib_env` and the body's later \
@@ -2046,8 +2049,8 @@ fn vm_evaluate_parsed_library(
                 state,
                 depth_before,
                 |s| match lent.as_deref_mut() {
-                    Some(lent) => execute_lent(s, unit, lent),
-                    None => execute_nested(s, unit),
+                    Some(lent) => execute_lent(s, unit, returns_into, lent),
+                    None => execute_nested(s, unit, returns_into),
                 },
                 |v| *v,
             )
@@ -2100,7 +2103,9 @@ pub(crate) fn vm_process_import_set(
 /// in, which runs a resumable primitive's `Step::Eval` synchronously, or a
 /// host's primitive that evaluates from Rust. The `eval` primitive itself
 /// has its datum run as a frame ([`eval_closure`], #477), since a
-/// continuation cannot carry this Rust frame. Executes in the main VmState
+/// continuation cannot carry this Rust frame: code resumed once the primitive
+/// has returned has nobody to return to, as a callback has not, and its
+/// return is refused (`CallFrame::NO_RETURN`, #972, #981). Executes in the main VmState
 /// using `execute_nested` (which respects the current frame depth), in a
 /// frame with no closure, its unit linked in `env`; the machine's own
 /// `globals` stay the program's environment (#823). `env` is a namespace: a
@@ -2126,7 +2131,7 @@ pub(super) fn vm_eval_expr(
                   driver, so its loop opens a `NoGcScope` and hides the dispatching loop's driver, \
                   and its one caller, `VmApplyContext::eval_expr`, runs beneath a primitive's `Cx`"
     )]
-    let result = execute_nested(state, unit);
+    let result = execute_nested(state, unit, CallFrame::NO_RETURN);
     state.release_unit_if_unescaped(top_id);
     result
 }
@@ -2379,13 +2384,16 @@ fn missing_code_object(id: CodeObjectId) -> VmError {
 /// closure ([`push_top_frame`]). The unit's window closes once its frame
 /// holds its code, before the run takes the driver and polls.
 pub fn execute(state: &mut VmState, unit: LoadedUnit) -> Result<TaggedValue, VmError> {
-    push_top_frame(state, unit)?;
+    // Its return ends the run, and writes no register.
+    push_top_frame(state, unit, CallFrame::NO_RETURN)?;
     run_top_frame(state)
 }
 
 /// Push the frame that runs `unit`, with no arguments and no closure
 /// (`CallFrame::NO_CLOSURE`): [`execute`]'s frame, and
-/// [`execute_nested`]'s. Top-level code has no free variables, and reads
+/// [`execute_nested`]'s. The loop that runs it ends at its return and takes
+/// the value; `return_reg` says where that goes in the frame below if a
+/// continuation brings the frame back once the loop is gone. Top-level code has no free variables, and reads
 /// and defines through its unit's link table, linked in the namespace it was
 /// compiled in, wherever a continuation that captured the frame resumes it
 /// (#779, #836). The frame holds the unit's code, so the unit is let go
@@ -2397,12 +2405,12 @@ pub fn execute(state: &mut VmState, unit: LoadedUnit) -> Result<TaggedValue, VmE
 /// Pushes one frame; allocates nothing and runs no Scheme code. Closes the
 /// unit's window (the window S1, `docs/GC_DESIGN.md` §7) once the frame
 /// holds the unit's code, which the frame then reports by its id.
-fn push_top_frame(state: &mut VmState, unit: LoadedUnit) -> Result<(), VmError> {
+fn push_top_frame(state: &mut VmState, unit: LoadedUnit, return_reg: Reg) -> Result<(), VmError> {
     let (desc, window) = unit.into_parts();
     let code = state.code_ref(desc)?;
     poll_in_window(state, switches::poll_before_frame_push());
     let depth = state.execution.depth();
-    state.push_frame(code, CallFrame::NO_CLOSURE, 0)?;
+    state.push_frame(code, CallFrame::NO_CLOSURE, return_reg)?;
     state.note_unit_entered(desc, depth);
     drop(window);
     Ok(())
@@ -2492,12 +2500,15 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
 /// Its frames read and define the bindings of the namespace the unit was
 /// linked in through the unit's table wherever they are resumed (#779,
 /// #836), in a frame with no closure ([`push_top_frame`]), as `execute`'s.
+/// `return_reg` is where the frame returns if it is resumed once this run is
+/// over.
 pub(super) fn execute_nested(
     state: &mut VmState,
     unit: LoadedUnit,
+    return_reg: Reg,
 ) -> Result<TaggedValue, VmError> {
     let depth_before = state.execution.depth();
-    push_top_frame(state, unit)?;
+    push_top_frame(state, unit, return_reg)?;
 
     // A nested entry: no driver, so the run never collects (#702).
     #[expect(
@@ -2520,10 +2531,11 @@ pub(super) fn execute_nested(
 pub(super) fn execute_lent(
     state: &mut VmState,
     unit: LoadedUnit,
+    return_reg: Reg,
     lent: &mut LentDriver,
 ) -> Result<TaggedValue, VmError> {
     let depth_before = state.execution.depth();
-    push_top_frame(state, unit)?;
+    push_top_frame(state, unit, return_reg)?;
     #[expect(
         clippy::disallowed_methods,
         reason = "[may-collect][stub-lent][machine] the state is in the machine: the frame it \
@@ -5526,7 +5538,7 @@ mod tests {
             clippy::disallowed_methods,
             reason = "[test] a nested loop, under its `NoGcScope`, which collects nothing"
         )]
-        let ran = execute_nested(&mut state, unit);
+        let ran = execute_nested(&mut state, unit, CallFrame::NO_RETURN);
         assert!(ran.is_ok(), "execute_nested: {ran:?}");
         assert!(!a_window_is_open(&state), "closed by execute_nested");
 

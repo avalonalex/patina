@@ -1171,8 +1171,9 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   on both backends, and re-entering continuations captured around an open
   that ran out of descriptors, collected and retried (#607), or in a
   library's body form, after its load, through both of the VM's loaders
-  (#779). It also holds what a library's body sees as the interaction
-  environment while it loads: the program's, through a top-level `import`,
+  (#779), where `environment`, `eval` and `load` return again (#981). It
+  also holds what a library's body sees as the interaction environment while
+  it loads: the program's, through a top-level `import`,
   `environment` and an `eval`'d `import`, and the one-argument `load`'s
   environment with it; and a program form resumed during an `import`, which
   reads the program's bindings, a regression pin where the oracles split
@@ -1958,12 +1959,6 @@ point each of the VM's load windows covers, which patina-vm's test-only
 switch `test_support::PollInWindow` adds, #836) and `retired_registers.rs` in
 `patina-tests` (its wrong-map controls, #625, and a collection over a frame
 at a pc whose code has no register map, #905); `gc_vm.rs`'s
-`a_check_build_refuses_an_unrooted_load_copy_across_a_collecting_load`
-(#948), a holder under a collecting nested loop: a load stub's copy of its
-primitive's state kept raw across the lent load, which patina-vm's
-test-only switch `test_support::UnrootedLoadCopy` makes in place of the
-handle, read after a continuation displaced the stub frame and a `(gc)` in
-the lent load freed the state, refused as a use after free;
 `a_check_build_refuses_a_placeholder_the_pass_dropped_while_linked` (#836):
 a read through a placeholder a kept unit's table links that the collection
 dropped and freed, which patina-vm's test-only switch
