@@ -50,15 +50,16 @@
 ;; are about a callback a *Rust* primitive runs — the VM's re-entry
 ;; boundaries, the tree-walker's nested trampoline. `member`, `assoc` and
 ;; `call-with-port` were those primitives until #471 wrote them in Scheme,
-;; which left those rows passing without reaching a boundary at all. So on
-;; Patina they call the primitives still under them, from the internal
-;; libraries; elsewhere the names are the standard procedures, which is what
-;; the oracles answer for.
+;; which left those rows passing without reaching a boundary at all, and
+;; #1503 took the primitives out. So Patina's test driver supplies three that
+;; a host wrote, `(test from-rust)` (`common/mod.rs`), and the rows call
+;; those; elsewhere, in the `patina` command too, the names are the standard
+;; procedures, which is what the oracles answer for.
 (cond-expand
-  (patina (import (rename (only (patina internal lists) member assoc)
-                          (member prim-member) (assoc prim-assoc))
-                  (rename (only (patina internal io) call-with-port)
-                          (call-with-port prim-call-with-port))))
+  ((library (test from-rust))
+   (import (rename (only (test from-rust) member assoc call-with-port)
+                   (member prim-member) (assoc prim-assoc)
+                   (call-with-port prim-call-with-port))))
   (else (define prim-member member)
         (define prim-assoc assoc)
         (define prim-call-with-port call-with-port)))
@@ -1233,7 +1234,7 @@
 ;; ── A primitive's callback ─────────────────────────────────────────────────
 ;;
 ;; A Rust primitive's callback — `member` or `assoc` with a predicate,
-;; `call-with-port` (the primitives, called here as `prim-member` and so on;
+;; `call-with-port` (a host's, called here as `prim-member` and so on;
 ;; see the top of the file), `force`, and a parameter converter until #478 —
 ;; runs on a nested trampoline on the tree-walker. Until 2026-09-10 that trampoline started with
 ;; every stack empty and read every continuation invoke inside the callback as

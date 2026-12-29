@@ -2,9 +2,9 @@
 //!
 //! A primitive reaches the heap through its context (`Cx`, #706). This trait
 //! is what the machine running it provides besides: the context itself, made
-//! where the primitive is called, and the calls back into the evaluator that
-//! higher-order and resumable primitives make (`force`, `member` with a custom
-//! comparator, `load`'s interaction environment).
+//! where the primitive is called, and what higher-order and resumable
+//! primitives ask of the evaluator (a host's call back into the program,
+//! `load`'s interaction environment).
 
 use crate::registry::{CxHandler, StepFn, TaggedStep};
 use patina_core::{Cx, Value};
@@ -26,8 +26,10 @@ pub type JitStats = (&'static str, Vec<(&'static str, u64)>);
 pub trait ApplyContext {
     /// Apply a procedure to arguments, returning the result.
     ///
-    /// For higher-order primitives (force, member with comparator, etc.)
-    /// that need to call back into the evaluator.
+    /// For a primitive that calls back into the evaluator from Rust, which of
+    /// those a program can reach only a host's does (#1503). A callback whose
+    /// primitive has finished cannot resume it, so prefer
+    /// [`Step::Call`](crate::Step::Call), whose call is the machine's own.
     fn apply_proc(
         &self,
         proc: TaggedValue,

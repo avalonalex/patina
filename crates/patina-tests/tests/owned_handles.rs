@@ -181,10 +181,10 @@ fn gc_stats_keys(alist: &str) -> [u64; 4] {
 }
 
 /// A `(gc)` where collection is deferred, which posts the collection and
-/// counts it in `deferred-collections`: in a comparator that `(patina
-/// internal lists)`'s `member` calls from Rust, on a nested loop. Then a
+/// counts it in `deferred-collections`: in a comparator that `(test
+/// from-rust)`'s `member` calls from Rust, on a nested loop. Then a
 /// string port, and a `(gc)` at the top level, which collects.
-const DEFERS_OPENS_AND_COLLECTS: &str = "(import (only (patina internal lists) member))
+const DEFERS_OPENS_AND_COLLECTS: &str = "(import (only (test from-rust) member))
     (member 1 (list 1) (lambda (x y) (gc) (= x y)))
     (define port (open-input-string \"held\"))
     (gc)";

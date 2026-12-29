@@ -270,12 +270,19 @@ fn each_datum_of_a_line_of_its_own_is_waited_for() {
 
 /// `(notify-idle)` has one at each call, however it is called, and answers
 /// once: also under `PATINA_DETERMINISTIC=1`, since it depends on nothing
-/// outside the program. Beneath a primitive's callback it has none, as a
-/// read has none.
+/// outside the program. Where collection is deferred it has none, as a read
+/// has none: in a library that an `import` loads for `eval`.
 #[test]
 fn a_program_that_says_it_waits_collects_first() {
-    let program = "(import (scheme base) (scheme write) (patina debug)
-                (only (patina internal lists) member))
+    let program = "(import (scheme base) (scheme write) (scheme file) (scheme eval)
+                (scheme repl) (patina debug))
+        (call-with-output-file \"waits.sld\"
+          (lambda (port)
+            (write '(define-library (waits)
+                      (import (scheme base) (patina debug))
+                      (export)
+                      (begin (notify-idle)))
+                   port)))
         (define nothing (if #f #f))
         (define before '())
         (define (tail) (notify-idle))
@@ -287,7 +294,7 @@ fn a_program_that_says_it_waits_collects_first() {
                      (eq? nothing (apply notify-idle '()))
                      (map (lambda (f) (eq? nothing (f))) (list notify-idle))))
         (collected)
-        (member 1 '(1) (lambda (a b) (notify-idle) #t))
+        (eval '(import (waits)) (interaction-environment))
         (collected)
         (write (reverse before))";
     for backend in BOTH_BACKENDS {
@@ -322,13 +329,22 @@ fn a_read_of_the_program_s_own_line_collects_nothing() {
     }
 }
 
-/// Where collection is deferred, beneath a primitive that calls the program
-/// back from Rust, a wait neither collects nor posts a collection for later,
-/// and the read answers.
+/// Where collection is deferred, in a library that an `import` loads for
+/// `eval`, a wait neither collects nor posts a collection for later, and the
+/// read answers.
 #[test]
-fn a_wait_beneath_a_primitive_s_callback_collects_nothing() {
-    let program = "(import (scheme base) (scheme write) (prefix (patina internal lists) i:))
-        (write (i:member #\\c '(1 2) (lambda (x y) (char=? x (read-char)))))
+fn a_wait_where_collection_is_deferred_collects_nothing() {
+    let program = "(import (scheme base) (scheme write) (scheme file) (scheme eval) (scheme repl))
+        (call-with-output-file \"reads.sld\"
+          (lambda (port)
+            (write '(define-library (reads)
+                      (import (scheme base))
+                      (export two)
+                      (begin (define first (read-char))
+                             (define two (list first (read-char)))))
+                   port)))
+        (eval '(import (reads)) (interaction-environment))
+        (write (eval 'two (interaction-environment)))
         (write (read-char))";
     for backend in BOTH_BACKENDS {
         let (dir, mut child) = run(backend, program, &[EVERY_WAIT]);
@@ -340,7 +356,7 @@ fn a_wait_beneath_a_primitive_s_callback_collects_nothing() {
         assert!(idle_reaches(&log, 1), "{backend:?}: the last read waits");
         assert_eq!(collections(&log), (1, 0), "{backend:?}");
         child.stdin.as_mut().unwrap().write_all(b"z").unwrap();
-        assert_eq!(finish(child), "(2)#\\z", "{backend:?}");
+        assert_eq!(finish(child), "(#\\a #\\c)#\\z", "{backend:?}");
     }
 }
 

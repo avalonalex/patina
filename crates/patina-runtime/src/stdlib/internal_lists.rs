@@ -70,10 +70,10 @@ pub fn build_internal_lists(
         // Search
         ("memq", Arity::Exact(2)),
         ("memv", Arity::Exact(2)),
-        ("member", Arity::Range(2, 3)),
+        ("member", Arity::Exact(2)),
         ("assq", Arity::Exact(2)),
         ("assv", Arity::Exact(2)),
-        ("assoc", Arity::Range(2, 3)),
+        ("assoc", Arity::Exact(2)),
     ];
 
     let mut exports = Vec::new();

@@ -10,7 +10,7 @@
           (patina internal predicates)   ; §6.1 Booleans, §6.3 Symbols
           (patina internal numbers)      ; §6.2 Numbers
           ;; §6.4 Pairs and lists. `member` and `assoc` are Scheme, in
-          ;; higher_order.scm, over the primitives' two-argument form.
+          ;; higher_order.scm, over the primitives, which take no comparator.
           (except (patina internal lists) member assoc)
           (rename (only (patina internal lists) member assoc)
                   (member %member) (assoc %assoc))
@@ -20,8 +20,7 @@
           (patina internal bytevectors)  ; §6.9 Bytevectors
           (patina internal control)      ; §6.10 Control (apply, values, call/cc; map/for-each are Scheme, in higher_order.scm)
           (patina internal errors)       ; §6.11 Exceptions
-          ;; §6.13 I/O. `call-with-port` is Scheme, in higher_order.scm.
-          (except (patina internal io) call-with-port)
+          (patina internal io)           ; §6.13 I/O (`call-with-port` is Scheme, in higher_order.scm)
           (patina internal records)      ; §5.5 Record types
           (patina internal params)       ; §4.2.6 Dynamic bindings
           (patina internal system))      ; features

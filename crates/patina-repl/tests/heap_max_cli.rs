@@ -368,17 +368,22 @@ fn a_program_that_fills_its_heap_ends_with_an_error() {
 }
 
 /// A request that nothing may collect for is refused at once, though
-/// garbage holds the room: in a procedure that a primitive calls, and with
-/// no collector.
+/// garbage holds the room: in a library that an `import` loads for `eval`,
+/// and with no collector.
 #[test]
 fn a_large_request_that_nothing_may_collect_for_is_refused() {
     let request = "(guard (e ((heap-exhausted? e) 'refused)) (make-vector (* 4 mib) 0))";
     let header = format!("(import (patina limits)){AFTER_GARBAGE}");
     let nested = format!(
-        "(import (prefix (only (patina internal lists) member) in-rust:)){header}
-(define answer #f)
-(define (inside a b) (set! answer {request}) #t)
-(after-garbage (lambda () (in-rust:member 1 '(1) inside) answer))"
+        "(import (scheme file) (scheme eval) (scheme repl)){header}
+(call-with-output-file \"asks.sld\"
+  (lambda (port)
+    (write '(define-library (asks) (import (scheme base) (patina limits)) (export answer)
+              (begin (define mib 1048576) (define answer {request})))
+           port)))
+(after-garbage (lambda ()
+  (eval '(import (asks)) (interaction-environment))
+  (eval 'answer (interaction-environment))))"
     );
     let alone = format!(
         "{header}(set! table (make-vector (* 5 mib) 0)) (set! table #f) (display {request})"

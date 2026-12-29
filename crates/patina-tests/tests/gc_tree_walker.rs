@@ -84,7 +84,7 @@ fn collection_inside_higher_order_primitive_on_the_detached_context() {
     let interp = tree_walker_interpreter();
     interp
         .eval_program(
-            "(import (patina debug) (only (patina internal lists) member))
+            "(import (patina debug) (only (test from-rust) member))
              (define compare (lambda (x y) (gc) (= x y)))",
         )
         .expect("setup");

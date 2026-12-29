@@ -264,16 +264,23 @@ fn an_unknown_gc_value_is_refused() {
 }
 
 /// Allocate about 16 MiB, past the adaptive default's 8 MiB floor, keeping
-/// none of it; then ask for a collection at the top level, and once more
-/// from a comparator that `member` calls back from Rust, on a nested loop,
-/// which posts its collection for the outermost loop's next safe point.
+/// none of it; then ask for a collection at the top level, and once more in a
+/// library that an `import` loads for `eval`, on a nested loop, which posts its
+/// collection for the outermost loop's next safe point.
 /// Writes the collections the whole program ran.
-const CHURN: &str = "(import (scheme base) (scheme write) (patina debug)
-        (only (patina internal lists) member))
+const CHURN: &str = "(import (scheme base) (scheme write) (scheme file) (scheme eval)
+        (scheme repl) (patina debug))
+(call-with-output-file \"asks.sld\"
+  (lambda (port)
+    (write '(define-library (asks)
+              (import (scheme base) (patina debug))
+              (export)
+              (begin (gc)))
+           port)))
 (define (churn n) (when (> n 0) (make-vector 100 n) (churn (- n 1))))
 (churn 20000)
 (gc)
-(member 1 (list 1) (lambda (x y) (gc) #t))
+(eval '(import (asks)) (interaction-environment))
 (write (cdr (assq 'collections (gc-stats))))
 (newline)
 ";

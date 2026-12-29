@@ -1405,7 +1405,7 @@ thunk returning, cached the abort's value as the result, and ran on over the
 registers the landing was about to use. And the opposite case left the identical
 stack: a continuation captured **and** invoked inside a callback delivers its
 value into the register the call is waiting on, which is a return by another
-route, and the primitive must run on (`member` with such a comparator, pinned in
+route, and the primitive must run on (a host's `member` with such a comparator, pinned in
 `escape_from_primitive.rs`).
 
 What each transfer keeps:
