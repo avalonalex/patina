@@ -314,8 +314,12 @@ ROWS = [
         ('{scratch}/file-port-churn.txt',)),
     # Churn. Each cycle of sym-churn interns a fresh name and drops it: red
     # for stage 5c until 5c.6 made the symbol table weak (#1055), and flat
-    # since, on both backends.
-    Row('sym-churn', 'churn', 'sym-churn.scm', {'vm': 20000, 'tree-walker': 20000}, clauses=REPL),
+    # since, on both backends. The VM's N leaves six collections in each timed
+    # segment. At 20,000 a segment was 3 ms, and only the last took memory that
+    # nothing had touched yet: a cost of once, which weighed more with each
+    # speed-up, so on CI's runner SS4 read 1.03, then 1.20 to 1.44, and 1.53
+    # against 1.5 with the compiled tier on (#1497).
+    Row('sym-churn', 'churn', 'sym-churn.scm', {'vm': 320000, 'tree-walker': 20000}, clauses=REPL),
     # 212 B a name at stage 4's exit, against 180 pinned, and 158 since GC
     # stage 5d (#1056), on both backends.
     Row('eval-fresh-names', 'churn', 'eval-fresh-names.scm', {'vm': 4000, 'tree-walker': 4000},
