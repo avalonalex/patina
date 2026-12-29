@@ -1692,6 +1692,31 @@ code in the `lambda` itself, by a loop in it, or by a `lambda` that goes straigh
 procedure of standard Scheme that calls it at once. If `k` is put somewhere, returned, or handed to a procedure of your
 own, it counts as kept.
 
+That is so at the top of a program. The body of a procedure is another matter. It may call a procedure that it was
+given, and what happens in there is written in some other form, perhaps tomorrow. So in a body the checker always
+supposes that a call can come back a second time. Mostly you will not notice. If `x` is tested right after it was
+defined, then the second time the test runs again as well:
+
+```scheme
+(typed
+  (: size (-> (-> Any) (-> Any Any) Any))
+  (define (size get show)
+    (define x (get))
+    (if (string? x) (show (string-length x)) 0))
+  (: size-2 (-> (-> Any) (-> Any Any) Any))
+  (define (size-2 get show)
+    (define x (get))
+    (if (string? x) (begin (show x) (string-length x)) 0)))
+```
+```text
+size-2: in (string-length x)
+   x is Any and has to be String
+   a continuation can come back and give x another value, so a test does not tell what it is later: give the value a name with let, and test that
+```
+
+In `size-2` there is a call between the test and the use, and while `show` runs somebody can come back into `(get)`.
+With `(let ((x (get))) ...)` in place of the `define` all is well.
+
 In a file it is a little different, because there a system reads one form after the other. Only the form in which `k`
 was taken runs again, and then the system goes on with the next form that it has not read. So the form that has called
 `k` is never finished, and what it defines has no value. The checker says so, and `(let () ...)` around all that
