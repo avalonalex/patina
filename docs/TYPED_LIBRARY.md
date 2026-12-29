@@ -187,7 +187,7 @@ examples/typed/three-mistakes.scm:13:32: sum: in (vector-ref v i)
    it is not so if (= (vector-length v) 3) and (= i 3)
    this is what it does for (sum (vector 1 2 3))
 examples/typed/three-mistakes.scm:15:21: average: in (quotient (apply + l) (length l))
-   I cannot see that (< 0 (length l))
+   I cannot see that (not (= (length l) 0))
    it is not so if (= (length l) 0)
    this is what it does for (average '())
 examples/typed/three-mistakes.scm: refused, 3 complaints; 3 procedures without type lines
@@ -794,8 +794,9 @@ first-up: in (+ 1 (vector-ref v 0))
 somebody who also has the vector, and the checker does not try to find out. So there is a simple rule. Tests teach
 something about *names whose value never changes*: variables that nobody assigns, parts of lists as `car`, `cadr` and
 the like take them, fields of records that have no modifier, sizes. They teach nothing about variables that are
-assigned somewhere, about elements of vectors, and about fields that can be modified. The cure stands in the message.
-A new name for the value is a name that nobody assigns:
+assigned somewhere (it does not matter where, or whether the program ever gets there), about elements of vectors, and
+about fields that can be modified. The cure stands in the message. A new name for the value is a name that nobody
+assigns:
 
 ```scheme
 (typed
@@ -4399,7 +4400,7 @@ program for most of them, which is accepted and fails:
 | An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant |
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
-| `believe` says something of a variable | then it stays what it is, or nobody has to believe it. If untyped code assigns it later, it is no longer so |
+| `believe` says something of a variable | the line also says that it never changes. If untyped code assigns it later, that is no longer so |
 | Untyped code keeps a continuation | and goes back to a definition of typed code, or to a typed form, that has finished. The variable gets another value then, and so do those that are defined after it. If checked code keeps the `k` itself, the checker knows it, and is careful with all that comes after ([chapter 19](#if-a-continuation-is-kept)). But it cannot see what a procedure from outside does, even one that `believe` names |
 | A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. If one thing was imported twice, as `stop` and under another name, then the other name fits too. The checker sees two names, and takes another rule than the one that is used |
 | The types of standard procedures leave something open | `(exact +inf.0)`: a number that is not finite has no exact one. [Chapter 19](#what-the-types-of-standard-scheme-leave-open) has the list |
@@ -5306,6 +5307,7 @@ The first is what the program says, and the second what the macro has made of it
 | `a macro makes two variables here that have one name` | `(let ((p 1) (x "a")) x)` in the template, and somebody gives `x` for `p`. Again these are two, and [Patina says that this is ambiguous](https://github.com/avalonalex/patina/issues/771) | another name for the variable of the program, or two `let` in the template, one in the other |
 | `a macro looks for x here, and finds another x that comes from a macro` | `x` is a literal of the one macro, and another macro has made a variable `x`. They are two, but [not always in Patina](https://github.com/avalonalex/patina/issues/1389) | another name for that variable |
 | `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
+| `the template defines k at the top, too, and Patina takes that one here` | in a procedure that the same template makes, there is a `(define-syntax k ...)`. What is called `k` in this procedure means that one, but [not in Patina](https://github.com/avalonalex/patina/issues/1508) | another name for one of the two |
 | `a macro has a A of its own in this type, and gets another one` | the template has `(All (A) (-> A t))`, and `A` comes in for `t`. In `syntax-rules` nobody knows that types have letters. So the two would become one | another letter in the macro |
 | `macros make more and more of this, and it does not seem to come to an end` | what the macro makes has a use of the same macro in it, and so on. Or it doubles its argument each time | is there a rule in which it stops? |
 
@@ -5339,6 +5341,8 @@ The first is what the program says, and the second what the macro has made of it
 | `I do not find this library, so I do not know what names it has` | it is not beside the program, and in no folder that was given. It can be one that is made in Rust, or that only this system has | `-I folder`. Or `(only (its name) f g)`, and then a `believe` for `f` and `g` |
 | `it comes from (a b) and nobody has checked that` | the library is there, and has no types | `(believe f type)`. Or types for the library, in a file next to it |
 | `(a b) was refused, so nobody looks at what imports it` | the complaints above this are about `(a b)` | correct these first |
+| `nobody looks at all of f then, and it needs n which comes further down` | there is a `believe` for `f`, so its text is not read, or only for what its type line lets in ([two lines for one procedure](#a-checker-for-files)). And something above the definition of `n` could call it | put `f` below `n` |
+| `nobody looks at f then, and it gives other values to n` | the same. But who reads the rest has to know what is put into `n` | a type line in place of the `believe`, and a `trust` inside, at the place where it is needed |
 | `this is exported, so it needs a type line` | others will use it, and they see only its type | `(: f (-> ...))`. If it is for nobody, take it out of the exports |
 | `it gets other values, and only its own library sees when` | an exported variable that is assigned | export a procedure that gives its value |
 | `car is imported, and the systems do not agree what it is if it is defined here too` | the program defines a name that it imports | `(except (scheme base) car)` in the import |
