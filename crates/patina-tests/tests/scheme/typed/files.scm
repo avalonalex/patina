@@ -1717,4 +1717,51 @@
      "  nobody has checked this:"
      "    b.types:1:1: (believe f (-> Integer))"))
 
+(test-group "a continuation that is kept, in files"                             ; #1490
+  ;; The system goes on with the next form, and x has no value.
+  (refused "a form that is left for ever" ("main.scm")
+     (("main.scm" "(import (scheme base) (scheme write) (patina typed notation))"
+       "(: back (-> Any Any))" "(define back (lambda (v) 0))" "(: first? Boolean)" "(define first? #t)"
+       "(define start (call/cc (lambda (k) (set! back k) 0)))"
+       "(: x Integer)" "(define x (if first? (begin (set! first? #f) (back 1) 1) 2))" "(write (+ x 1))"))
+     "main.scm:6:1: start: in (define start (call/cc (lambda (k) (set! back k) 0)))"
+     "   a continuation can come back to a place before this, and then start gets another value: needs a type line, such as (: start ...)"
+     "   it is kept by (call/cc (lambda (k) (set! back k) 0))"
+     "main.scm:8:1: x: in (define x (if first? (begin (set! first? #f) (back 1) 1) 2))"
+     "   a continuation can leave this form for ever, and x has no value then: a system goes on with the next form of the file"
+     "   it is kept by (call/cc (lambda (k) (set! back k) 0))"
+     "   put this and all that needs it into one (let () ...)"
+     "main.scm: refused, 2 complaints; 1 procedure with a type line")
+  ;; in one form all of it runs again
+  (accepted "what stands in one form" ("main.scm")
+     (("main.scm" "(import (scheme base) (scheme write) (patina typed notation))"
+       "(let () (: back (U #f (-> Integer Nothing))) (define back #f)"
+       "  (: x Integer) (define x (call/cc (lambda (k) (set! back k) 1)))"
+       "  (define y (+ x 1))"
+       "  (let ((k back)) (set! back #f) (if k (k 2)))"
+       "  (write y))"))
+     "main.scm: accepted")
+  (refused "a library keeps it" ("main.scm")
+     (("ask.sld" "(define-library (ask) (export ask go)"
+       "(import (scheme base) (patina typed notation))"
+       " (begin (: back (-> Any Any)) (define back (lambda (v) 0)) (: go (-> Any Any)) (define (go v) (back v))"
+       "  (: ask (-> Any)) (define (ask) (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)))))")
+      ("over.sld" "(define-library (over) (export ask) (import (ask)))")
+      ("main.scm" "(import (scheme base) (over))" "(define x (ask))"))
+     "ask.sld (ask): accepted; 3 procedures with type lines"
+     "over.sld (over): accepted"
+     "main.scm:2:1: x: in (define x (ask))"
+     "   a continuation can leave this form for ever, and x has no value then: a system goes on with the next form of the file"
+     "   it is kept by other code that was checked"
+     "   put this and all that needs it into one (let () ...)"
+     "main.scm: refused, 1 complaint")
+  (accepted "nobody keeps it" ("main.scm")
+     (("find.sld" "(define-library (find) (export find)"
+       "(import (scheme base) (patina typed notation))"
+       " (begin (: find (-> (-> Any Boolean) (Listof Integer) Integer))"
+       "  (define (find p l) (call/cc (lambda (k) (for-each (lambda (x) (if (p x) (k x))) l) 0)))))")
+      ("main.scm" "(import (scheme base) (find))" "(define x (find number? '(1 2)))"))
+     "find.sld (find): accepted; 1 procedure with a type line"
+     "main.scm: accepted"))
+
 (test-end)

@@ -42,6 +42,13 @@
   (define (each es inside?)
     (if (pair? es) (append (look (car es) inside?) (each (cdr es) inside?)) (look es inside?)))
   (look e #f))
+;; For the top of a program.  This comes before all else: a test in a type can read these variables.
+(define (look-for-kept! items sc)
+  (define inside
+    (with-names (append (map (lambda (x) (list x 'own)) (append-map item-names items)) (scope-names sc)) sc))
+  (set! kept (append (append-map (lambda (i) (find-kept (item-expression i) inside)) items)
+                     (map (lambda (k) (cons 'elsewhere (cdr k))) kept-elsewhere)))
+  (mark-those-that-run-again! items #t inside))
 ;; Is each k of ks only called in e, and this before e is over?  What stands in a lambda is for later, but
 ;; not if it goes to a procedure that calls it now.  A loop that calls k is like k itself.
 (define (only-called? ks e sc)
@@ -66,7 +73,7 @@
            ((let let* let-values let*-values)
             (if (symbol? (second e))    ; a loop
                 (and (all? (map second (third e)))
-                     (every? (lambda (part) (only-called? (cons (second e) ks) part sc)) (cdddr e)))
+                     (every? (lambda (part) (only-called? (cons (second e) ks) part sc)) (cdr (cddr e))))
                 (bindings (second e) (cddr e))))
            ((parameterize) (and (every? all? (second e)) (all? (cddr e))))
            ((cond) (clauses (cdr e)))
@@ -86,8 +93,8 @@
 
 ;;; Can this call something of which nobody knows what it does?  All is well if it only calls simple
 ;;; procedures of standard Scheme.
-(define (calls-something? e sc)
-  (define (none? . es) (not (any? (lambda (e) (calls-something? e sc)) es)))
+(define (calls-something? e makers sc)  ; makers: they make the records of this block
+  (define (none? . es) (not (any? (lambda (e) (calls-something? e makers sc)) es)))
   (define (first-order? t)
     (case (tag t) ((fn) (not (mentions? 'fn (cdr t)))) ((both) (every? first-order? (cdr t))) (else #f)))
   (define (simple? f)
@@ -104,14 +111,17 @@
                        (and (not (symbol? (second e)))
                             (apply none? (append (map second (second e)) (cddr e)))))
                       ((symbol? (car e))
-                       (and (or (simple? (car e)) (makes-record? (car e) sc)) (apply none? (cdr e))))
+                       (and (or (memq (car e) makers) (simple? (car e)) (makes-record? (car e) sc))
+                            (apply none? (cdr e))))
                       (else #f))))))
 
 ;;; Those items of a block that can run again are marked.  Of a program in a file, only the one form comes
 ;;; back in which the continuation was taken: the system reads one form after the other, and goes on
 ;;; with the first that it has not read.  So the one that has called the continuation is never finished.
 (define (mark-those-that-run-again! items top? sc)
-  (define (calls? i) (and ((kind? 'expression 'value 'values) i) (calls-something? (item-expression i) sc)))
+  (define makers (map (lambda (i) (maker-of (item-form i))) (filter (kind? 'record) items)))
+  (define (calls? i)
+    (and ((kind? 'expression 'value 'values) i) (calls-something? (item-expression i) makers sc)))
   (define (takes? i)                    ; can a continuation be taken here that is kept?
     (if (in-a-procedure? kept) (calls? i)
         (and ((kind? 'expression 'value 'values) i) (pair? (find-kept (item-expression i) sc)))))
@@ -124,7 +134,8 @@
                     (set-item-again! i how)))
               items))
   (define (from p items) (cond ((null? items) '()) ((p (car items)) items) (else (from p (cdr items)))))
-  (if (not (and top? groups)) (mark-from! (from takes? items) 'again)
+  (if (and (pair? kept) (not (and top? groups))) (mark-from! (from takes? items) 'again))
+  (if (and (pair? kept) top? groups)
       (let next ((gs groups) (before? (pair? kept-elsewhere)))
         (if (pair? gs)
             (let* ((these (filter (lambda (i) (memq (item-form i) (car gs))) items))
@@ -134,6 +145,7 @@
                   (for-each (lambda (i) (if (pair? (item-names i)) (set-item-again! i 'never)))
                             (if ((kind? 'expression) (car left)) (cdr left) left)))
               (next (cdr gs) (or before? (pair? taken))))))))
+(define (gets-another-value? i) (and (item-again i) ((kind? 'value 'values) i)))
 ;; What is wrong with an item that was marked, if it stands at the top or makes a record type.
 (define (look-at-the-mark! i b)
   (define x (if (pair? (item-names i)) (car (item-names i)) #f))

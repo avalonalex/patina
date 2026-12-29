@@ -440,7 +440,7 @@
   ;; a later definition
   (bad (: back (-> Any Any)) (define back (lambda (v) 0)) (: later (-> Any)) (define later (lambda () 0))
        (: first? Boolean) (define first? #t)
-       (ann (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)) Any)
+       (: start Any) (define start (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)))
        (: x (U Integer String)) (define x (if first? "a" 5))
        (if (string? x) (set! later (lambda () (string-length x))))
        (if first? (begin (set! first? #f) (back 1)) (later)))
@@ -462,7 +462,7 @@
   (bad (: back (-> Any Any)) (define back (lambda (v) 0)) (: later (-> Any)) (define later (lambda () 0))
        (: first? Boolean) (define first? #t)
        (: old (U #f p)) (define old #f)
-       (ann (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)) Any)
+       (: start Any) (define start (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)))
        (: make-p (-> Any p)) (define-record-type p (make-p x) p? (x p-x))
        (if first? (begin (set! first? #f) (set! old (make-p 1)) (back 1)))
        (let ((o old)) (if o (p-x o) 0)))

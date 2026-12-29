@@ -954,4 +954,17 @@
     (believe hook-14 (-> (-> Integer Integer))) (define waited-14 (hook-14))
     (: f-14 (-> Integer Integer)) (define (f-14 x) (+ x w-14)) (define w-14 (waited-14 1))))
 
+(test-group "a form that keeps a continuation"                                  ; #1490
+  (fine (: back-15 (-> Any Any)) (define back-15 (lambda (v) 0))
+        (: go-15 (-> Any Any)) (define (go-15 v) (back-15 v))
+        (: ask-15 (-> Any)) (define (ask-15) (call/cc (lambda (k) (set! back-15 (lambda (v) (k v))) 0))))
+  (says ("y-15: in (define y-15 (ask-15))"
+         "   a continuation can come back to a place before this, and then y-15 gets another value: needs a type line, such as (: y-15 ...)"
+         "   it is kept by other code that was checked")
+    (use ask-15) (define y-15 (ask-15)))
+  (fine (use ask-15) (: z-15 Any) (define z-15 (ask-15)) (define six 6) (define (seven) (+ six 1)))
+  (says ("in (use z-15)"
+         "   z-15 gets other values, and only the form that defines it sees when: define a procedure there that gives its value")
+    (use z-15) z-15))
+
 (test-end "typed-again")

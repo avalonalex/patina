@@ -105,7 +105,8 @@
           (else (append (assigned (car e)) (assigned (cdr e))))))
   (if (not (home-assigned home))
       (set-home-assigned! home (append-map (lambda (i) (assigned (item-expression i))) (home-items home))))
-  (memq x (home-assigned home)))
+  (or (memq x (home-assigned home))
+      (any? (lambda (i) (and (gets-another-value? i) (memq x (item-names i)))) (home-items home))))
 
 ;;; Its type line can be needed before all others are read, as the type of l above is needed for the
 ;;; line of a procedure that stands before it.

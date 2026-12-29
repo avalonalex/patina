@@ -1305,3 +1305,114 @@ in front.scm
 (define (f) (+ n 1))
 (define n (f))
 (display n)
+
+# a-continuation-can-come-back
+A call/cc keeps its continuation, which goes back to a definition that has finished, and nobody sees that.
+in kept.scm
+- (look e #f))
++ '())
+(: back (-> Integer Any)) (define back (lambda (v) 0))
+  (: later (-> Any)) (define later (lambda () 0))
+  (: first? Boolean) (define first? #t)
+  (: x (U Integer String)) (define x (call/cc (lambda (k) (set! back (lambda (v) (k v))) "a")))
+  (if (string? x) (set! later (lambda () (string-length x))))
+  (if first? (begin (set! first? #f) (back 1)) (later))
+
+# it-is-taken-in-a-procedure
+The call/cc stands in a procedure, and all looks as if it could only come back to where it stands.
+in kept.scm
+- (if (in-a-procedure? kept) (calls? i)
++ (if #f #f
+(: back (-> Integer Any)) (define back (lambda (v) 0))
+  (: later (-> Any)) (define later (lambda () 0))
+  (: first? Boolean) (define first? #t)
+  (: ask (-> (U Integer String)))
+  (define (ask) (call/cc (lambda (k) (set! back (lambda (v) (k v))) "a")))
+  (: x (U Integer String)) (define x (ask))
+  (if (string? x) (set! later (lambda () (string-length x))))
+  (if first? (begin (set! first? #f) (back 1)) (later))
+
+# a-loop-hands-it-on
+A loop calls the continuation, and the name of the loop is kept.
+in kept.scm
+- (every? (lambda (part) (only-called? (cons (second e) ks) part sc)) (cdr (cddr e))))
++ (all? (cdr (cddr e))))
+(: back (-> Integer Any)) (define back (lambda (v) 0))
+  (: later (-> Any)) (define later (lambda () 0))
+  (: first? Boolean) (define first? #t)
+  (: x (U Integer String))
+  (define x (call/cc (lambda (k)
+    (let loop ((v 0)) (set! back loop) (if (= v 0) "a" (k v))))))
+  (if (string? x) (set! later (lambda () (string-length x))))
+  (if first? (begin (set! first? #f) (back 1)) (later))
+
+# the-record-type-is-made-again
+A continuation comes back to a place before a record type. Then there is another type with this name.
+in kept.scm
+- ((eq? 'record (item-kind i)) (comes-back "this makes another type: define it further up"))
++ (#f #f)
+(: back (-> Any Any)) (define back (lambda (v) 0))
+  (: first? Boolean) (define first? #t)
+  (: old (U #f p)) (define old #f)
+  (: start Any) (define start (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)))
+  (: make-p (-> Any p)) (define-record-type p (make-p x) p? (x p-x))
+  (if first? (begin (set! first? #f) (set! old (make-p 1)) (back 1)))
+  (let ((o old)) (if o (p-x o) 0))
+
+# a-test-in-a-type-reads-it
+A test in a type reads a variable that nobody assigns, and yet it gets another value.
+in steady.scm
+- (any? (lambda (i) (and (gets-another-value? i) (memq x (item-names i)))) (home-items home))))
++ #f))
+(: back (-> Any Any)) (define back (lambda (v) 0))
+  (: count Integer) (define count 0)
+  (: more (-> Integer)) (define (more) (set! count (+ count 1)) count)
+  (: f (-> (i : Integer where (ok? i)) (-> Integer)))
+  (define (f i) (lambda () (if (ok? i) i (car '()))))
+  (: keep (-> Integer)) (define keep (lambda () 0))
+  (: s Any) (define s (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)))
+  (: n Integer) (define n (if (= 1 (more)) 100 3))
+  (: ok? (-> Integer Boolean)) (define (ok? i) (< -1 i n))
+  (if (ok? 50) (set! keep (f 50)))
+  (if (< (more) 4) (back 1))
+  (keep)
+
+# another-form-keeps-it
+A form has a procedure that keeps its continuation, and the forms after it know nothing of that.
+in known.scm
+- (if (in-a-procedure? kept) (set! kept-in-a-form '((elsewhere . #t))))
++ 
+(import (scheme base) (scheme write) (patina typed))
+(typed
+  (: back (-> Any Any)) (define back (lambda (v) 0))
+  (: go (-> Any Any)) (define (go v) (back v))
+  (: ask (-> Any)) (define (ask) (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)))
+  (: later (-> Integer)) (define later (lambda () 0))
+  (: later! (-> (-> Integer) Void)) (define (later! f) (set! later f))
+  (: run (-> Integer)) (define (run) (later))
+  (: count Integer) (define count 0)
+  (: more (-> Integer)) (define (more) (set! count (+ count 1)) count))
+(typed
+  (use ask more later!)
+  (: y Any) (define y (ask))
+  (: x (U Integer String)) (define x (if (= 1 (more)) 5 "a"))
+  (if (integer? x) (later! (lambda () (+ x 1)))))
+(typed (use go more) (if (< (more) 3) (go 1)))
+(typed (use run) (write (run)))
+
+# a-form-that-is-left-for-ever
+In a file, a system goes on with the next form that it has not read, and the one that has called the continuation is never finished.
+in kept.scm
+- (for-each (lambda (i) (if (pair? (item-names i)) (set-item-again! i 'never)))
++ (for-each (lambda (i) #f)
+== main.scm
+(import (scheme base) (scheme write) (patina typed))
+(: back (-> Any Any))
+(define back (lambda (v) 0))
+(: first? Boolean)
+(define first? #t)
+(: start Any)
+(define start (call/cc (lambda (k) (set! back (lambda (v) (k v))) 0)))
+(: x Integer)
+(define x (if first? (begin (set! first? #f) (back 1) 1) 2))
+(write (+ x 1))
