@@ -367,9 +367,10 @@ CI, and the names are settled. Writing the types brought faults in the libraries
 [#1504](https://github.com/avalonalex/patina/issues/1504)), and others in the checker
 ([#1499](https://github.com/avalonalex/patina/issues/1499) to
 [#1502](https://github.com/avalonalex/patina/issues/1502), [#1506](https://github.com/avalonalex/patina/issues/1506),
-[#1509](https://github.com/avalonalex/patina/issues/1509)). With three of these it accepted wrong programs. It also
-refused right ones that use these libraries ([#1507](https://github.com/avalonalex/patina/issues/1507)). All are
-repaired. What is left is that somebody who has not seen the course reads it and does the exercises.
+[#1509](https://github.com/avalonalex/patina/issues/1509), [#1512](https://github.com/avalonalex/patina/issues/1512)).
+With three of these it accepted wrong programs, and for some types it never came to an answer. It also refused right
+programs that use these libraries ([#1507](https://github.com/avalonalex/patina/issues/1507)). All are repaired. What
+is left is that somebody who has not seen the course reads it and does the exercises.
 
 <a id="c1"></a>**C1. A type that looks.** A guard is a test made from a type. `(cast e T)` would use one inside a
 program, for example on what `read` returns. The same for imports: a library without types, with a guard around each
@@ -484,7 +485,7 @@ and chibi and Gauche put in a replacement character.
 |---|---|
 | somebody finds an accepted program that fails | rule 1. The machine still tests for itself. So the error comes late, or the answer is wrong, and nobody reads somebody else's memory |
 | such programs are found again and again | then the promise is not true. The words in the README get weaker, or [K1](#k1) is taken up |
-| right programs are refused too often | see what the type files of L1 needed: 32 lines with `believe` beside 182 type lines ([L1](#l1)). If those for more libraries are full of them, the owner decides again |
+| right programs are refused too often | see what the type files of L1 needed: 35 lines with `believe` beside 181 type lines ([L1](#l1)). If those for more libraries are full of them, the owner decides again |
 | nobody but its author can keep it right | that is what the size means. [Chapter 20](../docs/TYPED_LIBRARY.md#20-how-it-is-built-and-how-it-is-tested) and the tools of B1 are there for whoever comes next, and [D0](#d0) (b) is the way back |
 | loading takes too long for small scripts | check files instead ([T5](#t5)): then a program does not import the checker at all |
 | readers do not get through the course | the text is the product, so it is mended before the library grows |

@@ -5751,13 +5751,6 @@ but knows less from there on. If a written list has more than eight elements, it
 how many there are. If the type of a value has more than 10,000 parts, it only knows what kind of value this is, such
 as a list, and not what is in it. And of a `cond` with very many clauses it forgets what each of them has shown.
 
-For two kinds of types that sentence was not true for a long time. A type can say that a list has no end, as
-`(define-type Zeros (Pairof 0 Zeros))` does. No value is like that, but one can write it down. How long is such a
-list? It is one longer than its `cdr`, and that is one longer than its own `cdr`, and so on. The other kind were ten
-types that all name each other. The checker looked for something inside of them, on every way from one to the next,
-and there are millions of ways. Now it asks first whether a list of this type can end at all, and it looks into each
-type once. And since then a program makes up such types and asks only one thing: does an answer come?
-
 Loops in loops are the other case. A loop is read about three times, and in each of these rounds the loop inside of it
 is read three times again. Three loops in each other are nothing, nine take the checker more than half a second, and
 with ten it stops. A `(: loop (-> ...))` saves the rounds of its own loop. And if the inner loops become a procedure
@@ -5781,6 +5774,13 @@ the sudoku solver. It is accepted with five type lines. But then the other 16 pr
 called, again for each call, and in each round of a loop. With a line for each of them, which are [16 more
 lines](../examples/typed/sudoku-all.types), the check takes 0.2 seconds in place of 0.9, without the loading. And with
 type lines at the borders of files, a change in one file has effects in this file only.
+
+**For two kinds of types there was no answer, for a long time.** A type can say that a list has no end, as
+`(define-type Zeros (Pairof 0 Zeros))` does. No value is like that, but one can write it down. How long is such a
+list? It is one longer than its `cdr`, and that is one longer than its own `cdr`, and so on. The other kind were ten
+types that all name each other. The checker looked for something inside of them, on every way from one to the next,
+and there are millions of ways. Now it asks first whether a list of this type can end at all, and it looks into each
+type once. And since then a program makes up such types and asks only one thing: does an answer come?
 
 ### Measure first
 
