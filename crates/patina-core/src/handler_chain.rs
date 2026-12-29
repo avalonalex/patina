@@ -84,6 +84,7 @@ impl HandlerChain {
     }
 
     /// How many links the chain has.
+    #[inline]
     pub fn len(self, heap: &Heap) -> usize {
         if self.is_empty() {
             return 0;
@@ -92,6 +93,7 @@ impl HandlerChain {
         length.expect("a handler link's length") as usize
     }
 
+    #[inline]
     fn put(self, heap: &Heap, link: Link) -> HandlerChain {
         let (handler, outer) = match link {
             Link::Installed(handler) => {
@@ -106,6 +108,7 @@ impl HandlerChain {
     }
 
     /// The newest link of a chain that is not empty.
+    #[inline]
     fn link(self, heap: &Heap) -> Link {
         match heap.vector_ref(self.0, HANDLER) {
             handler if handler.is_null() => {
@@ -117,6 +120,7 @@ impl HandlerChain {
 
     /// The part of the chain that ends in the link of the current handler, or the
     /// empty chain where there is none.
+    #[inline]
     fn current(self, heap: &Heap) -> HandlerChain {
         if self.is_empty() {
             return self;
@@ -128,18 +132,21 @@ impl HandlerChain {
     }
 
     /// Whether a raise would find a handler.
+    #[inline]
     pub fn has_handler(self, heap: &Heap) -> bool {
         !self.current(heap).is_empty()
     }
 
     /// The chain with `handler` installed on it, for the thunk of a
     /// `with-exception-handler`.
+    #[inline]
     pub fn install(self, heap: &Heap, handler: TaggedValue) -> HandlerChain {
         self.put(heap, Link::Installed(handler))
     }
 
     /// The handler that a raise made under this chain calls, and the chain that it
     /// runs under. `None` where the raise is unhandled.
+    #[inline]
     pub fn raise(self, heap: &Heap) -> Option<(TaggedValue, HandlerChain)> {
         let current = self.current(heap);
         if current.is_empty() {
@@ -154,6 +161,7 @@ impl HandlerChain {
 
     /// The chain without its newest link: what is in effect again once the call
     /// that the link was made for has returned.
+    #[inline]
     pub fn rest(self, heap: &Heap) -> HandlerChain {
         debug_assert!(!self.is_empty(), "a call that put no link on");
         if self.is_empty() {

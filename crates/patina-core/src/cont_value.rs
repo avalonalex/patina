@@ -666,7 +666,7 @@ pub enum ContValue {
     ///
     /// The abort *travels* here through `jump_to_continuation`, which is what
     /// runs the after-thunks of every extent between the abort and its
-    /// prompt, each under its own record's handler stack (the VM's #165).
+    /// prompt, each under its own record's handlers (the VM's #165).
     /// The arrival restores the dynamic environment below the prompt, so the
     /// handler runs there — which is A1 in `docs/VM_RUNTIME.md` §5.6.
     AbortLanding {
@@ -704,9 +704,10 @@ pub enum ContValue {
     /// thunk and then the invoke — the analogue of the VM's
     /// `ResumeComposableInvoke` stub, and of `Jump` for a full continuation's
     /// travel. Not `Jump` itself: a jump's thunks run under their record's
-    /// own handler stack because the target replaces the machine, while an
-    /// invoke's target *extends* it, so these run under the invoke site's
-    /// stack. Both backends pin that in `tests/scheme/control/prompts.scm`.
+    /// own handlers because the target replaces the machine, while an
+    /// invoke's target *extends* it, so these run under the handlers that
+    /// their record has inside the region, on top of the invoke site's. Both
+    /// backends pin that in `tests/scheme/control/prompts.scm`.
     ComposableInvokeStep {
         /// The delimited continuation being invoked.
         target: Rc<CpsContinuation>,

@@ -195,14 +195,6 @@ impl<T: Trace + ?Sized> Trace for &T {
     }
 }
 
-/// A slice shared through `Rc`, as a wind record's handler stack is, traced
-/// wherever it is reached, as the walk written by hand traced it.
-impl<T: Trace> Trace for Rc<[T]> {
-    fn trace<V: SlotVisitor + ?Sized>(&self, visitor: &mut V) {
-        (**self).trace(visitor);
-    }
-}
-
 /// A structure an `Rc` holds whose trace runs wherever an `Rc` to it is
 /// reached, rather than going to core's walks to be walked once: one traced
 /// from one place, as the VM traces each code object from its code store and

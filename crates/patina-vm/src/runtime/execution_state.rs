@@ -2,10 +2,9 @@
 //! code the running dispatch loop runs (#942): the register stack, whose
 //! frames and registers are one buffer of words since GC stage 4d.7b
 //! (`types::frame_stack`, #908), the stacks of prompts and winds, and the
-//! chain of exception handlers. Only this
-//! module may push, pop, cut or replace the live stack's frames, or replace
-//! a dynamic-state snapshot. Transfer policy (wind travel, re-entry, error
-//! routing) stays in `control`.
+//! chain of exception handlers. Only this module may push, pop, cut or
+//! replace the live stack's frames, or replace a dynamic-state snapshot.
+//! Transfer policy (wind travel, re-entry, error routing) stays in `control`.
 
 use super::control::abort_step;
 use crate::error::VmError;
@@ -418,7 +417,7 @@ impl ExecutionState {
     }
 
     /// How deep the register stack is: the one reading of its depth (#903).
-    /// Prompts, handlers and delimited captures record it, and the dispatch
+    /// Prompts and delimited captures record it, and the dispatch
     /// loops stop at it. The stack's top as a byte offset from its base
     /// (`PRD/GC_PRD.md` §11.1) since GC stage 4d.7b (#908); a count of
     /// frames before.
@@ -618,8 +617,8 @@ impl ExecutionState {
 
     /// Whether a delivery has been refused ([`DeadReturn`]) since this was
     /// last asked. For the dispatch loop that routes the error: the frame
-    /// whose value it was has returned, so the handlers and prompts of its
-    /// extent close before the error is raised, as they do after any return.
+    /// whose value it was has returned, so the prompts of its extent close
+    /// before the error is raised, as they do after any return.
     pub(super) fn take_dead_return(&self) -> bool {
         self.dead_return.replace(false)
     }
@@ -766,8 +765,8 @@ impl ExecutionState {
 
     /// Remove a frame and its window together, as every frame goes (a wind
     /// step's frame too, since #714: it stays for its whole travel, and
-    /// arrival replaces it). Extents stay live until value delivery: a
-    /// tail-called raise must still find its caller's handler.
+    /// arrival replaces it). A prompt stays live until value delivery: a
+    /// tail-called abort must still find its caller's.
     #[inline(always)]
     pub(super) fn pop_frame(&mut self) -> Popped {
         let return_reg = self.stack.pop();

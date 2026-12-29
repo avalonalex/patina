@@ -2,7 +2,7 @@
 //!
 //! The evaluator holds almost no values itself: the live machine state is the
 //! in-flight `StepResult` in the trampoline loop, which carries the value,
-//! environment, continuation chain, and the wind/prompt/handler stacks. The
+//! environment, continuation chain, winds, prompts and handlers. The
 //! safe point lends a collection the machine's own state:
 //!
 //! - `Evaluator` — the global environment, and the escape parked between a
