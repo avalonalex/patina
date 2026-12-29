@@ -179,11 +179,7 @@ fn bit_count<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> PrimResult<'gc> {
     let n = int_arg("bit-count", args[0], cx)?;
     // SRFI 151 counts zero bits for a negative argument, which is the same as
     // counting one bits of its complement -- finite despite the sign extension.
-    let counted = if n.sign() == Sign::Minus {
-        !n
-    } else {
-        n
-    };
+    let counted = if n.sign() == Sign::Minus { !n } else { n };
     let count = counted.magnitude().count_ones();
     Ok(Value::fixnum(count as i64))
 }
@@ -196,11 +192,7 @@ fn integer_length<'gc>(cx: &mut Cx<'gc>, args: &[Value<'gc>]) -> PrimResult<'gc>
         return Ok(Value::fixnum(i64::from(64 - n.leading_zeros())));
     }
     let n = int_arg("integer-length", args[0], cx)?;
-    let n = if n.sign() == Sign::Minus {
-        !n
-    } else {
-        n
-    };
+    let n = if n.sign() == Sign::Minus { !n } else { n };
     Ok(Value::fixnum(n.bits() as i64))
 }
 
