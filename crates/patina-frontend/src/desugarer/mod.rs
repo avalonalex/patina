@@ -3927,16 +3927,18 @@ impl<'a> Desugarer<'a> {
         // Giving both forms the body's scopes is what made `let-syntax`
         // resolve a sibling, which is half of family 23.
         //
-        // The scopes do not say it all. When a macro is used, its literals and
-        // the references of its template are looked up in the environment that
-        // it was compiled in, and those of a `letrec-syntax` find the form's
-        // keywords only in `body_env`. Compiled outside of it, as they were
-        // until #1296, a literal did not match a keyword of the form, and a
-        // reference took a macro of that name from around the form.
+        // For `letrec-syntax` the scopes are not enough. When a macro is used,
+        // its literals and the references of its template are looked up in the
+        // environment that it was compiled in, and the form's keywords are
+        // bound only in `body_env`. Compiled outside of it, as they were until
+        // #1296, a literal did not match a keyword of the form, and a reference
+        // took a macro of that name from around the form. A `let-syntax`
+        // transformer does not have the form's scope, so it would find no
+        // keyword of the form there either.
         //
-        // No keyword is bound there yet while the transformers are compiled.
-        // Only one named `...` could tell: it does not take the ellipsis away
-        // from the others. chibi and Gauche do the same, Chez does not.
+        // No keyword is bound yet while the transformers are compiled. Only one
+        // named `...` could tell: it does not take the ellipsis away from the
+        // others. chibi and Gauche do the same, Chez does not.
         let compile_env = if is_letrec { &body_env } else { env };
         let transformer_scopes = if is_letrec {
             definition_scopes.clone()
