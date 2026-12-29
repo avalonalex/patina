@@ -10,7 +10,10 @@
 
 (define-library (srfi 151)
   (import (scheme base)
-          (patina internal bitwise))
+          ;; named one by one for the type checker, which cannot look into Rust
+          (only (patina internal bitwise)
+                bitwise-not bitwise-and bitwise-ior bitwise-xor
+                arithmetic-shift bit-count integer-length bit-set?))
   (export
     ;; Core (primitives)
     bitwise-not bitwise-and bitwise-ior bitwise-xor
