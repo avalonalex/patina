@@ -78,7 +78,10 @@
 ;; Something is defined here: x is the macro m, or if that is #f a variable.
 (define (define! x m env)
   (let* ((f (car env)) (global? (and (null? (cdr env)) (symbol? x)))
-         (new (or m (if global? (outside x) (own-name x)))))
+         (new (or m (if global? (outside x) (own-name x))))
+         ;; Is x a variable of the form too whose body this is?
+         (of-this-form? (and (pair? (cdr env)) (not (frame-asked (cadr env)))
+                             (assq x (frame-names (cadr env))))))
     (if (and (memq x believed-here) (assq x (frame-names f)))
         (begin (set! believed-here (filter (lambda (y) (not (eq? x y))) believed-here))
                (set-frame-names! f (filter (lambda (b) (not (eq? x (car b)))) (frame-names f)))))
@@ -88,9 +91,7 @@
     ;; If a template defines it, chibi changes the other one too, also at the top of a program, and
     ;; also if there is a variable of that name between the two.  But not if that is a variable of
     ;; the form whose body this is: chibi has both in one place.
-    (define (of-this-form?)
-      (and (pair? (cdr env)) (not (frame-asked (cadr env))) (assq x (frame-names (cadr env)))))
-    (if (and m (alias? x) (not (of-this-form?)) (names-macro? x env))
+    (if (and m (alias? x) (not of-this-form?) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
     (if global? (cond ((assq x reserved) => (lambda (l) (set! called '()) (wrong (cdr l))))))
