@@ -66,9 +66,10 @@ pub struct CpsTransformer<'a> {
 /// The definitions of a lambda's `body`, through `Begin` at any depth, that
 /// something in it can come before: a reference, a call, or the definition's
 /// own value. Definitions of literals and procedures run nothing, so a body
-/// that has only those in front has none. A parameter of the name is in the
-/// frame already, and such a definition gives it another value.
-fn defined_after_something_runs(body: &[CoreExpr], params: &Formals) -> Vec<(Symbol, ScopeSet)> {
+/// that has only those in front has none. One over a parameter counts too:
+/// the parameter's region ends where the body's definitions begin, and one a
+/// macro introduced is another variable than a parameter of its spelling.
+fn defined_after_something_runs(body: &[CoreExpr]) -> Vec<(Symbol, ScopeSet)> {
     fn walk(exprs: &[CoreExpr], ran: &mut bool, found: &mut Vec<(Symbol, ScopeSet)>) {
         for expr in exprs {
             match &expr.kind {
@@ -97,14 +98,6 @@ fn defined_after_something_runs(body: &[CoreExpr], params: &Formals) -> Vec<(Sym
     }
     let mut found = Vec::new();
     walk(body, &mut false, &mut found);
-    if !found.is_empty() {
-        let (fixed, rest) = match params {
-            Formals::Fixed(fixed) => (&fixed[..], None),
-            Formals::Variadic(rest) => (&[][..], Some(rest)),
-            Formals::Mixed { fixed, rest } => (&fixed[..], Some(rest)),
-        };
-        found.retain(|(name, _)| fixed.iter().chain(rest).all(|param| param.name != *name));
-    }
     found
 }
 
@@ -127,14 +120,13 @@ impl<'a> CpsTransformer<'a> {
     /// that name outside, and a `set!` change it (#1539).
     fn transform_lambda_body(
         &self,
-        params: &Formals,
         body: &[CoreExpr],
         binding_scopes: &Rc<ScopeSet>,
         cont_param: &ContVar,
     ) -> CpsExpr {
         let saved = self.body_scopes.replace(binding_scopes.clone());
         let mut cps_body = self.transform_body(body, cont_param);
-        for (name, scopes) in defined_after_something_runs(body, params).iter().rev() {
+        for (name, scopes) in defined_after_something_runs(body).iter().rev() {
             cps_body = CpsExpr::new(CpsExprKind::Define {
                 name: name.clone(),
                 scopes: self.define_scopes(scopes),
@@ -177,7 +169,7 @@ impl<'a> CpsTransformer<'a> {
         binding_scopes: &Rc<ScopeSet>,
     ) -> CpsExprKind {
         let cont_param = self.gensym_cont();
-        let cps_body = self.transform_lambda_body(params, body, binding_scopes, &cont_param);
+        let cps_body = self.transform_lambda_body(body, binding_scopes, &cont_param);
         let (params, variadic) = self.transform_formals(params);
         CpsExprKind::Lambda(Rc::new(LambdaShape {
             params,
@@ -697,7 +689,7 @@ mod tests {
 
     /// Only a definition that something can come before is made ahead (#1539):
     /// a body whose definitions are procedures and constants costs no step
-    /// more, and a parameter keeps its value.
+    /// more.
     #[test]
     fn only_a_definition_that_something_precedes_is_made_ahead() {
         let define = |name: &str, value| {
@@ -707,11 +699,8 @@ mod tests {
                 value: Rc::new(value),
             })
         };
-        let formals = Formals::Fixed(vec![patina_core::core_expr::ScopedParam::simple(
-            "p".into(),
-        )]);
         let ahead = |body: &[CoreExpr]| -> Vec<String> {
-            defined_after_something_runs(body, &formals)
+            defined_after_something_runs(body)
                 .iter()
                 .map(|(name, _)| name.to_string())
                 .collect()
@@ -724,7 +713,6 @@ mod tests {
             define("a", make_literal(1)),
             define("b", make_var("c")),
             define("c", make_literal(3)),
-            define("p", make_literal(4)),
         ]));
         assert_eq!(
             ahead(&[nested, define("d", make_literal(5))]),

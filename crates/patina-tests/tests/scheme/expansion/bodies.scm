@@ -23,12 +23,12 @@
 ;;
 ;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15, Chez 10.4.1) ────────────
 ;;
-;;   patina VM / tree-walker   32 pass; 5 of the first 23 passed before #889,
+;;   patina VM / tree-walker   33 pass; 5 of the first 23 passed before #889,
 ;;                             and 1 of the next 7 before #1464 (2 on the
-;;                             tree-walker); the last 2, on the tree-walker
+;;                             tree-walker); the last 3, on the tree-walker
 ;;                             alone, since #1539
-;;   chibi                     27: DIVERGENCES.tsv has the other five
-;;   Gauche                    32
+;;   chibi                     28: DIVERGENCES.tsv has the other five
+;;   Gauche                    33
 ;;   Chez, by hand             25 of the first 30. It refuses the programs of the other five: a
 ;;                             definition in a `let-syntax` that is an operand,
 ;;                             a body with no expression, `cond-expand`, and
@@ -393,5 +393,15 @@
     (one)
     (two)
     (list outer hidden)))
+
+;; The macro's variable is another one than the parameter of that spelling.
+(define-syntax put-early
+  (syntax-rules ()
+    ((_ early) (begin (define (put) (set! hidden 'changed)) (define early (put)) (define hidden 'inner)))))
+(test-equal "also where a parameter has the name that a macro defines"
+  '((#f param inner) (param outer) (#f (param) inner))
+  (list ((lambda (hidden) (define-early early later) (list (eq? 'outer early) hidden (later))) 'param)
+        (list ((lambda (hidden) (put-early early) hidden) 'param) hidden)
+        ((lambda hidden (define-early early later) (list (eq? 'outer early) hidden (later))) 'param)))
 
 (test-end "bodies")

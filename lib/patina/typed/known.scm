@@ -91,7 +91,7 @@
   (rule thing-rule)                     ; see `rule-of`
   (new? thing-new?)                     ; is it a procedure of which others know only this type?
                                         ; `read` if its own form can have read its text at a call;
-                                        ; (constant . text) if it is a constant of that form
+                                        ; (constant name . text) if that form gives it a constant
   (late? thing-late?)                   ; does its form do something before it defines this?
   (thunk thing-thunk set-thing-thunk!)  ; says what the value is now; or #f, if a macro has defined
                                         ; this, and so nobody can say it
@@ -266,7 +266,7 @@
        (define (constant d)
          (let* ((i (definition-item d)) (e (and ((kind? 'value) i) (item-expression i))))
            (and (if (pair? e) (eq? 'quote (car e)) (and i ((kind? 'value) i) (not (symbol? e))))
-                (cons 'constant text))))
+                (cons 'constant (cons (spelled x) text)))))
        (define (thing kind type rule new? late? relied? object)
          (make-thing (spelled x) kind type rule new? late? thunk text '() relied? #f object))
        (define (new kind type relied?) (thing kind type #f #f #f relied? #f))
@@ -435,8 +435,9 @@
         (and (not (thing-thunk new)) (pair? kept-in-a-form) (not (eq? 'macro (thing-kind new))))
         (not (and (memv (car now) seems-empty)
                    (or (null? kept-in-a-form) (not (fits? 'void (thing-type k)))))))))
-(define (same-constant? k new)          ; k can be what another form uses
-  (let ((c (thing-new? k))) (and (pair? c) (eq? (cdr c) (thing-text new)) (pair? (thing-new? new)))))
+(define (same-constant? k new)          ; k can be what another form uses, also under another name
+  (let ((c (thing-new? k)) (d (thing-new? new)))
+    (and (pair? c) (pair? d) (eq? (cadr c) (cadr d)) (eq? (cddr c) (cddr d)))))
 (define (was-read? k) (or (eq? 'read (thing-new? k)) (asked-for? k)))
 (define (asked-for? k)                  ; by a type, or by a test that a type asks for
   (let ((s (source-of-rule (thing-rule k)))) (and s (source-asked? s))))

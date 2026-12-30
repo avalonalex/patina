@@ -835,7 +835,25 @@
   (says ("in (define m-35)" "   code that was checked before relies on what this was: (: m-35 \"m\") and it is never assigned"
          "   give the new one another name")
     (define m-35 '(1 2)))
-  (still "m" (n-35)))
+  (still "m" (n-35))
+  ;; what is no name is refused, and the checker says it
+  (test-equal "typed: this program is refused, and was not run" (car (run '(typed (use (m-35 n-35)) 1)))))
+;; z-36 holds what a-36 has, and a form uses it.  Then a continuation goes back, and the first form gives z-36
+;; its own constant again.  That is one of the same form, but not the one that was used.
+(test-equal "a constant of the same form under another name (#1435)"
+  '("typed: this program is refused, and was not run" 1)
+  (let ((said (run '(begin
+                      (define back-36 #f) (define times-36 0) (define z-36 #f) (define sizes-36 '())
+                      (call-with-current-continuation (lambda (k) (set! back-36 k)))
+                      (typed (define a-36 "x") (define z-36 '(1)))
+                      (if (> times-36 0) (set! sizes-36 (cons 'again sizes-36)))
+                      (define z-36 a-36)
+                      (typed (use z-36) (: size-36 (-> Integer)) (define (size-36) (string-length z-36)))
+                      (set! sizes-36 (cons (size-36) sizes-36))
+                      (set! times-36 (+ times-36 1))
+                      (if (< times-36 2) (back-36 1))
+                      sizes-36))))
+    (list (car said) (eval '(car sizes-36) here))))
 
 (test-group "a guard: what uses it has the procedure behind it"
   (fine (export doubled) (: doubled (-> Integer Integer)) (define (doubled n) (* 2 n)))

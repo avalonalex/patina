@@ -66,7 +66,9 @@
      (begin
        (define (not-at-the-top module names)
          (cond ((null? names) '())
-               ((global-variable-bound? module (car names)) (not-at-the-top module (cdr names)))
+               ;; what is no name is a mistake, and the checker has the words for it
+               ((or (not (symbol? (car names))) (global-variable-bound? module (car names)))
+                (not-at-the-top module (cdr names)))
                (else (cons (car names) (not-at-the-top module (cdr names))))))
        (define-syntax names-inside
          (syntax-rules () ((_ x ...) (not-at-the-top (current-module) '(x ...)))))))
