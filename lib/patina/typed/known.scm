@@ -224,7 +224,8 @@
    (frame-names program-frame)))
 ;; What types call this variable, in this form and in all later ones that use it: it is one variable.
 (define (name-in-types v x sc)
-  (define e (item-expression (definition-item (variable-definition v))))
+  (define i (definition-item (variable-definition v)))
+  (define e (and ((kind? 'value) i) (item-expression i)))       ; define-values makes a new list
   (define b (and (symbol? e) (lookup e sc)))    ; what a form in a file exports is (define x inside)
   (let ((o (variable-object v)))
     (or (and b (eq? 'variable (car b)) (variable-in-types (second b)))

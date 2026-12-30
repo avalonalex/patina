@@ -1036,6 +1036,14 @@
   (gives 2 (typed (use to-17 d-17) (if (< 2 d-17) (to-17 2) 0)))
   (fine (export s-17 in-17) (: s-17 Natural) (define s-17 4)
         (: in-17 (-> (l : Integer where (< l s-17)) Integer)) (define (in-17 l) l))
-  (gives 3 (typed (use s-17 in-17) (if (< 3 s-17) (in-17 3) 0))))
+  (gives 3 (typed (use s-17 in-17) (if (< 3 s-17) (in-17 3) 0)))
+  ;; (define-values all x) makes a list of what x is
+  (fine (: l-17 (Listof Integer)) (define l-17 (list))
+        (: nth-17 (-> (i : Natural where (< i (length l-17))) Integer)) (define (nth-17 i) i)
+        (define-values all-17 l-17) (define-values (one-17 . more-17) l-17))
+  (says ("in (nth-17 0)" "   I cannot see that (< 0 (length l-17))" "   it is not so if (= (length l-17) 0)")
+    (use all-17 nth-17) (nth-17 0))
+  (says ("in (nth-17 0)" "   I cannot see that (< 0 (length l-17))" "   it is not so if (= (length l-17) 0)")
+    (use more-17 nth-17) (if (null? more-17) (nth-17 0) 0)))
 
 (test-end "typed-again")

@@ -1701,3 +1701,19 @@ in known.scm
 (set! times (+ times 1))
 (if (= times 1) (back 9))
 (after)
+
+# a-list-of-the-values
+(define-values all v) makes a list of what v is, and somebody takes it for another name of v.
+in known.scm
+-   (define e (and ((kind? 'value) i) (item-expression i)))       ; define-values makes a new list
++   (define e (item-expression i))
+(import (scheme base) (patina typed))
+(typed
+  (: v (Listof Integer))
+  (define v (list))
+  (: get (-> (i : Natural where (< i (length v))) Integer))
+  (define (get i) (list-ref v i))
+  (define-values all v))
+(typed
+  (use all get)
+  (get 0))
