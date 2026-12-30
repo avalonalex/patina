@@ -271,7 +271,8 @@
 ;; ── How a body may end ──────────────────────────────────────────────────────
 
 ;; With no expression at the end the value is unspecified. Until 2026-12-29
-;; Patina refused the ones that define only a keyword.
+;; Patina refused a `let` that defines only a keyword, as in the second row, but
+;; took a procedure that does.
 (test-equal "a body that ends with a definition has a value that says nothing"
   '(#f #f #f)
   (map (lambda (value) (eqv? value 5))
