@@ -86,9 +86,10 @@ const PINNED: &[(&str, u64)] = &[
     // SRFI 144's own `srfi/144.sld` and its body files. The `.sld` carries a
     // marked local edit for include paths only; `144.r6rs.scm` carries one for
     // the infinities, which the R7RS `numerator` it delegates to does not
-    // accept. Both are described in PROVENANCE.md.
+    // accept, and `144.body.scm` one for `make-flonum`'s large exponents. All
+    // are described in PROVENANCE.md.
     ("lib/srfi/144.sld", 0x6b65aaa445fe327e),
-    ("lib/srfi/144/144.body.scm", 0x21bebf04ab1f01d2),
+    ("lib/srfi/144/144.body.scm", 0x0c6ed6e5648d6417),
     ("lib/srfi/144/144.body0.scm", 0xfe113242007e0f8c),
     ("lib/srfi/144/144.constants.scm", 0x416e0cfcce318bdc),
     ("lib/srfi/144/144.r6rs.scm", 0xa7e1f30e6b5cac90),

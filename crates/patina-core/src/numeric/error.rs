@@ -28,6 +28,9 @@ pub enum NumericError {
 
     /// No exact representation exists (e.g., exact of NaN or infinity)
     NoExactRepresentation { value: String },
+
+    /// An exact result would have more digits than there is room for (#1393)
+    TooLarge,
 }
 
 impl fmt::Display for NumericError {
@@ -53,6 +56,9 @@ impl fmt::Display for NumericError {
             }
             NumericError::NoExactRepresentation { value } => {
                 write!(f, "no exact representation for {}", value)
+            }
+            NumericError::TooLarge => {
+                write!(f, "the exact result is too large")
             }
         }
     }

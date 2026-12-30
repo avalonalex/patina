@@ -2396,7 +2396,6 @@ impl Heap {
     }
 
     /// Check if a value is exact zero (integer 0, not inexact 0.0)
-    /// Used for R7RS real?/rational? predicates on complex numbers
     #[inline]
     pub fn is_exact_zero(&self, tv: TaggedValue) -> bool {
         if tv.is_fixnum() {
@@ -2412,7 +2411,8 @@ impl Heap {
         }
     }
 
-    /// R7RS real? predicate: true for non-complex numbers, or complex with exact zero imaginary
+    /// R7RS real? predicate: true for non-complex numbers. One with an exact
+    /// zero as its imaginary part is not complex ([`Self::alloc_complex`]).
     #[inline]
     pub fn is_real_r7rs(&self, tv: TaggedValue) -> bool {
         if tv.is_fixnum() {
@@ -2423,12 +2423,12 @@ impl Heap {
         };
         match number {
             HeapNumber::BigInt(_) | HeapNumber::Rational { .. } | HeapNumber::Real(_) => true,
-            HeapNumber::Complex { imag, .. } => self.is_exact_zero(imag),
+            HeapNumber::Complex { .. } => false,
         }
     }
 
-    /// R7RS rational? predicate: true for exact numbers, finite inexact reals,
-    /// and complex with exact zero imaginary and finite real part
+    /// R7RS rational? predicate: true for exact real numbers and finite
+    /// inexact ones
     #[inline]
     pub fn is_rational_r7rs(&self, tv: TaggedValue) -> bool {
         if tv.is_fixnum() {
@@ -2440,14 +2440,11 @@ impl Heap {
         match number {
             HeapNumber::BigInt(_) | HeapNumber::Rational { .. } => true,
             HeapNumber::Real(f) => f.is_finite(),
-            HeapNumber::Complex { real, imag } => {
-                self.is_exact_zero(imag) && self.numeric_is_finite(real).unwrap_or(false)
-            }
+            HeapNumber::Complex { .. } => false,
         }
     }
 
-    /// R7RS integer? predicate: true for exact integers, inexact integers (e.g., 3.0),
-    /// and complex with exact zero imaginary and integer real part
+    /// R7RS integer? predicate: true for exact integers and inexact integers (e.g., 3.0)
     #[inline]
     pub fn is_integer_r7rs(&self, tv: TaggedValue) -> bool {
         if tv.is_fixnum() {
@@ -2460,9 +2457,7 @@ impl Heap {
             HeapNumber::BigInt(_) => true,
             HeapNumber::Rational { den, .. } => den == TaggedValue::fixnum(1),
             HeapNumber::Real(f) => f.is_finite() && f.trunc() == f,
-            HeapNumber::Complex { real, imag } => {
-                self.is_exact_zero(imag) && self.is_integer_r7rs(real)
-            }
+            HeapNumber::Complex { .. } => false,
         }
     }
 

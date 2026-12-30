@@ -475,7 +475,7 @@ T1 has found three more so far: `-I` does not always come first
 ([#1358](https://github.com/avalonalex/patina/issues/1358)); in a template that is in another one, Patina does not
 evaluate what follows a dot and a comma ([#1364](https://github.com/avalonalex/patina/issues/1364)); and `1+0i` stays
 complex when it is read, so that `real?` and `<` do not agree about it
-([#1365](https://github.com/avalonalex/patina/issues/1365)). T2 has found three: `(scheme r5rs)` does not export
+([#1365](https://github.com/avalonalex/patina/issues/1365), repaired since). T2 has found three: `(scheme r5rs)` does not export
 `eq?`, `eqv?` and `equal?` ([#1375](https://github.com/avalonalex/patina/issues/1375)); a macro in a body can lose the
 words of the language, if there is one with its name outside
 ([#1380](https://github.com/avalonalex/patina/issues/1380)); and a template's reference is captured by a variable whose

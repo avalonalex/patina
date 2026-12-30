@@ -150,6 +150,11 @@
            (error "bad arguments to make-flonum" x n))
           ((finite? y)
            (* x y))
+          ;; PATINA LOCAL EDIT: this clause. Such a power takes every x but
+          ;; zero past the flonums, and Patina refuses to compute the exact
+          ;; one below where it would fill the memory (#1393).
+          ((> n 2200)
+           (if (zero? x) x (* x y)))
           (else
            (inexact (* (exact x) (expt 2 n)))))))
 
