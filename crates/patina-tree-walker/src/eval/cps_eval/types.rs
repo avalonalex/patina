@@ -66,6 +66,11 @@ impl TrampolineGuard {
         self.0.kind
     }
 
+    /// Whether no other run is around this one.
+    pub(super) fn is_outermost(&self) -> bool {
+        self.0.caller.is_none()
+    }
+
     /// The continuation of what this run is entered with, for a run whose value
     /// Rust waits for.
     pub(super) fn return_to_rust(&self) -> ContValue {
@@ -128,6 +133,19 @@ pub(super) fn current_trampoline() -> Rc<Trampoline> {
     CURRENT_TRAMPOLINE
         .with_borrow(Clone::clone)
         .expect("a step runs on a trampoline")
+}
+
+/// The run that every other one now running is inside.
+///
+/// # Panics
+///
+/// Outside of any run, as [`current_trampoline`] does.
+pub(super) fn outermost_trampoline() -> Rc<Trampoline> {
+    let mut run = current_trampoline();
+    while let Some(caller) = &run.caller {
+        run = Rc::clone(caller);
+    }
+    run
 }
 
 /// Whether `run` is the current trampoline.

@@ -594,12 +594,8 @@ impl<'a> CpsEvaluator<'a> {
                                 .to_string(),
                             irritants_display: String::new(),
                         };
-                        Err(super::exceptions::unhandled(
-                            err,
-                            &original_cont,
-                            &cont_env,
-                            &prompt_stack,
-                        ))
+                        self.abandon(&original_cont, &cont_env, &prompt_stack, dynamic_winds);
+                        Err(err)
                     }
                 }
             }
@@ -697,10 +693,12 @@ impl<'a> CpsEvaluator<'a> {
             }
 
             ContValue::ExitLanding { status } => {
-                // Reached only by arriving, which `jump_to_continuation` ends
-                // the process at; ended here too, so no path runs on past an
-                // exit.
-                patina_runtime::exit_status::end_process(status)
+                // Reached only in a form an error has abandoned, since
+                // `jump_to_continuation` ends the process otherwise: the run
+                // ends, and whoever reports the error ends the process.
+                debug_assert!(self.evaluator.form_abandoned.get());
+                patina_runtime::exit_status::note_interrupted_exit(status);
+                Ok(StepResult::Done(TaggedValue::UNSPECIFIED))
             }
 
             ContValue::ComposableInvokeStep {

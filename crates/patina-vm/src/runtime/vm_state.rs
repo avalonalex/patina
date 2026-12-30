@@ -48,6 +48,7 @@ use patina_core::{
 };
 use patina_primitives::PrimitiveRegistry;
 use patina_runtime::HasDiagnostic;
+use patina_runtime::abandoned_form::AbandonedForm;
 use patina_runtime::{LibraryLoaderRegistry, LibraryRegistry};
 use rustc_hash::FxHashMap;
 
@@ -105,6 +106,11 @@ pub struct VmState {
                   which holds no value: nothing of its own to trace however long it is held"
     )]
     pub(super) pending_load: Option<patina_primitives::LoadOutcome>,
+    /// Whether an error has abandoned the form being run, whose `after` thunks
+    /// are now running ([`run_top_frame`]). An `exit` that ends then leaves the
+    /// process to whoever reports the error.
+    #[trace(skip, reason = "a flag")]
+    pub(super) form_abandoned: bool,
     /// The re-entry boundaries the machine is inside, outermost first: one per
     /// [`across_reentry`](super::control) still on the Rust stack — a primitive
     /// running a callback, `eval`'s compile, a library's load.
@@ -619,6 +625,7 @@ impl VmState {
             ),
             pending_escape: None,
             pending_load: None,
+            form_abandoned: false,
             reentry: Vec::new(),
             next_reentry: 1,
             reentry_kept: None,
@@ -2454,9 +2461,44 @@ pub(super) fn poll_in_window(state: &VmState, on: bool) {
     }
 }
 
-/// Run the frame [`execute`] pushed until the stack is
-/// empty, and clear what the run leaves behind.
+/// Run the frame [`execute`] pushed until the stack is empty, and clear what the
+/// run leaves behind.
+///
+/// An error that nothing handled abandons the form. The extents it was in are
+/// left as a jump leaves them, by the rules `patina_runtime::abandoned_form`
+/// states for both backends, and the error is answered once they are.
 fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
+    let mut abandoned = None;
+    let result = loop {
+        let error = match run_to_empty_stack(state) {
+            Ok(value) => break Ok(value),
+            Err(error) => error,
+        };
+        abandon_frames(state);
+        let form = AbandonedForm::record(&mut abandoned, error);
+        if form.stopped() || state.execution.winds().is_empty() {
+            break Ok(TaggedValue::UNSPECIFIED);
+        }
+        state.form_abandoned = true;
+        if let Err(error) = super::control::leave_every_extent(state) {
+            break Err(error);
+        }
+    };
+    state.form_abandoned = false;
+    // Empty already, but for the extents of a form that was stopped.
+    state.execution.clear();
+    match abandoned {
+        None => result,
+        Some(form) => Err(match form.into_report() {
+            (error, Some(diagnostic)) => error.with_diagnostic(diagnostic),
+            (error, None) => error,
+        }),
+    }
+}
+
+/// One run of [`run_top_frame`]: of the form, or of what is left to run once an
+/// error has abandoned it.
+fn run_to_empty_stack(state: &mut VmState) -> Result<TaggedValue, VmError> {
     // The driver entry (#702): the run takes the carrier's driver and may
     // collect, unless a run further out holds it, beneath which it is nested.
     let driver = GcDriver::acquire(&state.heap);
@@ -2487,31 +2529,30 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
     // A load's outcome is taken by the instruction after the one that left
     // it; one an error stopped between them goes with the form.
     state.pending_load = None;
-    if result.is_err() {
-        // An error that reaches the top level abandons whatever the machine
-        // was doing: the frames it was running, the handlers and wind
-        // records their extents installed, an escape parked mid-flight. None
-        // of it can be resumed, and the next `execute` runs "until the frame
-        // stack is empty" — left in place, the abandoned frames would be
-        // where that next form *returns to*, and a REPL or a script run with
-        // `-k` would run the dead frames after it, re-reporting the old
-        // error. Winds are dropped, not unwound: their after-thunks were
-        // never owed a run by an abort, and one that raised would abort the
-        // recovery.
-        //
-        // Unless the error interrupted an `exit`: the runner that reports it
-        // must still end the process, so it is noted before the frames that
-        // say so are gone.
-        if let Some(status) = super::control::exit_in_progress(state) {
-            patina_runtime::exit_status::note_interrupted_exit(status);
-        }
-        state.execution.clear();
-        state.pending_escape = None;
-    }
-    // The form has ended, returned or abandoned: with the stack empty, the
-    // soft limit is armed again whatever the form left open (#907).
+    // The form has ended, or has returned from what ran since: with the stack
+    // empty, the soft limit is armed again whatever the form left open (#907).
     state.rearm_stack_limit();
     result
+}
+
+/// Drop the frames an error abandoned, with the handlers and prompts in effect
+/// in them, and keep the wind records, whose extents are still to be left.
+///
+/// None of the frames can be resumed, and the next `execute` runs "until the
+/// frame stack is empty": left in place, they would be where that next form
+/// *returns to*, and a REPL or a script run with `-k` would run them after it,
+/// re-reporting the old error. They go before the `after` thunks run rather than
+/// under them, so that a thunk finds room on a stack that ran out, and a full
+/// heap has let go of what only the frames held.
+///
+/// If the error interrupted an `exit`, the runner that reports it must still end
+/// the process, so that is noted before the frames that say so are gone.
+fn abandon_frames(state: &mut VmState) {
+    if let Some(status) = super::control::exit_in_progress(state) {
+        patina_runtime::exit_status::note_interrupted_exit(status);
+    }
+    state.execution.abandon_frames();
+    state.rearm_stack_limit();
 }
 
 /// Execute a loaded unit in the **current** `VmState`, returning to the

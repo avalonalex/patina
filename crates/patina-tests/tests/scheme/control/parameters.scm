@@ -24,6 +24,13 @@
 (define p10 (make-parameter 10))
 (test-equal "a parameter reads its initial value" 10 (p10))
 
+;; #808: named twice, a parameter is put back to what it held before the form.
+;; What the body sees is left open: chibi, Chez and Patina answer the last
+;; value, Gauche the first.
+(define p-twice (make-parameter 0))
+(test-equal "a parameter named twice is put back to its value before the form" 0
+  (begin (parameterize ((p-twice 1) (p-twice 2)) 'body) (p-twice)))
+
 (define p-set (make-parameter 10))
 (test-equal "calling it with an argument sets it" 20
   (begin (p-set 20) (p-set)))
@@ -178,6 +185,13 @@
          (leaked (string-length (get-output-string sink))))
     (list caught leaked)))
 
+;; #809: a binding that cannot be read, since it is no procedure at all, is an
+;; error in every implementation, and leaves the others alone.
+(define p-double (make-parameter 1 (lambda (x) (* x 2))))
+(test-equal "a binding that cannot be read leaves no binding changed" '(caught 2)
+  (let ((caught (guard (e (#t 'caught)) (parameterize ((p-double 5) (42 1)) 'body))))
+    (list caught (p-double))))
+
 ;; The install's own undo, which the row above stopped reaching when the
 ;; standard ports became parameter objects (#608): `parameterize` over two
 ;; parameter-like procedures a program wrote, which take a value on
@@ -259,9 +273,7 @@
                    (parameterize ((p1 'new1) (p2 'new2)) 'body))))))
       (list r (car b1) (car b2)))))
 
-;; A raise the setter's handler answers lets the install go on: the earlier
-;; binding is put back while the outer handler runs, and installed again once
-;; the setter returns.
+;; A raise in a setter that a handler answers lets the install go on.
 (cond-expand (patina) (else (test-skip 1)))
 (test-equal "a setter's answered raise lets the install go on" '((new1 (new2 42)) old1 (old2 42))
   (let* ((b1 (list 'old1)) (p1 (make-setter b1))
@@ -273,11 +285,12 @@
         (let ((inside (parameterize ((p1 'new1) (p2 'new2)) (list (car b1) (car b2)))))
           (list inside (car b1) (car b2)))))))
 
-;; What the outer handler sees of the earlier binding, on the install and
-;; then on the restore: the binding as it was before the setter ran. The Rust
-;; undo left it installed while the handler ran, which answered (new1 old1).
+;; What that handler sees of the earlier binding, on the install and then on
+;; the restore: a handler runs where the condition was raised, and there the
+;; earlier binding has been made. From #784 to #776 the install put it back
+;; first, since an error that nothing handled would not have.
 (cond-expand (patina) (else (test-skip 1)))
-(test-equal "the outer handler sees the earlier binding put back" '(old1 new1)
+(test-equal "a handler for a setter's raise sees the earlier binding made" '(new1 old1)
   (let* ((b1 (list 'old1)) (p1 (make-setter b1))
          (b2 (list 'old2))
          (p2 (lambda v (if (null? v) (car b2) (set-car! b2 (list (car v) (raise-continuable 'ask))))))
@@ -289,11 +302,9 @@
 
 ;; A `guard` whose clauses decline re-raises where the condition was raised
 ;; (R7RS §4.2.7), so it leaves the install and enters it again: it changes no
-;; binding. The handler beyond it sees the earlier binding put back, on the
-;; install and then on the restore, as in the handler's view above; when it
-;; answers, the install goes on and the earlier binding is installed again.
+;; binding, and the handler beyond it sees what it saw above.
 (cond-expand (patina) (else (test-skip 1)))
-(test-equal "a declining guard leaves an answered install as it was" '((new1 (new2 42)) old1 (old2 42) (old1 new1))
+(test-equal "a declining guard leaves an answered install as it was" '((new1 (new2 42)) old1 (old2 42) (new1 old1))
   (let* ((b1 (list 'old1)) (p1 (make-setter b1))
          (b2 (list 'old2)) (seen '())
          (p2 (lambda v (if (null? v) (car b2) (set-car! b2 (list (car v) (raise-continuable 'ask)))))))
@@ -431,9 +442,7 @@
 ;; A continuation entering the install from code that left an earlier
 ;; binding in force: from the form's restore, whose own undo, as the setter
 ;; restoring `p2` jumps away, puts `d` back to its inner value. The entry
-;; counts `d` as put back, which it is not; the escape puts it back to its
-;; value before the form all the same, since an exit puts back whatever the
-;; install counts.
+;; installs it again, and the escape puts it back to its value before the form.
 (cond-expand (patina) (else (test-skip 1)))
 (test-equal "a jump from the restore into the install puts the earlier binding back"
   '(escaped old1 old2 ((reentered new1 old2)))
@@ -459,12 +468,11 @@
 
 ;; …and from the install's own undo: the third setter escapes, and while the
 ;; after thunk puts the earlier bindings back, `p2`'s setter jumps into the
-;; third install before `p1` is put back. The re-entered install finds them
-;; as the interrupted undo left them, as the log shows, and the setter's
-;; escape puts both back.
+;; third install before `p1` is put back. The jump makes `p2`'s binding again
+;; on its way in, as the log shows, and the setter's escape puts both back.
 (cond-expand (patina) (else (test-skip 1)))
 (test-equal "a jump from an install's undo back into it puts the earlier bindings back"
-  '(escaped old1 old2 old3 ((jump-from-undo new1 old2) (reentered new1 old2)))
+  '(escaped old1 old2 old3 ((jump-from-undo new1 old2) (reentered new1 new2)))
   (let* ((b1 (list 'old1)) (p1 (make-setter b1))
          (b2 (list 'old2)) (b3 (list 'old3))
          (k #f) (out #f) (jumped #f) (log '())
@@ -489,12 +497,12 @@
                  (parameterize ((p1 'new1) (p2 'new2) (p3 'new3)) 'body)))))
       (list r (car b1) (car b2) (car b3) (reverse log)))))
 
-;; The handler puts the earlier bindings back however the install was
-;; entered: here from the restore, which had left `d` in force, the
-;; re-entered setter asks, and the handler beyond it sees `d` put back.
+;; However the install was entered, a setter in it runs with the earlier
+;; bindings made: here from the restore, the re-entered setter asks, and the
+;; handler sees `d` made. Its escape puts `d` back.
 (cond-expand (patina) (else (test-skip 1)))
-(test-equal "after a jump from the restore the handler sees the earlier binding put back"
-  '(answered-out old1 old2 ((handler old1)))
+(test-equal "after a jump from the restore the handler sees the earlier binding made"
+  '(answered-out old1 old2 ((handler new1)))
   (let* ((d (make-parameter 'old1))
          (b2 (list 'old2)) (k #f) (out #f) (restoring #f) (jumped #f) (seen '()))
     (define p2
@@ -516,6 +524,81 @@
                      (set! out o)
                      (parameterize ((d 'new1) (p2 'new2)) (set! restoring #t) 'body)))))
           (list r (d) (car b2) (reverse seen)))))))
+
+;; #810: a setter that escapes as a jump into a later setter makes its binding
+;; again. `p1` is not made then, and `p2` is back at its old value.
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "an escape while an earlier binding is made again leaves none in force"
+  '(escaped old1 old2)
+  (let* ((b1 (list 'old1)) (b2 (list 'old2)) (k #f) (out #f)
+         (p1 (lambda v (cond ((null? v) (car b1))
+                             ((and out (eq? (car v) 'new1)) (out 'escaped))
+                             (else (set-car! b1 (car v))))))
+         (p2 (lambda v (if (null? v) (car b2)
+                           (begin (call/cc (lambda (c) (if (not k) (set! k c))))
+                                  (set-car! b2 (car v)))))))
+    (parameterize ((p1 'new1) (p2 'new2)) 'body)
+    (let ((r (call/cc (lambda (o) (set! out o) (k #f)))))
+      (list r (car b1) (car b2)))))
+
+;; …and one that a handler answers has nothing to make again, so `p1`'s setter
+;; is called twice in all.
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "an answered raise calls no earlier setter again" '(body (new1 old1))
+  (let* ((calls '()) (held 'old1)
+         (p1 (lambda v (if (null? v) held
+                           (begin (set! calls (cons (car v) calls)) (set! held (car v))))))
+         (p2 (lambda v (if (null? v) 'old2 (raise-continuable 'ask)))))
+    (let ((r (with-exception-handler (lambda (e) 42)
+               (lambda () (parameterize ((p1 'new1) (p2 'new2)) 'body)))))
+      (list r (reverse calls)))))
+
+;; #811: a setter that asks while a declining `guard` enters the install again.
+;; The body runs with every binding in force.
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "a setter that asks as a guard enters the install again leaves none out"
+  '((new1 new2 new3) old1 old2 old3 (ask redo-ask))
+  (let* ((b1 (list 'old1)) (p1 (make-setter b1))
+         (b2 (list 'old2)) (b3 (list 'old3)) (n 0) (seen '())
+         (p2 (lambda v
+               (if (null? v) (car b2)
+                   (begin
+                     (if (and (eq? (car v) 'new2) (= n 1))
+                         (begin (set! n 2) (raise-continuable 'redo-ask)))
+                     (set-car! b2 (car v))))))
+         (p3 (lambda v
+               (if (null? v) (car b3)
+                   (begin (if (= n 0) (begin (set! n 1) (raise-continuable 'ask)))
+                          (set-car! b3 (car v)))))))
+    (with-exception-handler
+      (lambda (e) (set! seen (cons e seen)) 42)
+      (lambda ()
+        (let ((r (guard (e ((string? e) 'declined))
+                   (parameterize ((p1 'new1) (p2 'new2) (p3 'new3))
+                     (list (car b1) (car b2) (car b3))))))
+          (list r (car b1) (car b2) (car b3)
+                (if (memq 'redo-ask seen) '(ask redo-ask) seen)))))))
+
+;; …and one captured in a setter as an entry makes the bindings again, and
+;; entered once more after the form.
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "a continuation captured as the bindings are made again leaves none out"
+  '(((new1 new2 new3) (new1 new2 new3) (new1 new2 new3)) old1 old2 old3)
+  (let* ((b1 (list 'old1)) (p1 (make-setter b1))
+         (b2 (list 'old2)) (b3 (list 'old3))
+         (k3 #f) (kr #f) (n 0) (seen '())
+         (p2 (lambda v (if (null? v) (car b2)
+                           (begin (if (and (= n 1) (eq? (car v) 'new2) (not kr))
+                                      (call/cc (lambda (c) (set! kr c))))
+                                  (set-car! b2 (car v))))))
+         (p3 (lambda v (if (null? v) (car b3)
+                           (begin (call/cc (lambda (c) (if (not k3) (set! k3 c))))
+                                  (set-car! b3 (car v)))))))
+    (parameterize ((p1 'new1) (p2 'new2) (p3 'new3))
+      (set! seen (cons (list (car b1) (car b2) (car b3)) seen)))
+    (cond ((= n 0) (set! n 1) (k3 #f))
+          ((= n 1) (set! n 2) (kr #f)))
+    (list (reverse seen) (car b1) (car b2) (car b3))))
 
 ;; A setter that raises inside a `parameterize` of its own over an earlier
 ;; binding: as the error leaves, that inner form restores the earlier binding

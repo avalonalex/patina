@@ -26,7 +26,7 @@ use thiserror::Error;
 pub enum EvalError {
     /// Reporting metadata only; the inner error still determines catchability
     /// and the Scheme condition delivered to an exception handler.
-    #[error("{error}")]
+    #[error("{error}{}", crate::abandoned_form::show_while_leaving(&diagnostic.while_leaving))]
     WithDiagnostic {
         error: Box<EvalError>,
         diagnostic: Box<crate::Diagnostic>,
@@ -219,6 +219,14 @@ impl patina_core::error::HasSourceLocation for EvalError {
                 error.message_without_location()
             }
             other => other.to_string(),
+        }
+    }
+
+    fn while_leaving(&self) -> &[String] {
+        match self {
+            EvalError::WithDiagnostic { diagnostic, .. } => &diagnostic.while_leaving,
+            EvalError::WithLocation { error, .. } => error.while_leaving(),
+            _ => &[],
         }
     }
 }

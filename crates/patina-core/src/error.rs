@@ -139,6 +139,13 @@ pub trait HasSourceLocation {
     {
         self.to_string()
     }
+
+    /// The errors raised after this one as the form it abandoned was left
+    /// (#776), for a formatter that prints them below the position. `Display`
+    /// has them already.
+    fn while_leaving(&self) -> &[String] {
+        &[]
+    }
 }
 
 impl fmt::Display for SourceLocation {

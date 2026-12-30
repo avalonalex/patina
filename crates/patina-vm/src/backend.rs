@@ -42,7 +42,10 @@ use std::rc::Rc;
 /// Source locations are preserved for error formatting with caret context.
 #[derive(Debug, thiserror::Error)]
 pub enum VmBackendError {
-    #[error("{error}")]
+    #[error(
+        "{error}{}",
+        patina_runtime::abandoned_form::show_while_leaving(&diagnostic.while_leaving)
+    )]
     WithDiagnostic {
         error: Box<VmBackendError>,
         diagnostic: Box<patina_runtime::Diagnostic>,
@@ -89,6 +92,22 @@ impl VmBackendError {
 impl patina_core::error::HasSourceLocation for VmBackendError {
     fn source_location(&self) -> Option<&SourceLocation> {
         self.source_location()
+    }
+
+    /// Without the errors raised as the form was left, which
+    /// [`Self::while_leaving`] answers and `Display` has.
+    fn message_without_location(&self) -> String {
+        match self {
+            VmBackendError::WithDiagnostic { error, .. } => error.message_without_location(),
+            other => other.to_string(),
+        }
+    }
+
+    fn while_leaving(&self) -> &[String] {
+        match self {
+            VmBackendError::WithDiagnostic { diagnostic, .. } => &diagnostic.while_leaving,
+            _ => &[],
+        }
     }
 }
 

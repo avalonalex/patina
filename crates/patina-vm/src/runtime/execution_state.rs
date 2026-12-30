@@ -953,13 +953,19 @@ impl ExecutionState {
         push_abort_stub(&mut self.stack, code, return_reg, handler, val, val2)
     }
 
-    /// Abandon an uncaught form: drop every component without running winds.
-    pub(super) fn clear(&mut self) {
+    /// Drop everything but the wind records of a form that an error abandoned:
+    /// its extents are still to be left (`vm_state::run_top_frame`).
+    pub(super) fn abandon_frames(&mut self) {
         self.stack.clear();
         self.prompt_stack.clear();
-        self.dynamic_winds.clear();
         self.handlers = HandlerChain::EMPTY;
         self.clear_awaiting();
+    }
+
+    /// Drop every component, running no wind.
+    pub(super) fn clear(&mut self) {
+        self.abandon_frames();
+        self.dynamic_winds.clear();
     }
 
     /// The register stack's trace (#906): a collection's walk of the

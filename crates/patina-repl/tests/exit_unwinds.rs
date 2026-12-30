@@ -27,7 +27,8 @@
 //! | an unhandled error in an after thunk while exiting | reports it, exits 70 | ignores it, exits 3 | exits 255 |
 //!
 //! The last row has no agreement, and the choice made is this: the error is
-//! reported as any other is, and the process ends with the status a program
+//! reported as any other is, the extents outside it are left as any uncaught
+//! error's are (#776; Gauche and Chez), and the process ends with the status a program
 //! that reported an error gets — the one `exit` asked for, or 1 if it asked
 //! for success — even under `-k` or in a session, since the program asked to
 //! exit. Every oracle ends the process there too.
@@ -251,10 +252,10 @@ fn exit_unwinds_from_standard_input_in_a_session_and_after_an_error() {
 
 /// An error that no handler takes, raised by an after thunk while `exit` is
 /// unwinding, is reported and still ends the process — the extents outside it
-/// are not left, the next form does not run, and the status is the one `exit`
-/// asked for, or 1 for a success — from a file, under `-k`, from standard input
-/// and in a session. The oracles all end the process here, and disagree about
-/// the rest; see the module documentation.
+/// are left first (#776, Gauche and Chez), the next form does not run, and the
+/// status is the one `exit` asked for, or 1 for a success — from a file, under
+/// `-k`, from standard input and in a session. The oracles all end the process
+/// here, and disagree about the rest; see the module documentation.
 #[test]
 fn an_unhandled_error_in_an_after_thunk_while_exiting_is_reported_and_ends_the_process() {
     let failing = |status: &str| {
@@ -277,7 +278,10 @@ fn an_unhandled_error_in_an_after_thunk_while_exiting_is_reported_and_ends_the_p
             ("stdin -k", run_stdin(backend, &["-k"], &failing("3"))),
         ] {
             assert_eq!(code, 3, "{backend:?} {label}: {stdout}{stderr}");
-            assert_eq!(stdout, "inner-after ", "{backend:?} {label}: {stderr}");
+            assert_eq!(
+                stdout, "inner-after outer-after",
+                "{backend:?} {label}: {stderr}"
+            );
             assert!(
                 stderr.contains("boom in after"),
                 "{backend:?} {label}: {stderr}"

@@ -308,6 +308,7 @@ fn every_vm_state_root_is_traced() {
         pending_escape: Some(escaping),
         // Skipped: a library the registry keeps, or an error.
         pending_load: None,
+        form_abandoned: false,
         reentry: Vec::new(),
         next_reentry: 1,
         reentry_kept: None,

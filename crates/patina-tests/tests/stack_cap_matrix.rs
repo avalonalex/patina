@@ -457,12 +457,11 @@ fn the_interpreter_goes_on_after_the_hard_cap() {
     assert_eq!(fits, "5000");
 }
 
-/// On the hard-cap path no after thunk runs, as none runs when an uncaught
-/// error abandons a form today: whether an abandoned form should run them
-/// is #776's question, and this path will follow that ruling, since it is
-/// the uncaught error's path. Pinned so that the answer moves with it.
+/// The hard cap abandons its form as an error that nothing handled does, and
+/// so its after thunks run (#776). The form's frames are gone by then, so they
+/// have the whole stack.
 #[test]
-fn the_hard_cap_runs_no_after_thunk() {
+fn the_hard_cap_runs_the_after_thunks_with_room() {
     let interp = vm(CAP);
     let lost = answer(
         &interp,
@@ -471,14 +470,14 @@ fn the_hard_cap_runs_no_after_thunk() {
   (lambda () (set! log (cons 'before log)))
   (lambda ()
     (with-exception-handler (lambda (e) (deep 30000)) (lambda () (deep 30000))))
-  (lambda () (set! log (cons 'after log))))",
+  (lambda () (set! log (cons (list 'after (deep 5000)) log))))",
     );
     assert!(lost.contains("ran out of room"), "{lost}");
     let log = interp
         .eval_program("log")
         .map(|value| interp.display_tagged(&value))
         .unwrap_or_else(|e| e.to_string());
-    assert_eq!(log, "(before)");
+    assert_eq!(log, "((after 5000) before)");
 }
 
 /// A re-entry that would not fit under the cap is refused before it is

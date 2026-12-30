@@ -174,7 +174,7 @@ fn parameter_converter<'gc>(
 /// `(%parameterize-swap! params vals)` — install `vals` into `params`,
 /// answering the values they held. If one of `params` is not a parameter
 /// object, it installs nothing itself, and answers what `parameterize`'s
-/// loop answers for `(params vals '())`, a call the machine makes
+/// loop answers for `(params vals)`, a call the machine makes
 /// ([`Step`]).
 ///
 /// Used for both halves of `parameterize`'s wind: the before thunk keeps the
@@ -227,9 +227,13 @@ pub(super) fn parameterize_swap<'gc>(
             });
         }
     }
-    let mut olds: Vec<Value<'gc>> = Vec::with_capacity(params.len());
+    // Every old value before any store, as R7RS 7.3 has it: a parameter named
+    // twice is put back to what it held before the form (#808).
+    let olds: Vec<Value<'gc>> = params
+        .iter()
+        .map(|&param| cx.parameter_value(param).unwrap_or(Value::UNSPECIFIED))
+        .collect();
     for (&param, &value) in params.iter().zip(vals.iter()) {
-        olds.push(cx.parameter_value(param).unwrap_or(Value::UNSPECIFIED));
         cx.store(ParamValue(param), value);
     }
     Ok(Step::Done(cx.list_from_iter(olds)))
@@ -258,11 +262,11 @@ pub(super) fn parameter_install<'gc>(
     Ok(Value::TRUE)
 }
 
-/// The swap's call of the loop, on its lists and no binding made yet.
+/// The swap's call of the loop, on its lists.
 fn call_each<'gc>(each: Value<'gc>, params: Value<'gc>, vals: Value<'gc>) -> Step<'gc> {
     Step::Call {
         callee: each,
-        args: smallvec![params, vals, Value::NULL],
+        args: smallvec![params, vals],
         state: Value::UNSPECIFIED,
     }
 }
