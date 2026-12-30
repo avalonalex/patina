@@ -1310,6 +1310,61 @@
         (g-61))
       (p-61 1))))
 
+;; In Gauche a variable of a body can have its value before its definition runs.  It is a new one all the same.
+(test-group "variables of two bodies with one name and one value"                     ; #1553
+  (gives (5 5 5 5 6)
+    (begin
+      (define (p-65 n)
+        (typed (believe n Integer) (: k-65 Integer) (define k-65 n))
+        (typed (use k-65) (: g-65 (-> Integer)) (define (g-65) k-65))
+        (g-65))
+      (define (q-65 n)
+        (typed (believe n Integer) (: k-65 Number) (define k-65 n) (: g-65 (-> Number)) (define (g-65) k-65))
+        (g-65))
+      (list (p-65 5) (p-65 5) (q-65 5) (q-65 5) (p-65 6))))
+  (gives (6 6 6)                        ; the same with a value that a system can compute before it runs anything
+    (begin
+      (define (p-66) (typed (: k-66 Integer) (define k-66 (* 2 3)) (: g-66 (-> Integer)) (define (g-66) k-66)) (g-66))
+      (define (q-66) (typed (: k-66 Integer) (define k-66 6)) (typed (use k-66) (: g-66 (-> Integer)) (define (g-66) k-66)) (g-66))
+      (list (p-66) (p-66) (q-66))))
+  (gives (5 5 5)                        ; and if the form does something before that
+    (begin
+      (define (p-67 n)
+        (typed (believe n Integer) (: k-67 Integer) (define z-67 (vector-length (vector n))) (define k-67 n)
+               (: g-67 (-> Integer)) (define (g-67) k-67))
+        (g-67))
+      (define (q-67 n)
+        (typed (believe n Integer) (: k-67 Integer) (define k-67 n))
+        (typed (use k-67) (: g-67 (-> Integer)) (define (g-67) k-67))
+        (g-67))
+      (list (p-67 5) (q-67 5) (p-67 5))))
+  (gives 5                              ; and if it was stopped the last time
+    (begin
+      (define (p-68 n stop)
+        (typed (believe n Integer) (believe stop (-> Integer)) (: k-68 Integer) (define k-68 n)
+               (: g-68 (-> Integer)) (define (g-68) k-68) (: z-68 Integer) (define z-68 (stop)))
+        (g-68))
+      (call-with-current-continuation (lambda (out) (p-68 5 (lambda () (out 0)))))
+      (p-68 5 (lambda () 0))))
+  ;; if a continuation comes back into the body, it is the same variable
+  (says-in ("in (define k-69)" "   code that was checked before relies on what this was: (: k-69 Integer) and it is never assigned"
+            "   give the new one another name")
+    (begin
+      (define (p-69)
+        (define back #f) (define times 0)
+        (define n (call-with-current-continuation (lambda (c) (set! back c) 5)))
+        (typed (believe n Integer) (: k-69 Integer) (define k-69 n))
+        (typed (use k-69) (: g-69 (-> Integer)) (define (g-69) k-69))
+        (set! times (+ times 1))
+        (if (= times 1) (back 5) (g-69)))
+      (p-69)))
+  ;; and one at the top of the program is one variable, whoever defines it
+  (fine (: k-70 Integer) (define k-70 5))
+  (fine (use k-70) (: g-70 (-> Integer)) (define (g-70) k-70))
+  (says ("in (define k-70)" "   code that was checked before relies on what this was: (: k-70 Integer) and it is never assigned"
+         "   give the new one another name")
+    (: k-70 Integer) (define k-70 (* 1 5))))
+
 ;; What nobody has any more is not kept for that.  Some systems leave a few of them for later.
 (test-group "the values of earlier runs do not stay"                                  ; #1461
   (gives #t

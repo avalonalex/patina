@@ -18,7 +18,7 @@
   (syntax-rules ()
     ((_ used (name ...) form ...)
      (begin
-       (define-values (typed:run) (checked used (name ...) form ...))
+       (define-values (typed:run) (checked (own typed:run) used (name ...) form ...))
        (define-values (typed:values)
          (let ()
            (with-behind used form) ...
@@ -29,12 +29,12 @@
 ;; none can come after an expression.  If nothing is, then this can stand wherever an expression can.
 (define-syntax typed-forms
   (syntax-rules ()
-    ((_ used) (define-values () (begin (checked used #f) (values))))
+    ((_ used) (define-values () (begin (checked #f used #f) (values))))
     ((_ used form ... last)
      (if-defined (form ... last)
-       (begin (define-values (typed:run) (checked used #f form ... last))
+       (begin (define-values (typed:run) (checked (own typed:run) used #f form ... last))
               (run-them used (typed:run (values-named value-named form ... last)) (form ...) last))
-       (begin (checked used #f form ... last) form ... last)))))
+       (begin (checked #f used #f form ... last) form ... last)))))
 ;; What the form defines is known to others before its last expression runs, since that one may
 ;; never come to its end.  This step is a definition after a definition, and an expression after an
 ;; expression.
@@ -52,18 +52,21 @@
        (begin (with-behind used form) ... (with-behind used before)
               (define-values () (known-now . all)) last)
        (begin (with-behind used form) ... before (known-now . all) last)))))
+;; (own typed:run) is a thunk for the variable typed:run.  Only Gauche needs it, see `first-run?` in known.scm.
+(define-syntax own
+  (syntax-rules () ((_ x) (cond-expand (gauche (lambda () x)) (else #f)))))
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
-    ((_ (x ...) #f form ...)
+    ((_ own (x ...) #f form ...)
      (look-first '(form ...) (marks-in ((x ...) () form ...)) (meanings-in (form ...))
-                 (list (value-named x x) ...) (names-inside x ...) (values-named value-named form ...) #f))
+                 (list (value-named x x) ...) (names-inside x ...) own (values-named value-named form ...) #f))
     ;; here the names of the body mean something else, and perhaps a macro
-    ((_ (x ...) (name ...) form ...)
+    ((_ own (x ...) (name ...) form ...)
      (look-first '(form ...) (marks-in ((x ...) (name ...) form ...)) (meanings-in (form ...))
-                 (list (value-named x x) ...) (names-inside x ...) (values-named only-named form ...)
+                 (list (value-named x x) ...) (names-inside x ...) own (values-named only-named form ...)
                  (list (value-named name name) ...)))))
-(define (look-first text marks names used inside defined exports)
-  (or (accepted text marks names used inside defined exports standard-names)
+(define (look-first text marks names used inside own defined exports)
+  (or (accepted text marks names used inside own defined exports standard-names)
       (error "typed: this program is refused, and was not run")))
 (define-syntax known-now                ; it asks again what the values are, since on some systems
   (syntax-rules ()                      ; a definition makes a new variable

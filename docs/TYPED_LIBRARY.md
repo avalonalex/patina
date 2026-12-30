@@ -3650,8 +3650,13 @@ stays taken, too.
 A procedure can have a typed form in it, and run many times. Each time the form is checked, and its variables are new
 ones. But they have the names of the old ones, and code that was checked then relies on those. How does the checker
 know that they are others? It looks at what they hold *before* their definitions run. If that is nothing, they are new.
-In Gauche a variable can hold a constant already at that time. If the same form defines it with the same constant again,
-it does not matter whether it is a new one.
+
+In Gauche that is not enough. With `(define k n)` in a procedure its compiler takes `k` for another name of `n`, and
+with `(define k (* 2 3))` it knows the 6. So `k` has its value before the definition has run, and if the last call had
+the same number, the two look like one variable. There the checker looks at another variable, one that `typed` itself
+defines at the same place, and that gets its value only when the form has been accepted. As long as that one is
+undefined, the form runs for the first time in this call, and all that it defines is new. If a continuation has come
+back into the call, then it has its value, and `k` is the same `k` as before.
 
 And what the first run has made does not vanish when the form runs again. In a procedure that calls itself, the inner
 call checks the same form, defines another `h`, and comes back. Then the outer one goes on with its own `h`. Or
@@ -5510,8 +5515,8 @@ order the files are easiest to read:
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 881 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 593 | how each form is written; what standard Scheme has; `check-forms` | 19 |
-| `islands.scm`, `standard.scm`, `marks.sld` | 352 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 600 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `islands.scm`, `standard.scm`, `marks.sld` | 354 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
+| `known.scm` | 609 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 263 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 616 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
@@ -5578,9 +5583,9 @@ there, as in `(define commands (list (cons "help" help)))`. Then it counts as me
 ```scheme lib/patina/typed/islands.scm
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
-    ((_ (x ...) #f form ...)
+    ((_ own (x ...) #f form ...)
      (look-first '(form ...) (marks-in ((x ...) () form ...)) (meanings-in (form ...))
-                 (list (value-named x x) ...) (names-inside x ...) (values-named value-named form ...) #f))
+                 (list (value-named x x) ...) (names-inside x ...) own (values-named value-named form ...) #f))
 ```
 
 `look-first` is a procedure, and it calls the checker. It cannot see the program. So the macro hands it everything
@@ -5600,6 +5605,9 @@ that it has to know, and for that it writes the same forms down four times:
   x)` makes such a pair for each name that is used.
 * `(names-inside x ...)` is for Gauche: which of the used names nothing has at the top of the program. Those are
   variables of a procedure. If such a name is defined at the top later, that is another variable.
+* `own` is for Gauche, too. It stands for `(own typed:run)`, and `typed:run` is the variable in which `typed` keeps
+  what the checker says. The checker gets a procedure that reads it, and so it can see whether the form runs for the
+  first time in a procedure.
 
 If the answer is yes, the forms stand there once more, as they are, and run. The type lines are among them. But
 `:` is a macro too, and it stands for nothing. What runs is what would run without `typed`, and that is what it means
@@ -5657,7 +5665,7 @@ too, and so it stands there as well.
 With `(export name ...)` the forms go into a body, and what comes out of it is guarded:
 
 ```scheme lib/patina/typed/islands.scm
-       (define-values (typed:run) (checked used (name ...) form ...))
+       (define-values (typed:run) (checked (own typed:run) used (name ...) form ...))
        (define-values (typed:values)
          (let ()
            (with-behind used form) ...
