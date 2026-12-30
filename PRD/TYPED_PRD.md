@@ -473,7 +473,7 @@ The second is still there, the others are repaired. Two were about numbers:
 [#1297](https://github.com/avalonalex/patina/issues/1297). And two were in bundled libraries:
 [#1290](https://github.com/avalonalex/patina/issues/1290) and [#1291](https://github.com/avalonalex/patina/issues/1291).
 T1 has found three more so far: `-I` does not always come first
-([#1358](https://github.com/avalonalex/patina/issues/1358)); in a template that is in another one, Patina does not
+([#1358](https://github.com/avalonalex/patina/issues/1358), repaired since); in a template that is in another one, Patina does not
 evaluate what follows a dot and a comma ([#1364](https://github.com/avalonalex/patina/issues/1364)); and `1+0i` stays
 complex when it is read, so that `real?` and `<` do not agree about it
 ([#1365](https://github.com/avalonalex/patina/issues/1365), repaired since). T2 has found three: `(scheme r5rs)` does not export
