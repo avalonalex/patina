@@ -287,7 +287,7 @@ and two tests that no type asks for are two ([#1548](https://github.com/avalonal
 More right programs with tests of their own ([#1452](https://github.com/avalonalex/patina/issues/1452)) made it 9,300,
 and forms that run again ([#1461](https://github.com/avalonalex/patina/issues/1461),
 [#1553](https://github.com/avalonalex/patina/issues/1553)) 9,395,
-and the repairs of the sixth round of attacks ([#1314](https://github.com/avalonalex/patina/issues/1314)) 9,460.
+and the repairs of the sixth round of attacks ([#1314](https://github.com/avalonalex/patina/issues/1314)) 9,462.
 
 <a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),

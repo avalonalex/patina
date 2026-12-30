@@ -31,11 +31,29 @@
         (set! back again)
         (keep)))
 (run '(define back #f))
-(let ((answer (run '(typed (believe go (-> (U Integer String))) (: x (U Integer String)) (define x (go))))))
+;; Five forms are running when that happens: the one below, one that exports something else than what it gets from a
+;; call, and one that stands in a procedure and runs three times, each inside of the last one.
+(run '(define refused '()))
+(run '(define (note! message) (set! refused (cons message refused)) "abc"))
+(run '(define (below n)
+        (guard (e ((error-object? e) (note! (error-object-message e))))
+          (cond ((= n 0) (go)) ((= n 4) (with-a-door)) (else (inside n))))))
+(run '(define (inside n)
+        (typed (believe n Integer) (believe below (-> Integer (U Integer String)))
+               (: w (U Integer String)) (define w (below (- n 1))))
+        w))
+(run '(define (with-a-door)
+        (typed (export size-of-it) (believe below (-> Integer (U Integer String)))
+               (: v (U Integer String)) (define v (below 3))
+               (: size-of-it (-> Integer)) (define (size-of-it) (let ((v v)) (if (string? v) (string-length v) 0))))
+        "abc"))
+(let ((answer (run '(typed (believe below (-> Integer (U Integer String))) (: x (U Integer String)) (define x (below 4))))))
   (test-equal "it is refused at its end" "typed: this program is refused, after it has run" (car answer))
   (test-equal "and that is the reason" #t
     (says? "while this form ran, a typed form was checked that keeps a continuation: it can come back here and give x another value"
            answer)))
+(test-equal "so are all the others" '(4 #t)
+  (car (run '(list (length refused) (equal? refused (make-list 4 "typed: this program is refused, after it has run"))))))
 (test-equal "nobody can use what it defined" "typed: this program is refused, and was not run"
   (car (run '(typed (use x) (define s? (string? x)) (: h (-> Integer)) (define (h) (if s? (string-length x) 0))))))
 (test-equal "a form that comes later, and says what x can be" 3

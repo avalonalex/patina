@@ -232,7 +232,7 @@ const SUITE: &[(&str, i64)] = &[
     ("typed/guards.scm", 191),
     ("typed/islands.scm", 87),
     ("typed/kept-in-a-procedure.scm", 5),
-    ("typed/kept-while-running.scm", 6),
+    ("typed/kept-while-running.scm", 7),
     ("typed/limits.scm", 42),
     ("typed/names.scm", 135),
     ("typed/notation.scm", 246),

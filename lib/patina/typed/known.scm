@@ -220,6 +220,7 @@
   (define standard '())
   (define replaced '())                 ; names of standard Scheme that it defines
   (define records '())                  ; see `records-of`
+  (define from-a-call #f)               ; a variable that a call gives a value, see `refuse-at-the-end`
   (define asked-before sources)
   (define (relied-on? x)                ; in a body these are other variables
     (and (not exports)
@@ -242,6 +243,8 @@
                     (begin
                       (set! records (records-of sc))
                       (set! things (things-of sc (or exports defined) text))
+                      (if (not (in-a-procedure? kept-in-a-form))        ; else this form has been careful
+                          (set! from-a-call (any? from-a-call? things)))
                       (if exports       ; what it believes is about the outside
                           (set! things (append (exported things sc records exports defined used)
                                                (filter belief? (things-of sc defined text)))))
@@ -287,11 +290,11 @@
                    (append (filter (lambda (x) (not (memq x relied-on))) standard) relied-on))
              (set! running (cons (list text (+ 1 (if old (second old) 0)) replaced things)
                                  (filter (lambda (r) (not (eq? r old))) running)))
-             (if (any? (lambda (k) (not (eq? 'elsewhere (car k)))) kept)
-                 (set! overtaken (append (filter (lambda (t) (not (eq? t text))) (map car running)) overtaken)))
+             (set! accepted-forms (+ accepted-forms 1))
+             (if (any? (lambda (k) (not (eq? 'elsewhere (car k)))) kept) (set! last-that-keeps accepted-forms))
              (if (pair? kept) (set! kept-in-a-form (list (cons 'elsewhere (in-a-procedure? (append kept kept-in-a-form))))))
              (set! records-known (filter (lambda (r) (not (eq? text (car r)))) records-known))
-             (list things text records))))))
+             (list things text records (and from-a-call (cons accepted-forms from-a-call))))))))
 ;; What the form relied on in an earlier run, and does not in this one, of variables that are the same now.
 ;; A type in it can be another one in each run.  In both lists others see only that somebody relies on it.
 (define (needed-before before now)
@@ -367,13 +370,15 @@
 ;; gets here.
 (define (remember! this-run names)      ; this-run: from `accepted`
   (define things (first this-run))
+  (define late (and (pair? (fourth this-run)) (< (car (fourth this-run)) last-that-keeps) (cdr (fourth this-run))))
+  (if (not late) (set-car! (list-tail this-run 3) #f))        ; what comes back now goes to a form that has been careful
   (if (not (any? thing-door things)) (remember-records! this-run names))
   (for-each (lambda (k)
               (let ((n (assq (thing-name k) names)))
                 (cond ((and n (thing-thunk k))
                        (set-thing-thunk! k (cdr n)) (now-has! k (values-now (cdr n))))
                       ((and (belief? k) (thing-thunk k)) (now-has! k (values-now (thing-thunk k))))))
-              (if (not (memq k known)) (keep-for-use! k)))      ; it has run again before it came to its end
+              (if (not (or late (memq k known))) (keep-for-use! k)))    ; it has run again before it came to its end
             things)
   ;; The macro sees no definition that another macro writes.  If one is the last thing in the form,
   ;; then it comes after this, and what it runs can have others checked.  So this form has no end.
@@ -384,27 +389,23 @@
                                 ((= 1 (second r)) '())
                                 (else (list (cons (car r) (cons (- (second r) 1) (cddr r)))))))
                         running)))
-  (if (memq (second this-run) overtaken) (look-back! things (second this-run))))
-;; The forms that were running when another one was accepted that keeps a continuation.  They were checked
-;; before anybody knew that, and it can go back into them, see kept.scm: what a call has given a variable
-;; is not all that it gets.  Whether that matters is not asked again.  And if a form was left by an error, then
-;; it stays here and nobody minds.
-(define overtaken '())
-(define (look-back! things text)
-  (define (from-a-call? k) (and (eq? 'value (thing-kind k)) (not (thing-new? k)) k))
-  (define k (any? from-a-call? things))
-  (set! overtaken (filter (lambda (t) (not (eq? t text))) overtaken))
-  (if k
-      (begin
-        (set! known (filter (lambda (k) (not (memq k things))) known))
-        (parameterize ((current-output-port (current-error-port)))
-          (listen (lambda ()
-                    (parameterize ((place (list 'define (thing-name k))))
-                      (complain (list "while this form ran, a typed form was checked that keeps a continuation: it can come"
-                                      "back here and give" (code (thing-name k)) "another value")
-                                "let that form run before this one begins")))
-                  text))
-        (error "typed: this program is refused, after it has run"))))
+  (if late (refuse-at-the-end things late (second this-run))))
+;; A form that was running when another one was accepted that keeps a continuation.  It was checked before
+;; anybody knew that, and it can go back into it, see kept.scm: what a call has given a variable is not all
+;; that it gets.  Whether that matters is not asked again.
+(define accepted-forms 0)               ; how many until now, each run of a form for itself
+(define last-that-keeps 0)              ; and the number of the last one with a continuation that is kept
+(define (from-a-call? k) (and (eq? 'value (thing-kind k)) (not (thing-new? k)) (thing-name k)))
+(define (refuse-at-the-end things x text)
+  (set! known (filter (lambda (k) (not (memq k things))) known))
+  (parameterize ((current-output-port (current-error-port)))
+    (listen (lambda ()
+              (parameterize ((place (list 'define x)))
+                (complain (list "while this form ran, a typed form was checked that keeps a continuation: it can come"
+                                "back here and give" (code x) "another value")
+                          "let that form run before this one begins")))
+            text))
+  (error "typed: this program is refused, after it has run"))
 (define (now-has! k value)              ; a continuation can come back, and then it is another value
   (if (and (pair? (thing-value k)) (not (and (pair? value) (same-value? (car (thing-value k)) (car value)))))
       (let ((o (thing-object k)))
