@@ -508,8 +508,10 @@
   (or (any? (lambda (l) (and (eq? s (cdr l)) (car l))) rules-of-sources)
       (let ((rule (rule-for s))) (set! rules-of-sources (cons (cons rule s) rules-of-sources)) rule)))
 (define (rule-if-asked x d rule)        ; for a call of x: d is its definition, or it has this rule
-  (let ((s (cond ((not meaning-of) #f) (d (source-of-item (definition-item d))) (else (source-of-rule rule)))))
-    (if s (and (source-asked? s) (not (first (judge s))) (not (and (near-guards? s) (sees-guards? s))) (tagged? (source-type s) 'fn) (rule-for s))
+  (let ((s (if d (source-of-item (definition-item d)) (source-of-rule rule))))
+    ;; a rule says that this is the answer of the test with this number, and only what is asked for has one
+    (if s (and (source-asked? s) (not (first (judge s))) (not (and (near-guards? s) (sees-guards? s)))
+               (tagged? (source-type s) 'fn) (rule-for s))
         (if d (definition-rule d) rule))))
 (define (rule-for-others x type)        ; so that the types of other programs can ask for it
   (let ((s (and (tagged? type 'fn 'both) (not (assigned-in-home? x home-now)) (source-of x home-now))))

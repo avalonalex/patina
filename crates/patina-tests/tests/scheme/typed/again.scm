@@ -1191,4 +1191,22 @@
   (says ("in (nth-17 0)" "   I cannot see that (< 0 (length l-17))" "   it is not so if (= (length l-17) 0)")
     (use more-17 nth-17) (if (null? more-17) (nth-17 0) 0)))
 
+(test-group "the answers of two tests that no type asks for"                    ; #1548
+  (fine (: small-20 (-> Integer Boolean)) (define (small-20 n) (< n 3))
+        (: tiny-20 (-> Integer Boolean)) (define (tiny-20 n) (< n 1))
+        (: c-20 Integer) (define c-20 0)
+        (: first-20 (-> Integer Boolean)) (define (first-20 n) (set! c-20 (+ c-20 1)) (= c-20 1)))
+  (says ("f-20: in (car '())" "   '() has to be (Pairof Any Any)")
+    (use small-20 tiny-20) (: f-20 (-> Integer Integer))
+    (define (f-20 n) (if (small-20 n) (if (tiny-20 n) 1 (car '())) 0)))
+  (says ("f-20: in (car '())" "   '() has to be (Pairof Any Any)")
+    (use small-20 tiny-20) (: f-20 (-> Integer Integer))
+    (define (f-20 n) (if (small-20 n) 0 (if (tiny-20 n) (car '()) 1))))
+  (says ("f-20: in (car '())" "   '() has to be (Pairof Any Any)")      ; one test, and it changes its mind
+    (use first-20) (: f-20 (-> Integer Integer))
+    (define (f-20 n) (if (first-20 n) (if (first-20 n) 1 (car '())) 0)))
+  (gives (1 2 3) (typed (use small-20 tiny-20) (: g-20 (-> Integer Integer))
+                         (define (g-20 n) (if (small-20 n) (if (tiny-20 n) 1 2) 3))
+                         (list (g-20 0) (g-20 2) (g-20 5)))))
+
 (test-end "typed-again")

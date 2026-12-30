@@ -1844,3 +1844,15 @@ in expand.scm
        (define (name n m) (vector-ref (make-vector n 1) m))))))
 (define-get get n)
 (get 1 3)
+
+# two-tests-without-a-number
+What a test answers can be a fact, with the number of the test in it. Two tests that no type asks for have no number, and are taken for one.
+in steady.scm
+- (let ((s (if d (source-of-item (definition-item d)) (source-of-rule rule))))
++ (let ((s (cond ((not meaning-of) #f) (d (source-of-item (definition-item d))) (else (source-of-rule rule)))))
+(import (scheme base) (scheme write) (patina typed))
+(typed (: small? (-> Integer Boolean)) (define (small? n) (< n 3))
+  (: tiny? (-> Integer Boolean)) (define (tiny? n) (< n 1)))
+(typed (use small? tiny?)
+  (: f (-> Integer Integer)) (define (f n) (if (small? n) (if (tiny? n) 1 (car '())) 0))
+  (write (f 2)))
