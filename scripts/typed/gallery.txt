@@ -1136,7 +1136,7 @@ in calls.scm
 A test comes to its end because it calls itself with the cdr of a list, whatever `cdr` is here.
 in steady.scm
 - (if i (and ((kind? 'record) i) (field-read-by (car e) i))
--                 (and (path-name? (car e)) (standard? (car e)))))
+-                 (or (reads-outside? (car e)) (and (path-name? (car e)) (standard? (car e))))))
 + (or (path-name? (car e)) (and i ((kind? 'record) i) (field-read-by (car e) i))))
 (import (scheme base) (scheme write) (patina typed))
 (typed
@@ -1844,6 +1844,72 @@ in expand.scm
        (define (name n m) (vector-ref (make-vector n 1) m))))))
 (define-get get n)
 (get 1 3)
+
+# only-one-branch-has-passed
+A test is said of what an `if` gives, although only one of the two branches has passed it.
+in forms.scm
+- (filter (yes-from b b-scope) (filter (yes-from a a-scope) tests))
++ (filter (yes-from a a-scope) tests)
+(: digits? (-> (Listof Integer) Boolean))
+(define (digits? l) (or (null? l) (and (<= 0 (car l) 9) (digits? (cdr l)))))
+(: use-it (-> (l : (Listof Integer) where (digits? l)) Integer))
+(define (use-it l) (if (pair? l) (vector-ref (make-vector 10 1) (car l)) 0))
+(: f (-> (Listof Integer) Boolean Integer))
+(define (f l ok) (use-it (if ok '(1) l)))
+(f '(10) #f)
+
+# what-a-callee-did
+A test gives the same answer each time, and that was needed. It calls another one, which somebody defines again.
+in steady.scm
+- (for-each ask-for! (cdr all))
++ (ask-for! s)
+(import (scheme base) (scheme write) (scheme eval) (scheme repl) (patina typed))
+(define here (interaction-environment))
+(typed (: under? (-> Integer Boolean)) (define (under? n) (< -1 n 3))
+  (: small? (-> Integer Boolean)) (define (small? n) (under? n)))
+(typed (use small?)
+  (: f (-> Integer (-> Any) Integer))
+  (define (f n again) (if (small? n) (begin (again) (if (small? n) 1 (car '()))) 0)))
+(define (again) (eval '(typed (: under? (-> Integer Boolean)) (define (under? n) #f)) here))
+(write (f 1 again))
+
+# it-calls-another-one-now
+A test has another definition now, and the text of one that calls it is still read with the old one.
+in steady.scm
+- (if (and (source-replaced? c) (not bad))
++ (if #f
+(import (scheme base) (scheme write) (patina typed))
+(typed (: under? (-> Integer Boolean)) (define (under? n) (< -1 n 3))
+  (: small? (-> Integer Boolean)) (define (small? n) (under? n)))
+(typed (: under? (-> Integer Boolean)) (define (under? n) #t))
+(typed (use small?)
+  (: f (-> (n : Integer where (small? n)) Integer)) (define (f n) (vector-ref (vector 1 2 3) n))
+  (: g (-> Integer Integer)) (define (g n) (if (small? n) (f n) 0))
+  (write (g 7)))
+
+# a-field-that-changes
+A test reads a field of a record from another form, and somebody writes to it.
+in records.scm
+- (and (eq? rule (cdr r)) (not (vector-ref (car r) 2)))
++ (eq? rule (cdr r))
+(import (scheme base) (scheme write) (patina typed))
+(typed (: new-box (-> Integer box)) (define-record-type box (new-box content) box? (content content set-content!)))
+(typed (use box new-box content set-content!)
+  (: full? (-> box Boolean)) (define (full? b) (< 0 (content b)))
+  (: f (-> (b : box where (full? b)) Integer)) (define (f b) (if (full? b) 1 (car '())))
+  (: g (-> box Integer)) (define (g b) (if (full? b) (begin (set-content! b 0) (f b)) 0))
+  (write (g (new-box 1))))
+
+# two-pairs-that-look-the-same
+Whether two pairs are one object is no question for somebody who only knows what is in them.
+in constants.scm
+- (if (or (only-one? x) (only-one? y)) (eqv? x y) (raise 'nobody-knows))
++ (eqv? x y)
+(: two? (-> (Pairof (List Integer) (List Integer)) Boolean))
+(define (two? p) (not (eqv? (car p) (cdr p))))
+(: f (-> (p : (Pairof (List Integer) (List Integer)) where (two? p)) Integer))
+(define (f p) (if (two? p) 1 (car '())))
+(let ((one (list 1))) (f (cons one one)))
 
 # two-tests-without-a-number
 What a test answers can be a fact, with the number of the test in it. Two tests that no type asks for have no number, and are taken for one.

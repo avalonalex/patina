@@ -6,8 +6,17 @@
   (let* ((sc (learn test sc)) (yes-scope (assume (result-then test) sc))
          (no-scope (assume (result-else test) sc))
          (a (if yes-scope (then yes-scope) never)) (b (if no-scope (else no-scope) never)))
-    (also (result-after test) (either (result-then test) a (result-else test) b))))
-(define (either when-a a when-b b)      ; one result or the other
+    (also (result-after test)
+          (either (result-then test) a (result-else test) b (tests-of-both a yes-scope b no-scope)))))
+;; Those of the program's own tests that say yes to a, and to b as well.
+(define (tests-of-both a a-scope b b-scope)
+  (define (yes-from r sc)
+    (let* ((r (with-object 'it r)) (sc (learn r sc)))
+      (lambda (test) (or (not sc) (prove (yes-to test (result-object r)) sc)))))
+  (if (or (not meaning-of) (never? a) (never? b)) '()
+      (let ((tests (tests-for (join (result-type a) (result-type b)))))
+        (if (null? tests) '() (filter (yes-from b b-scope) (filter (yes-from a a-scope) tests))))))
+(define (either when-a a when-b b . tests)      ; one result or the other.  tests: ids, see above
   (define (short f) (if (larger-than? 300 f) yes f))    ; a long cond has a lot to say
   ;; The value gets a name if one of the two is a number or has a size, and then it is known in which
   ;; case it is which of them.
@@ -26,7 +35,9 @@
     (disj (case-of when-a a) (case-of when-b b)))
   (let ((t (join (result-type a) (result-type b))))
     (make-result t (one-or-other result-then) (one-or-other result-else)
-                 (if x (conj (list 'is x t) (one-or-other result-after)) (one-or-other result-after))
+                 (if x (apply conj (list 'is x t) (one-or-other result-after)
+                              (map (lambda (test) (yes-to test x)) (if (pair? tests) (car tests) '())))
+                     (one-or-other result-after))
                  (cond (x) ((never? a) (result-object b)) ((never? b) (result-object a))
                        (else (and (equal? (result-object a) (result-object b)) (result-object a)))))))
 (define (measures-of t)                 ; the numbers that say how large a t is, as procedures of

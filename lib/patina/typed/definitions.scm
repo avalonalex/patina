@@ -119,7 +119,7 @@
                          (not (variable-holds v)))
                     (set-variable-holds! v none)))
               entries vs)
-    (if top? (set-home-names! home-now (scope-names sc)))
+    (if top? (begin (set-home-names! home-now (scope-names sc)) (ask-for-all-tests!)))
     (let number ((l items) (n 1))
       (if (pair? l) (begin (set-item-number! (car l) n) (number (cdr l) (+ n 1)))))
     (let ((r (settled vs (lambda () (run-items forms (new-block) want))))) (if top? sc r))))

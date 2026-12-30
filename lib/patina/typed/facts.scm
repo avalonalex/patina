@@ -181,6 +181,9 @@
 (define meaning-of #f)                  ; see steady.scm.  #f if no type of the program asks for a test
 (define (set-meaning-of! f) (set! meaning-of f))
 (define looks (make-parameter 1))
+;; So many choices were settled, each by what the one before has said.  A test that goes down the numbers can
+;; go on like this for ever: x is not 0, so it is about x - 1, and that is not 0 either ...
+(define choices-deep (make-parameter 0))
 (define supposing? (make-parameter #f)) ; are we only looking what would be if?
 (define (supposed thunk) (if meaning-of (parameterize ((supposing? #t)) (thunk)) (thunk)))
 (define (what-it-means o t sc)          ; the answer o is a t
@@ -271,9 +274,11 @@
       (else (mentions-o? (second f)))))
   (define (mentions-o? x) (or (member x os) (and (pair? x) (any? mentions-o? (cdr x)))))
   (let ((near (if sc (filter about? (scope-choices sc)) '())))
-    (if (null? near) sc
-        (fold assume (with-choices (filter (lambda (f) (not (about? f))) (scope-choices sc)) sc)
-              near))))
+    (define (again)
+      (fold assume (with-choices (filter (lambda (f) (not (about? f))) (scope-choices sc)) sc) near))
+    (cond ((null? near) sc)
+          (meaning-of (parameterize ((choices-deep (+ 1 (choices-deep)))) (again)))
+          (else (again)))))
 
 ;;; Showing: does the fact f follow from all that is known in sc?  A no only says that it was not
 ;;; found.  Types say it at once, or not.  And a sum is at least 0 if it cannot be below 0, with all

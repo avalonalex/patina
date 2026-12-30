@@ -490,8 +490,8 @@
 (define (no-new-one! k new)
   (complain-about new
                   (cond ((asked-for? k)
-                         (list "a type of code that was checked before asks for this test, or one that calls it"
-                               "does, and it relies on what this did"))
+                         (list "code that was checked before relies on what this test did: a type there asks for"
+                               "it, or for one that calls it, or what its answer means was needed there"))
                         ((was-read? k)
                          (list "code that was checked before relies on what this did, and not only on its"
                                "type, because it had no type line"))

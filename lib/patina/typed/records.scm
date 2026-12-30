@@ -115,6 +115,8 @@
         (else (let ((rule (path step)))
                 (set! rules-of-readers (cons (cons step rule) rules-of-readers))
                 rule))))
+(define (rule-of-reader? rule)          ; of a field that nobody can write to
+  (any? (lambda (r) (and (eq? rule (cdr r)) (not (vector-ref (car r) 2)))) rules-of-readers))
 (set-field-read!
  (lambda (b names)
    (define (known-as x)                 ; an argument can have the same name
