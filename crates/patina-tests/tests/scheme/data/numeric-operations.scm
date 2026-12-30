@@ -1226,10 +1226,12 @@
         (= 0 (over 1 2 -inf.0 +inf.0))
         (nan? (over 1. 2. +nan.0 1e200))
         (nan? (over +inf.0 1. +inf.0 1.))))
-(test-equal "an exact number beyond the flonums over a complex number" '(#t #t #t)
+(test-equal "an exact number beyond the flonums over a complex number" '(#t #t #t #t)
   (list (parts-near? (/ googols (make-rectangular 1e200 1e200)) 5e199 -5e199)
         (parts-near? (/ (/ 1 googols) (make-rectangular 1e-200 1e-200)) 5e-201 -5e-201)
-        (= 1 (over googols 1. googols 1.))))
+        (= 1 (over googols 1. googols 1.))
+        ;; Seconds, if all of its digits were worked with.
+        (let ((n (expt 3 300000))) (= 3 (over (* 3 n) 2. n 1.)))))
 (test-equal "the zero in a quotient keeps its sign" '("-0.0" "-0.0")
   (map (lambda (d) (written (real-part (/ -1. (make-rectangular 0. d))))) '(2. 1e-200)))
 

@@ -1161,8 +1161,7 @@ impl Heap {
     ///
     /// By the formula of `div_impl` in flonums, unless one of its products is
     /// none: c² + d² is 0 or an infinity where `b` itself is an ordinary
-    /// number (#1526). There by the exact values of all four parts, and
-    /// rounded once.
+    /// number (#1526). There in whole numbers, and rounded once.
     fn inexact_quotient(
         &self,
         a: TaggedValue,
@@ -1188,7 +1187,17 @@ impl Heap {
             // What has no exact value is an infinity or a NaN.
             match (self.to_exact(a), self.to_exact(b)) {
                 (Ok(a), Ok(b)) => {
-                    let (mut real, imag) = self.f64_parts(self.div_impl(a, b)?)?;
+                    let below = self.whole_parts(b)?;
+                    let ([a, b], a_denom) = self.whole_parts(a)?;
+                    let ([c, d], b_denom) = below;
+                    let norm = (&c * &c + &d * &d) * a_denom;
+                    let quotient = |part: BigInt| {
+                        BigRational::new_raw(part * &b_denom, norm.clone())
+                            .to_f64()
+                            .unwrap_or(f64::NAN)
+                    };
+                    let mut real = quotient(&a * &c + &b * &d);
+                    let imag = quotient(&b * &c - &a * &d);
                     if real == 0.0 && above.re == 0.0 {
                         // For its sign, which an exact zero has not.
                         real = above.re;
@@ -1200,6 +1209,16 @@ impl Heap {
             }
         }
         Ok(self.complex64_to_tagged(above / norm))
+    }
+
+    /// Both parts of an exact number over one denominator, not reduced: that
+    /// takes seconds for numbers of a million bits, where a product of them
+    /// takes milliseconds.
+    fn whole_parts(&self, a: TaggedValue) -> Result<([BigInt; 2], BigInt), NumericError> {
+        let (real, imag) = self.get_complex(a).unwrap_or((a, TaggedValue::fixnum(0)));
+        let (real, imag) = (self.to_bigrational(real)?, self.to_bigrational(imag)?);
+        let parts = [real.numer() * imag.denom(), imag.numer() * real.denom()];
+        Ok((parts, real.denom() * imag.denom()))
     }
 
     /// Divide implementation without contagion: a complex divisor is exact
