@@ -90,13 +90,15 @@
                                         ; `unsaid` of a procedure that has none
   (rule thing-rule)                     ; see `rule-of`
   (new? thing-new?)                     ; is it a procedure of which others know only this type?
-                                        ; `read` if its own form can have read its text at a call
+                                        ; `read` if its own form can have read its text at a call;
+                                        ; (constant name . text) if that form gives it a constant
   (late? thing-late?)                   ; does its form do something before it defines this?
   (thunk thing-thunk set-thing-thunk!)  ; says what the value is now; or #f, if a macro has defined
                                         ; this, and so nobody can say it
   (text thing-text)                     ; the form that defines or uses it
   (value thing-value set-thing-value!)  ; (value), or () until that is known; or #f, if this is only
-                                        ; another variable for a thing, see `use-of`
+                                        ; another variable for a thing, see `use-of`, or `inside`,
+                                        ; if in addition that is a variable of a body
   (relied? thing-relied?)               ; does its own form mention it?  For others, see `use-of`
   (door thing-door set-thing-door!)     ; of what a form exports: (guard), a procedure that makes the
                                         ; guarded value, or (guard behind guarded).  (#f) if another
@@ -169,10 +171,11 @@
       text))
 
 ;;; Is this program right, at this place?  Then it runs now, and `remember!` comes later, with what
-;;; this gives.  marks: see `told-apart`.  used, defined and exports: ((name . thunk) ...), and home is
+;;; this gives.  marks: see `told-apart`.  inside: names that are `used` and have a value, but not at
+;;; the top of the program, if the system can say that.  used, defined and exports: ((name . thunk) ...), and home is
 ;;; for `libraries`.  exports is #f if others see all that is defined; if not, then defined has thunks only for what
 ;;; the form believes.
-(define (accepted text marks names used defined exports home)
+(define (accepted text marks names used inside defined exports home)
   (define things '())                   ; what it defines
   (define uses '())                     ; and what it uses of others
   (define standard '())
@@ -182,7 +185,7 @@
   (define (relied-on? x)                ; in a body these are other variables
     (and (not exports)
          (any? (lambda (k) (and (eq? x (thing-name k)) (thing-relied? k) (not (eq? text (thing-text k))))) known)))
-  (no-rule-runs!) (set! libraries home) (set! runs-in-a-body? (and exports #t))
+  (no-rule-runs!) (set! used-inside inside) (set! libraries home) (set! runs-in-a-body? (and exports #t))
   (set! called-by-others? relied-on?) (set! kept-elsewhere kept-in-a-form)
   (parameterize ((current-output-port (current-error-port)))
     (let ((fine?
@@ -260,6 +263,10 @@
    (lambda (b)                          ; (name meaning number made), see expand.scm
      (let* ((x (car b)) (m (second b)) (e (if (macro? m) '(macro) (lookup m sc)))
             (thunk (cond ((and (symbol? x) (assq x defined)) => cdr) (else #f))))
+       (define (constant d)
+         (let* ((i (definition-item d)) (e (and ((kind? 'value) i) (item-expression i))))
+           (and (if (pair? e) (eq? 'quote (car e)) (and i ((kind? 'value) i) (not (symbol? e))))
+                (cons 'constant (cons (spelled x) text)))))
        (define (thing kind type rule new? late? relied? object)
          (make-thing (spelled x) kind type rule new? late? thunk text '() relied? #f object))
        (define (new kind type relied?) (thing kind type #f #f #f relied? #f))
@@ -277,7 +284,7 @@
                    (or (definition-rule d) (and (definition-line d)
                                                 (rule-for-others (second b) (definition-line d))))
                    (cond ((and (variable-text v) (definition-mentioned? d)) 'read)
-                         (else (and ((kind? 'procedure) (definition-item d)) #t)))
+                         (else (or (constant d) (and ((kind? 'procedure) (definition-item d)) #t))))
                    (and first-that-runs (<= first-that-runs (item-number (definition-item d))))
                    (definition-mentioned? d) (and (not (variable-holds v)) (name-in-types v (spelled x) sc)))))
          ((standard) (thing 'belief (second e) (third e) #t #f #t #f))
@@ -389,7 +396,7 @@
   (define (fits-in? a b) (fits? (thing-type a) (thing-type b)))
   (case (thing-kind new)
     ((value) (and (not (or (assigned? k) (unsaid? new)))
-                  (if (and (thing-new? k) (not (was-read? k)))
+                  (if (and (eq? #t (thing-new? k)) (not (was-read? k)))
                       (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k)
                            ;; what a rule has said was not in the type line
                            (or (not (assq (thing-rule k) computed-rules))
@@ -405,7 +412,9 @@
        ;; values: what comes first is new while the rest is still old, and something can be called.  If
        ;; the form has not come to its end nobody knows which values it had.  But a new variable has none.
        ;; A procedure that was read has this very text again, and all that the form uses of others is
-       ;; still good for what was found in it.
+       ;; still good for what was found in it.  A constant is the very same again, and in Gauche a
+       ;; variable of a body can hold it before the definition has run.
+       (not (same-constant? k new))
        (not (and (eq? (thing-text k) (thing-text new))
                  (or (was-read? k)
                      (and (null? (thing-value k)) (not (has-a-value? k new))
@@ -426,6 +435,9 @@
         (and (not (thing-thunk new)) (pair? kept-in-a-form) (not (eq? 'macro (thing-kind new))))
         (not (and (memv (car now) seems-empty)
                    (or (null? kept-in-a-form) (not (fits? 'void (thing-type k)))))))))
+(define (same-constant? k new)          ; k can be what another form uses, also under another name
+  (let ((c (thing-new? k)) (d (thing-new? new)))
+    (and (pair? c) (pair? d) (eq? (cadr c) (cadr d)) (eq? (cddr c) (cddr d)))))
 (define (was-read? k) (or (eq? 'read (thing-new? k)) (asked-for? k)))
 (define (asked-for? k)                  ; by a type, or by a test that a type asks for
   (let ((s (source-of-rule (thing-rule k)))) (and s (source-asked? s))))
@@ -502,7 +514,7 @@
        (or (not thunk) (not (thing-thunk k))
            (let ((a (values-now thunk)) (b (values-now (thing-thunk k))))
              (cond ((and (pair? a) (pair? b)) (same-value? (car a) (car b)))
-                   ((pair? b) (and empty-at-first? (not (pair? (thing-value k)))))
+                   ((pair? b) (and empty-at-first? (not (or (pair? (thing-value k)) (eq? 'inside (thing-value k))))))
                    (else (null? a)))))))
 ;; The form with this text uses the thing k as x.  From now on x has to stay what it is.  It can be
 ;; another variable than the one that was defined, after an import for example, and later the two can
@@ -510,9 +522,10 @@
 (define (use-of x k thunk text)
   (if (eq? 'type (thing-kind k)) '()
       ;; if there is a guard, then this form has what is behind it, and sees no new one
-      (let ((guard? (and (thing-door k) (thing-new? k))))
+      (let ((guard? (and (thing-door k) (memq (thing-new? k) '(#t read)))))
         (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (and (not guard?) (thing-new? k))
-                          #f thunk text #f #t (and guard? '(#f)) #f)))))
+                          #f thunk text (and (memq x used-inside) 'inside) #t (and guard? '(#f)) #f)))))
+(define used-inside '())                ; of the names in (use x ...), those of variables of a body
 
 ;;; (export x ...).  Guards are made when the form is checked, so that what has none is refused before
 ;;; anything runs.  But some ask for a value that is there only later: the test of a record type,

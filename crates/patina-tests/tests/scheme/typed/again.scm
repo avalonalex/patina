@@ -798,6 +798,63 @@
   (says-in ("no-34: in (+ 1 (cdr '(5 . a)))" "   (cdr '(5 . a)) is 'a and has to be Number")
     (with-wrong-quote no-34 a)))
 
+(test-group "a variable of a procedure is not the one of that name outside (#1435)"
+  ;; the systems have different things in it before its definition has run
+  (gives "s"
+    (begin
+      (typed (: h-35 (-> Integer)) (define (h-35) 1) (: g-35 (-> Integer)) (define (g-35) (h-35)))
+      (define (p-35) (typed (: h-35 (-> String)) (define (h-35) "s")) (h-35))
+      (p-35)))
+  (gives 1 (h-35))
+  ;; a procedure that runs again has the same constants again
+  (gives "x"
+    (begin
+      (define (q-35 n)
+        (typed (define a-35 "x") (: b-35 (-> String)) (define (b-35) a-35))
+        (if (= n 0) (b-35) (begin (q-35 (- n 1)) (b-35))))
+      (q-35 1)))
+  (gives (3 3)
+    (begin
+      (define (r-35)
+        (typed (define c-35 "abc") (define d-35 '(1 2)) (define e-35 '#(1 2)))
+        (typed (use c-35 d-35 e-35) (define f-35 (if (< 1 (vector-ref e-35 1)) (string-length c-35) (car d-35))))
+        f-35)
+      (list (r-35) (r-35))))
+  (gives (2 2)
+    (begin
+      (define (s-35) (typed (define i-35 (list 1 2))) (typed (use i-35) (define j-35 (length i-35))) j-35)
+      (list (s-35) (s-35))))
+  ;; the form that uses k-35 is in the procedure, and then k-35 is defined at the top
+  (gives "k"
+    (begin (define (t-35) (typed (define k-35 "k")) (typed (use k-35) (define l-35 k-35)) l-35) (t-35)))
+  (fine (: k-35 (-> Integer)) (define (k-35) 2))
+  (gives 2 (k-35))
+  ;; at the top another constant is still refused, and also the same one from another form
+  (fine (define m-35 "m"))
+  (fine (use m-35) (: n-35 (-> String)) (define (n-35) m-35))
+  (says ("in (define m-35)" "   code that was checked before relies on what this was: (: m-35 \"m\") and it is never assigned"
+         "   give the new one another name")
+    (define m-35 '(1 2)))
+  (still "m" (n-35))
+  ;; what is no name is refused, and the checker says it
+  (test-equal "typed: this program is refused, and was not run" (car (run '(typed (use (m-35 n-35)) 1)))))
+;; z-36 holds what a-36 has, and a form uses it.  Then a continuation goes back, and the first form gives z-36
+;; its own constant again.  That is one of the same form, but not the one that was used.
+(test-equal "a constant of the same form under another name (#1435)"
+  '("typed: this program is refused, and was not run" 1)
+  (let ((said (run '(begin
+                      (define back-36 #f) (define times-36 0) (define z-36 #f) (define sizes-36 '())
+                      (call-with-current-continuation (lambda (k) (set! back-36 k)))
+                      (typed (define a-36 "x") (define z-36 '(1)))
+                      (if (> times-36 0) (set! sizes-36 (cons 'again sizes-36)))
+                      (define z-36 a-36)
+                      (typed (use z-36) (: size-36 (-> Integer)) (define (size-36) (string-length z-36)))
+                      (set! sizes-36 (cons (size-36) sizes-36))
+                      (set! times-36 (+ times-36 1))
+                      (if (< times-36 2) (back-36 1))
+                      sizes-36))))
+    (list (car said) (eval '(car sizes-36) here))))
+
 (test-group "a guard: what uses it has the procedure behind it"
   (fine (export doubled) (: doubled (-> Integer Integer)) (define (doubled n) (* 2 n)))
   (gives 8 (typed (use doubled) (: four-times (-> Integer Integer))

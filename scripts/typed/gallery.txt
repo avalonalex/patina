@@ -832,7 +832,7 @@ in known.scm
 # what-it-did-before
 A procedure without a type line can be another one later, although typed forms have read what it does.
 in known.scm
-- (if (and (thing-new? k) (not (was-read? k)))
+- (if (and (eq? #t (thing-new? k)) (not (was-read? k)))
 -     (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k)
 + (if #t
 +     (and #t
@@ -1717,6 +1717,37 @@ in known.scm
 (typed
   (use all get)
   (get 0))
+
+# a-constant-of-another-form
+A form that runs again defines its constants again, and they are the same.  Those of another form are not.
+in known.scm
+-     (and (pair? c) (pair? d) (eq? (cadr c) (cadr d)) (eq? (cddr c) (cddr d)))))
++     (and (pair? c) (pair? d) (eq? (cadr c) (cadr d)))))
+(import (scheme base) (patina typed))
+(typed
+  (define name "abc")
+  (: size (-> Integer))
+  (define (size) (string-length name)))
+(typed (define name '(1 2)))
+(size)
+
+# a-constant-under-another-name
+When its form runs again, a constant is the same only if it has the same name, too.  Here kept holds the
+text of name when a form uses it, and then its own form gives it the list again.
+in known.scm
+-     (and (pair? c) (pair? d) (eq? (cadr c) (cadr d)) (eq? (cddr c) (cddr d)))))
++     (and (pair? c) (pair? d) (eq? (cddr c) (cddr d)))))
+(import (scheme base) (patina typed))
+(define back #f)
+(define kept #f)
+(define size #f)
+(begin
+  (call-with-current-continuation (lambda (k) (set! back k)))
+  (typed (define name "abc") (define kept '(1 2)))
+  (if size (size))
+  (define kept name)
+  (typed (use kept) (: size (-> Integer)) (define (size) (string-length kept)))
+  (back 1))
 
 # one-name-two-variables
 A macro has written the form.  The text that is added comes from whoever uses the macro, and there x is

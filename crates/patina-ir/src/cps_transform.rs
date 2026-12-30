@@ -63,6 +63,44 @@ pub struct CpsTransformer<'a> {
     body_scopes: std::cell::RefCell<Rc<ScopeSet>>,
 }
 
+/// The definitions of a lambda's `body`, through `Begin` at any depth, that
+/// something in it can come before: a reference, a call, or the definition's
+/// own value. Definitions of literals and procedures run nothing, so a body
+/// that has only those in front has none. One over a parameter counts too:
+/// the parameter's region ends where the body's definitions begin, and one a
+/// macro introduced is another variable than a parameter of its spelling.
+fn defined_after_something_runs(body: &[CoreExpr]) -> Vec<(Symbol, ScopeSet)> {
+    fn walk(exprs: &[CoreExpr], ran: &mut bool, found: &mut Vec<(Symbol, ScopeSet)>) {
+        for expr in exprs {
+            match &expr.kind {
+                CoreExprKind::Define {
+                    name,
+                    scopes,
+                    value,
+                } => {
+                    *ran |= !matches!(
+                        value.kind,
+                        CoreExprKind::Literal(_)
+                            | CoreExprKind::Quote(_)
+                            | CoreExprKind::Lambda { .. }
+                    );
+                    if *ran {
+                        found.push((name.clone(), scopes.clone()));
+                    }
+                }
+                // Grown with the depth of the code (#617).
+                CoreExprKind::Begin(inner) => {
+                    patina_core::walk::ensure_sufficient_stack(|| walk(inner, ran, found))
+                }
+                _ => *ran = true,
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(body, &mut false, &mut found);
+    found
+}
+
 impl<'a> CpsTransformer<'a> {
     /// A transformer for trees whose literals are `literals`' entries.
     pub fn new(literals: &'a LiteralPool) -> Self {
@@ -75,6 +113,11 @@ impl<'a> CpsTransformer<'a> {
 
     /// Transform `body` with [`Self::body_scopes`] set to `binding_scopes`,
     /// restoring the enclosing body's scopes afterwards.
+    ///
+    /// The region of a definition is the whole body (R7RS §5.3.2), so a name
+    /// that something can reach before its definition has run is defined as
+    /// unspecified first. Otherwise a reference would read the variable of
+    /// that name outside, and a `set!` change it (#1539).
     fn transform_lambda_body(
         &self,
         body: &[CoreExpr],
@@ -82,7 +125,16 @@ impl<'a> CpsTransformer<'a> {
         cont_param: &ContVar,
     ) -> CpsExpr {
         let saved = self.body_scopes.replace(binding_scopes.clone());
-        let cps_body = self.transform_body(body, cont_param);
+        let mut cps_body = self.transform_body(body, cont_param);
+        for (name, scopes) in defined_after_something_runs(body).iter().rev() {
+            cps_body = CpsExpr::new(CpsExprKind::Define {
+                name: name.clone(),
+                scopes: self.define_scopes(scopes),
+                visible_by_name: scopes.is_empty(),
+                value: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::UNSPECIFIED)),
+                cont: Rc::new(cps_body),
+            });
+        }
         self.body_scopes.replace(saved);
         cps_body
     }
@@ -633,6 +685,39 @@ mod tests {
 
     fn make_var(name: &str) -> CoreExpr {
         CoreExpr::new(CoreExprKind::var(name.into(), ScopeSet::new()))
+    }
+
+    /// Only a definition that something can come before is made ahead (#1539):
+    /// a body whose definitions are procedures and constants costs no step
+    /// more.
+    #[test]
+    fn only_a_definition_that_something_precedes_is_made_ahead() {
+        let define = |name: &str, value| {
+            CoreExpr::new(CoreExprKind::Define {
+                name: name.into(),
+                scopes: ScopeSet::new(),
+                value: Rc::new(value),
+            })
+        };
+        let ahead = |body: &[CoreExpr]| -> Vec<String> {
+            defined_after_something_runs(body)
+                .iter()
+                .map(|(name, _)| name.to_string())
+                .collect()
+        };
+        let constants = [define("a", make_literal(1)), define("b", make_literal(2))];
+        assert!(ahead(&constants).is_empty());
+        assert_eq!(ahead(&[define("a", make_var("a"))]), ["a"]);
+        assert_eq!(ahead(&[make_var("x"), define("a", make_literal(1))]), ["a"]);
+        let nested = CoreExpr::new(CoreExprKind::Begin(vec![
+            define("a", make_literal(1)),
+            define("b", make_var("c")),
+            define("c", make_literal(3)),
+        ]));
+        assert_eq!(
+            ahead(&[nested, define("d", make_literal(5))]),
+            ["b", "c", "d"]
+        );
     }
 
     /// The transform and the tree it builds both grow their stack: code far

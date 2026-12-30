@@ -2534,10 +2534,10 @@ fn a_relinked_reference_beside_a_definition_its_expansion_produces_at_top_level(
 /// assignment to it, where its own expansion produces a definition of that
 /// name into a body and runs them before the definition: each means the
 /// body's definition, not yet run, and the library's binding is untouched.
-/// The VM reads and writes the body's variable before its definition has
-/// run, `#<unspecified>`, as chibi 0.12 answers `#<undef>`; the tree-walker
-/// raises its own undefined-variable error for each, as it does for a body
-/// nothing expanded (guarded here). Gauche 0.9.15 answers `(1
+/// Both backends read and write the body's variable before its definition
+/// has run, `#<unspecified>`, as chibi 0.12 answers `#<undef>`; until #1539
+/// the tree-walker, whose frame had no such variable yet, raised its
+/// undefined-variable error for each. Gauche 0.9.15 answers `(1
 /// written-by-body lib-hidden)`. Before #837's switch the tree-walker
 /// reached the library's binding by the alias's name: the read answered
 /// `lib-hidden`, and the assignment wrote the library's variable, which
@@ -2568,7 +2568,7 @@ fn an_expansions_own_definition_reached_before_it_runs_is_not_the_librarys() {
         on_both_backends(program),
         [
             "(#<unspecified> #<unspecified> lib-hidden)".to_string(),
-            "(error error lib-hidden)".to_string()
+            "(#<unspecified> #<unspecified> lib-hidden)".to_string()
         ],
         "[VM, tree-walker]"
     );
