@@ -1676,3 +1676,28 @@ in look.scm
                  (-> String String Boolean)))
 (define less? <)
 (less? "a" "b")
+
+# a-variable-that-got-another-value
+A continuation comes back and gives a variable another value, and what a type said of the old value is taken
+for a word about the new one.
+in known.scm
+-       (set-thing-object! k #f))
+-   (set-thing-value! k value))
++       #f)
++   (set-thing-value! k value))
+(import (scheme base) (patina typed))
+(define back #f)
+(define times 0)
+(define (ask) (call/cc (lambda (k) (set! back k) 5)))
+(define (after) 0)
+(typed (believe ask (-> Natural)) (: c Natural) (define c (ask)))
+(after)
+(typed
+  (use c)
+  (define v (make-vector c 1))
+  (: get (-> (i : Natural where (< i c)) Integer))
+  (define (get i) (vector-ref v i)))
+(define (after) (typed (use c get) (define r (if (< 7 c) (get 7) 0))))
+(set! times (+ times 1))
+(if (= times 1) (back 9))
+(after)

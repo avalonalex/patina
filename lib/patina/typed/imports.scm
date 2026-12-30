@@ -11,8 +11,9 @@
   (name library-name)
   (exports library-exports set-library-exports!)        ; ((name . meaning) ...)
   (all? library-all?)                   ; are there no others?
-  (things library-things)               ; ((meaning type rule type?) ...): what is known of its
-                                        ; names, and of those that it imports; its macros use them all
+  (things library-things)               ; ((meaning type rule type? object) ...): what is known of
+                                        ; its names, and of those that it imports; its macros use them
+                                        ; all.  For object see known.scm
   (types library-types)                 ; those of its things that are types
   (unchecked? library-unchecked?))
 (define not-known '())                  ; ((meaning . line) ...): why others know nothing of it
@@ -56,7 +57,7 @@
 (define (library-of-typed name more)    ; more: ((name type) ...)
   (let ((meanings (map (lambda (p) (new-meaning (first p))) more)))
     (make-library name (map (lambda (p m) (cons (first p) m)) more meanings) #t
-                  (map (lambda (p m) (list m (parse (second p) standard-types) #f #f)) more meanings) '() #f)))
+                  (map (lambda (p m) (list m (parse (second p) standard-types) #f #f #f)) more meanings) '() #f)))
 (define (standard-library name)         ; or #f
   (cond ((equal? name '(patina proof)) (proof-library))
         ((equal? name '(patina typed proof)) (library-of-typed name '((statement-of (-> Any Any)))))
@@ -166,7 +167,7 @@
            (else x))))
   (let ((types (append-map library-types libraries)))   ; they come along without being asked for
     (define (with-thing t sc)
-      (with-outside (first t) (second t) (third t) (if (fourth t) 'type 'value) sc))
+      (with-outside (first t) (second t) (third t) (if (fourth t) 'type 'value) (list-ref t 4) sc))
     (define (as-written t) (cons (without-number (car t)) (cdr t)))
     (set! known-by-others (map car (all-things libraries)))
     (fold with-thing
@@ -254,7 +255,8 @@
             ((unsaid? k) (nothing "in its library it has no type line"))
             (else (list (list (second o) (thing-type k) (thing-rule k)
                               (and (eq? 'type (thing-kind k))
-                                   (if (eq? (first o) (second o)) 'behind #t))))))))  ; see `prepare-behind`
+                                   (if (eq? (first o) (second o)) 'behind #t))
+                              (thing-object k)))))))  ; see `prepare-behind`
   (define things (append-map known-thing own))
   (define (export e form)               ; x, or (rename x name)
     (let* ((x (if (pair? e) (second e) e)) (o (assq x own)))

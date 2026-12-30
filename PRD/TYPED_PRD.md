@@ -278,7 +278,8 @@ The repairs of B1 made it 8,417, what comes back twice ([#1490](https://github.c
 and L1 8,920. Then Patina itself was repaired ([#1508](https://github.com/avalonalex/patina/issues/1508),
 [#1447](https://github.com/avalonalex/patina/issues/1447), [#1448](https://github.com/avalonalex/patina/issues/1448),
 [#889](https://github.com/avalonalex/patina/issues/889)), so that the checker needs some of its rules about macros no
-more: 8,885. With results that are a `Float` ([#1436](https://github.com/avalonalex/patina/issues/1436)) there are 8,896.
+more: 8,885. With results that are a `Float` ([#1436](https://github.com/avalonalex/patina/issues/1436)) there are 8,896, and since a
+variable stays the same one in every form that uses it ([#1438](https://github.com/avalonalex/patina/issues/1438)), 8,905.
 
 <a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),

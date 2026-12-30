@@ -82,7 +82,7 @@
 ;;; can give a procedure another name.  So what a form uses is found by its value: it is the thing
 ;;; that a typed form has defined with this very value.
 (define-record-type thing
-  (make-thing name kind type rule new? late? thunk text value relied? door) thing?
+  (make-thing name kind type rule new? late? thunk text value relied? door object) thing?
   (name thing-name)
   (kind thing-kind)                     ; `value`; `assigned`, a variable that gets other values;
                                         ; `belief`, that is about other code; `type` or `macro`
@@ -98,9 +98,10 @@
   (value thing-value set-thing-value!)  ; (value), or () until that is known; or #f, if this is only
                                         ; another variable for a thing, see `use-of`
   (relied? thing-relied?)               ; does its own form mention it?  For others, see `use-of`
-  (door thing-door set-thing-door!))    ; of what a form exports: (guard), a procedure that makes the
+  (door thing-door set-thing-door!)     ; of what a form exports: (guard), a procedure that makes the
                                         ; guarded value, or (guard behind guarded).  (#f) if another
                                         ; form uses it, and #f if there is no guard
+  (object thing-object set-thing-object!))      ; what conditions call this value, or #f
 (define known '())
 ;; The forms that have been accepted and have not come to their end: (text uses names things), where
 ;; uses says how many times it is running, and names are those that mean something of standard Scheme
@@ -167,7 +168,7 @@
              ;; If this form has run before, as one in a procedure can, then that is forgotten.  But a
              ;; variable of then can still be there, and get other values: its name stays.
              (set! known (append uses things
-                                 (map (lambda (x) (make-thing x 'assigned 'any #f #f #f #f text '() #f #f))
+                                 (map (lambda (x) (make-thing x 'assigned 'any #f #f #f #f text '() #f #f #f))
                                       (once-each-item
                                        (map thing-name (filter (lambda (k) (and (eq? text (thing-text k)) (assigned? k)))
                                                                known))))
@@ -182,11 +183,12 @@
 (define (defined? x) (assq x (frame-names program-frame)))
 (define (standard-here? x) (and (symbol? x) (standard-name? (outside x)) #t))
 (define (with-used f sc)                ; f: (name . thing)
-  (with-outside (outside (car f)) (thing-type (cdr f)) (thing-rule (cdr f)) (thing-kind (cdr f)) sc))
-(define (with-outside x t rule kind sc) ; something that is there before the program begins
+  (with-outside (outside (car f)) (thing-type (cdr f)) (thing-rule (cdr f)) (thing-kind (cdr f))
+                (thing-object (cdr f)) sc))
+(define (with-outside x t rule kind o sc) ; something that is there before the program begins
   (cond ((eq? 'type kind) (with-name x (cons 'type t) sc))
         ((tagged? t 'fn 'both) (with-name x (list 'standard t rule) sc))
-        (else (let ((o (fresh x)))
+        (else (let ((o (or o (fresh x))))        ; a condition of the form that defines it means o
                 (or (assume (list 'is o t)
                             (with-name x (append (list 'object o) (if (eq? 'belief kind) '(believed) '())) sc))
                     (wrong "nothing has this type"))))))
@@ -197,9 +199,9 @@
    (lambda (b)                          ; (name meaning number made), see expand.scm
      (let* ((x (car b)) (m (second b)) (e (if (macro? m) '(macro) (lookup m sc)))
             (thunk (cond ((and (symbol? x) (assq x defined)) => cdr) (else #f))))
-       (define (thing kind type rule new? late? relied?)
-         (make-thing (spelled x) kind type rule new? late? thunk text '() relied? #f))
-       (define (new kind type relied?) (thing kind type #f #f #f relied?))
+       (define (thing kind type rule new? late? relied? object)
+         (make-thing (spelled x) kind type rule new? late? thunk text '() relied? #f object))
+       (define (new kind type relied?) (thing kind type #f #f #f relied? #f))
        (case (car e)
          ((macro) (new 'macro #f #f))
          ((type) (new 'type (cdr e) #f))
@@ -216,10 +218,17 @@
                    (cond ((and (variable-text v) (definition-mentioned? d)) 'read)
                          (else (and ((kind? 'procedure) (definition-item d)) #t)))
                    (and first-that-runs (<= first-that-runs (item-number (definition-item d))))
-                   (definition-mentioned? d))))
-         ((standard) (thing 'belief (second e) (third e) #t #f #t))
-         (else (new 'belief (type-of (second e) sc) #t)))))
+                   (definition-mentioned? d) (and (not (variable-holds v)) (name-in-types v (spelled x) sc)))))
+         ((standard) (thing 'belief (second e) (third e) #t #f #t #f))
+         (else (thing 'belief (type-of (second e) sc) #f #f #f #t (second e))))))
    (frame-names program-frame)))
+;; What types call this variable, in this form and in all later ones that use it: it is one variable.
+(define (name-in-types v x sc)
+  (define e (item-expression (definition-item (variable-definition v))))
+  (define b (and (symbol? e) (lookup e sc)))    ; what a form in a file exports is (define x inside)
+  (let ((o (variable-object v)))
+    (or (and b (eq? 'variable (car b)) (variable-in-types (second b)))
+        (variable-in-types v) (and (integer? o) o) (fresh x))))
 ;; Now the form has run, and what it has defined has its value.  If it was left by an error, it never
 ;; gets here.
 (define (remember! this-run names)      ; this-run: from `accepted`
@@ -228,8 +237,8 @@
   (for-each (lambda (k)
               (let ((n (assq (thing-name k) names)))
                 (cond ((and n (thing-thunk k))
-                       (set-thing-thunk! k (cdr n)) (set-thing-value! k (values-now (cdr n))))
-                      ((and (belief? k) (thing-thunk k)) (set-thing-value! k (values-now (thing-thunk k)))))))
+                       (set-thing-thunk! k (cdr n)) (now-has! k (values-now (cdr n))))
+                      ((and (belief? k) (thing-thunk k)) (now-has! k (values-now (thing-thunk k)))))))
             things)
   ;; The macro sees no definition that another macro writes.  If one is the last thing in the form,
   ;; then it comes after this, and what it runs can have others checked.  So this form has no end.
@@ -240,6 +249,10 @@
                                 ((= 1 (second r)) '())
                                 (else (list (cons (car r) (cons (- (second r) 1) (cddr r)))))))
                         running))))
+(define (now-has! k value)              ; a continuation can come back, and then it is another value
+  (if (and (pair? (thing-value k)) (not (and (pair? value) (same-value? (car (thing-value k)) (car value)))))
+      (set-thing-object! k #f))
+  (set-thing-value! k value))
 (define (values-now thunk)              ; none, if it has none yet
   (if thunk
       (call-with-current-continuation
@@ -437,7 +450,7 @@
       ;; if there is a guard, then this form has what is behind it, and sees no new one
       (let ((guard? (and (thing-door k) (thing-new? k))))
         (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (and (not guard?) (thing-new? k))
-                          #f thunk text #f #t (and guard? '(#f)))))))
+                          #f thunk text #f #t (and guard? '(#f)) #f)))))
 
 ;;; (export x ...).  Guards are made when the form is checked, so that what has none is refused before
 ;;; anything runs.  But some ask for a value that is there only later: the test of a record type,
@@ -514,7 +527,8 @@
                (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (thing-new? k)
                                  (and first-that-runs #t)  ; the names come after all that runs
                                  (thing-thunk k) (thing-text k) '() #f
-                                 (list (lambda (names v) (set! now names) (pass g v '() x))))))))))
+                                 (list (lambda (names v) (set! now names) (pass g v '() x)))
+                                 (thing-object k))))))))
   (if (twice? (map car exports))
       (parameterize ((place (cons 'export (map car exports)))) (complain "one name is exported twice")))
   (append-map one (map car exports)))
@@ -524,6 +538,7 @@
   (map (lambda (k v)
          (let ((new ((car (thing-door k)) names v)))
            (set-thing-door! k (list (car (thing-door k)) v new))
+           (if (not (same-value? v new)) (set-thing-object! k #f))
            new))
        (filter thing-door (first this-run)) values-of-them))
 (define (behind v)                      ; what is behind this guard, or v
