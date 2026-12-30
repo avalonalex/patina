@@ -750,6 +750,27 @@ impl<'a> Desugarer<'a> {
             .collect()
     }
 
+    /// [`Self::scope_forms`] for a body, which `self` has entered, and its scope,
+    /// at which its definitions are bound, and the parameters if it is a
+    /// procedure's and has some.
+    ///
+    /// Where nothing is bound at the scope the forms are left without it. To put
+    /// it on them is a walk through the whole body, so that bodies nested in one
+    /// another take the square of the depth, and most of them define nothing.
+    fn scope_body<'gc>(
+        &self,
+        forms: &[Value<'gc>],
+        scope: ScopeId,
+        has_parameters: bool,
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> Vec<Value<'gc>> {
+        if has_parameters || self.may_define(forms, cx) {
+            Self::scope_forms(forms, scope, cx)
+        } else {
+            forms.to_vec()
+        }
+    }
+
     /// Enter a binding form that binds `binders` as variables: a desugarer for
     /// the forms in it, with `binding_scope`, the form's, as its newest scope,
     /// and an environment of its own that has them.
@@ -2198,25 +2219,26 @@ impl<'a> Desugarer<'a> {
     /// (#617). Only a compound form goes deeper. How deep it may go is
     /// `within_form`'s to say.
     fn desugar_form<'gc>(&self, tagged: Value<'gc>, cx: &mut FormCx<'_, 'gc>) -> Result<CoreExpr> {
-        patina_core::walk::ensure_sufficient_stack_if(tagged.is_pair(), || {
-            self.desugar_located(tagged, cx, |cx| self.desugar_form_inner(tagged, cx))
-        })
+        self.desugar_located(tagged, cx, |cx| self.desugar_form_inner(tagged, cx))
     }
 
-    /// Do `work`, which desugars `form`, and give what comes of it the location
-    /// of `form`, be it code or an error, unless it has a more precise one.
+    /// Do `work`, which desugars `form`, on a stack with room for it, and give
+    /// what comes of it the location of `form`, be it code or an error, unless
+    /// it has a more precise one.
     fn desugar_located<'cx, 'gc>(
         &self,
         form: Value<'gc>,
         cx: &mut FormCx<'cx, 'gc>,
         work: impl FnOnce(&mut FormCx<'cx, 'gc>) -> Result<CoreExpr>,
     ) -> Result<CoreExpr> {
-        let source = self.lookup_source(form, cx);
-        let mut expr = work(cx).map_err(|error| error.at_opt(source.clone()))?;
-        if expr.source.is_none() {
-            expr.source = source;
-        }
-        Ok(expr)
+        patina_core::walk::ensure_sufficient_stack_if(form.is_pair(), || {
+            let source = self.lookup_source(form, cx);
+            let mut expr = work(cx).map_err(|error| error.at_opt(source.clone()))?;
+            if expr.source.is_none() {
+                expr.source = source;
+            }
+            Ok(expr)
+        })
     }
 
     fn desugar_form_inner<'gc>(
@@ -2608,8 +2630,9 @@ impl<'a> Desugarer<'a> {
         let params = utils::convert_formals_tagged(formals, cx)?;
         let params = utils::formals_in_scope(params, binding_scope);
         let binders = utils::formals_to_binders(&params);
+        let has_parameters = !binders.is_empty();
         let within = self.enter_binding_form(binders, binding_scope, cx);
-        let forms = Self::scope_forms(body, binding_scope, cx);
+        let forms = within.scope_body(body, binding_scope, has_parameters, cx);
         let body = within.desugar_body(&forms, cx)?;
         Ok(CoreExpr::new(CoreExprKind::Lambda {
             params,
@@ -3423,7 +3446,7 @@ impl<'a> Desugarer<'a> {
             Rc::clone(&body_desugarer.env),
             body_desugarer.current_scopes.with_scope(body_scope),
         );
-        let body_tvs = Self::scope_forms(&body_tvs, body_scope, cx);
+        let body_tvs = body_desugarer.scope_body(&body_tvs, body_scope, false, cx);
         let desugared_body = body_desugarer.desugar_body(&body_tvs, cx)?;
 
         // R7RS §4.3.1: the body of `let-syntax` is a ⟨body⟩, so a definition in

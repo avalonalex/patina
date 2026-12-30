@@ -157,6 +157,22 @@ fn code_that_nested_past_the_old_stack_limit_runs_on_a_small_stack() {
     });
 }
 
+/// A procedure whose body defines a procedure, and so on, with nothing else
+/// around the definitions: a body desugars them by a way of its own
+/// (`Desugarer::desugar_body`), beside that of an expression.
+#[test]
+fn procedures_defined_in_one_another_run_on_a_small_stack() {
+    on_small_stack(|| {
+        let depth = 1_000;
+        let program = format!(
+            "(import (scheme base))\n{}(define (f) 1){}\n(f)",
+            "(define (f) ".repeat(depth),
+            " (f))".repeat(depth)
+        );
+        assert_runs(&program, "1", &format!("procedures {depth} deep"));
+    });
+}
+
 #[test]
 fn code_nested_just_short_of_the_limit_compiles_runs_and_is_dropped() {
     // Every tree a stage builds is as deep as this, and dropping one recursed

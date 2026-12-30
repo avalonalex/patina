@@ -54,6 +54,22 @@ struct Reading<'a, 'gc> {
     late: bool,
 }
 
+/// Whether a form headed by `core` defines something in the body it stands in,
+/// or has parts that stand there in its place.
+fn defines_or_splices(core: CoreForm) -> bool {
+    matches!(
+        core,
+        CoreForm::Define
+            | CoreForm::DefineSyntax
+            | CoreForm::Begin
+            | CoreForm::CondExpand
+            | CoreForm::Include
+            | CoreForm::IncludeCi
+            | CoreForm::SplicingLetSyntax
+            | CoreForm::SplicingLetrecSyntax
+    )
+}
+
 /// Where in a body a form stands.
 #[derive(Clone, Default)]
 struct Place<'a> {
@@ -123,6 +139,40 @@ impl<'a> Desugarer<'a> {
             body.push(CoreExpr::new(CoreExprKind::Literal(Lit::UNSPECIFIED)));
         }
         Ok(body)
+    }
+
+    /// Whether `forms`, a body's as they stand before it is read, could define
+    /// something: one of them is a macro use, or a core form that defines or
+    /// splices. It looks into a `begin`, and at so many forms and no more, since
+    /// a `begin` can be circular. Of more than that it says that they could.
+    pub(super) fn may_define<'gc>(&self, forms: &[Value<'gc>], cx: &FormCx<'_, 'gc>) -> bool {
+        const LOOKED_AT: usize = 64;
+        let mut to_look_at = forms.to_vec();
+        for _ in 0..LOOKED_AT {
+            let Some(form) = to_look_at.pop() else {
+                return false;
+            };
+            if !form.is_pair() {
+                continue;
+            }
+            let (head, args) = cx.get_pair(form);
+            let head = self
+                .identifier_of(head, cx)
+                .and_then(|(name, scopes)| self.resolve_syntax(&name, &scopes, cx));
+            match head {
+                None => {}
+                Some(SyntaxRef::CoreSyntax(CoreForm::Begin)) => {
+                    match utils::list_to_vec_tagged(args, cx) {
+                        Ok(parts) => to_look_at.extend(parts),
+                        // Reading the body reports it.
+                        Err(_) => return true,
+                    }
+                }
+                Some(SyntaxRef::CoreSyntax(core)) if !defines_or_splices(core) => {}
+                Some(_) => return true,
+            }
+        }
+        true
     }
 
     fn read_forms<'gc>(
@@ -243,7 +293,10 @@ impl<'a> Desugarer<'a> {
                     self.read_forms(&parts, &place.inside(splice), cx, reading)?;
                     Kind::Nothing
                 }
-                _ => Kind::Expression,
+                _ => {
+                    debug_assert!(!defines_or_splices(core), "{core:?} is no expression");
+                    Kind::Expression
+                }
             },
             None => Kind::Expression,
         };
