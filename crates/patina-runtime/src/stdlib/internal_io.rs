@@ -102,7 +102,7 @@ pub fn build_internal_io(
     // The heap makes them once and keeps them, so a second build binds the
     // same three.
     let converter = |name: &'static str| {
-        let qualified = Rc::from(format!("{}/{}", library_name.join("."), name));
+        let qualified = Rc::from(patina_core::procedure::qualified_name(&library_name, name));
         patina_core::Procedure::primitive(name, Arity::Exact(1), qualified, None)
     };
     let converters = [

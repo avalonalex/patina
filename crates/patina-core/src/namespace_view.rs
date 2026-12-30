@@ -314,7 +314,7 @@ impl<'e> NamespaceView<'e> {
         arity: Arity,
         library: Vec<String>,
     ) {
-        let qualified_name: Rc<str> = Rc::from(format!("{}/{}", library.join("."), name));
+        let qualified_name: Rc<str> = Rc::from(crate::procedure::qualified_name(&library, name));
         let proc = Procedure::primitive(name, arity, qualified_name, None);
         // The allocation's borrow ends with its statement, before `define`
         // takes the namespace step.

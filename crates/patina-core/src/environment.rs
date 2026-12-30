@@ -3065,8 +3065,9 @@ impl Environment {
     /// namespace view ([`NamespaceView::define_primitive`](crate::NamespaceView::define_primitive)),
     /// which says what it binds.
     ///
-    /// The `library` parameter (e.g., `["scheme", "base"]`) is joined with "."
-    /// and combined with `name` to produce a `qualified_name` (e.g., `"scheme.base/+"`).
+    /// The `library` parameter (e.g., `["scheme", "base"]`) is combined with
+    /// `name` to produce a `qualified_name` (e.g., `"scheme.base/+"`,
+    /// [`qualified_name`](crate::procedure::qualified_name)).
     /// This qualified name is computed once here at init time, avoiding repeated
     /// `format!()` allocations on every primitive call.
     pub fn define_primitive(

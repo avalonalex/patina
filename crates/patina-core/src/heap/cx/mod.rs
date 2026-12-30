@@ -600,7 +600,7 @@ impl<'gc> Cx<'gc> {
         arity: crate::procedure::Arity,
         library: Vec<String>,
     ) {
-        let qualified = format!("{}/{}", library.join("."), name);
+        let qualified = crate::procedure::qualified_name(&library, name);
         // The borrow ends with its statement, before `define` takes the
         // namespace step.
         let shared = self.heap().shared_primitive(name, arity, &qualified, None);
