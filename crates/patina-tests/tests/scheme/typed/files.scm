@@ -1490,6 +1490,31 @@
        "  (define-syntax pair-type (syntax-rules () ((_ n) (define-type n (Pairof Integer Integer)))))"
        "  (pair-type P) (: f (-> P Any)) (define (f x) (cons (car x) Integer)))"))
      "main.scm: accepted; 1 procedure with a type line")
+  (refused "and it is the standard type, and not that of another form" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export Integer) (define-type Integer String))"
+       "(typed (export f) (define Integer 5) (define-type T (Pairof Integer Any))"
+       "  (: f (-> T Any)) (define (f x) (string-length (car x))))"))
+     "main.scm:4:34: f: in (string-length (car x))"
+     "   (car x) is Integer and has to be String"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line")
+  (refused "but there has to be one of this name only" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define Integer 5) (define-type T (Pairof Integer Any))"
+       "  (: f (-> T Any)) (define (f x) (+ (car x) Integer)))"
+       "(typed (define-type Integer String))"))
+     "main.scm:4:8: in (define-type Integer String)"
+     "   a typed form defines Integer for itself and means the standard type of this name, and the program has a type Integer too"
+     "   give one of them another name"
+     "main.scm: refused, 1 complaint")
+  (accepted "a private macro has the name of a type" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define-syntax Integer (syntax-rules () ((_ x) x)))"
+       "  (define-type T (Pairof Integer Integer)) (: f (-> T Any)) (define (f x) (Integer (car x))))"))
+     "main.scm: accepted; 1 procedure with a type line")
   (accepted "a private variable has the name of a letter" ("main.scm")
      (("main.scm"
        "(import (scheme base) (scheme write) (patina typed))"

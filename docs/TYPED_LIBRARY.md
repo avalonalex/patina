@@ -4014,7 +4014,7 @@ away, and see that something breaks. A rule for which nothing breaks is either n
 it.
 
 But who says that no rule has been forgotten? A small program does. It looks for all the places in the
-checker where it can say no. There are 293. Then it compares them with
+checker where it can say no. There are 294. Then it compares them with
 [a list](../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
 is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
 Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
@@ -5385,6 +5385,7 @@ The first is what the program says, and the second what the macro has made of it
 | `the systems do not agree what cdr is here` | the program defines `cdr` for itself, further down. After that, what stands above it has the new one on some systems, and keeps the standard one on others | give yours another name |
 | `two types have this name` | `x is A and has to be A`, and these are two different ones. Or it is one `All`, and a continuation brings what one call has got into another one, where `A` is something else | another letter in one of the two `All`. Nothing helps in the second case: each call chooses its `A` |
 | `this is a type already, so the variable needs another name: Item` | the program has a type `Item`, and an `(All (Item) ...)` too. In a procedure with this type nobody could say which of them `Item` is. For a type of the standard, as `Integer`, it is the same | another letter in the `All` |
+| `a typed form defines Integer for itself and means the standard type of this name, and the program has a type Integer too` | only in a file. A form with `(export ...)` keeps a variable `Integer` to itself and has the type `Integer` in a `define-type`, and elsewhere the file has `(define-type Integer ...)` | another name for your type |
 
 **About files:**
 
@@ -5468,7 +5469,7 @@ order the files are easiest to read:
 | `steady.scm` | 484 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 864 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `macros.scm`, `expand.scm` | 881 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 576 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm`, `marks.sld` | 335 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 534 | what is remembered of the forms before, `use`, and what is defined again | 16 |
@@ -5711,7 +5712,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 151 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 293 | the same |
+| places that say no, each with its reason | 294 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 
