@@ -50,6 +50,11 @@ pub enum CoreForm {
     /// `define-record-type` finds a field; no public library exports it
     /// (#887).
     IdentifierPosition,
+    /// `(%identifier-marks datum)`: the datum as `quote` answers it, but a
+    /// number for each identifier that a macro's template brought in, by
+    /// which `(patina typed)` tells two names of one spelling apart; no
+    /// public library exports it (#1434).
+    IdentifierMarks,
 
     // Auxiliary keywords — meaningful only inside an enclosing form.
     Unquote,
@@ -89,6 +94,7 @@ pub const ALL_CORE_FORMS: &[CoreForm] = &[
     CoreForm::SyntaxError,
     CoreForm::Expand,
     CoreForm::IdentifierPosition,
+    CoreForm::IdentifierMarks,
     CoreForm::Unquote,
     CoreForm::UnquoteSplicing,
     CoreForm::SyntaxRules,
@@ -126,6 +132,7 @@ impl CoreForm {
             CoreForm::SyntaxError => "syntax-error",
             CoreForm::Expand => "expand",
             CoreForm::IdentifierPosition => "%identifier-position",
+            CoreForm::IdentifierMarks => "%identifier-marks",
             CoreForm::Unquote => "unquote",
             CoreForm::UnquoteSplicing => "unquote-splicing",
             CoreForm::SyntaxRules => "syntax-rules",
@@ -178,7 +185,7 @@ mod tests {
     fn all_core_forms_is_complete() {
         assert_eq!(
             ALL_CORE_FORMS.len(),
-            26,
+            27,
             "a CoreForm variant was added or removed; add it to ALL_CORE_FORMS \
              (and to lib/scheme/base.sld's export list if R7RS puts it in (scheme base)) \
              before updating this count"

@@ -21,7 +21,7 @@
 ;; docs/TYPED_LIBRARY.md explains it, in chapter 16.
 (define-library (patina typed)
   (import (scheme base) (scheme case-lambda) (scheme lazy)
-          (patina typed words) (patina typed standard) (patina typed check))
+          (patina typed words) (patina typed marks) (patina typed standard) (patina typed check))
   (export typed use export : define-type define-lemma believe ann trust assert check-forms watch-loops!
           type-rule!)
   (include "typed/islands.scm"))

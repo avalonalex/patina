@@ -149,6 +149,8 @@ expand.scm: is a macro, and not a value #2
     twice
 expand.scm: is a macro, and not a type
     twice
+expand.scm: a macro has written this form, and
+    gallery a-name-that-is-used-twice
 expand.scm: a macro has the type
     form
 expand.scm: this is a type already, so the variable needs another name:
