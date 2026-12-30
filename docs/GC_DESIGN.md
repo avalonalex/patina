@@ -766,7 +766,7 @@ impl patina_gc::WalkState<CoreModel> for TreeWalks { /* `walks::drain`; a nested
 /// derived, never written by hand (#686): `#[derive(Trace)]` traces every
 /// field through its type's `Trace`, leaves one out only by
 /// `#[trace(skip, reason = "…")]`, walks an enum's `#[trace(tail)]`
-/// `Box<Self>` chain in a loop, and grows the stack where a tree nests
+/// chain of pointers to `Self` in a loop, and grows the stack where a tree nests
 /// (`#[trace(grows_stack_if = method)]`). The leaves are the visitor's:
 /// `TaggedValue` pinned, `ValueSlot` a slot, and an environment, a
 /// continuation, a continuation environment or code handed over whole.
@@ -1869,7 +1869,7 @@ the `current_step: StepResult` local** in `eval_in_env`'s trampoline loop
 |------|----------|-------|
 | `current_step: StepResult` | Rust local in the trampoline loop | Carries value/proc/args, env, the value delivered to a continuation that the next step binds (#680), `ContEnv` continuation chain, `prompt_stack`, `dynamic_winds`, `exception_handlers` (`eval/cps_eval/types.rs`). Passed to `collect` as a transient root at the safe point. |
 | Linked `CpsExpr` nodes' records | every `CpsExpr` a step, a closure or a continuation holds | Since #837 a reference or assignment the desugarer linked is a `LinkedVar` or `LinkedSet`, whose payload behind an `Rc` (a `LinkedRef` or `LinkedAssign`, `TraceThroughRc`) carries the binding record it reads or writes (`link`), reported by `CpsExpr`'s derived trace through `walks::expr_literals`, as a literal is (§4.4); the tree-walker's one holder of records outside a namespace, beside the VM's pinned link-table entries (§4.7) |
-| `ContValue` chain | inside `StepResult` | Recursive via `Box<ContValue>`; variants embed `TaggedValue`s; its trace is derived (`patina_core::ContValue`) |
+| `ContValue` chain | inside `StepResult` | A chain of `SharedCont`, an `Rc` whose drop grows the stack (#769); variants embed `TaggedValue`s; its trace is derived (`patina_core::ContValue`) |
 | `Evaluator.global_env` | `eval/mod.rs` | `env` |
 | `LibraryRegistry` | `eval/mod.rs` | §5.3 |
 | `Evaluator.pending_escape` | `eval/mod.rs` | Holds `(TaggedValue, Rc<CpsContinuation>)` between set and take — a genuine hidden root, traced by the evaluator's provider. The thread-local `PENDING_ESCAPE` until #682 |

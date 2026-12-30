@@ -16,7 +16,7 @@ use super::sentinels::Sentinels;
 use super::trace::Trace;
 use super::{Heap, PromiseState, SharedHeap, new_shared_heap};
 use crate::compiled_macro::{CompiledMacro, CompiledRule, LiteralId, Pattern, Template};
-use crate::cont_value::{ContEnv, ContValue, PromptFrame};
+use crate::cont_value::{ContEnv, ContValue, PromptFrame, SharedCont};
 use crate::continuation::{CpsContinuation, DynamicWindRecord};
 use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive, LambdaShape};
 use crate::environment::Environment;
@@ -595,7 +595,7 @@ fn a_visitors_walks_queue_into_its_own_state() {
         Rc::from("k"),
         ContValue::CallWithValuesConsumer {
             consumer: TaggedValue::fixnum(13),
-            original_cont: Box::new(ContValue::Halt),
+            original_cont: SharedCont::new(ContValue::Halt),
         },
     );
     let code = literal(TaggedValue::fixnum(14));
@@ -752,7 +752,7 @@ fn cps_continuation_fields() {
             handler: prompt_handler,
             cont: ContValue::ForceCache {
                 promise: prompt_cont,
-                original_cont: Box::new(ContValue::Halt),
+                original_cont: SharedCont::new(ContValue::Halt),
             },
             wind_depth: 0,
             trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
@@ -763,12 +763,12 @@ fn cps_continuation_fields() {
             Rc::from("k"),
             ContValue::CallWithValuesConsumer {
                 consumer: cont_env,
-                original_cont: Box::new(ContValue::Halt),
+                original_cont: SharedCont::new(ContValue::Halt),
             },
         ),
         resume: Some(ContValue::DynamicWindAfterDone {
             result_value: resume,
-            original_cont: Box::new(ContValue::Halt),
+            original_cont: SharedCont::new(ContValue::Halt),
         }),
     };
 
@@ -813,7 +813,7 @@ fn cont_value_variants() {
     let captured = s.object(h, "ContValue::Captured");
     drop(heap);
 
-    let halt = || Box::new(ContValue::Halt);
+    let halt = || SharedCont::new(ContValue::Halt);
     let local = ContValue::Local {
         param: Rc::from("v"),
         body: literal(local_body),
@@ -830,49 +830,49 @@ fn cont_value_variants() {
         target: continuation_holding(&shared, invoke_target),
         value: invoke_value,
         index: 0,
-        cont: Box::new(local),
+        cont: SharedCont::new(local),
     };
     let abort = ContValue::AbortLanding {
         handler: abort_handler,
         tag: abort_tag,
         one: true,
-        cont: Box::new(invoke),
+        cont: SharedCont::new(invoke),
     };
     let raise = ContValue::RaiseHandlerReturn {
         continuable: false,
         original_exception: Some(original_exception),
-        original_cont: Box::new(abort),
+        original_cont: SharedCont::new(abort),
     };
     let handler_cleanup = ContValue::ExceptionHandlerCleanup {
-        original_cont: Box::new(raise),
+        original_cont: SharedCont::new(raise),
     };
     let after_done = ContValue::DynamicWindAfterDone {
         result_value,
-        original_cont: Box::new(handler_cleanup),
+        original_cont: SharedCont::new(handler_cleanup),
     };
     let setup = ContValue::DynamicWindSetup {
         before: setup_before,
         after: setup_after,
         body: setup_body,
-        original_cont: Box::new(after_done),
+        original_cont: SharedCont::new(after_done),
     };
     let cleanup = ContValue::DynamicWindCleanup {
         after: cleanup_after,
         wind_id: 0,
-        original_cont: Box::new(setup),
+        original_cont: SharedCont::new(setup),
     };
     let resume = ContValue::ResumePrimitive {
         index: 0,
         state,
-        original_cont: Box::new(cleanup),
+        original_cont: SharedCont::new(cleanup),
     };
     let force = ContValue::ForceCache {
         promise,
-        original_cont: Box::new(resume),
+        original_cont: SharedCont::new(resume),
     };
     let chain = ContValue::CallWithValuesConsumer {
         consumer,
-        original_cont: Box::new(force),
+        original_cont: SharedCont::new(force),
     };
     let jump = ContValue::Jump {
         entered: Some(wind_holding(&shared, jump_before, jump_after, jump_handler)),

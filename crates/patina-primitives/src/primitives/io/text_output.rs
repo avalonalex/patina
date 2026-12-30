@@ -75,8 +75,9 @@ pub(super) fn write_shared<'gc>(
     Ok(Value::UNSPECIFIED)
 }
 
-/// (write-simple obj [port]) - Write obj without datum labels
-/// Does not handle circular structures (may loop infinitely)
+/// (write-simple obj [port]) - Write obj without datum labels. A datum that
+/// contains itself has a text without an end (R7RS §6.13.3 lets the procedure
+/// not terminate); it is an error here, and nothing is written.
 pub(super) fn write_simple<'gc>(
     cx: &mut Cx<'gc>,
     args: &[Value<'gc>],
@@ -89,7 +90,13 @@ pub(super) fn write_simple<'gc>(
     }
 
     let port = get_output_port(cx, args, 1)?;
-    let output = format_write_simple(cx, args[0]);
+    let output = format_write_simple(cx, args[0]).ok_or_else(|| {
+        EvalError::TypeError(
+            "write-simple: the datum contains itself, and has no end without datum labels \
+             (write uses them)"
+                .to_string(),
+        )
+    })?;
 
     before_writing(cx, &port, output.len())?;
     port.write_string(&output)

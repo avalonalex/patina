@@ -214,7 +214,10 @@ to the same on a smaller stack.
 stack: calls that a host's primitive makes back into the program, and code it
 evaluates, nest to `walk::MAX_REENTRY_DEPTH` and are refused past it with an
 error the program catches; and 1,000 libraries, each importing the next, load by
-a program's `import` and by `environment`.
+a program's `import` and by `environment`. A recursion through `dynamic-wind`,
+`call-with-values`, `with-exception-handler` or `force` goes 300,000 deep
+(#769), a body has 50,000 expressions (#1413), and data nested 1,000,000 deep is
+written by each of the four procedures (#668).
 
 The separate `fuzz/` workspace uses libFuzzer and the same reader comparison.
 It does not format arbitrary-depth data. Invalid UTF-8 is discarded at the

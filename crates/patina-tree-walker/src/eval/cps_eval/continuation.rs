@@ -299,7 +299,7 @@ impl<'a> CpsEvaluator<'a> {
                 Ok(StepResult::ApplyProc {
                     proc: consumer,
                     args: consumer_args_tagged,
-                    cont: *original_cont,
+                    cont: original_cont.take(),
                     env: self.evaluator.global_env.clone(),
                     cont_env,
                     prompt_stack,
@@ -329,7 +329,7 @@ impl<'a> CpsEvaluator<'a> {
                 self.resumable_step(
                     index,
                     step,
-                    *original_cont,
+                    original_cont.take(),
                     cont_env,
                     prompt_stack,
                     dynamic_winds,
@@ -354,7 +354,7 @@ impl<'a> CpsEvaluator<'a> {
                 // promise)") and discards the thunk's result.
                 if let patina_core::PromiseState::Forced(cached) = now {
                     return Ok(StepResult::InvokeContinuation {
-                        cont: *original_cont,
+                        cont: original_cont.take(),
                         value: cached,
                         env: self.evaluator.global_env.clone(),
                         cont_env,
@@ -374,7 +374,7 @@ impl<'a> CpsEvaluator<'a> {
                     heap.borrow().promise_update(promise, value);
                     return self.force_promise_cps(
                         promise,
-                        *original_cont,
+                        original_cont.take(),
                         cont_env,
                         prompt_stack,
                         dynamic_winds,
@@ -398,7 +398,7 @@ impl<'a> CpsEvaluator<'a> {
 
                 // Continue with the forced value
                 Ok(StepResult::InvokeContinuation {
-                    cont: *original_cont,
+                    cont: original_cont.take(),
                     value,
                     env: self.evaluator.global_env.clone(),
                     cont_env,
@@ -482,7 +482,7 @@ impl<'a> CpsEvaluator<'a> {
                 // "After" thunk has returned (value is ignored)
                 // Continue with the saved body result
                 Ok(StepResult::InvokeContinuation {
-                    cont: *original_cont,
+                    cont: original_cont.take(),
                     value: result_value,
                     env: self.evaluator.global_env.clone(),
                     cont_env,
@@ -529,7 +529,7 @@ impl<'a> CpsEvaluator<'a> {
                 let outside = exception_handlers.rest(&self.evaluator.heap.borrow());
 
                 Ok(StepResult::InvokeContinuation {
-                    cont: *original_cont,
+                    cont: original_cont.take(),
                     value,
                     env: self.evaluator.global_env.clone(),
                     cont_env,
@@ -551,7 +551,7 @@ impl<'a> CpsEvaluator<'a> {
                     let of_the_raise = exception_handlers.rest(&self.evaluator.heap.borrow());
                     // Use handler's return value as result
                     Ok(StepResult::InvokeContinuation {
-                        cont: *original_cont,
+                        cont: original_cont.take(),
                         value,
                         env: self.evaluator.global_env.clone(),
                         cont_env,
@@ -579,7 +579,7 @@ impl<'a> CpsEvaluator<'a> {
                             handler,
                             secondary_exception_tagged,
                             false,
-                            *original_cont,
+                            original_cont.take(),
                             cont_env,
                             prompt_stack,
                             dynamic_winds,
@@ -668,7 +668,7 @@ impl<'a> CpsEvaluator<'a> {
                                 expected: "1".to_string(),
                                 actual: values.len(),
                             },
-                            *cont,
+                            cont.take(),
                             cont_env,
                             prompt_stack,
                             dynamic_winds,
@@ -677,7 +677,7 @@ impl<'a> CpsEvaluator<'a> {
                     };
                     return self.apply_call_with_prompt(
                         vec![thunk, tag, TaggedValue::FALSE],
-                        *cont,
+                        cont.take(),
                         cont_env,
                         prompt_stack,
                         dynamic_winds,
@@ -687,7 +687,7 @@ impl<'a> CpsEvaluator<'a> {
                 Ok(StepResult::ApplyProc {
                     proc: handler,
                     args: values,
-                    cont: *cont,
+                    cont: cont.take(),
                     env: self.evaluator.global_env.clone(),
                     cont_env,
                     prompt_stack,
@@ -735,7 +735,7 @@ impl<'a> CpsEvaluator<'a> {
                     target,
                     resume_value,
                     index + 1,
-                    *cont,
+                    cont.take(),
                     cont_env,
                     prompt_stack,
                     new_winds,

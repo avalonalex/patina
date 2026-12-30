@@ -71,7 +71,7 @@
 use super::CpsEvaluator;
 use super::continuation::continuation_cont_value;
 use super::types::{
-    ContEnv, ContValue, HandlerChain, PromptFrame, StepResult, current_trampoline,
+    ContEnv, ContValue, HandlerChain, PromptFrame, SharedCont, StepResult, current_trampoline,
     is_current_trampoline,
 };
 use crate::eval::error::EvalError;
@@ -262,7 +262,7 @@ impl<'a> CpsEvaluator<'a> {
                 handler: frame.handler,
                 tag,
                 one,
-                cont: Box::new(frame.cont),
+                cont: SharedCont::new(frame.cont),
             },
             &cont_env,
             None,
@@ -492,7 +492,7 @@ impl<'a> CpsEvaluator<'a> {
                     target,
                     value,
                     index,
-                    cont: Box::new(cont),
+                    cont: SharedCont::new(cont),
                 },
                 env: self.evaluator.global_env.clone(),
                 cont_env,

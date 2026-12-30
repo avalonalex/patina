@@ -447,35 +447,39 @@ impl<'a> CpsTransformer<'a> {
         self.transform_sequence(body, k)
     }
 
-    /// Transform a sequence of expressions
+    /// Transform a sequence of expressions: all but the last for effect, each
+    /// under a continuation whose body is the rest of the sequence.
+    ///
+    /// Built from the last expression back, in a loop: the nodes nest a level
+    /// an expression, but the program's code does not, so its length has no
+    /// limit to be held to. A recursive call an expression overflowed the
+    /// stack on a body of 20,000 (#1413).
     fn transform_sequence(&self, exprs: &[CoreExpr], k: &ContVar) -> CpsExpr {
-        if exprs.is_empty() {
+        let Some((last, for_effect)) = exprs.split_last() else {
             // Empty sequence returns unspecified
-            CpsExpr::new(CpsExprKind::Continue {
+            return CpsExpr::new(CpsExprKind::Continue {
                 cont: k.clone(),
                 value: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::UNSPECIFIED)),
-            })
-        } else if exprs.len() == 1 {
-            // Single expression - tail position
-            self.transform(&exprs[0], k)
-        } else {
-            // Multiple expressions - evaluate first for effect, then continue
-            let first = &exprs[0];
-            let rest = &exprs[1..];
+            });
+        };
+        // The name of each discarded value, and of the continuation it goes to.
+        let names: Vec<(Symbol, ContVar)> = for_effect
+            .iter()
+            .map(|_| (self.gensym("_"), self.gensym_cont()))
+            .collect();
 
-            // Create continuation for the rest
-            let ignore_var = self.gensym("_");
-            let rest_cont = self.gensym_cont();
-
-            let rest_expr = self.transform_sequence(rest, k);
-
-            CpsExpr::new(CpsExprKind::LetCont {
-                name: rest_cont.clone(),
-                param: ignore_var,
-                cont_body: Rc::new(rest_expr),
-                body: Rc::new(self.transform(first, &rest_cont)),
-            })
+        // The last is in tail position.
+        let mut sequence = self.transform(last, k);
+        for (expr, (param, name)) in for_effect.iter().zip(names).rev() {
+            let body = Rc::new(self.transform(expr, &name));
+            sequence = CpsExpr::new(CpsExprKind::LetCont {
+                name,
+                param,
+                cont_body: Rc::new(sequence),
+                body,
+            });
         }
+        sequence
     }
 
     /// Transform function application
@@ -653,6 +657,46 @@ mod tests {
             .expect("spawn")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+
+    /// A sequence is as long as it is written, and is not nested: transformed
+    /// with no stack for a call an expression (#1413), each continuation
+    /// leading to the expression after it.
+    #[test]
+    fn a_sequence_longer_than_the_stack_transforms_in_order() {
+        const LENGTH: usize = if cfg!(miri) { 100 } else { 20_000 };
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let (_heap, pool) = pool();
+                let exprs: Vec<CoreExpr> = (0..LENGTH).map(|n| make_literal(n as i64)).collect();
+                let whole = CpsTransformer::new(&pool).transform_sequence(&exprs, &Rc::from("k"));
+                let value_to = |e: &CpsExpr| match &e.kind {
+                    CpsExprKind::Continue { cont, value } => match &value.kind {
+                        CpsExprKind::Literal(n) => (n.as_fixnum_unchecked(), Rc::clone(cont)),
+                        other => panic!("not a literal: {other:?}"),
+                    },
+                    other => panic!("not a delivery: {other:?}"),
+                };
+                let mut at = &whole;
+                for n in 0..LENGTH as i64 - 1 {
+                    let CpsExprKind::LetCont {
+                        name,
+                        cont_body,
+                        body,
+                        ..
+                    } = &at.kind
+                    else {
+                        panic!("expression {n} is the last");
+                    };
+                    assert_eq!(value_to(body), (n, name.clone()));
+                    at = cont_body;
+                }
+                assert_eq!(value_to(at), (LENGTH as i64 - 1, Rc::from("k")));
+            })
+            .expect("the thread starts")
+            .join()
+            .expect("the transform does not overflow the thread's stack");
     }
 
     #[test]

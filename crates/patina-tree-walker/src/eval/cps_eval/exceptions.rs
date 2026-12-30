@@ -13,7 +13,7 @@
 //! runtime errors using `guard` or `with-exception-handler`.
 
 use super::CpsEvaluator;
-use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, StepResult};
+use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, SharedCont, StepResult};
 use crate::eval::error::EvalError;
 use patina_core::{DynamicWindRecord, TaggedValue};
 use std::collections::HashSet;
@@ -99,7 +99,7 @@ impl<'a> CpsEvaluator<'a> {
             cont: ContValue::RaiseHandlerReturn {
                 continuable,
                 original_exception: (!continuable).then_some(exception),
-                original_cont: Box::new(cont),
+                original_cont: SharedCont::new(cont),
             },
             env: self.evaluator.global_env.clone(),
             cont_env,
