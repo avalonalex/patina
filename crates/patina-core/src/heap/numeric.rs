@@ -2081,8 +2081,10 @@ impl Heap {
             (None, None) => {
                 let b = self.numeric_to_f64(base)?;
                 let exp = self.numeric_to_f64(power)?;
-                // Negative base with non-integer exponent → complex
-                if b < 0.0 && exp.fract() != 0.0 {
+                // Negative base with non-integer exponent → complex. A large
+                // exact integer is an infinity as a flonum, whose `fract` is
+                // a NaN, and its power is real all the same (#1565).
+                if b < 0.0 && !self.is_integer(power) && exp.fract() != 0.0 {
                     let bc = Complex64::new(b, 0.0);
                     Ok(self.complex64_to_tagged(bc.powf(exp)))
                 } else {
