@@ -5,7 +5,7 @@
 ;; License: MIT (see README.md in this directory)
 ;;
 ;; `128.body1.scm` and `128.body2.scm` are the SRFI repository's
-;; `srfi/128.body1.scm` and `srfi/128.body2.scm` at c0a7966c with six edits,
+;; `srfi/128.body1.scm` and `srfi/128.body2.scm` at c0a7966c with seven edits,
 ;; each marked `;; PATINA LOCAL EDIT:` at its site:
 ;;
 ;;   - #1290: two empty lists, and two equal lists under a list comparator, are
@@ -18,6 +18,10 @@
 ;;     `<?` is an error if they differ.
 ;;   - #1321: the `eq?` comparator hashes by identity, and so does the `eqv?`
 ;;     comparator, except for numbers.
+;;   - #1322: `default-hash` walks over the elements of a list or a vector, up to
+;;     a limit, and hashes each to match the default comparator. It took
+;;     `equal-hash` of the whole, so (1) and (1.0), or two lists of equal sets,
+;;     were equal and had different hashes.
 ;;
 ;; What #1206 has added stands before the comparator that uses it (#1315), as
 ;; the checker of `(patina typed)` wants it: see `128.types`.

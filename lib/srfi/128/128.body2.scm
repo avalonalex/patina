@@ -158,10 +158,96 @@
 ;;; for default-hash may be weakened.  That allows a much faster hash
 ;;; function to be used for lists and vectors.
 
+;; PATINA LOCAL EDIT: #1322. Upstream hashes a list or a vector with
+;; `equal-hash`, which follows `equal?`. But the default comparator compares the
+;; elements with itself: it takes (1) and (1.0) for equal, and two lists of
+;; equal sets. So here `structure-hash` walks over the elements, and hashes each
+;; in a way that agrees with the default comparator.
+;;
+;; `equal-hash` is right for an element that is no number and has no registered
+;; comparator, and faster than `string-hash` and `symbol-hash`. It is right for
+;; exact numbers too, and finite numbers that are `=` are the same exact number.
+(define (element-hash obj)
+  (cond
+    ((exact-integer? obj) (equal-hash obj))
+    ((number? obj) (number-element-hash obj))
+    ((or (symbol? obj) (string? obj) (char? obj) (boolean? obj) (null? obj)
+         (bytevector? obj))
+     (equal-hash obj))
+    (else
+     (let ((comparator (comparator-for obj)))
+       ;; Without a hash function, as a mapping of SRFI 146: one hash for all.
+       (if (comparator-hashable? comparator)
+         (comparator-hash comparator obj)
+         0)))))
+
+(define (number-element-hash obj)
+  (cond
+    ((not (real? obj))
+     (if (= (imag-part obj) 0)
+       (number-element-hash (real-part obj))
+       (+ (number-element-hash (real-part obj))
+          (* 3 (number-element-hash (imag-part obj))))))
+    ((finite? obj) (equal-hash (exact obj)))
+    (else (equal-hash obj))))
+
+;; The registered comparator that the default comparator uses for `obj`.
+(define (comparator-for obj)
+  (let loop ((registry *registered-comparators*))
+    (cond
+      ((null? registry) unknown-object-comparator)
+      ((comparator-test-type (car registry) obj) (car registry))
+      (else (loop (cdr registry))))))
+
+;; The walk looks at so many elements, those of inner lists and vectors
+;; included, and an inner list or vector counts as one itself. So it ends on
+;; circular data too. Objects that differ only later have the same hash. A
+;; higher limit costs time for long lists; `equal-hash` looks at 8 elements.
+(define structure-hash-limit 64)
+
+(define-syntax add-to-hash
+  (syntax-rules ()
+    ((add-to-hash hash n)
+     (modulo (+ (* hash 1000003) n) (hash-bound)))))
+
+;; `obj` is what is left of the list in hand, and `rest` holds what is left of
+;; the lists around it. The large numbers stand for the beginning of a list or
+;; vector, the dot of an improper list, and the end, so that the shape counts.
+(define (structure-hash obj)
+  (let walk ((obj obj) (rest '()) (left structure-hash-limit) (hash (hash-salt)))
+    (cond
+      ((= left 0) hash)
+      ((pair? obj)
+       (let ((element (car obj)))
+         (cond
+           ((pair? element)
+            (walk element (cons (cdr obj) rest) (- left 1)
+                  (add-to-hash hash 11400713)))
+           ((vector? element)
+            (walk (first-elements element left) (cons (cdr obj) rest) (- left 1)
+                  (add-to-hash hash (+ 24036583 (vector-length element)))))
+           (else
+            (walk (cdr obj) rest (- left 1)
+                  (add-to-hash hash (element-hash element)))))))
+      ((null? obj)
+       (let ((hash (add-to-hash hash 6972593)))
+         (if (null? rest)
+           hash
+           (walk (car rest) (cdr rest) left hash))))
+      ((vector? obj)
+       (walk (first-elements obj left) rest (- left 1)
+             (add-to-hash hash (+ 30402457 (vector-length obj)))))
+      (else
+       (walk '() rest (- left 1)
+             (add-to-hash hash (+ 20996011 (element-hash obj))))))))
+
+(define (first-elements vec n)
+  (vector->list vec 0 (min n (vector-length vec))))
+
 (define (default-hash obj)
   (case (object-type obj)
     ((0 1 7) ; empty list, pair, or vector
-     ((make-hasher) (equal-hash obj)))
+     (structure-hash obj))
     ((2) (boolean-hash obj))
     ((3) (char-hash obj))
     ((4) (string-hash obj))

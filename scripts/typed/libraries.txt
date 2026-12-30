@@ -292,7 +292,7 @@ in srfi/60.sld
 = nobody knows how many elements bools has, and this does not take any number of Any
 
 # srfi/128
-accepted; 49 procedures with type lines; 5 without.  17 believed.
+accepted; 54 procedures with type lines; 5 without.  17 believed.
 Not asked: comparator-register-default! registered-comparator dispatch-equality dispatch-ordering.
 Passed on by scheme/comparator.
 right
