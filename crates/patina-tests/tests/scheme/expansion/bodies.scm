@@ -23,12 +23,13 @@
 ;;
 ;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15, Chez 10.4.1) ────────────
 ;;
-;;   patina VM / tree-walker   30 pass; 5 of the first 23 passed before #889,
-;;                             and 1 of the last 7 before #1464 (2 on the
-;;                             tree-walker)
-;;   chibi                     25: DIVERGENCES.tsv has the other five
-;;   Gauche                    30
-;;   Chez, by hand             25. It refuses the programs of the other five: a
+;;   patina VM / tree-walker   32 pass; 5 of the first 23 passed before #889,
+;;                             and 1 of the next 7 before #1464 (2 on the
+;;                             tree-walker); the last 2, on the tree-walker
+;;                             alone, since #1539
+;;   chibi                     27: DIVERGENCES.tsv has the other five
+;;   Gauche                    32
+;;   Chez, by hand             25 of the first 30. It refuses the programs of the other five: a
 ;;                             definition in a `let-syntax` that is an operand,
 ;;                             a body with no expression, `cond-expand`, and
 ;;                             R7RS's record form
@@ -351,5 +352,46 @@
              (syntax-rules ()
                ((_ n) (define-syntax n (syntax-rules () ((_) 1))))))
            (z)))))
+
+;; ── Before a definition has run (#1539) ─────────────────────────────────────
+
+;; The standard calls it an error to use the variable then, so no value is
+;; right: chibi and the VM have an unspecified one, and Gauche what the variable
+;; gets later. But it is not the variable outside. The tree-walker read that one,
+;; and a `set!` changed it.
+(define outer 'outer)
+(define-syntax define-early
+  (syntax-rules ()
+    ((_ early later)
+     (begin (define (get) hidden) (define early (get)) (define hidden 'inner) (define (later) hidden)))))
+(define hidden 'outer)
+
+(test-equal "a variable of a body hides the one outside before it is defined"
+  '((#f inner) (#f inner) (#f inner) (#f inner))
+  (map (lambda (l) (cons (eq? 'outer (car l)) (cdr l)))
+       (list (let () (define (get) outer) (define early (get)) (define outer 'inner) (list early (get)))
+             (let ()
+               (define (get) outer)
+               (define early (get))
+               (begin (begin (define more 1) (define outer 'inner)))
+               (list early (get)))
+             (let ()
+               (define-values (early get) (values (call-with-current-continuation (lambda (k) k)) (lambda () outer)))
+               (define seen (get))
+               (define outer 'inner)
+               (list seen (get)))
+             (let () (define-early early later) (list early (later))))))
+
+(test-equal "and a set! before it does not change the one outside"
+  '(outer outer)
+  (let ()
+    (define (one) (define (put) (set! outer 'changed)) (define early (put)) (define outer 'inner) outer)
+    (define-syntax define-put
+      (syntax-rules ()
+        ((_ early) (begin (define (put) (set! hidden 'changed)) (define early (put)) (define hidden 'inner)))))
+    (define (two) (define-put early) early)
+    (one)
+    (two)
+    (list outer hidden)))
 
 (test-end "bodies")

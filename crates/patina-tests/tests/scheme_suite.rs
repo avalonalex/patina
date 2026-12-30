@@ -119,7 +119,7 @@ const SUITE: &[(&str, i64)] = &[
     ("data/record-types.scm", 35),
     ("data/strings.scm", 149),
     ("data/vectors.scm", 80),
-    ("expansion/bodies.scm", 30),
+    ("expansion/bodies.scm", 32),
     ("expansion/core-forms.scm", 28),
     ("expansion/define-values.scm", 14),
     ("expansion/derived-forms.scm", 58),
