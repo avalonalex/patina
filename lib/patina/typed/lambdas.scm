@@ -16,12 +16,17 @@
              (and (pair? formals) (list 'any none)))))
 
 ;; The type of the procedure, when it is used as an f.  If f is an (All (A) ...), then A is the name
-;; of a type inside of the procedure.  read looks at a clause: `look-at-body`, or see `text-value`.
+;; of a type inside of the procedure, and not that of a variable from outside.  In a file such a one
+;; can have another name than it was written with.  read looks at a clause: `look-at-body`, or see
+;; `text-value`.
 (define (look-as f cs sc read)
   (let* ((names (map spelling (fn-vars f))) (ids (map fresh names)) (f (instance f ids))
          (params (fn-params f)) (rest (fn-rest f))
          (sc (fold (lambda (b sc) (with-name (car b) (cdr b) sc)) sc
-                   (map (lambda (name id) (list name 'type 0 (list 'var id))) names ids))))
+                   (apply append (map (lambda (name id)
+                                        (map (lambda (x) (list x 'type 0 (list 'var id)))
+                                             (cons name (private-variables-of name))))
+                                      names ids)))))
     (let next ((left cs) (found '()))   ; found: what each of these gives, and what its test says
       (cond ((null? left)
              (complain

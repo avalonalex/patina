@@ -282,6 +282,7 @@ more: 8,885. With results that are a `Float` ([#1436](https://github.com/avalona
 variable stays the same one in every form that uses it ([#1438](https://github.com/avalonalex/patina/issues/1438)), 8,906.
 Telling apart what a macro writes ([#1434](https://github.com/avalonalex/patina/issues/1434)) made it 9,019,
 and telling a variable of a procedure from one outside ([#1435](https://github.com/avalonalex/patina/issues/1435)) 9,042.
+Names that a form with `(export ...)` keeps to itself ([#1439](https://github.com/avalonalex/patina/issues/1439)) made it 9,057.
 
 <a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),

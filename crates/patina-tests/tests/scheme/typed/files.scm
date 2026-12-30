@@ -1473,6 +1473,38 @@
      "main.scm:2:38: f: in (: f (-> Integer Integer))"
      "   there is no type with this name: Integer"
      "main.scm: refused, 1 complaint; 1 procedure without a type line")
+  ;; as when the form runs (#1439): no variable hides a type in a define-type, and in a procedure a
+  ;; letter of its type hides one
+  (accepted "but not in the definition of a type" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define-type A (U Integer String)) (define Integer 5)"
+       "  (: f (-> A A)) (define (f x) (if (string? x) x (+ x Integer))))"
+       "(typed (export g) (define-type (Two A) (Pairof A Real)) (define Real 5) (define A 1)"
+       "  (: g (-> (Two Integer) Any)) (define (g x) (+ A Real (car x))))"))
+     "main.scm: accepted; 2 procedures with type lines")
+  (accepted "also if a macro writes the definition" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define Integer 5)"
+       "  (define-syntax pair-type (syntax-rules () ((_ n) (define-type n (Pairof Integer Integer)))))"
+       "  (pair-type P) (: f (-> P Any)) (define (f x) (cons (car x) Integer)))"))
+     "main.scm: accepted; 1 procedure with a type line")
+  (accepted "a private variable has the name of a letter" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define A 5) (: f (All (A) (-> A (Pairof A Integer))))"
+       "  (define (f x) (let () (: g (-> A A)) (define (g y) (ann y A)) (cons (g x) 5))))"
+       "(typed (export h) (define A 6) (: h (-> Integer Integer)) (define (h x) (+ x A)))"))
+     "main.scm: accepted; 2 procedures with type lines")
+  (refused "and there it is the letter" ("main.scm")
+     (("main.scm"
+       "(import (scheme base) (scheme write) (patina typed))"
+       "(typed (export f) (define A 5)"
+       "  (: f (All (A) (-> A (Pairof A Integer)))) (define (f x) (cons x A)))"))
+     "main.scm:3:59: f: in (cons x A)"
+     "   A is a type, and not a value"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line")
   (refused "a private type has the name of a letter" ("main.scm")
      (("main.scm"
        "(import (scheme base) (scheme write) (patina typed))"

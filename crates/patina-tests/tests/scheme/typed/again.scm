@@ -838,6 +838,10 @@
   (still "m" (n-35))
   ;; what is no name is refused, and the checker says it
   (test-equal "typed: this program is refused, and was not run" (car (run '(typed (use (m-35 n-35)) 1)))))
+;; Nobody could say which Integer is meant, also if a variable hides the type (#1439).
+(says ("f-39: in (: f-39 (All (Integer) (-> Integer Any)))"
+       "   this is a type already, so the variable needs another name: Integer")
+  (export f-39) (define Integer 5) (: f-39 (All (Integer) (-> Integer Any))) (define (f-39 x) x))
 ;; z-36 holds what a-36 has, and a form uses it.  Then a continuation goes back, and the first form gives z-36
 ;; its own constant again.  That is one of the same form, but not the one that was used.
 (test-equal "a constant of the same form under another name (#1435)"

@@ -5384,7 +5384,7 @@ The first is what the program says, and the second what the macro has made of it
 | `in a body the definitions come first` | the standard wants it so, and not every system takes anything else | `(let () ...)` around the definition and all that follows |
 | `the systems do not agree what cdr is here` | the program defines `cdr` for itself, further down. After that, what stands above it has the new one on some systems, and keeps the standard one on others | give yours another name |
 | `two types have this name` | `x is A and has to be A`, and these are two different ones. Or it is one `All`, and a continuation brings what one call has got into another one, where `A` is something else | another letter in one of the two `All`. Nothing helps in the second case: each call chooses its `A` |
-| `this is a type already, so the variable needs another name: Item` | the program has a type `Item`, and an `(All (Item) ...)` too. In a procedure with this type nobody could say which of them `Item` is | another letter in the `All` |
+| `this is a type already, so the variable needs another name: Item` | the program has a type `Item`, and an `(All (Item) ...)` too. In a procedure with this type nobody could say which of them `Item` is. For a type of the standard, as `Integer`, it is the same | another letter in the `All` |
 
 **About files:**
 
@@ -5457,7 +5457,7 @@ order the files are easiest to read:
 | `hints.scm` | 115 | what helps, for a complaint that does not say it itself | 19 |
 | `forms.scm` | 284 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 367 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
-| `lambdas.scm` | 100 | procedures, held against their type lines | 5 |
+| `lambdas.scm` | 103 | procedures, held against their type lines | 5 |
 | `calls.scm` | 314 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 343 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 82 | what could stay true in every round of a loop | 11 |
@@ -5468,7 +5468,7 @@ order the files are easiest to read:
 | `steady.scm` | 484 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 852 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `macros.scm`, `expand.scm` | 864 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 576 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm`, `marks.sld` | 335 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 534 | what is remembered of the forms before, `use`, and what is defined again | 16 |
