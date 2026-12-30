@@ -1,13 +1,22 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
 struct Fixture {
     dir: tempfile::TempDir,
     patina: PathBuf,
+}
+
+/// A script that `patina-compat` runs in place of `patina`. These are files of
+/// the repository, not files that a test writes: Linux does not run a file that
+/// is open for writing, and the child of another test can still have it open
+/// (#1547).
+fn stand_in(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/stand-ins")
+        .join(name)
 }
 
 impl Fixture {
@@ -32,38 +41,10 @@ impl Fixture {
               ((slug \"beta\") (assertions 1))))",
         )
         .unwrap();
-        let patina = dir.path().join("patina");
-        // The stand-in tests the CLI boundary: selection, backend forwarding,
-        // classified results, artifacts and exit status. Real Scheme drivers
-        // run in CI on both backends; comments here supply controlled output.
-        fs::write(
-            &patina,
-            r#"#!/bin/sh
-backend=vm
-previous=
-for arg do
-    if [ "$previous" = --diagnostics-file ]; then
-        printf '%s\n' '{"protocol":"patina-diagnostics","version":1}' > "$arg"
-    fi
-    [ "$arg" != --tree-walker ] || backend=tree-walker
-    program=$arg
-    previous=$arg
-done
-[ "$backend" = "$SMOKE_TEST_BACKEND" ] || exit 90
-case "$program" in
-    *-self-check/probe.scm) exit 0 ;;
-    */smoke.scm)
-        sed -n 's/^;; stdout: //p' "$program"
-        code=$(sed -n 's/^;; exit: //p' "$program")
-        exit "${code:-0}"
-        ;;
-    *) echo 'Error: a non-smoke package was executed' >&2; exit 91 ;;
-esac
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(&patina, fs::Permissions::from_mode(0o755)).unwrap();
-        let fixture = Self { dir, patina };
+        let fixture = Self {
+            dir,
+            patina: stand_in("smoke.sh"),
+        };
         fixture.driver("alpha", ";; stdout: (patina-compat-smoke 1 0)\n");
         fixture.driver("beta", ";; stdout: (patina-compat-smoke 1 0)\n");
         fixture
@@ -225,8 +206,8 @@ fn ordinary_measurement_keeps_its_non_gating_exit_status() {
 
 #[test]
 fn a_binary_without_the_diagnostic_protocol_cannot_score_the_corpus() {
-    let fixture = Fixture::new();
-    fs::write(&fixture.patina, "#!/bin/sh\nexit 0\n").unwrap();
+    let mut fixture = Fixture::new();
+    fixture.patina = stand_in("no-diagnostics.sh");
     for command in ["run", "check-smoke"] {
         let output = fixture.command(command, false).output().unwrap();
         assert_exit(&output, 2);

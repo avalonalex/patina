@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{BOTH_BACKENDS, patina_command, repo_root};
+use common::{BOTH_BACKENDS, output_of_copied_binary, patina_command, repo_root};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -100,12 +100,12 @@ fn an_installed_patina_has_the_library() {
                    (typed (: twice (-> Integer Integer)) (define (twice x) (* 2 x)))\n\
                    (display (twice 21))\n(typed (use twice) (twice \"21\"))\n";
     fs::write(work.join("main.scm"), program).unwrap();
-    let output = Command::new(&patina)
-        .arg("main.scm")
-        .current_dir(&work)
-        .env_clear()
-        .output()
-        .unwrap();
+    let output = output_of_copied_binary(
+        Command::new(&patina)
+            .arg("main.scm")
+            .current_dir(&work)
+            .env_clear(),
+    );
     let (said, errors) = (
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
