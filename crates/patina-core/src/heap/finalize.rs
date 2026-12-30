@@ -1292,7 +1292,7 @@ mod tests {
         let mut chain = ContEnv::new();
         for _ in 0..300_000 {
             let cont = ContValue::Local {
-                param: Rc::from("v"),
+                param: Some(Rc::from("v")),
                 body: Rc::new(CpsExpr::new(CpsExprKind::ContRef("k".into()))),
                 env: Rc::clone(&frame),
                 cont_env: chain.clone(),

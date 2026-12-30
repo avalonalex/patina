@@ -578,23 +578,32 @@ fn gc_in_a_library_body_collects_at_its_call() {
     );
 }
 
-// ─── What a waiting frame of the VM keeps ────────────────────────────────────
+// ─── What a procedure keeps while a call of its waits ────────────────────────
 //
-// The VM only: the tree-walker's environments and continuations keep what a
-// procedure has finished with until it returns. Each program collects at a
-// call where nothing reads the key again (#1410), and is run again with every
-// safe point's collection turned off, as the tests above are.
+// Each program collects at a call where nothing reads the key again (#1410),
+// and is run again with every safe point's collection turned off, as the tests
+// above are. The tests whose names say so are the VM's only: a variable stays
+// in the tree-walker's environment until its procedure returns. A value that
+// has no name is dropped on both.
 
-fn assert_vm_eval_to(body: &str, expected: &str) {
-    let program = format!(
+/// `body`, among what the tests of this section have in common.
+fn watching(body: &str) -> String {
+    format!(
         "(import (scheme base) (scheme lazy) (scheme ephemeron) (patina debug))
          (define e #f)
          (define (watch! k) (set! e (make-ephemeron k 'datum)))
          (define (id x) x)
          (define (collect) (gc) 'collected)
          (define (broken?) (ephemeron-broken? e))
+         (define box (list #f))
+         (define (put-key!) (set-car! box (list 'key)) (watch! (car box)))
+         (define (take!) (let ((k (car box))) (set-car! box #f) k))
          {body}"
-    );
+    )
+}
+
+fn assert_vm_eval_to(body: &str, expected: &str) {
+    let program = watching(body);
     assert_eq!(eval_program_vm(&program), expected, "{body}");
     assert_eq!(
         eval_program_vm_without_safe_points(&program),
@@ -647,14 +656,15 @@ fn a_barrier_keeps_a_variable_on_the_vm() {
 /// `(take!)` returned into the register the allocator gives the next value as
 /// well (`patina --dump` shows both calls writing it), and which nothing reads
 /// in between. No check build notices, since keeping a value longer frees
-/// nothing early.
+/// nothing early. On the tree-walker the key had a name in the environment that
+/// the rest of the body runs in (#640).
 ///
 /// Every way for a frame to wait: at a call of a primitive, of a closure
 /// (whose own body collects), of a value, of a control primitive and of a
 /// parameter's converter, at `apply` and at `call-with-values`' consumer; and
 /// at an instruction that raised, while the handler runs.
 #[test]
-fn a_register_that_waits_for_a_value_keeps_nothing_on_the_vm() {
+fn a_frame_that_waits_for_a_value_keeps_nothing_it_dropped() {
     for call in [
         "(gc)",
         "(collect)",
@@ -674,35 +684,33 @@ fn a_register_that_waits_for_a_value_keeps_nothing_on_the_vm() {
         "(guard (c (#t 'caught)) (with-exception-handler (lambda (c) (gc) (raise c))
                                    (lambda () (car 5))))",
     ] {
-        assert_vm_eval_to(
-            &format!(
-                "(define box (list #f))
-                 (define (take!) (let ((k (car box))) (set-car! box #f) k))
-                 (set-car! box (list 'key))
-                 (watch! (car box))
+        assert_at_the_call(
+            &watching(&format!(
+                "(put-key!)
                  (define (run) (id (id (take!))) (id {call}) (broken?))
                  (run)"
-            ),
+            )),
             "#t",
         );
     }
     // The values a consumer is called with arrive in the register that then
     // waits for its value, so here the key is one of them.
-    assert_vm_eval_to(
-        "(define (take!) (let ((k (list 'key))) (watch! k) k))
-         (define (run) (id (call-with-values take! (lambda (k) (gc)))) (broken?))
-         (run)",
+    assert_at_the_call(
+        &watching(
+            "(define (make-key) (let ((k (list 'key))) (watch! k) k))
+             (define (run) (id (call-with-values make-key (lambda (k) (gc)))) (broken?))
+             (run)",
+        ),
         "#t",
     );
     // A primitive's name, rebound since `run` was compiled.
-    assert_vm_eval_to(
-        "(define box (list #f))
-         (define (take!) (let ((k (car box))) (set-car! box #f) k))
-         (set-car! box (list 'key))
-         (watch! (car box))
-         (define (run) (id (id (take!))) (id (vector-length #(1))) (broken?))
-         (set! vector-length (lambda (v) (gc)))
-         (run)",
+    assert_at_the_call(
+        &watching(
+            "(put-key!)
+             (define (run) (id (id (take!))) (id (vector-length #(1))) (broken?))
+             (set! vector-length (lambda (v) (gc)))
+             (run)",
+        ),
         "#t",
     );
     // The failing instruction's own frame, under a handler that collects.
@@ -714,18 +722,55 @@ fn a_register_that_waits_for_a_value_keeps_nothing_on_the_vm() {
         "(collect 1)",
         "unbound",
     ] {
-        assert_vm_eval_to(
-            &format!(
-                "(define box (list #f))
-                 (define (take!) (let ((k (car box))) (set-car! box #f) k))
-                 (set-car! box (list 'key))
-                 (watch! (car box))
+        assert_at_the_call(
+            &watching(&format!(
+                "(put-key!)
                  (define (fail) (id (id (take!))) (id {failing}) 'not-reached)
                  (call/cc (lambda (k)
                    (with-exception-handler (lambda (c) (gc) (k (broken?))) fail)))"
-            ),
+            )),
             "#t",
         );
+    }
+}
+
+/// The value of an expression that is not its body's last is dropped before
+/// the rest runs, wherever the body is. On the tree-walker it stayed alive
+/// until the procedure returned, and at top level until the form was done
+/// (#640).
+#[test]
+fn a_discarded_value_is_dropped_before_the_rest_runs() {
+    for body in [
+        "(take!) (check)",
+        "(id (id (take!))) (check)",
+        "(take!) (id 2) (id 3) (check)",
+        "(begin (take!) (check))",
+        "(begin (id 1) (take!)) (check)",
+        "(if (id 1) (take!) 2) (check)",
+        "(let ((a 1)) (take!) (check))",
+        "(define a (id 1)) (take!) (check)",
+        "(id (begin (take!) (check)))",
+        "(let ((k (car box))) (set-car! box #f) k) (check)",
+        "(call-with-values (lambda () (values (take!) 1)) values) (check)",
+        "(call/cc (lambda (k) (k (take!)))) (check)",
+        "(call/cc (lambda (k) (take!) (check)))",
+        "(dynamic-wind (lambda () 1) take! (lambda () 1)) (check)",
+        "(dynamic-wind (lambda () 1) (lambda () (take!) (check)) (lambda () 1))",
+        "(guard (c (#t (take!))) (raise 1)) (check)",
+        "(guard (c (#t 1)) (take!) (check))",
+        "(force (delay (take!))) (check)",
+        "`(1 ,(take!)) (check)",
+        "(if (begin (car box) #f) 1 2) (car box) (set-car! box #f) (check)",
+    ] {
+        // `check` collects where the procedure's frame, and its body's, wait.
+        let check = "(define-syntax check
+                       (syntax-rules () ((_) (id (begin (gc) (broken?))))))";
+        for program in [
+            format!("{check} (define (run) {body}) (put-key!) (run)"),
+            format!("{check} (put-key!) (begin {body})"),
+        ] {
+            assert_at_the_call(&watching(&program), "#t");
+        }
     }
 }
 

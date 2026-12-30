@@ -78,11 +78,12 @@ pub enum TrampolineKind {
 pub struct CpsContinuation {
     /// The CPS expression representing the captured computation
     /// When the continuation is invoked with a value, this expression
-    /// is evaluated with the value bound to `param`.
+    /// is evaluated with the value bound to `param`, if it has one.
     pub body: Rc<CpsExpr>,
 
-    /// The parameter name that receives the value when continuation is invoked
-    pub param: Rc<str>,
+    /// The parameter name that receives the value when continuation is invoked,
+    /// or `None` where `body` does not use the value
+    pub param: Option<Rc<str>>,
 
     /// The captured environment at the point of continuation capture
     pub env: Rc<Environment>,

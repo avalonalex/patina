@@ -3233,7 +3233,7 @@ mod tests {
     fn capture_in(env: &Rc<Environment>) -> Rc<CpsContinuation> {
         Rc::new(CpsContinuation {
             body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
-            param: Rc::from("v"),
+            param: Some(Rc::from("v")),
             env: Rc::clone(env),
             boundary: None,
             trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
@@ -3716,14 +3716,14 @@ mod tests {
         let frame = Rc::new(Environment::for_temporaries(Rc::clone(&global)));
         let fb = frame.frame_bytes();
         let entry = ContValue::Local {
-            param: Rc::from("v"),
+            param: Some(Rc::from("v")),
             body: CpsExpr::rc(CpsExprKind::ContRef(Rc::from("k"))),
             env: Rc::clone(&frame),
             cont_env: ContEnv::new(),
         };
         let k = Rc::new(CpsContinuation {
             body: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::NULL)),
-            param: Rc::from("v"),
+            param: Some(Rc::from("v")),
             env: Rc::clone(&global),
             boundary: None,
             trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),

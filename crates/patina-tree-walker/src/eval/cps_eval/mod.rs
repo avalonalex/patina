@@ -1015,7 +1015,7 @@ mod tests {
         // CPS: (let-cont ((k result) (halt result)) (+ 1 2 k))
         let halt_cont = CpsExpr::new(CpsExprKind::LetCont {
             name: Rc::from("k"),
-            param: Rc::from("result"),
+            param: Some(Rc::from("result")),
             cont_body: CpsExpr::rc(CpsExprKind::Halt(CpsExpr::rc(CpsExprKind::var(
                 Rc::from("result"),
                 ScopeSet::new(),
@@ -1082,7 +1082,7 @@ mod tests {
         // (let-cont ((k r) (halt r)) ((lambda (x) x) 21 k))
         let call = CpsExpr::new(CpsExprKind::LetCont {
             name: Rc::from("k"),
-            param: Rc::from("r"),
+            param: Some(Rc::from("r")),
             cont_body: CpsExpr::rc(CpsExprKind::Halt(CpsExpr::rc(CpsExprKind::var(
                 Rc::from("r"),
                 ScopeSet::new(),

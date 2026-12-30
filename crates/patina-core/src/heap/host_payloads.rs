@@ -878,7 +878,7 @@ pub(crate) mod tests {
     pub(crate) fn capture(env: Rc<Environment>, cont_env: ContEnv) -> Rc<CpsContinuation> {
         Rc::new(CpsContinuation {
             body: Rc::new(CpsExpr::new(CpsExprKind::ContRef("k".into()))),
-            param: Rc::from("v"),
+            param: Some(Rc::from("v")),
             env,
             boundary: None,
             trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),

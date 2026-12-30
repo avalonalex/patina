@@ -192,8 +192,10 @@ pub enum CpsExprKind {
     LetCont {
         /// Continuation name
         name: ContVar,
-        /// Parameter the continuation receives
-        param: Symbol,
+        /// Parameter the continuation receives, or `None` where the body does
+        /// not use the value: it is dropped then, and nothing keeps it alive
+        /// while the body runs (#640)
+        param: Option<Symbol>,
         /// Continuation body
         cont_body: Rc<CpsExpr>,
         /// Expression where the continuation is in scope
@@ -466,7 +468,7 @@ impl LambdaShape {
                     cont_body,
                     body,
                 } => {
-                    bytes += made(name) + made(param);
+                    bytes += made(name) + param.as_ref().map_or(0, made);
                     nodes.extend([cont_body, body]);
                 }
                 CpsExprKind::App {
@@ -840,7 +842,10 @@ impl std::fmt::Display for CpsExprKind {
                 write!(
                     f,
                     "(let-cont (({} {}) {}) {})",
-                    name, param, cont_body, body
+                    name,
+                    param.as_deref().unwrap_or("_"),
+                    cont_body,
+                    body
                 )
             }
             CpsExprKind::App { func, args, cont } => {

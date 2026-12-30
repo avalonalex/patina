@@ -110,13 +110,15 @@ fi
 # three, measured the same day, and scheme_suite one that collects nothing.
 # #1517 has seven of its tests ask the tree-walker too (the same day).
 # #1447 gave macro_definition_env one, measured that day too.
+# #640 gave ephemerons one and has another ask the tree-walker too, measured
+# 2026-12-30.
 # A minimum is half its count, but gc_tree_walker's, gc_vm's and
 # raise_site_matrix's, which are midway between their two.
 TARGETS=(
     "callability 3 1866 13"                   # 3733 (0)
     "control_flow_matrix 3 4792 3"            # 9584 (0)
     "cps_features 3 4266 3"                   # 8532 (2)
-    "ephemerons 3 6932 38"                    # 13864 (286)
+    "ephemerons 3 14987 39"                   # 29975 (494)
     "escape_from_primitive 3 30792 39"        # 61584 (106)
     "finished_forms_release_code 3 4211 12"   # 8423 (15)
     "gc_tree_walker 101 251861 49"            # 283986 (219736)

@@ -147,8 +147,8 @@ fn multiple_values_survive_collection() {
     );
 }
 
-// This pins VM register retirement, not a guarantee about exactly when the
-// tree-walker releases discarded CPS results.
+// The VM's registers. What the tree-walker does with a value that is dropped is
+// in `ephemerons.rs`, `a_discarded_value_is_dropped_before_the_rest_runs`.
 #[test]
 fn discarded_results_and_both_branch_tests_release_the_key() {
     for condition in ["#t", "#f"] {

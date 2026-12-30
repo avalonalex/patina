@@ -567,7 +567,8 @@ pub struct PromptFrame {
 pub enum ContValue {
     /// A local continuation defined by LetCont
     Local {
-        param: Rc<str>,
+        /// `None` where the body does not use the value (`CpsExprKind::LetCont`).
+        param: Option<Rc<str>>,
         body: Rc<CpsExpr>,
         env: Rc<Environment>,
         /// The continuation environment at the point where this continuation was defined.
@@ -819,7 +820,7 @@ mod level_tests {
     /// A local continuation that resumes in `env` under `cont_env`.
     fn local(env: &Rc<Environment>, cont_env: &ContEnv) -> ContValue {
         ContValue::Local {
-            param: Rc::from("v"),
+            param: Some(Rc::from("v")),
             body: Rc::new(CpsExpr::new(CpsExprKind::ContRef("k".into()))),
             env: Rc::clone(env),
             cont_env: cont_env.clone(),
@@ -863,7 +864,7 @@ mod level_tests {
     fn capture(env: &Rc<Environment>, cont_env: &ContEnv) -> CpsContinuation {
         CpsContinuation {
             body: Rc::new(CpsExpr::new(CpsExprKind::ContRef("k".into()))),
-            param: Rc::from("v"),
+            param: Some(Rc::from("v")),
             env: Rc::clone(env),
             boundary: None,
             trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),

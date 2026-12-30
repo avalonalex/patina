@@ -443,7 +443,7 @@ fn expression_literals_under_every_node() {
         }),
         node(CpsExprKind::LetCont {
             name: name(),
-            param: name(),
+            param: Some(name()),
             cont_body: shared(cont_body),
             body: shared(let_cont_body),
         }),
@@ -698,7 +698,7 @@ fn wind_holding(
 fn continuation_holding(heap: &SharedHeap, value: TaggedValue) -> Rc<CpsContinuation> {
     Rc::new(CpsContinuation {
         body: Rc::new(CpsExpr::new(CpsExprKind::ContRef(Rc::from("k")))),
-        param: Rc::from("v"),
+        param: Some(Rc::from("v")),
         env: env_holding(heap, value),
         boundary: None,
         trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
@@ -740,7 +740,7 @@ fn cps_continuation_fields() {
 
     let k = CpsContinuation {
         body: literal(body),
-        param: Rc::from("v"),
+        param: Some(Rc::from("v")),
         env: env_holding(&shared, env),
         boundary: None,
         trampoline: crate::Trampoline::new(crate::TrampolineKind::Form, None),
@@ -815,7 +815,7 @@ fn cont_value_variants() {
 
     let halt = || SharedCont::new(ContValue::Halt);
     let local = ContValue::Local {
-        param: Rc::from("v"),
+        param: Some(Rc::from("v")),
         body: literal(local_body),
         env: env_holding(&shared, local_env),
         cont_env: ContEnv::new().insert(

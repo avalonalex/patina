@@ -203,7 +203,7 @@ impl<'a> CpsTransformer<'a> {
         // Create: (let-cont ((halt_k (result) (halt result))) <transformed-expr>)
         CpsExpr::new(CpsExprKind::LetCont {
             name: halt_cont.clone(),
-            param: result_var.clone(),
+            param: Some(result_var.clone()),
             cont_body: CpsExpr::rc(CpsExprKind::Halt(CpsExpr::rc(CpsExprKind::var(
                 result_var,
                 ScopeSet::new(),
@@ -288,7 +288,7 @@ impl<'a> CpsTransformer<'a> {
 
                     CpsExpr::new(CpsExprKind::LetCont {
                         name: test_cont.clone(),
-                        param: test_var,
+                        param: Some(test_var),
                         cont_body: Rc::new(if_expr),
                         body: Rc::new(self.transform(test, &test_cont)),
                     })
@@ -351,7 +351,7 @@ impl<'a> CpsTransformer<'a> {
 
                     CpsExpr::new(CpsExprKind::LetCont {
                         name: val_cont.clone(),
-                        param: val_var,
+                        param: Some(val_var),
                         cont_body: Rc::new(set_expr),
                         body: Rc::new(self.transform(value, &val_cont)),
                     })
@@ -397,7 +397,7 @@ impl<'a> CpsTransformer<'a> {
 
                     CpsExpr::new(CpsExprKind::LetCont {
                         name: val_cont.clone(),
-                        param: val_var,
+                        param: Some(val_var),
                         cont_body: Rc::new(def_expr),
                         body: Rc::new(self.transform(value, &val_cont)),
                     })
@@ -500,7 +500,8 @@ impl<'a> CpsTransformer<'a> {
     }
 
     /// Transform a sequence of expressions: all but the last for effect, each
-    /// under a continuation whose body is the rest of the sequence.
+    /// under a continuation whose body is the rest of the sequence. It has no
+    /// parameter, so the value is dropped before the rest runs (#640).
     ///
     /// Built from the last expression back, in a loop: the nodes nest a level
     /// an expression, but the program's code does not, so its length has no
@@ -514,19 +515,16 @@ impl<'a> CpsTransformer<'a> {
                 value: CpsExpr::rc(CpsExprKind::Literal(TaggedValue::UNSPECIFIED)),
             });
         };
-        // The name of each discarded value, and of the continuation it goes to.
-        let names: Vec<(Symbol, ContVar)> = for_effect
-            .iter()
-            .map(|_| (self.gensym("_"), self.gensym_cont()))
-            .collect();
+        // The name of the continuation each discarded value goes to.
+        let names: Vec<ContVar> = for_effect.iter().map(|_| self.gensym_cont()).collect();
 
         // The last is in tail position.
         let mut sequence = self.transform(last, k);
-        for (expr, (param, name)) in for_effect.iter().zip(names).rev() {
+        for (expr, name) in for_effect.iter().zip(names).rev() {
             let body = Rc::new(self.transform(expr, &name));
             sequence = CpsExpr::new(CpsExprKind::LetCont {
                 name,
-                param,
+                param: None,
                 cont_body: Rc::new(sequence),
                 body,
             });
@@ -650,7 +648,7 @@ impl<'a> CpsTransformer<'a> {
 
                 result = CpsExpr::new(CpsExprKind::LetCont {
                     name: cont_name,
-                    param: name.clone(),
+                    param: Some(name.clone()),
                     cont_body: Rc::new(result),
                     body: Rc::new(transformed),
                 });

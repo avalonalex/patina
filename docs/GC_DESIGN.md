@@ -4407,10 +4407,14 @@ library load holding the registry).
 
 It runs each again with every safe point's collection turned off
 (`Heap::set_skip_safe_points`, a `test-support` switch), where only a
-collection at the call can break the key. VM-only tests pin what a waiting
-frame keeps (#1410): no variable after its last use, nothing in the register
-that waits for the value, whatever kind of call it waits at, and nothing at
-all after a tail call.
+collection at the call can break the key. More tests pin what a procedure
+keeps while it waits for a call. On both backends it keeps no value that was
+dropped: on the VM the register that waits for the value holds nothing,
+whatever kind of call it waits at (#1410), and on the tree-walker the value of
+an expression that is not its body's last is given no name in the environment
+(#640, `CpsExprKind::LetCont`'s `param`). On the VM alone it keeps no variable
+after its last use, and nothing at all after a tail call; the tree-walker's
+environment keeps a variable until the procedure returns.
 
 **Known limitation (accepted for good, bounded by K16):** a long-running
 nested execution — a higher-order primitive's callback run through
