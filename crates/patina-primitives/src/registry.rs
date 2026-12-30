@@ -889,6 +889,8 @@ pub enum PrimClass {
 }
 
 pub struct PrimitiveFn {
+    /// The library's name as [`library_key`](patina_core::procedure::library_key)
+    /// writes it, `scheme.base` for `(scheme base)`.
     pub library: &'static str,
     pub name: &'static str,
     pub arity: Arity,

@@ -1414,7 +1414,7 @@ impl<B: Backend + HostPrimitives> Interpreter<B> {
     ) -> Result<(), RegisterError> {
         let library: Vec<String> = lib.iter().map(|part| part.to_string()).collect();
         let primitive = patina_primitives::PrimitiveFn::new_cx(
-            kept(library.join(".")),
+            kept(patina_core::procedure::library_key(&library)),
             kept(name.to_string()),
             spec.arity,
             "",
@@ -1441,7 +1441,7 @@ impl<B: Backend + HostPrimitives> Interpreter<B> {
     ) -> Result<(), RegisterError> {
         let library: Vec<String> = lib.iter().map(|part| part.to_string()).collect();
         let primitive = patina_primitives::PrimitiveFn::new_resumable(
-            kept(library.join(".")),
+            kept(patina_core::procedure::library_key(&library)),
             kept(name.to_string()),
             arity,
             "",

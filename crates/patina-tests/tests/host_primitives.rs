@@ -234,6 +234,68 @@ fn a_host_registers_only_in_a_library_of_its_own() {
     refusals(tree_walker_interpreter());
 }
 
+/// `(environment …)`, `(car …)` and the rest, a host's.
+fn first<'gc>(_: &mut Cx<'gc>, _: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
+    Ok(Value::fixnum(1))
+}
+
+fn second<'gc>(_: &mut Cx<'gc>, _: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
+    Ok(Value::fixnum(2))
+}
+
+/// A library of a host's whose name reads as another's where its parts run
+/// together (#979): each one's primitives are its own.
+fn libraries_alike<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) {
+    for (library, name, f) in [
+        (
+            &["scheme.eval"][..],
+            "environment",
+            first as patina_interpreter::Prim,
+        ),
+        (&["scheme.base"], "car", first),
+        (
+            &["patina.internal", "eval"],
+            "interaction-environment",
+            first,
+        ),
+        (&["h.x"], "f", first),
+        (&["h", "x"], "f", second),
+        (&["h/x"], "y", first),
+        (&["h"], "x/y", second),
+        (&["|h.x|"], "f", second),
+        (&["h", ""], "f", first),
+    ] {
+        interp
+            .register_primitive(library, name, spec(f, Arity::Min(0), PrimClass::Leaf))
+            .unwrap();
+    }
+    let show = |program: &str| {
+        let answer = interp.eval_program(program).unwrap();
+        interp.display_tagged(&answer)
+    };
+    let built_in = "(import (scheme base) (scheme eval) (scheme repl))
+        (list (eval '(+ 1 2) (environment '(scheme base)))
+              (apply car '((7 8)))
+              (map car '((7) (8)))
+              (eval '(+ 1 2) (interaction-environment)))";
+    assert_eq!(show(built_in), "(3 7 (7 8) 3)");
+    let hosts = "(import (scheme base)
+                (prefix (scheme.eval) e:) (prefix (scheme.base) b:)
+                (prefix (patina.internal eval) i:)
+                (prefix (h.x) one:) (prefix (h x) two:)
+                (prefix (h/x) three:) (prefix (h) four:)
+                (prefix (|\\x7c;h.x\\x7c;|) five:) (prefix (h ||) six:))
+        (list (e:environment) (b:car) (i:interaction-environment)
+              (one:f) (two:f) (three:y) (four:x/y) (five:f) (six:f))";
+    assert_eq!(show(hosts), "(1 1 1 1 2 1 2 2 1)");
+}
+
+#[test]
+fn libraries_whose_names_read_alike_are_told_apart() {
+    libraries_alike(vm_interpreter());
+    libraries_alike(tree_walker_interpreter());
+}
+
 fn a_later_registration<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) -> String {
     interp
         .register_primitive(
