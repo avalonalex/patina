@@ -153,6 +153,8 @@ expand.scm: a macro has written this form, and
     gallery a-name-that-is-used-twice
 expand.scm: a macro has the type
     form
+expand.scm: a typed form defines
+    careful
 expand.scm: this is a type already, so the variable needs another name:
     twice
 expand.scm: a macro has a

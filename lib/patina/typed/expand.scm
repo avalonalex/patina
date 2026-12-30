@@ -429,6 +429,9 @@
         ((and (pair? t) (eq? '-> (spelled (car t)))) (cons '-> (procedure (cdr t) bound)))
         ((pair? t) (each part t))
         ((and (identifier? t) (memq (spelled t) bound)) (spelled t))
+        ((and (symbol? t) (in-a-definition?) (assq t standard-types) (hidden-behind? t env))
+         (only-the-standard! t)
+         t)
         ((or (made-for-all t env) (made-behind t env))
          => (lambda (b)
               (if (macro? (second b)) (wrong (list (code t) "is a macro, and not a type")))
@@ -436,6 +439,10 @@
         ((alias? t)                     ; it means what it means where the macro stands
          (let ((m (meaning t env)) (x (spelled t)))
            (cond ((standard-name? m) x)
+                 ((and (in-a-definition?) (assq x standard-types)
+                       (any? (lambda (v) (eq? m (cdr v))) private-variables))
+                  (only-the-standard! x)
+                  x)
                  ((not (memq m nothing-there)) m)
                  ((or (memq x words-in-types) (assq x standard-types)) x)
                  (else (wrong (list "a macro has the type" (code x) "in its template, and the library"
@@ -452,6 +459,23 @@
                             (and (eq? 'behind (frame-outside f)) (not (memq t words-in-types))))
                       b)))
              env)))
+;; In the definition of a type nothing but another type hides one of the standard.  But if the program has a type
+;; of this name itself, then the name stands for that one here, and when the form runs it does not.
+(define in-a-definition? (make-parameter #f))
+(define only-standard '())              ; the names of types for which this was so
+(define (hidden-behind? t env)          ; by a variable or a macro
+  (let ((b (made-behind t env))) (and b (not (memq (second b) types-behind)))))
+(define (only-the-standard! x)
+  (set! only-standard (cons x only-standard))
+  (not-both! x))
+(define (note-type! x)                  ; x: as others know it
+  (set! types-behind (cons x types-behind))
+  (not-both! x))
+(define (not-both! x)
+  (if (and (memq x only-standard) (memq x types-behind))
+      (wrong (list "a typed form defines" (code x) "for itself and means the standard type of this name, and"
+                   "the program has a type" (code x) "too")
+             "give one of them another name")))
 (define (no-types! letters env)         ; of these, see `with-variables`
   (for-each (lambda (x)
               (let ((b (made-behind x env)))
@@ -552,6 +576,8 @@
                           (reserve! (car b) line)))))
               (frame-names inner))
     (for-each (lambda (b)
+                (if (and (symbol? (car b)) (symbol? (second b)) (not (memq (second b) types-behind)))
+                    (set! private-variables (cons (cons (car b) (second b)) private-variables)))
                 (if (symbol? (second b))    ; made: has a macro done it that stands in this form?
                     (let ((made (not (eq? (or (fourth b) '()) (uses)))))
                       (set-frame-names! f (cons (list (second b) (second b) (third b) made) (frame-names f)))))
@@ -574,6 +600,9 @@
                 (cond ((not (pair? form)) '()) ((eq? 'begin (car form)) (lines-in (cdr form)))
                       ((eq? ': (car form)) (list form)) (else '())))
               forms))
+(define private-variables '())          ; ((name . its variable in the body) ...), see `look-as`
+(define (private-variables-of name)
+  (map cdr (filter (lambda (v) (eq? name (car v))) private-variables)))
 (define types-behind '())               ; what names in such a form mean: those of types,
 (define believed-behind '())            ; and those of which it only believes something
 ;; What comes after the word, again.  Each of these defines its names, and gives a thunk.
@@ -617,14 +646,15 @@
          (lambda (l env)
            (let* ((head (first l)) (x (if (pair? head) (car head) head)))
              (define! x #f env)
-             (set! types-behind (cons (just-defined x env) types-behind))
+             (note-type! (just-defined x env))
              (if (pair? head) (own-letters! (cdr head) (cdr l)))
              (lambda ()
                (let ((x (as-variable x env)))
-                 (cons 'define-type
-                       (if (pair? head)
-                           (cons (cons x (as-data (cdr head))) (as-type-for (cdr head) (cdr l) env))
-                           (cons x (as-type (cdr l) env)))))))))
+                 (parameterize ((in-a-definition? #t))
+                   (cons 'define-type
+                         (if (pair? head)
+                             (cons (cons x (as-data (cdr head))) (as-type-for (cdr head) (cdr l) env))
+                             (cons x (as-type (cdr l) env))))))))))
    (list 'define-record-type            ; name (maker field ...) test (field reader modifier) ...
          (lambda (l env)
            (let ((maker (second l)) (fields (list-tail l 3)))
@@ -632,7 +662,7 @@
                  (wrong "a macro makes two fields here that have one name: chibi mixes them up"))
              (define-all! (append (list (first l) (car maker) (third l)) (append-map cdr fields))
                           env)
-             (set! types-behind (cons (just-defined (first l) env) types-behind))
+             (note-type! (just-defined (first l) env))
              (lambda ()
                (append (list 'define-record-type (as-variable (first l) env)
                              (cons (as-variable (car maker) env) (as-data (cdr maker)))
@@ -715,6 +745,7 @@
 (define (expand-program forms see!)
   (set! forms-seen 0) (set! names-made names-of-others) (set! macro-steps-of-all 0) (set! origins '())
   (set! reserved '()) (set! hidden '()) (set! only-believed '()) (set! guarded-in-files '())
+  (set! private-variables '()) (set! only-standard '())
   (set! types-behind '()) (set! believed-behind '()) (set! believed-here '()) (set! asked-in-types '()) (set! computed-here '())
   (set! proved '()) (set! names-behind '()) (set! guards-near? #f)
   (set! called '()) (set! empty '()) (set! assigned '()) (set! first-that-runs #f)

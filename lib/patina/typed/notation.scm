@@ -80,7 +80,7 @@
 ;; name of a type: nobody could say which of the two is meant there.
 (define (with-variables xs ids names)
   (define (check x)
-    (let ((known (type-named x names)))
+    (let ((known (or (type-named x names) (type-named x standard-types))))    ; a variable can hide it
       (if (and known (not (tagged? (second known) 'var)))
           (wrong x "this is a type already, so the variable needs another name:"))))
   (for-each check xs)
