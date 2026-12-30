@@ -105,6 +105,45 @@
                                         ; form uses it, and #f if there is no guard
   (object thing-object set-thing-object!))      ; what conditions call this value, or #f
 (define known '())
+;; What a form defined when it ran before.  In a procedure that calls itself, one run of a form can stand
+;; inside the time of another one, which goes on afterwards; and what a run has made can be kept.  Those
+;; are other variables than the ones of now, so only `use` looks here, for a value that nobody else has.
+;; These values are not kept by that, see `hold` in marks.sld: what is here has neither the value nor its
+;; variable, and what is behind a guard is there as long as the guard is.  A number is #(value thing).
+(define of-earlier-runs '())
+(define records-of-earlier-runs '())    ; the same as `records-known`
+(define new-since 0)                    ; so that the lists are not cut each time
+(define (hold-value v x) (if (simple? v) (vector v x) (hold v x)))
+(define (held-now h)                    ; (value . x), or #f if the value is gone
+  (if (vector? h) (cons (vector-ref h 0) (vector-ref h 1)) (held h)))
+(define (copy-of k value door)
+  (make-thing (thing-name k) (thing-kind k) (thing-type k) (thing-rule k) (thing-new? k) (thing-late? k) #f
+              (thing-text k) value (thing-relied? k) door (thing-object k)))
+(define (keep-for-use! k)               ; if it has a value; and if not yet, then `remember!` does this
+  (define d (thing-door k))
+  (if (and (pair? (thing-value k)) (not (assigned? k)))
+      (begin
+        (set! of-earlier-runs
+              (cons (hold-value (car (thing-value k))
+                                (copy-of k '() (and d (if (pair? (cdr d)) (list (hold-value (second d) #f)) (list #f)))))
+                    of-earlier-runs))
+        (let-go!))))
+(define (let-go!)                       ; of what is gone; and the last ten thousand are enough
+  (set! new-since (+ 1 new-since))
+  (if (> new-since 100)
+      (begin
+        (set! of-earlier-runs (first-ones (filter held-now of-earlier-runs) 10000))
+        (set! records-of-earlier-runs (first-ones records-of-earlier-runs 10000))
+        (set! new-since 0))))
+(define (from-earlier-runs this-one?)   ; the things of these, with their values
+  (let next ((l of-earlier-runs))
+    (let ((h (and (pair? l) (held-now (car l)))))
+      (cond ((null? l) '())
+            ((and h (this-one? (cdr h) (car h)))
+             (let* ((d (thing-door (cdr h))) (b (and d (car d) (held-now (car d)))))
+               (cons (copy-of (cdr h) (list (car h)) (and d (if b (list #f (car b) (car h)) (list #f)))) (next (cdr l)))))
+            (else (next (cdr l)))))))
+(define (earlier-with v) (from-earlier-runs (lambda (k value) (same-value? v value))))
 ;; The forms that have been accepted and have not come to their end: (text uses names things), where
 ;; uses says how many times it is running, and names are those that mean something of standard Scheme
 ;; until the form defines them.  A form that is left by an error stays here.
@@ -191,7 +230,7 @@
     (let ((fine?
            (listen
             (lambda ()
-              (let* ((found (map-in-order (lambda (u) (cons (car u) (used-thing u))) used))
+              (let* ((found (used-things used))
                      (sc (look-at-program (told-apart text marks (map car used) (map car (or exports '())))
                                                (lambda ()
                                                  (let ((l (filter (lambda (f) (thing-door (cdr f))) found)))
@@ -229,8 +268,12 @@
                                                    (note-replaced! (thing-rule k))))
                                    known))
                        things)
-             ;; If this form has run before, as one in a procedure can, then that is forgotten.  But a
+             ;; If this form has run before, as one in a procedure can, then nobody relies on that.  But a
              ;; variable of then can still be there, and get other values: its name stays.
+             (for-each (lambda (k) (if (eq? text (thing-text k)) (keep-for-use! k))) known)
+             (let ((those (filter (lambda (r) (eq? text (car r))) records-known)))
+               (set! records-of-earlier-runs (append those records-of-earlier-runs))
+               (if (pair? those) (let-go!)))
              (set! known (append uses things
                                  (map (lambda (x) (make-thing x 'assigned 'any #f #f #f #f text '() #f #f #f))
                                       (once-each-item
@@ -307,7 +350,8 @@
               (let ((n (assq (thing-name k) names)))
                 (cond ((and n (thing-thunk k))
                        (set-thing-thunk! k (cdr n)) (now-has! k (values-now (cdr n))))
-                      ((and (belief? k) (thing-thunk k)) (now-has! k (values-now (thing-thunk k)))))))
+                      ((and (belief? k) (thing-thunk k)) (now-has! k (values-now (thing-thunk k))))))
+              (if (not (memq k known)) (keep-for-use! k)))      ; it has run again before it came to its end
             things)
   ;; The macro sees no definition that another macro writes.  If one is the last thing in the form,
   ;; then it comes after this, and what it runs can have others checked.  So this form has no end.
@@ -320,7 +364,11 @@
                         running))))
 (define (now-has! k value)              ; a continuation can come back, and then it is another value
   (if (and (pair? (thing-value k)) (not (and (pair? value) (same-value? (car (thing-value k)) (car value)))))
-      (set-thing-object! k #f))
+      (let ((o (thing-object k)))
+        (set-thing-object! k #f)
+        (for-each (lambda (h)
+                    (let ((k (held-now h))) (if (and o k (eqv? o (thing-object (cdr k)))) (set-thing-object! (cdr k) #f))))
+                  of-earlier-runs)))
   (set-thing-value! k value))
 (define (values-now thunk)              ; none, if it has none yet
   (if thunk
@@ -331,7 +379,29 @@
 (define (same-value? a b)               ; in Gauche +nan.0 is not even the same as itself
   (or (eqv? a b) (and (real? a) (real? b) (not (= a a)) (not (= b b)))))
 
-;;; (use x)
+;;; (use x ...), and this is ((x . thing) ...).  A number can be the value of a variable in two runs of a
+;;; form.  Then it is the one that the other things here speak of, or that speaks of them.
+(define (used-things used)
+  (define found (map-in-order (lambda (u) (cons (car u) (used-thing u))) used))
+  (define (is-here? o) (any? (lambda (f) (eqv? o (thing-object (cdr f)))) found))
+  (define speaks-of-others?
+    (any? (lambda (f) (not (every? is-here? (objects-in (list (thing-type (cdr f))))))) found))
+  (define (value-of f) (car (values-now (cdr (assq (car f) used)))))
+  (define (of-one-place? f) (not (simple? (value-of f))))
+  (define (goes-with? k sure)
+    (define (speaks-of? k other) (and (thing-object other) (memv (thing-object other) (objects-in (list (thing-type k))))))
+    (any? (lambda (f) (or (speaks-of? k (cdr f)) (speaks-of? (cdr f) k))) sure))
+  (define (better f sure)               ; (x . thing), or #f
+    (any? (lambda (k)
+            (and (eq? 'value (thing-kind k)) (eq? (car f) (thing-name k)) (pair? (thing-value k)) (not (unsaid? k))
+                 (same-value? (car (thing-value k)) (value-of f))
+                 (goes-with? k sure) (cons (car f) k)))
+          (append known (earlier-with (value-of f)))))
+  (let next ((sure (filter of-one-place? found)))
+    (define (new f) (and (not (assq (car f) sure)) (better f sure)))
+    (cond ((not speaks-of-others?) found)
+          ((any? new found) => (lambda (f) (next (cons f sure))))
+          (else (map (lambda (f) (or (assq (car f) sure) f)) found)))))
 (define (used-thing u)
   (let* ((x (car u)) (now (values-now (cdr u))))
     (define (has-this-value? k)
@@ -350,7 +420,8 @@
           (wrong (list "a typed form defines a" (code x) "that gets other values, in a macro or in a"
                        "procedure that ran twice, and I cannot see whether this is that one:"
                        "define a procedure there that gives its value")))
-      (let* ((ks (filter has-this-value? known))
+      (let* ((ks (let ((those (filter has-this-value? known)))
+                   (if (null? those) (filter has-this-value? (earlier-with (car now))) those)))
              (checked (filter (lambda (k) (not (belief? k))) ks)))
         (cond ((any? (lambda (k) (and (assigned? k) (called-x? k))) ks)
                (wrong (list (code x) "gets other values, and only the form that defines it sees when:"
@@ -561,7 +632,8 @@
     (cond ((assoc key records)
            => (lambda (r) (and (assq (cdr r) defined) (let ((f (later (cdr r)))) (lambda (v) ((f) v))))))
           ((pair? finders) car)         ; in a file: where it comes from is not looked at
-          (else (any? (lambda (r) (and (equal? key (second r)) (cddr r))) records-known))))
+          (else (any? (lambda (r) (and (equal? key (second r)) (cddr r)))
+                      (append records-known records-of-earlier-runs)))))
   (define (value-of-test o)             ; o: its number, or a name of standard Scheme
     (let* ((s (cond ((assv o sources) => cdr) (else #f))) (x (and s (name-of (source-name s)))))
       (cond ((not s) (let ((test (assq o standard-tests))) (and test (lambda () (cdr test)))))
@@ -569,7 +641,7 @@
             ((eq? home-now (source-home s)) (and x (assq x defined) (later x)))
             (else (any? (lambda (k) (and (eq? s (source-of-rule (thing-rule k))) (pair? (thing-value k))
                                          (lambda () (car (thing-value k)))))
-                        known)))))
+                        (append known (from-earlier-runs (lambda (k v) (eq? s (source-of-rule (thing-rule k)))))))))))
   (define (value-of o) (if (or (symbol? o) (assv o sources)) (value-of-test o) (value-of-variable o)))
   (define (value-of-variable o)         ; a thunk for what a variable holds, or #f
     (let* ((b (any? (lambda (b) (and (memq (second b) '(variable object))
@@ -619,6 +691,6 @@
 (define (behind v)                      ; what is behind this guard, or v
   (let ((k (and (procedure? v)
                 (any? (lambda (k) (let ((d (thing-door k))) (and d (pair? (cdr d)) (eq? v (third d)) k)))
-                      known))))
+                      (append known (earlier-with v))))))
     (if k (second (thing-door k)) v)))
 (define (guarded? . vs) (any? (lambda (v) (not (eq? v (behind v)))) vs))

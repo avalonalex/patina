@@ -1681,10 +1681,9 @@ in look.scm
 A continuation comes back and gives a variable another value, and what a type said of the old value is taken
 for a word about the new one.
 in known.scm
--       (set-thing-object! k #f))
--   (set-thing-value! k value))
-+       #f)
-+   (set-thing-value! k value))
+-       (let ((o (thing-object k)))
+-         (set-thing-object! k #f)
++       (let ((o (thing-object k)))
 (import (scheme base) (patina typed))
 (define back #f)
 (define times 0)
@@ -1922,3 +1921,42 @@ in steady.scm
 (typed (use small? tiny?)
   (: f (-> Integer Integer)) (define (f n) (if (small? n) (if (tiny? n) 1 (car '())) 0))
   (write (f 2)))
+
+# a-number-of-another-run
+A form has run twice, and each time `k` is another number. `h` says that it means the first one, and so somebody takes that for the one that is used.
+in known.scm
+-                  (same-value? (car (thing-value k)) (value-of f))
+-                  (goes-with? k sure) (cons (car f) k)))
+-           (append known (earlier-with (value-of f)))))
++                  (goes-with? k sure) (cons (car f) k)))
++           (append known (from-earlier-runs (lambda (k v) #t)))))
+(import (scheme base) (scheme write) (patina typed))
+(define (p n other)
+  (typed (believe n Integer) (: k Integer) (define k n)
+    (: h (-> (i : Integer where (< i k)) Integer)) (define (h i) (if (< i k) i (car '()))))
+  (define r (if (< n 7) (p (+ n 1) h) 0))
+  (define mine (if other other h))
+  (typed (use k mine) (: g (-> Integer)) (define (g) (mine (- k 1))))
+  (g))
+(write (p 5 #f))
+
+# it-is-another-value-in-an-earlier-run
+The form runs again, and then a continuation goes back into the first time, where v gets another value. What is remembered of the first time still says that h asks for the v of before.
+in known.scm
+- (if (and o k (eqv? o (thing-object (cdr k)))) (set-thing-object! (cdr k) #f))
++ (if #f #f)
+(import (scheme base) (scheme write) (patina typed))
+(define back #f) (define times 0) (define kept #f)
+(define (ask) (call/cc (lambda (k) (if (not back) (set! back k)) 9)))
+(define (p again?)
+  (typed (believe ask (-> Natural)) (: v (Vectorof Integer)) (define v (make-vector (ask) 1))
+    (: h (-> (i : Natural where (< i (vector-length v))) Integer)) (define (h i) (vector-ref v i)))
+  (if (not kept) (set! kept (list v h)))
+  (if again?
+      (begin
+        (set! times (+ times 1))
+        (if (= times 1) (begin (p #f) (back 2)))
+        (let ((old-v (car kept)) (old-h (cadr kept)))
+          (typed (use old-v old-h) (: g (-> Integer)) (define (g) (if (< 8 (vector-length old-v)) (old-h 8) 0)))
+          (g)))))
+(write (p #t))

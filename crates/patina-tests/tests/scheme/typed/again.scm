@@ -13,6 +13,7 @@
 (for-each (lambda (form) (eval form here))
           '((import (scheme base)) (import (scheme write)) (import (patina typed))
             (import (prefix (only (scheme base) vector-fill!) base:))
+            (import (prefix (only (patina typed marks) hold held) weak:))
             (import (prefix (only (islands one) total) one:))))
 (define (as-text x) (let ((out (open-output-string))) (write x out) (get-output-string out)))
 (define (not-of-chibi? line)            ; which says this if a definition comes after an expression
@@ -1229,5 +1230,108 @@
   (gives (1 2 3) (typed (use small-20 tiny-20) (: g-20 (-> Integer Integer))
                          (define (g-20 n) (if (small-20 n) (if (tiny-20 n) 1 2) 3))
                          (list (g-20 0) (g-20 2) (g-20 5)))))
+
+;; One run of a procedure can stand inside the time of another one.  Both have checked the same forms, and each
+;; goes on with its own variables.
+(test-group "a form that has run again before others use what it made"                 ; #1461
+  (gives (1 1)
+    (begin (define (p-61) (typed (: v-61 Integer) (define v-61 0) (: g-61 (-> Integer)) (define (g-61) (+ 1 v-61))) (g-61))
+           (list (p-61) (p-61))))
+  (gives 2
+    (begin
+      (define (p-61 n)
+        (typed (: h-61 (-> Integer)) (define (h-61) 1))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use h-61) (: g-61 (-> Integer)) (define (g-61) (+ 1 (h-61))))
+        (g-61))
+      (p-61 1)))
+  (gives (4 3 2 1)                      ; h-61 has a variable in it, and so is another one each time
+    (begin
+      (define (p-61 n)
+        (typed (believe n Integer) (: h-61 (-> Integer)) (define (h-61) n))
+        (define r (if (> n 0) (p-61 (- n 1)) '()))
+        (typed (use h-61) (: g-61 (-> Integer)) (define (g-61) (+ 1 (h-61))))
+        (cons (g-61) r))
+      (p-61 3)))
+  (gives 1                              ; what a run has made can be kept
+    (begin
+      (define (made-61 l)
+        (typed (believe l (Listof Integer))
+               (: h-61 (-> Integer)) (define h-61 (if (pair? l) (lambda () (car l)) (lambda () 0))))
+        h-61)
+      (define one-61 (made-61 '(1))) (define none-61 (made-61 '()))
+      (typed (use one-61) (one-61))))
+  (gives 18                             ; the same with a record type, which is another one each time
+    (begin
+      (define (p-61 n)
+        (typed (: mk-61 (-> Integer r-61)) (define-record-type r-61 (mk-61 v) r-61? (v v-61))
+               (: one-61 r-61) (define one-61 (mk-61 5)))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use one-61 v-61) (: g-61 (-> Integer)) (define (g-61) (+ 1 (v-61 one-61))))
+        (+ r (g-61)))
+      (p-61 2)))
+  (gives 9                              ; and with guards, that ask what is a record, or ask a test
+    (begin
+      (define (p-61 n)
+        (typed (export mk-61 v-61 low-61? h-61) (: mk-61 (-> Integer r-61)) (define-record-type r-61 (mk-61 v) r-61? (v v-61))
+               (: low-61? (-> Integer Boolean)) (define (low-61? n) (< n 9))
+               (: h-61 (-> (n : Integer where (low-61? n)) Integer)) (define (h-61 n) (+ n 1)))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use mk-61 v-61 low-61? h-61) (export g-61)
+               (: g-61 (-> (n : Integer where (low-61? n)) Integer)) (define (g-61 n) (v-61 (mk-61 (h-61 n)))))
+        (+ r (g-61 2)))
+      (p-61 2)))
+  (gives 4                              ; k-61 is 5 each time, and h-61 says which one it means
+    (begin
+      (define (p-61 n)
+        (typed (: k-61 Integer) (define k-61 5)
+               (: h-61 (-> (i : Integer where (< i k-61)) Integer)) (define (h-61 i) i))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use k-61 h-61) (: g-61 (-> Integer)) (define (g-61) (h-61 (- k-61 1))))
+        (g-61))
+      (p-61 2)))
+  ;; here the inner run gets h-62 of the outer one, and its own k-62 is less
+  (says-in ("g-62: in (mine (- k-62 1))" "   I cannot see that (<= k-62 k-62)" "   it is not so if (= k-62 -1) and (= k-62 0)")
+    (begin
+      (define (p-62 n other)
+        (typed (believe n Integer) (: k-62 Integer) (define k-62 n)
+               (: h-62 (-> (i : Integer where (< i k-62)) Integer)) (define (h-62 i) (if (< i k-62) i (car '()))))
+        (define r (if (< n 7) (p-62 (+ n 1) h-62) 0))
+        (define mine (if other other h-62))
+        (typed (use k-62 mine) (: g-62 (-> Integer)) (define (g-62) (mine (- k-62 1))))
+        (g-62))
+      (p-62 5 #f)))
+  (says-in ("g-61: in (+ 1 (h-61))" "   (h-61) is String and has to be Number")
+    (begin
+      (define (p-61 n)
+        (typed (believe n Integer) (: h-61 (-> String)) (define (h-61) (number->string n)))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use h-61) (: g-61 (-> Integer)) (define (g-61) (+ 1 (h-61))))
+        (g-61))
+      (p-61 1))))
+
+;; What nobody has any more is not kept for that.  Some systems leave a few of them for later.
+(test-group "the values of earlier runs do not stay"                                  ; #1461
+  (gives #t
+    (begin
+      (define made-63 '())
+      (define (p-63)
+        (typed (: v-63 (Vectorof Integer)) (define v-63 (make-vector 40000 1))
+               (: size-63 (-> Integer)) (define (size-63) (vector-length v-63)))
+        (set! made-63 (cons (weak:hold v-63 (size-63)) made-63)))
+      (let next ((i 0)) (if (< i 120) (begin (p-63) (next (+ i 1)))))
+      (let next ((l made-63) (n 0)) (if (null? l) (< n 60) (next (cdr l) (if (weak:held (car l)) (+ n 1) n))))))
+  (gives #t                             ; the same with a guard, that has the procedure behind it
+    (begin
+      (define made-64 '())
+      (define (p-64 out)
+        (typed (export size-64) (believe out (-> (Vectorof Integer) Void))
+               (: v-64 (Vectorof Integer)) (define v-64 (make-vector 40000 1))
+               (: size-64 (-> Integer Integer)) (define (size-64 n) (+ n (vector-length v-64)))
+               (out v-64))
+        (size-64 1))
+      (let next ((i 0))
+        (if (< i 120) (begin (p-64 (lambda (v) (set! made-64 (cons (weak:hold v i) made-64)))) (next (+ i 1)))))
+      (let next ((l made-64) (n 0)) (if (null? l) (< n 60) (next (cdr l) (if (weak:held (car l)) (+ n 1) n)))))))
 
 (test-end "typed-again")

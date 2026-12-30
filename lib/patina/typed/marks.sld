@@ -9,8 +9,10 @@
 ;;
 ;; No macro of standard Scheme can do that for a long text in a reasonable time.  So each system has its
 ;; own way, and one that is not named here takes two such names for one.
+;;
+;; Two more things that each system does in its own way are below: `names-inside`, and `hold` (#1461).
 (define-library (patina typed marks)
-  (export marks-in names-inside)
+  (export marks-in names-inside hold held)
   (cond-expand
     (patina
      (import (rename (only (patina internal syntax) %identifier-marks) (%identifier-marks marks-in))))
@@ -74,4 +76,25 @@
          (syntax-rules () ((_ x ...) (not-at-the-top (current-module) '(x ...)))))))
     (else
      (import (scheme base))
-     (begin (define-syntax names-inside (syntax-rules () ((_ x ...) '())))))))
+     (begin (define-syntax names-inside (syntax-rules () ((_ x ...) '()))))))
+  ;; (hold v x) does not keep v, and (held h) is (v . x), or #f if v is gone.  x may not mention v.  And v is
+  ;; no number, and nothing else that can be in two places.  Other systems hold nothing.
+  ;; Why is x not in the ephemeron?  In chibi 0.12 it is lost there while v is still used, and then another
+  ;; object is in its place.  And in Gauche an ephemeron keeps v; a weak vector does not.
+  (cond-expand
+    (gauche
+     (import (only (gauche base) make-weak-vector weak-vector-ref weak-vector-set!))
+     (begin
+       (define (weak v) (let ((w (make-weak-vector 1))) (weak-vector-set! w 0 v) w))
+       (define (value-in w) (weak-vector-ref w 0 #f))))
+    ((or patina chibi)
+     (import (scheme base) (srfi 124))
+     (begin
+       (define (weak v) (make-ephemeron v #f))
+       (define (value-in e) (let ((v (ephemeron-key e))) (and (not (ephemeron-broken? e)) v)))))
+    (else
+     (import (scheme base))
+     (begin (define (weak v) #f) (define (value-in w) #f))))
+  (begin
+    (define (hold v x) (cons (weak v) x))
+    (define (held h) (let ((v (value-in (car h)))) (and v (cons v (cdr h)))))))
