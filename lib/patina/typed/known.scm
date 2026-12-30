@@ -214,7 +214,7 @@
 ;;; the top of the program, if the system can say that.  used, defined and exports: ((name . thunk) ...), and home is
 ;;; for `libraries`.  exports is #f if others see all that is defined; if not, then defined has thunks only for what
 ;;; the form believes.
-(define (accepted text marks names used inside defined exports home)
+(define (accepted text marks names used inside own defined exports home)
   (define things '())                   ; what it defines
   (define uses '())                     ; and what it uses of others
   (define standard '())
@@ -253,6 +253,7 @@
                       (set! replaced (filter standard-until-now?
                                              (map thing-name (filter (lambda (k) (not (belief? k)))
                                                                      things))))
+                      (set! new-here (if (runs-first? own) things '()))
                       (for-each may-be-defined! things)
                       (for-each (lambda (r) (may-be-used! (append uses things) standard r text))
                                 running)))))
@@ -264,7 +265,7 @@
            (let ((old (assq text running)))
              (for-each (lambda (new)
                          (for-each (lambda (k) (if (and (not (belief? new)) (not (belief? k))
-                                                        (same-variable? k (thing-name new) (thing-thunk new)))
+                                                        (is-variable-of? k new))
                                                    (note-replaced! (thing-rule k))))
                                    known))
                        things)
@@ -483,8 +484,7 @@
        ;; values: what comes first is new while the rest is still old, and something can be called.  If
        ;; the form has not come to its end nobody knows which values it had.  But a new variable has none.
        ;; A procedure that was read has this very text again, and all that the form uses of others is
-       ;; still good for what was found in it.  A constant is the very same again, and in Gauche a
-       ;; variable of a body can hold it before the definition has run.
+       ;; still good for what was found in it.  A constant is the very same again.
        (not (same-constant? k new))
        (not (and (eq? (thing-text k) (thing-text new))
                  (or (was-read? k)
@@ -500,7 +500,7 @@
           (define x (list now))
           now)))
 (define (has-a-value? k new)
-  (let ((now (values-now (thing-thunk new))))
+  (let ((now (if (has-it-early? new) '() (values-now (thing-thunk new)))))
     (if (null? now)
         ;; nobody can see what a macro has defined
         (and (not (thing-thunk new)) (pair? kept-in-a-form) (not (eq? 'macro (thing-kind new))))
@@ -513,7 +513,7 @@
 (define (asked-for? k)                  ; by a type, or by a test that a type asks for
   (let ((s (source-of-rule (thing-rule k)))) (and s (source-asked? s))))
 (define (in-use? k new)
-  (and (thing-relied? k) (same-variable? k (thing-name new) (thing-thunk new))))
+  (and (thing-relied? k) (is-variable-of? k new)))
 (define (may-be-defined! new)
   (define (from-others? k) (not (eq? (thing-text k) (thing-text new))))
   (define (used? k) (and (from-others? k) (in-use? k new)))
@@ -587,6 +587,23 @@
              (cond ((and (pair? a) (pair? b)) (same-value? (car a) (car b)))
                    ((pair? b) (and empty-at-first? (not (or (pair? (thing-value k)) (eq? 'inside (thing-value k))))))
                    (else (null? a)))))))
+;; Is k the variable that this form defines as new?  In Gauche a variable of a body can hold its value before
+;; the definition has run: with (define k n) it is only another name for n, and with (define k (* 2 3)) it is 6
+;; from the start.  So there it can look like the k of another procedure, or like that of the last call.  But
+;; when its form runs for the first time in this body, it is new.  Once the form runs, that is no answer any more:
+;; then it can have been used, and if a continuation gives n another value, k has that at once.
+(define (is-variable-of? k new)
+  (and (same-variable? k (thing-name new) (thing-thunk new))
+       (not (and (has-it-early? new) (thing-thunk k) (not (null? (thing-value k)))))))
+(define new-here '())                   ; what this form defines, if it runs for the first time in a body
+(define (has-it-early? new)
+  (and (memq new new-here)
+       (let ((now (values-now (thing-thunk new)))) (and (pair? now) (not (memv (car now) seems-empty))))))
+;; own: a thunk for a variable that `typed` itself defines there, or #f.  It has a list when the form has been
+;; accepted.  Before that nobody can say what it is at the top of a program, and in a body it is undefined.
+;; Only Gauche is asked.
+(define (runs-first? own)
+  (let ((now (values-now own))) (and (pair? now) (not (pair? (car now))))))
 ;; The form with this text uses the thing k as x.  From now on x has to stay what it is.  It can be
 ;; another variable than the one that was defined, after an import for example, and later the two can
 ;; have different values.  So it is a thing of its own.  (Types are gone when a program runs.)
