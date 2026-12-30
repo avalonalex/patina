@@ -112,7 +112,7 @@ const SUITE: &[(&str, i64)] = &[
     ("data/flonum-identity.scm", 25),
     ("data/list-copy.scm", 43),
     ("data/lists.scm", 85),
-    ("data/numeric-operations.scm", 182),
+    ("data/numeric-operations.scm", 188),
     ("data/numeric-predicates.scm", 93),
     ("data/predicates.scm", 62),
     ("data/rationals.scm", 38),
