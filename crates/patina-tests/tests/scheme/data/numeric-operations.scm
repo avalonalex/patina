@@ -1201,6 +1201,40 @@
         (near? (sqrt (/ 1 (+ 1 (expt 10 320)))) 1e-160)
         (near? (imag-part (sqrt (/ -1 (+ googols 1)))) 1e-200)))
 
+;; The formula divides by c² + d², which is 0 or an infinity here (#1526).
+(define (over a b c d) (/ (make-rectangular a b) (make-rectangular c d)))
+(test-equal "division by a very large or a very small complex number"
+  '(#t #t #t #t #t #t)
+  (list (parts-near? (/ 1. (make-rectangular 1e-200 1e-200)) 5e199 -5e199)
+        (parts-near? (/ (make-rectangular 1e200 1e200)) 5e-201 -5e-201)
+        (= (over 1e200 1e200 1e200 1e200) 1) (= (over 1e-200 1e-200 1e-200 1e-200) 1)
+        (parts-near? (over 3e-200 4e-200 1e-200 2e-200) 2.2 -.4)
+        (parts-near? (/ -1 (make-rectangular 0. 1e-200)) 0 1e200)))
+(test-equal "division where only one of the products is out of range"
+  '(#t #t #t #t)
+  (let ((least (inexact (expt 2 -1074))))
+    (list (parts-near? (over 1e-100 2e-250 1e-100 1e-250) 1 1e-150)
+          (parts-near? (over 1.5e308 1.5e308 1.5e308 -1.5e308) 0 1)
+          (parts-near? (/ 1e308 (make-rectangular 1e-160 1e154)) 1e-160 -1e154)
+          (parts-near? (over least least least .5) (* 2 least) (* -2 least)))))
+(test-equal "a quotient that is itself out of range" '(+inf.0 -inf.0 0.)
+  (let ((large (/ 1e200 (make-rectangular 1e-200 1e-200))))
+    (list (real-part large) (imag-part large)
+          (magnitude (/ 1e-200 (make-rectangular 1e200 1e200))))))
+(test-equal "a number over an infinite complex number is zero" '(#t #t #t #t)
+  (list (= 0 (/ 1. (make-rectangular 1. +inf.0)))
+        (= 0 (over 1 2 -inf.0 +inf.0))
+        (nan? (over 1. 2. +nan.0 1e200))
+        (nan? (over +inf.0 1. +inf.0 1.))))
+(test-equal "an exact number beyond the flonums over a complex number" '(#t #t #t #t)
+  (list (parts-near? (/ googols (make-rectangular 1e200 1e200)) 5e199 -5e199)
+        (parts-near? (/ (/ 1 googols) (make-rectangular 1e-200 1e-200)) 5e-201 -5e-201)
+        (= 1 (over googols 1. googols 1.))
+        ;; Seconds, if all of its digits were worked with.
+        (let ((n (expt 3 300000))) (= 3 (over (* 3 n) 2. n 1.)))))
+(test-equal "the zero in a quotient keeps its sign" '("-0.0" "-0.0")
+  (map (lambda (d) (written (real-part (/ -1. (make-rectangular 0. d))))) '(2. 1e-200)))
+
 ;; `real?` said yes to these, and everything that wants a real number no.
 (test-equal "a number written with an exact zero as its imaginary part is real"
   '(1 1/2 -3 0 1 1. 0. #t #f #t 6 (1 2))

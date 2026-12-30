@@ -1150,55 +1150,93 @@ impl Heap {
             return Ok(self.alloc_real(f64::INFINITY));
         }
 
+        if inexact && self.is_complex(b) {
+            return self.inexact_quotient(a, b);
+        }
         let result = self.div_impl(a, b)?;
         Ok(self.apply_contagion_tagged(result, inexact))
     }
 
-    /// Divide implementation without contagion
+    /// `a / b` for a complex `b`, not zero, where one of the two is inexact.
+    ///
+    /// By the formula of `div_impl` in flonums, unless one of its products is
+    /// none: c² + d² is 0 or an infinity where `b` itself is an ordinary
+    /// number (#1526). There in whole numbers, and rounded once.
+    fn inexact_quotient(
+        &self,
+        a: TaggedValue,
+        b: TaggedValue,
+    ) -> Result<TaggedValue, NumericError> {
+        let (re, im) = self.f64_parts(a)?;
+        let (c, d) = self.f64_parts(b)?;
+        let norm = c * c + d * d;
+        let above = if self.is_complex(a) {
+            Complex64::new(re * c + im * d, im * c - re * d)
+        } else {
+            Complex64::new(re * c, -(re * d))
+        };
+        let fits = |x: f64, y: f64| {
+            // Half of the largest, for the sum of two.
+            let range = f64::MIN_POSITIVE..=f64::MAX / 2.0;
+            x == 0.0 || y == 0.0 || range.contains(&(x * y).abs())
+        };
+        if ![(re, c), (im, d), (im, c), (re, d), (c, c), (d, d)]
+            .into_iter()
+            .all(|(x, y)| fits(x, y))
+        {
+            // What has no exact value is an infinity or a NaN.
+            match (self.to_exact(a), self.to_exact(b)) {
+                (Ok(a), Ok(b)) => {
+                    let below = self.whole_parts(b)?;
+                    let ([a, b], a_denom) = self.whole_parts(a)?;
+                    let ([c, d], b_denom) = below;
+                    let norm = (&c * &c + &d * &d) * a_denom;
+                    let quotient = |part: BigInt| {
+                        BigRational::new_raw(part * &b_denom, norm.clone())
+                            .to_f64()
+                            .unwrap_or(f64::NAN)
+                    };
+                    let mut real = quotient(&a * &c + &b * &d);
+                    let imag = quotient(&b * &c - &a * &d);
+                    if real == 0.0 && above.re == 0.0 {
+                        // For its sign, which an exact zero has not.
+                        real = above.re;
+                    }
+                    return Ok(self.complex64_to_tagged(Complex64::new(real, imag)));
+                }
+                (Ok(_), Err(_)) if !self.is_numeric_nan(b) => return Ok(self.alloc_real(0.0)),
+                _ => {}
+            }
+        }
+        Ok(self.complex64_to_tagged(above / norm))
+    }
+
+    /// Both parts of an exact number over one denominator, not reduced: that
+    /// takes seconds for numbers of a million bits, where a product of them
+    /// takes milliseconds.
+    fn whole_parts(&self, a: TaggedValue) -> Result<([BigInt; 2], BigInt), NumericError> {
+        let (real, imag) = self.get_complex(a).unwrap_or((a, TaggedValue::fixnum(0)));
+        let (real, imag) = (self.to_bigrational(real)?, self.to_bigrational(imag)?);
+        let parts = [real.numer() * imag.denom(), imag.numer() * real.denom()];
+        Ok((parts, real.denom() * imag.denom()))
+    }
+
+    /// Divide implementation without contagion: a complex divisor is exact
     fn div_impl(&self, a: TaggedValue, b: TaggedValue) -> Result<TaggedValue, NumericError> {
         let a_complex = self.get_complex(a);
-        let b_complex = self.get_complex(b);
-        match (a_complex, b_complex) {
-            (Some((ar, ai)), Some((br, bi))) => {
-                // (a+bi)/(c+di) = (ac+bd)/(c²+d²) + (bc-ad)/(c²+d²)i
-                let c2 = self.mul_impl(br, br)?;
-                let d2 = self.mul_impl(bi, bi)?;
-                let denom = self.add_impl(c2, d2)?;
-                let ac = self.mul_impl(ar, br)?;
-                let bd = self.mul_impl(ai, bi)?;
-                let num_real = self.add_impl(ac, bd)?;
-                let real = self.div_impl(num_real, denom)?;
-                let bc = self.mul_impl(ai, br)?;
-                let ad = self.mul_impl(ar, bi)?;
-                let num_imag = self.sub_impl(bc, ad)?;
-                // Re-compute denom (since div_impl consumed the first one)
-                let c2b = self.mul_impl(br, br)?;
-                let d2b = self.mul_impl(bi, bi)?;
-                let denom2 = self.add_impl(c2b, d2b)?;
-                let imag = self.div_impl(num_imag, denom2)?;
-                return Ok(self.simplify_complex_tagged(real, imag));
-            }
-            (Some((ar, ai)), None) => {
-                let real = self.div_impl(ar, b)?;
-                let imag = self.div_impl(ai, b)?;
-                return Ok(self.simplify_complex_tagged(real, imag));
-            }
-            (None, Some((br, bi))) => {
-                // a / (c+di) = a(c-di) / (c²+d²)
-                let c2 = self.mul_impl(br, br)?;
-                let d2 = self.mul_impl(bi, bi)?;
-                let denom = self.add_impl(c2, d2)?;
-                let ac = self.mul_impl(a, br)?;
-                let ad = self.mul_impl(a, bi)?;
-                let neg_ad = self.neg_impl(ad)?;
-                let real = self.div_impl(ac, denom)?;
-                let c2b = self.mul_impl(br, br)?;
-                let d2b = self.mul_impl(bi, bi)?;
-                let denom2 = self.add_impl(c2b, d2b)?;
-                let imag = self.div_impl(neg_ad, denom2)?;
-                return Ok(self.simplify_complex_tagged(real, imag));
-            }
-            (None, None) => {}
+        if let Some((c, d)) = self.get_complex(b) {
+            // (a+bi)/(c+di) = (ac+bd)/(c²+d²) + (bc-ad)/(c²+d²)i
+            let (a, b) = a_complex.unwrap_or((a, TaggedValue::fixnum(0)));
+            let norm = self.add_impl(self.mul_impl(c, c)?, self.mul_impl(d, d)?)?;
+            let real = self.add_impl(self.mul_impl(a, c)?, self.mul_impl(b, d)?)?;
+            let imag = self.sub_impl(self.mul_impl(b, c)?, self.mul_impl(a, d)?)?;
+            return Ok(self
+                .simplify_complex_tagged(self.div_impl(real, norm)?, self.div_impl(imag, norm)?));
+        }
+        if let Some((real, imag)) = a_complex {
+            return Ok(
+                self.simplify_complex_tagged(self.div_impl(real, b)?, self.div_impl(imag, b)?)
+            );
         }
 
         let a_data = self.extract_num_data(a)?;
