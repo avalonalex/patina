@@ -1258,35 +1258,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn suite_log_is_read_before_scratch_is_removed() {
-        use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
-        let patina = temp.path().join("patina");
-        std::fs::write(
-            &patina,
-            r#"#!/bin/sh
-previous=
-for arg do
-    if [ "$previous" = --diagnostics-file ]; then
-        printf '%s\n' '{"protocol":"patina-diagnostics","version":1}' > "$arg"
-    fi
-    previous=$arg
-    program=$arg
-done
-pwd > "$program.scratch"
-cat > suite.log <<'LOG'
-Test begin:
-  test-name: logged failure
-  source-form: (+ 1 1)
-Test end:
-  result-kind: fail
-  actual-value: 2
-  expected-value: 3
-LOG
-printf '%s\n' '%%%% Starting test suite (Writing full log to "suite.log")' '# of failures      1'
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&patina, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A file of the repository, not one that the test writes: Linux does
+        // not run a file that is open for writing, and the child of another
+        // test can still have it open (#1547).
+        let patina = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/stand-ins/failing-suite.sh");
         let mut package = package("failure-evidence", temp.path());
         package.test_script = Some(temp.path().join("test.scm"));
         let config = RunConfig {

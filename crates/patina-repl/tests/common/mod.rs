@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// Run the patina binary with `cwd` as the working directory.
 /// Returns (stdout, stderr, success).
@@ -24,6 +24,27 @@ pub fn run_patina_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> (Stri
         String::from_utf8_lossy(&output.stderr).into_owned(),
         output.status.success(),
     )
+}
+
+/// Runs a copy of the binary that the test has just made.
+///
+/// A sibling test's fork can briefly retain the copy's writable descriptor, so
+/// Linux refuses exec with ETXTBSY until that child execs (#549, #1547). So
+/// this retries only that launch error, for at most one second; an actual child
+/// exit (including failure) is never retried.
+pub fn output_of_copied_binary(command: &mut Command) -> Output {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        match command.output() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result.expect("failed to launch copied patina binary"),
+        }
+    }
 }
 
 /// The binary, its working directory, and a scrubbed environment — the part
