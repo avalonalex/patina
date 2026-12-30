@@ -1,5 +1,5 @@
 ;; SRFI 231: continuations that come back into a procedure that builds or walks
-;; an array (#1541).
+;; an array (#1541), and the bounds of what `array-append` returns (#1544).
 ;;
 ;; The SRFI, "This SRFI and call-with-current-continuation": "It is intended
 ;; that all procedures in this library whose names do not end with an
@@ -168,5 +168,30 @@
       (array-copy (make-array (make-interval '#(3 4)) (lambda (i j) (+ (* 10 i) j))))
       (make-interval '#(3 1 2))
       (lambda (i j k) (values (- 2 i) (- 3 (* 2 k)))))))
+;; ─── The bounds of an appended array ─────────────────────────────────────────
+
+;; #1544. The SRFI: "with the lower bound of this axis set to 0", of the axis
+;; along which the arrays are joined. Its definition of `array-append` keeps the
+;; bounds of the other axes. chibi's sets them to 0 too.
+(define (bounds-and-elements array)
+  (list (interval-lower-bounds->list (array-domain array))
+        (interval-upper-bounds->list (array-domain array))
+        (array->list array)))
+(define (from lower upper) (make-array (make-interval lower upper) list))
+
+(test-equal "array-append keeps the bounds of the second axis"
+  '((0 5) (3 7) ((1 5) (1 6) (2 5) (2 6) (-1 5) (-1 6)))
+  (bounds-and-elements
+    (array-append 0 (list (from '#(1 5) '#(3 7)) (from '#(-1 5) '#(0 7))))))
+(test-equal "array-append keeps the bounds of the first axis"
+  '((-1 0) (1 3) ((-1 2) (-1 3) (-1 9) (0 2) (0 3) (0 9)))
+  (bounds-and-elements
+    (array-append 1 (list (from '#(-1 2) '#(1 4)) (from '#(-1 9) '#(1 10))))))
+;; An array may be empty along the axis.
+(test-equal "array-append of one array and of empty ones"
+  '(((0 5) (1 6) ((3 5))) ((0 5) (1 6) ((3 5))))
+  (let ((one (from '#(3 5) '#(4 6))) (none (from '#(7 5) '#(7 6))))
+    (list (bounds-and-elements (array-append 0 (list one)))
+          (bounds-and-elements (array-append 0 (list none one none))))))
 
 (test-end)

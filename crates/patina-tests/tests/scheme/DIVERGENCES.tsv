@@ -268,6 +268,9 @@ srfi/arrays.scm	chibi	array-fold-right	oracle-defect	The same as the array-copy 
 srfi/arrays.scm	chibi	array-fold-right in one dimension	oracle-defect	The same as the array-copy row of this file.
 srfi/arrays.scm	chibi	array-reduce	oracle-defect	The same as the array-copy row of this file.
 srfi/arrays.scm	chibi	interval-for-each	oracle-defect	The same as the array-copy row of this file.
+srfi/arrays.scm	chibi	array-append keeps the bounds of the second axis	oracle-defect	#1544, measured 2026-12-30: chibi 0.12 has the fault that its implementation had here: every lower bound of the result is 0. SRFI 231 sets the lower bound of the joined axis to 0, and its definition of array-append keeps the bounds of the other axes. Not filed upstream.
+srfi/arrays.scm	chibi	array-append keeps the bounds of the first axis	oracle-defect	The same as the row above.
+srfi/arrays.scm	chibi	array-append of one array and of empty ones	oracle-defect	The same as the row above.
 srfi/arrays.scm	gauche	*	incomplete	Gauche 0.9.15 does not supply (srfi 231): "cannot find srfi/231".
 srfi/bitvector.scm	chibi	*	incomplete	`(patina bitvector)` is Patina's own library — written for (srfi 231)'s u1-storage-class, which SRFI 231 expects the host to supply and SRFI 160 does not define — so no oracle has it to import. chibi reports the search path for "patina/bitvector.sld". Not a divergence in an answer: there is nothing for an oracle to answer with. chibi's equivalent is a C extension, lib/srfi/160/uvprims.c.
 srfi/bitvector.scm	gauche	*	incomplete	Same as the chibi row above: the library is Patina's own and no oracle provides it.

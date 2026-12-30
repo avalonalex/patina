@@ -18,7 +18,7 @@ its own record. One home per tree.
 | `(srfi 134)` | — | `134/ideque-stream-impl.scm` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-134/srfi-134.tgz` (Shiro Kawai and Wolfgang Corcoran-Mathe, MIT) | tarball sha256 `424f71e3ae9681e20c1c18a19985bd3a98f1c6bf7b34983ed8c611ebc0026c6b` |
 | `(srfi 144)` | — | `144.sld`, `144/144.constants.scm`, `144/144.body0.scm`, `144/144.r6rs.scm`, `144/144.body.scm`, `144/144.special.scm` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-144/srfi-144.tgz` (William D Clinger, MIT) | tarball sha256 `cb37d320088588aaf6a96c3c25addf6bec0db56a2ea10a907d8e43e16c950be1` |
 | `(srfi 159)` | — | `159.sld` and the sixteen files under `159/` | the SRFI's own distribution, `https://srfi.schemers.org/srfi-159/srfi-159.tgz`, `contrib/duy-nguyen/` (Alex Shinn; BSD-3-Clause, established as recorded below) | tarball sha256 `7cbb770787d2c437d21e853918adf74d5e3777c28b416d8eed226abc813368c1` |
-| `(srfi 231)` | chibi 0.12 | `231.sld`, `231/base.sld`, `231/base.scm`, `231/transforms.scm` | chibi-scheme's own implementation (Alex Shinn, BSD 3-Clause via chibi's `COPYING`), pinned post-edit — two local substitutions with four markers, and the edits of #1541 with eleven, below | source `~/Project/reference/chibi-scheme/lib/srfi/231/` |
+| `(srfi 231)` | chibi 0.12 | `231.sld`, `231/base.sld`, `231/base.scm`, `231/transforms.scm` | chibi-scheme's own implementation (Alex Shinn, BSD 3-Clause via chibi's `COPYING`), pinned post-edit — two local substitutions with four markers, and the edits of #1541 with eleven and of #1544 with one, below | source `~/Project/reference/chibi-scheme/lib/srfi/231/` |
 | `(srfi 165)` | — | `165.sld`, `165.scm` | the SRFI's own distribution, `https://srfi.schemers.org/srfi-165/srfi-165.tgz` (Marc Nieper-Wißkirchen, MIT, full text inline in both files) | tarball sha256 `e3bd69078fa4946e623b4e1ff554195d5dd200ab20a234663a436f735488c5fa` |
 | `(srfi 115)` | — | `115.sld`, `115.scm`, `115/boundary.sld`, `115/boundary.scm` | the SRFI's own distribution, `https://srfi.schemers.org/srfi-115/srfi-115.tgz`, `contrib/duy-nguyen/` (Alex Shinn; BSD-3-Clause, the boundary data CC0-1.0) | tarball sha256 `e8e7294adfb695518ef5ac6d59989048e2143dafbb3d87588458ab76bfe715c2` |
 | `(srfi 160)` | — | `160/base.sld`, `160/base/*.scm`, and `160/<type>.sld` + `160/<type>-impl.scm` for twelve types | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-160/srfi-160.tgz` (John Cowan, MIT); `atexpander.sh` output with two template repairs in `160/fixes.patch` (#384), see below | tarball sha256 `5e86da759a2b2060d38480813af5f9d5333c3c7df4b5cdefdc96762103f63796` |
@@ -349,6 +349,9 @@ projection. chibi's did not, and chibi 0.12 still has the fault.
   `array-decurry` filled their result while they called the getters. They take
   all the elements first. `array-copy!` and the others with a `!` are still
   other names of these.
+
+**#1544's edit** is in `array-append`. The SRFI sets the lower bound of the
+joined axis to 0 and keeps the other bounds. chibi's set all of them to 0.
 
 **Two `(chibi)` references survive, both behind a `cond-expand` Patina does
 not satisfy, and both left as upstream wrote them.** Editing dead branches

@@ -730,24 +730,22 @@
                      (dimensions-compatible? a-domain (array-domain b) axis))
                    (cdr arrays)))
     (let* ((arrays (map array-evaluated arrays)) ; PATINA LOCAL EDIT: #1541
-           (a (car arrays))
-           (a-lo (interval-lower-bounds->vector a-domain))
-           (c-lo (make-vector (interval-dimension a-domain) 0))
-           (c-hi (interval-widths a-domain)))
+           ;; PATINA LOCAL EDIT: #1544. Only the lower bound of `axis` becomes 0.
+           ;; The other axes keep the bounds that they have in `a`; upstream made
+           ;; all lower bounds 0. The loop takes `a` like the other arrays.
+           (c-lo (interval-lower-bounds->vector a-domain))
+           (c-hi (interval-upper-bounds->vector a-domain)))
+      (vector-set! c-lo axis 0)
       (vector-set! c-hi
                    axis
                    (fold (lambda (b sum)
                            (+ sum (interval-width (array-domain b) axis)))
-                         (vector-ref c-hi axis)
-                         (cdr arrays)))
+                         0
+                         arrays))
       (let* ((c-domain (make-interval c-lo c-hi))
              (c (make-specialized-array/default c-domain storage safe?)))
-        (array-assign!
-         (array-extract c (make-interval c-lo (interval-widths a-domain)))
-         (array-translate a (vector-map - a-lo)))
-        (let lp ((arrays (cdr arrays))
-                 (b-offset (- (interval-upper-bound a-domain axis)
-                              (interval-lower-bound a-domain axis))))
+        (let lp ((arrays arrays)
+                 (b-offset 0))
           (cond
            ((null? arrays)
             (if mutable? c (array-freeze! c)))
@@ -755,18 +753,16 @@
             (let* ((b (car arrays))
                    (b-domain (array-domain b))
                    (b-offset2 (+ b-offset (interval-width b-domain axis)))
-                   (b-lo (make-vector (interval-dimension b-domain) 0))
-                   (b-hi (interval-widths b-domain)))
+                   (b-lo (vector-copy c-lo))
+                   (b-hi (vector-copy c-hi)))
               (vector-set! b-lo axis b-offset)
               (vector-set! b-hi axis b-offset2)
-              (let ((dest-view (array-extract c (make-interval b-lo b-hi)))
-                    (b-trans
-                     (vector-map - (interval-lower-bounds->vector b-domain))))
-                (vector-set! b-trans axis (+ (vector-ref b-trans axis)
-                                             b-offset))
-                (array-assign! dest-view (array-translate b b-trans))
-                (lp (cdr arrays) b-offset2))
-              ))))))))
+              (array-assign!
+               (array-extract c (make-interval b-lo b-hi))
+               (array-translate
+                b
+                (vector-map - b-lo (interval-lower-bounds->vector b-domain))))
+              (lp (cdr arrays) b-offset2)))))))))
 
 (define array-append! array-append)
 
