@@ -32,11 +32,11 @@
            (let ((l (list->string (reverse line)))) (next (cdr chars) '() (if (not-of-chibi? l) (cons l found) found))))
           (else (next (cdr chars) (cons (car chars) line) found)))))
 (define checked (environment '(scheme base) '(scheme lazy) '(scheme case-lambda) '(scheme write) '(patina typed)))
-(define (run forms)                     ; the message, and what was said to the error port
+(define (run forms) (run-in (list 'let '() (cons 'typed forms) ''accepted)))
+(define (run-in form)                   ; the message, and what was said to the error port
   (let* ((said (open-output-string))
          (value (parameterize ((current-error-port said))
-                  (guard (e ((error-object? e) (error-object-message e)))
-                    (eval (list 'let '() (cons 'typed forms) ''accepted) checked)))))
+                  (guard (e ((error-object? e) (error-object-message e))) (eval form checked)))))
     (cons value (lines (get-output-string said)))))
 (define-syntax says
   (syntax-rules ()
@@ -612,6 +612,40 @@
     (list (some 5) (first-of (cons 1 (lambda () 1))) (nth (list (lambda () 1)) 0)))))
 
 ;; What the second round of attacks on the checker found (#1314, #1468).
+;; A macro of the form can define another variable with the same name.
+(test-group "two variables of one name"                                              ; #1562
+  (typed (export f-91 g-91)
+    (define-syntax five (syntax-rules () ((_) (begin (define f-91 5) (: g-91 (-> String Integer)) (define (g-91 s) 1)))))
+    (: f-91 (-> Integer Integer)) (define (f-91 x) (+ x 1))
+    (: g-91 (-> Integer Integer)) (define (g-91 x) (+ x 2))
+    (five))
+  (gives 2 (f-91 1))
+  (gives 3 (g-91 1))
+  (blames "typed: argument 1 of f-91 has to be Integer, and it is" "a" (f-91 "a"))
+  (blames "typed: argument 1 of g-91 has to be Integer, and it is" "a" (g-91 "a"))
+  (says ("in (export v)" "   (Vectorof (-> Integer Integer)) cannot pass the border:"
+         "   a vector cannot be shared and have its elements wrapped")
+    (export v) (define-syntax m (syntax-rules () ((_) (define v 5))))
+    (: v (Vectorof (-> Integer Integer))) (define v (vector abs)) (m))
+  (test-equal "a condition with the variable of the macro"
+    '("typed: this program is refused, and was not run" "in (export f)"
+      "   (-> (i : Natural where (: n Integer) (< i n)) Integer) cannot pass the border:"
+      "   its condition mentions something that has no value outside")
+    (run-in '(let ()
+               (typed (define n 100))
+               (typed (use n) (export f)
+                 (define-syntax m
+                   (syntax-rules ()
+                     ((_ g) (begin (define n 3) (: g (-> (i : Natural where (< i n)) Integer))
+                                   (define (g i) (vector-ref (vector 1 2 3) i))))))
+                 (m f))
+               'accepted))))
+;; It is refused in less than a second, and not after many.
+(test-group "a type that grows"                                                      ; #1564
+  (says ("in (export f)" "   (-> (N Integer) Integer) cannot pass the border:" "   it has too many different parts")
+    (export f) (define-type (N a) (U '() (Pairof a (N (Listof a)))))
+    (: f (-> (N Integer) Integer)) (define (f n) 0)))
+
 (test-group "what a guard cannot see"
   (no-guard-for (-> Any Boolean : (Vectorof Integer)) "(-> Any Boolean : (Vectorof Integer))"
     "this test can only see what is in it now, and somebody can write into it later")

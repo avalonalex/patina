@@ -1424,7 +1424,7 @@
          "   give the new one another name")
     (: k-70 Integer) (define k-70 (* 1 5))))
 
-;; What nobody has any more is not kept for that.  Some systems leave a few of them for later.
+;; What nobody has any more is not kept for that.  Some systems leave some of them for later: in Gauche about 80.
 (test-group "the values of earlier runs do not stay"                                  ; #1461
   (gives #t
     (begin
@@ -1433,8 +1433,8 @@
         (typed (: v-63 (Vectorof Integer)) (define v-63 (make-vector 40000 1))
                (: size-63 (-> Integer)) (define (size-63) (vector-length v-63)))
         (set! made-63 (cons (weak:hold v-63 (size-63)) made-63)))
-      (let next ((i 0)) (if (< i 120) (begin (p-63) (next (+ i 1)))))
-      (let next ((l made-63) (n 0)) (if (null? l) (< n 60) (next (cdr l) (if (weak:held (car l)) (+ n 1) n))))))
+      (let next ((i 0)) (if (< i 200) (begin (p-63) (next (+ i 1)))))
+      (let next ((l made-63) (n 0)) (if (null? l) (< n 120) (next (cdr l) (if (weak:held (car l)) (+ n 1) n))))))
   (gives #t                             ; the same with a guard, that has the procedure behind it
     (begin
       (define made-64 '())
@@ -1445,7 +1445,57 @@
                (out v-64))
         (size-64 1))
       (let next ((i 0))
-        (if (< i 120) (begin (p-64 (lambda (v) (set! made-64 (cons (weak:hold v i) made-64)))) (next (+ i 1)))))
-      (let next ((l made-64) (n 0)) (if (null? l) (< n 60) (next (cdr l) (if (weak:held (car l)) (+ n 1) n)))))))
+        (if (< i 200) (begin (p-64 (lambda (v) (set! made-64 (cons (weak:hold v i) made-64)))) (next (+ i 1)))))
+      (let next ((l made-64) (n 0)) (if (null? l) (< n 120) (next (cdr l) (if (weak:held (car l)) (+ n 1) n)))))))
+
+;; To believe something of a variable is to believe that it stays what it is.
+(test-group "a belief about a variable that a typed form assigns, and that is hard to see"      ; #1559
+  (fine (define-syntax def-81 (syntax-rules () ((_ x e) (define x e))))
+        (: n-81 Any) (def-81 n-81 1) (: put-81 (-> Any Void)) (define (put-81 x) (set! n-81 x)))
+  (says ("in (believe n-81 Integer)"
+         "   a typed form defines a n-81 that gets other values, in a macro or in a procedure that ran twice, and I cannot see which variable that is"
+         "   and this could be that one: define a procedure there that gives its value")
+    (believe n-81 Integer) (: get-81 (-> Integer)) (define (get-81) (+ 1 n-81)))
+  (fine (: n-82 Any) (define n-82 1) (: put-82 (-> Any Void)) (define (put-82 x) (set! n-82 x)))
+  (says ("in (believe n-82 Integer)"            ; a macro writes the line, and nobody sees which variable it means
+         "   a typed form defines a n-82 that gets other values, in a macro or in a procedure that ran twice, and I cannot see which variable that is"
+         "   and this could be that one: define a procedure there that gives its value")
+    (define-syntax bel-82 (syntax-rules () ((_ x t) (believe x t))))
+    (bel-82 n-82 Integer) (: get-82 (-> Integer)) (define (get-82) (+ 1 n-82)))
+  (says ("in (believe n-82 Integer)"
+         "   a typed form gives this variable other values, so it does not stay what it is:"
+         "   define a procedure there that gives its value")
+    (export get-82) (believe n-82 Integer) (: get-82 (-> Integer)) (define (get-82) (+ 1 n-82)))
+  (test-equal "one of two runs"
+    '("typed: this program is refused, and was not run" "in (believe n-83 Integer)"
+      "   a typed form defines a n-83 that gets other values, in a macro or in a procedure that ran twice, and I cannot see which variable that is"
+      "   and this could be that one: define a procedure there that gives its value")
+    (run '(begin
+            (define (p-83 v-83)
+              (typed (believe v-83 Any) (: n-83 Any) (define n-83 v-83)
+                     (: put-83 (-> Any Void)) (define (put-83 x) (set! n-83 x)))
+              (lambda () (typed (believe n-83 Integer) (: get-83 (-> Integer)) (define (get-83) (+ 1 n-83))) (get-83)))
+            (define a-83 (p-83 1)) (define b-83 (p-83 2))
+            (a-83)))))
+
+(test-group "an earlier run has relied on more"                                       ; #1560
+  (fine (define-type Nat-84 Natural) (define-type Int-84 Integer))
+  (gives #t
+    (begin
+      (define (g-84 n) 1)
+      (define (p-84 Num m-84)
+        (typed (use Num m-84) (believe g-84 (-> Integer Num)) (: h-84 (-> Integer))
+               (define (h-84) (if (eq? m-84 5) (vector-ref (vector 1 2) (min 1 (g-84 0))) 0)))
+        h-84)
+      (define one-84 (let () (typed (define m-84 5)) (p-84 Nat-84 m-84)))
+      (define two-84 (let () (typed (define m-84 7)) (p-84 Int-84 m-84)))
+      (define three-84 (let () (typed (define m-84 7)) (p-84 Int-84 m-84)))
+      #t))
+  (says ("in (define g-84)"
+         "   code that was checked before relies on what this was: (: g-84 (-> Integer Nat-84)) and it is never assigned"
+         "   give the new one another name")
+    (: g-84 (-> Integer Integer)) (define (g-84 n) -1))
+  (fine (: g-84 (-> Integer Natural)) (define (g-84 n) 0))              ; good for both
+  (gives 1 (typed (use one-84) (one-84))))
 
 (test-end "typed-again")

@@ -265,7 +265,8 @@
   (let ((t (type-written (third e) sc))) (as-a t (look (second e) sc t))))
 ;; (trust e type): nobody looks whether it is so.  Only one thing is refused.  Whatever a procedure gives
 ;; can be believed; but if it gets something that its type does not let in, then it does what nobody has
-;; read (#1509).  This is seen if e itself is a procedure.  Of one in a list, say, all is believed.
+;; read (#1509).  This is seen if e itself is a procedure, or one of several.  Of one in a list, say, all is
+;; believed.
 (define (look-at-trust e sc want)
   (let ((x (second e)) (t (type-written (third e) sc)))
     (if (and (symbol? x) (not (lookup x sc))) (value t)         ; of what is not in the table
@@ -278,7 +279,7 @@
                         (kinds-in t)))
           (define (enough? a) (any? (lambda (b) (takes-enough? a b here)) (procedures t)))
           (if (and here (pair? (procedures t)) (pair? (procedures now))
-                   (not (fits-here? now t here)) (not (any? enough? (procedures now))))
+                   (not (fits-here? now t here)) (not (every? enough? (procedures now))))
               (complain (list (code x) "is" (code (show now)) "and a trust cannot let it take more than that")
                         "put the trust around what it is given, or say with a type line or a believe what it takes"))
           (also (result-after r) (value t))))))

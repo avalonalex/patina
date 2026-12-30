@@ -740,6 +740,13 @@
     '("in (ann 5 (U 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 ...))"
       "   this type is too large")
     (list (list 'ann 5 (cons 'U (nested 2100 (lambda (l) (cons 1 l)))))))
+  ;; There are 8 numbers for each of the five, and a hint would be one of the combinations.  Nobody looks at all
+  ;; of them (#1566): that took more than 20 seconds in chibi.
+  (says ("f: in (need (+ a b c d e))" "   I cannot see that (< 4 (+ a b c d e))")
+    (define-type Size (n : Integer where (or (= n 1) (= n 4) (= n 7) (= n 10) (= n 13) (= n 16) (= n 19) (= n 22))))
+    (: need (-> (n : Integer where (<= 5 n)) Integer)) (define (need n) n)
+    (: f (-> (a : Size) (b : Size) (c : Size) (d : Size) (e : Size) Integer))
+    (define (f a b c d e) (need (+ a b c d e))))
   ;; Each question about types has steps, and they are counted.  A program that takes too long takes
   ;; long to test.  So here each step is as good as many.  (By the standard one must not assign a name
   ;; that is imported.  All of our systems do it.)

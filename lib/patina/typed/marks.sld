@@ -10,9 +10,10 @@
 ;; No macro of standard Scheme can do that for a long text in a reasonable time.  So each system has its
 ;; own way, and one that is not named here takes two such names for one.
 ;;
-;; Two more things that each system does in its own way are below: `names-inside`, and `hold` (#1461).
+;; Three more things that each system does in its own way are below: `names-inside`, `own` (#1561), and `hold`
+;; (#1461).
 (define-library (patina typed marks)
-  (export marks-in names-inside hold held)
+  (export marks-in names-inside own hold held)
   (cond-expand
     (patina
      (import (rename (only (patina internal syntax) %identifier-marks) (%identifier-marks marks-in))))
@@ -77,6 +78,22 @@
     (else
      (import (scheme base))
      (begin (define-syntax names-inside (syntax-rules () ((_ x ...) '()))))))
+  ;; (own x) is a thunk for the variable x, which stands where the form does and is defined there later.  At the top
+  ;; that is an error until then, and in a body it is not.  chibi makes no difference, but a macro can look.
+  (cond-expand
+    (chibi
+     (import (only (chibi) sc-macro-transformer) (only (chibi ast) env-lambda env-parent))
+     (begin
+       (define-syntax own
+         (sc-macro-transformer
+          (lambda (form env)
+            (let next ((e env))
+              (cond ((not e) '(lambda () '(at-the-top)))
+                    ((env-lambda e) '(lambda () 'in-a-body))
+                    (else (next (env-parent e))))))))))
+    (else
+     (import (scheme base))
+     (begin (define-syntax own (syntax-rules () ((_ x) (lambda () x)))))))
   ;; (hold v x) does not keep v, and (held h) is (v . x), or #f if v is gone.  x may not mention v.  And v is
   ;; no number, and nothing else that can be in two places.  Other systems hold nothing.
   ;; Why is x not in the ephemeron?  In chibi 0.12 it is lost there while v is still used, and then another

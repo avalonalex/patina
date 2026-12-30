@@ -48,6 +48,7 @@
   ;; in front of env, and the guards of all that can be large note there what they have found.
   (define (seen? env) (and (pair? env) (eq? 'seen (caar env))))
   (define guards '())                   ; (in? . type) for each of these
+  (define too-large? (size-counter 3000))    ; all types in `open` together
   (define (noted t in? look)
     (define new (cons in? t))
     (define guard (cond ((member new guards) => car) (else (set! guards (cons new guards)) new)))
@@ -63,7 +64,7 @@
     (define (once wrap? make)
       (define key (cons in? t))
       (cond ((assoc key open) => cdr)
-            ((or (> (length open) 200) (large? t)) (refuse whole-type "it has too many different parts"))
+            ((too-large? t) (refuse whole-type "it has too many different parts"))
             (else
              (let* ((whole #f)
                     (g (cons (noted t in? (lambda (v env) ((car whole) v env)))
@@ -361,24 +362,27 @@
 (define part-readers
   (list (cons 'car car) (cons 'cdr cdr) (cons 'length length) (cons 'vector-length vector-length)
         (cons 'string-length string-length) (cons 'bytevector-length bytevector-length)))
+;; A name can stand for something twice as large each time, or for one that is a little larger each time (#1564).
+;; The result is a procedure: are the types that it has got so far too large, taken together?
+(define (size-counter left)
+  (define (count! t)
+    (set! left (- left 1))
+    (or (< left 0) (and (pair? t) (or (count! (car t)) (count! (cdr t))))))
+  count!)
 ;; look gives #t, #f, or a part that is to be looked at too.
 (define (somewhere? look t)
   (define seen '())
+  (define too-large? (size-counter 3000))    ; all types in `seen` together
   (let next ((t t))
     (let ((answer (look t)))
       (cond ((not (eq? answer 'inside)) answer)
             ((no-parts? t) #f)
             ((and (eq? (car t) 'use) (not (list-type? t)))
              (and (not (member t seen))
-                  (or (> (length seen) 60) (large? t)
+                  (or (too-large? t)
                       (begin (set! seen (cons t seen)) (next (unfold t))))))
             ((eq? (car t) 'such) (next (third t)))
             (else (any? next (cdr t)))))))
-(define (large? t)                      ; a name can stand for something twice as large each time
-  (define left 3000)
-  (let next ((t t))
-    (set! left (- left 1))
-    (or (< left 0) (and (pair? t) (or (next (car t)) (next (cdr t)))))))
 (define (carries? t)                    ; can there be a procedure in it, that has a type?
   (somewhere? (lambda (t) (or (tagged? t 'fn 'both 'param) 'inside)) t))
 (define (secret? t in?)                 ; or one that has none, and goes out?  Then nobody may call it

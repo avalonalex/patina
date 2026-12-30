@@ -9,16 +9,17 @@ entry wants to change is gone, that is an error too: nobody edits a rule without
 program.
 
 With --random nobody asks about the programs of the gallery.  random-programs.py makes changed test
-programs for so many seconds, and small ones, and the checker as it is may accept none that fails.  It keeps some of
-those that the checker refuses and that do fail, a few for each kind of complaint.  Then each weakened
-checker is asked about 15,000 of these, and is caught if it accepts one.  (First about those where the
+programs for so many seconds, small ones, and some of several forms (see borders.py), and the checker as it is may
+accept none that fails.  It keeps some of those that the checker refuses and that do fail, a few for each kind of
+complaint.  Then each weakened checker is asked about 15,000 of these, and 4,000 of several forms, and is caught if
+it accepts one.  (First about those where the
 complaint is most like the one about the program of the gallery.)  --right changes only the right
 programs.  So this says what the random programs are worth.
 
 PATINA is the binary (default: target/release/patina of this checkout); JOBS runs at a time
 (default 4).  See docs/TYPED_LIBRARY.md, chapter 17."""
 import concurrent.futures, json, os, re, subprocess, sys, tempfile
-from programs import here, root, scheme
+from programs import here, nodes, root, scheme
 from refusals import copy_of_the_library, library
 
 def entries():
@@ -102,9 +103,11 @@ def hunt(entry):
         weak_library, misfit = weakened(entry[2], d)
         if misfit: return entry[0], misfit, None
         # This is asked in the same way about its own program first, and that has to get through.
-        if not re.match('==|\\(import', entry[3]):
-            own = os.path.join(d, 'own')
-            with open(own, 'w') as f: json.dump([['', 0, 'program', f'({entry[3]})', '']], f)
+        if not entry[3].startswith('=='):
+            own, kind, text = os.path.join(d, 'own'), 'program', f'({entry[3]})'
+            if entry[3].startswith('(import'):
+                kind, text = 'border', json.dumps([entry[3][start:end] for start, end, _ in nodes(entry[3])])
+            with open(own, 'w') as f: json.dump([['', 0, kind, text, '']], f)
             said = random_programs('0', f'--ask={own}', f'--library={weak_library}')
             if ' and 1 of the first' not in said: return entry[0], 'its own program is not found: ' + said[-400:], None
         said = random_programs('0', f'--ask={kept}', f'--library={weak_library}', '--about=' + run(library, entry[3]))
@@ -121,7 +124,7 @@ if unknown: sys.exit('not in gallery.txt: ' + ', '.join(sorted(unknown)))
 if seconds:
     folder = tempfile.TemporaryDirectory()
     kept, all_kept = os.path.join(folder.name, 'kept'), []
-    for part, *options in (.4, *right), (.2, '--planted'), (.4, '--small'):
+    for part, *options in (.3, *right), (.15, '--planted'), (.3, '--small'), (.25, '--borders'):
         said = random_programs(str(float(seconds[0]) * part), '--seed=7', f'--jobs={os.environ.get("JOBS", 4)}',
                                f'--keep={kept}', *options)
         print(f'the checker as it is: {said}', flush=True)

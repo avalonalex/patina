@@ -1083,8 +1083,8 @@ in known.scm
 # it-is-still-there
 A form runs once more, and the assigned variables of the first time are forgotten.
 in known.scm
-- (and (eq? text (thing-text k)) (assigned? k))
-+ #f
+- (filter assigned? before)
++ '()
 (import (scheme base) (scheme write) (patina typed))
 (typed (define one (list 1)))
 (define (q n)
@@ -1103,8 +1103,8 @@ in known.scm
 # believed-and-assigned-elsewhere
 What is believed of a variable stays true when another typed form gives it another value.
 in known.scm
-- (and (assigned? k) (thing-thunk k) (thing-thunk b)
-+ (and #f
+- (and (assigned? k) (same-variable? k (thing-name b) (thing-thunk b)) k))
++ #f)
 (import (scheme base) (scheme write) (patina typed))
 (typed (: x (U #f Integer)) (define x 1) (: clear! (-> Void)) (define (clear!) (set! x #f)))
 (typed (use clear!) (believe x (U #f Integer))
@@ -1335,7 +1335,7 @@ in front.scm
 # a-continuation-can-come-back
 A call/cc keeps its continuation, which goes back to a definition that has finished, and nobody sees that.
 in kept.scm
-- (look e #f))
+- (look e in-a-procedure-itself?))
 + '())
 (: back (-> Integer Any)) (define back (lambda (v) 0))
   (: later (-> Any)) (define later (lambda () 0))
@@ -1960,3 +1960,124 @@ in known.scm
           (typed (use old-v old-h) (: g (-> Integer)) (define (g) (if (< 8 (vector-length old-v)) (old-h 8) 0)))
           (g)))))
 (write (p #t))
+
+# a-belief-about-what-a-macro-made
+A macro has defined n, so nobody can see what it holds, and another form gives it other values.
+in known.scm
+- (and (assigned? k) (same-variable? k (thing-name b) (thing-thunk b)) k))
++ (and (assigned? k) (thing-thunk k) (thing-thunk b) (same-variable? k (thing-name b) (thing-thunk b)) k))
+(import (scheme base) (scheme write) (patina typed))
+(typed (define-syntax def (syntax-rules () ((_ x e) (define x e))))
+       (: n Any) (def n 1) (: put! (-> Any Void)) (define (put! x) (set! n x)))
+(typed (believe n Integer) (: get (-> Integer)) (define (get) (+ 1 n)))
+(typed (use get put!) (put! "s") (get))
+
+# a-belief-in-a-form-with-guards
+What a form believes counts for the outside also if it exports something.
+in known.scm
+- (for-each not-assigned-elsewhere! (filter belief? things))
++ (if (not exports) (for-each not-assigned-elsewhere! (filter belief? things)))
+(import (scheme base) (scheme write) (patina typed))
+(typed (: n Any) (define n 1) (: put! (-> Any Void)) (define (put! x) (set! n x)))
+(typed (export get) (believe n Integer) (: get (-> Integer)) (define (get) (+ 1 n)))
+(typed (use get put!) (put! "s") (get))
+
+# what-an-earlier-run-relied-on
+The form runs twice, and Num is another type each time. The second run needs less of g than the first.
+in known.scm
+- (needed-before before (append uses (filter belief? things)))
++ '()
+(import (scheme base) (scheme write) (patina typed))
+(define (g n) 1)
+(typed (define-type Nat Natural) (define-type Int Integer))
+(define (p Num m)
+  (typed (use Num m) (believe g (-> Integer Num)) (: h (-> Integer))
+    (define (h) (if (eq? m 5) (vector-ref (vector 1 2) (min 1 (g 0))) 0)))
+  h)
+(define h1 (let () (typed (define m 5)) (p Nat m)))
+(define h2 (let () (typed (define m 7)) (p Int m)))
+(typed (: g (-> Integer Integer)) (define (g n) -1))
+(typed (use h1) (h1))
+
+# it-was-running-when-another-one-kept-a-continuation
+The form that defines x is checked before anybody knows that what it calls keeps a continuation.
+in known.scm
+- (if (memq (second this-run) overtaken) (look-back! things (second this-run))))
++ #t)
+(import (scheme base) (scheme write) (patina typed))
+(define back #f)
+(define (go)
+  (typed (: saved (U #f (-> (U Integer String) Nothing))) (define saved #f)
+         (: keep (-> (U Integer String))) (define (keep) (call/cc (lambda (k) (set! saved k) "abc")))
+         (: again (-> Void)) (define (again) (let ((k saved)) (set! saved #f) (if k (k 5) (if #f #f)))))
+  (set! back again)
+  (keep))
+(typed (believe go (-> (U Integer String))) (: x (U Integer String)) (define x (go)))
+(typed (use x) (define s? (string? x)) (: h (-> Integer)) (define (h) (if s? (string-length x) 0)))
+(write (typed (use h) (h)))
+(back)
+(write (typed (use h) (h)))
+
+# the-whole-form-stands-in-a-procedure
+The call/cc stands in no procedure of its form. But the form stands in one, and that calls itself: the inner k goes back to where the outer w gets its value.
+in kept.scm
+- (look e in-a-procedure-itself?))
++ (look e #f))
+(import (scheme base) (scheme write) (patina typed))
+(define back #f) (define old #f)
+(define (call-old) (if old (old) 0))
+(define (note! h) (set! old h))
+(define (go again?)
+  (typed (believe again? Any) (believe go (-> Any (U Integer String))) (believe call-old (-> Any)) (believe note! (-> (-> Integer) Any))
+    (: saved (U #f (-> (U Integer String) Nothing))) (define saved #f)
+    (: again (-> Void)) (define (again) (let ((k saved)) (set! saved #f) (if k (k 5) (if #f #f))))
+    (: w (U Integer String)) (define w (if again? (go #f) "x"))
+    (: called Any) (define called (call-old))
+    (define s? (string? w))
+    (: h (-> Integer)) (define (h) (if s? (string-length w) 0))
+    (: noted Any) (define noted (if again? (note! h) 0))
+    (: v (U Integer String)) (define v (call/cc (lambda (k) (set! saved k) "abc"))))
+  (if (not again?) (set! back again))
+  v)
+(go #t)
+(back)
+
+# the-guard-of-another-variable
+A macro of the form defines an f too, and that is another variable. The guard is made for its type.
+in known.scm
+- (cons (car b) k)
++ (cons (thing-name k) k)
+(import (scheme base) (scheme write) (patina typed))
+(typed (export f)
+ (define-syntax m (syntax-rules () ((_) (define f 5))))
+ (: f (-> Integer Integer))
+ (define (f x) (+ x 1))
+ (m))
+(display (f "a"))
+
+# a-condition-with-another-variable
+The n of the type is the one that the macro defines, and the guard reads the one that is used.
+in known.scm
+- ((eq? 'variable (second b)) #f)        ; a macro has made it, and nobody sees it
++ (#f #f)
+(import (scheme base) (scheme write) (patina typed))
+(typed (define n 100))
+(typed (use n) (export f)
+  (define-syntax m (syntax-rules () ((_ g)
+    (begin (define n 3)
+           (: g (-> (i : Natural where (< i n)) Integer))
+           (define (g i) (vector-ref (vector 1 2 3) i))))))
+  (m f))
+(display (f 50))
+
+# one-of-the-two-takes-that-much
+A trust says of one of two procedures that it takes anything, and only one of them does.
+in forms.scm
+- (not (every? enough? (procedures now))))
++ (not (any? enough? (procedures now))))
+(import (scheme base) (scheme write) (patina typed))
+(typed
+ (: f (-> Integer Integer)) (define (f x) (+ x 1))
+ (: pick (-> Boolean Integer))
+ (define (pick b) ((trust (if b f (lambda (x) 1)) (-> Any Integer)) "a"))
+ (display (pick #t)))

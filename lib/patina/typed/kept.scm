@@ -10,7 +10,7 @@
 ;;; cells.scm.  And a record type is made again, and the old records are none of the new type.
 ;;;
 ;;; If this call/cc stands in a procedure, then k can be taken wherever something calls a procedure.  If not,
-;;; then only there where it stands.
+;;; then only there where it stands.  A typed form can stand in a procedure, and then all that is in it does.
 (define kept '())                       ; ((call/cc . in-a-procedure?) ...): those of this program that
                                         ; keep their k; or ((elsewhere . in-a-procedure?)), if only other
                                         ; code does that was checked, and that this program can call
@@ -20,6 +20,7 @@
                                         ; kept calls?).  All of them, also what these import
 (define calls-at-the-top? #f)           ; does this program call something of which nobody knows what it does?
 (define (in-a-procedure? kept) (any? cdr kept))
+(define in-a-procedure-itself? #f)      ; can this typed form stand in one?  See `runs-first?` in known.scm
 (define groups #f)                      ; of a file: the items of each of its forms.  Of a typed form #f
 (define loads? #f)                      ; is it a library, which somebody loads?
 
@@ -48,7 +49,7 @@
           (else (each e inside?))))
   (define (each es inside?)
     (if (pair? es) (append (look (car es) inside?) (each (cdr es) inside?)) (look es inside?)))
-  (look e #f))
+  (look e in-a-procedure-itself?))
 (define (code-in e)                     ; the rest of a template, or of a `case`, is data
   (define (in-template d depth)
     (cond ((vector? d) (in-template (vector->list d) depth))

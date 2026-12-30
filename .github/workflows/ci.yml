@@ -608,6 +608,7 @@ jobs:
         python3 -B scripts/typed/random-programs.py 10 --jobs=4 --planted
         python3 -B scripts/typed/random-programs.py 10 --jobs=4 --again
         python3 -B scripts/typed/random-programs.py 45 --jobs=4 --types
+        python3 -B scripts/typed/random-programs.py 15 --jobs=4 --borders
         ./target/release/patina scripts/typed/small-world.scm 10
 
   fmt:

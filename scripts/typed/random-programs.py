@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """random-programs.py SECONDS [--seed=N] [--jobs=N] [--right] [--planted] [--small] [--again] [--types]
-                          [--library=FOLDER] [--out=FILE] [--keep=FILE] [--ask=FILE [--about=WORDS]]
+                          [--borders] [--library=FOLDER] [--out=FILE] [--keep=FILE] [--ask=FILE [--about=WORDS]]
 
 Looks for programs that the checker accepts and that fail all the same.
 
@@ -31,6 +31,9 @@ failure.  And a program that changes a constant is left out, because the checker
 --types           changes no programs, but makes some about types that have no end, and about many types that name
                   each other.  They do nothing of any use.  The question is whether the checker comes to an answer.
                   Give it 45 seconds or more: after 20 seconds of work there is no answer
+--borders         changes no programs, but makes small ones of several typed forms, and of code that nobody has checked:
+                  what one form has defined another one uses, or defines again, or a value comes in through a
+                  guard.  See borders.py.  With --keep it also keeps those that are refused, and fail
 --library=FOLDER  the checker is patina/typed.sld in this folder (default: lib of this checkout)
 --out=FILE        gets what was found, each time a whole program that can be run again
 --keep=FILE       gets programs that this checker refuses and that do fail, a few for each kind of
@@ -45,6 +48,7 @@ Scheme process gets a few seconds and 1000 MB, and none is left when this script
 """
 import argparse, json, collections, concurrent.futures, itertools, math, os, pathlib, random, re, signal
 import subprocess, sys, tempfile, threading, time
+import borders
 from programs import patina, programs, root
 
 env = dict(os.environ)
@@ -1170,7 +1174,7 @@ SESSION = """(import (scheme base) (scheme char) (scheme cxr) (scheme inexact) (
 """
 SESSIONS = """;;; For a program as typed forms.  In a library, or a program that defines a string-length changes it.
 (define-library (random-sessions)
-  (export run-session)
+  (export run-session say)
   (import (scheme base) (scheme write) (scheme eval))
   (begin
 (define going? #t)
@@ -1191,6 +1195,7 @@ SESSIONS = """;;; For a program as typed forms.  In a library, or a program that
   (if going? (go (list 'let* (cadr f) #t) (lambda (m) (if (not m) (begin (say "@called") (again f)))))))
 (define (run-session environment steps) ; a step is (form f), (again f) or (call f)
   (set! here environment)
+  (set! going? #t)
   (for-each (lambda (step) ((case (car step) ((form) form) ((again) again) (else call)) (cadr step))) steps)
   (say "@end"))))
 """
@@ -1255,8 +1260,8 @@ def stop_all():
 Finding = collections.namedtuple('Finding', 'kind number where program call message')
 
 class Search:
-    def __init__(self, seed, library, folder, right, planted=False, small=False, again=False, types=False):
-        self.small, self.again, self.types = small, again, types
+    def __init__(self, seed, library, folder, right, planted=False, small=False, again=False, types=False, borders=False):
+        self.small, self.again, self.types, self.borders = small, again, types, borders
         self.check_seconds = CHECK_SECONDS * (2 if types else 1)        # a slow answer is an answer too
         self.planted, self.seed, self.library, self.folder, self.lock = planted, seed, library, folder, threading.Lock()
         self.starts, self.seen, self.made = list(programs_of_the_tests(right)), set(), 0
@@ -1272,6 +1277,8 @@ class Search:
         said, _ = scheme(self.folder, [self.library], CHECK + "(check 0 '((+ 1 2)))", CHECK_SECONDS)
         if not ANSWER.search(said):
             sys.exit('%s does not run the checker in %s:\n%s' % (patina, self.library, said))
+        if self.borders:
+            self.fitting = borders.what_fits(self.each, self.each_right, TOGETHER)
         with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
             workers = [pool.submit(self.work) for _ in range(jobs)]
             try: concurrent.futures.wait(workers, seconds, concurrent.futures.FIRST_EXCEPTION)
@@ -1280,11 +1287,46 @@ class Search:
 
     def work(self):
         try:
+            while self.borders: self.look_at_borders()
             while True:
                 with self.lock: batch = self.next_batch()
                 for i, answer in self.answers([program for _, _, program in batch]):
                     self.look_at(*batch[i], *(answer or (False, False, None, '')))
         except Over: pass
+
+    def each(self, expressions):
+        """What becomes of each without the checker: `yes` if it gives something else than #f, `no`, or `fails`."""
+        text = (borders.PROGRAM % ' notation').replace('assert', '') + ''.join(
+            "(say (guard (e (#t \"@fails\")) (if (eval '%s env) \"@yes\" \"@no\")))\n" % x for x in expressions)
+        return re.findall(r'(?m)^@(yes|no|fails)$', scheme(self.folder, [self.library, self.folder], text, 20)[0])
+
+    def each_right(self, programs):
+        """Does the checker accept it?"""
+        answers = []
+        for i in range(0, len(programs), 400): answers += self.check([read(p) for p in programs[i:i + 400]])
+        return [bool(answer and answer[0]) for answer in answers]
+
+    def look_at_borders(self):
+        """The next programs that cross a border."""
+        with self.lock:
+            numbers = range(self.made + 1, self.made + 1 + borders.TOGETHER_IN_ONE)
+            self.made = numbers[-1]
+        programs = {n: borders.border_program(random.Random('%d, border %d' % (self.seed, n)), TOGETHER, self.fitting)
+                    for n in numbers}
+        refused, run = {}, lambda text, seconds: scheme(self.folder, [self.library, self.folder], text, seconds)[0]
+        for n, how, words in borders.outcomes(run, {n: forms for n, (_, forms) in programs.items()}):
+            where, forms = programs[n]
+            if how == 'stopped': refused[n] = words
+            if how == 'fails' or 'this is a mistake of the checker' in words:
+                self.findings.append(Finding(how if how == 'fails' else 'stumble', n, where, [], None, words + SEPARATOR + borders.alone(forms)))
+            with self.lock: self.counts.update({'checked': 1, {'stopped': 'refused', 'well': 'goes well'}.get(how, how): 1})
+        if not self.keep: return
+        for n, how, words in borders.outcomes(run, {n: programs[n][1] for n in refused}, checked=False):
+            where, forms = programs[n]
+            if how != 'fails': continue
+            with self.lock:
+                kept = self.kept['border: ' + what_it_says(refused[n]) + ' in ' + where]
+                if len(kept) < KEPT: kept.append((n, 'border', json.dumps(forms), refused[n][-600:]))
 
     def next_batch(self):
         """The next programs: (number, where the first version stands, forms)."""
@@ -1396,10 +1438,15 @@ class Search:
             if kind == 'session':
                 failed = re.search(r'@fails (.*)', self.run_text(text, SESSION_SECONDS)[0])
                 if failed and not STOPS.search(failed[1]): return [(number, failed[1])]
+        programs = {i: json.loads(text) for i, (_, _, kind, text, _) in enumerate(kept) if kind == 'border'}
+        run = lambda text, seconds: scheme(self.folder, [self.library, self.folder], text, seconds)[0]
+        for i, how, _ in borders.outcomes(run, programs):       # and once more alone
+            if how == 'fails' and [how for _, how, _ in borders.outcomes(run, {1: programs[i]})] == ['fails']:
+                return [(kept[i][1], '\n'.join(programs[i]))]
         return through
 
 KEPT = 2        # so many programs are kept for each complaint and each program of the tests that they come from
-ASKED = {'program': 15000, 'session': 200}       # and another checker is asked about so many
+ASKED = {'program': 15000, 'session': 200, 'border': 4000}       # and another checker is asked about so many
 def nearest_first(kept, about):
     """(complaint, number, kind, text, its words) for each.  First come those where the complaint has
     the same words as `about`, above all the rare ones; and of these the short programs."""
@@ -1467,6 +1514,7 @@ def main():
     parser.add_argument('--small', action='store_true')
     parser.add_argument('--again', action='store_true')
     parser.add_argument('--types', action='store_true')
+    parser.add_argument('--borders', action='store_true')
     parser.add_argument('--library', type=pathlib.Path, default=root / 'lib')
     parser.add_argument('--out', type=pathlib.Path)
     parser.add_argument('--keep', type=pathlib.Path)
@@ -1478,7 +1526,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         search = Search(options.seed, options.library.resolve(), pathlib.Path(folder).resolve(),
                         options.right or options.planted, options.planted, options.small, options.again,
-                        options.types)
+                        options.types, options.borders)
         search.keep = bool(options.keep)
         if options.ask:
             kept = nearest_first(json.loads(options.ask.read_text()), options.about)
