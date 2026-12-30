@@ -153,14 +153,16 @@ const PINNED: &[(&str, u64)] = &[
     ("lib/srfi/159/unicode.sld", 0x505181e5fcf138d6),
     // SRFI 231, chibi's own implementation, pinned *post-edit*: two
     // substitutions marked by four PATINA LOCAL EDITs replace its two
-    // (chibi assert) imports and source u1vector from (patina bitvector).
+    // (chibi assert) imports and source u1vector from (patina bitvector), and
+    // eleven more of #1541 make it work with continuations that come back. One
+    // of #1544 corrects the bounds of `array-append`.
     // Pinning the result is what keeps the other ~1,400 lines guarded, as for
     // 130.scm and 117's impl; lib/srfi/231 is in PINNED_TREES below, which is
     // what notices a fifth file arriving.
     ("lib/srfi/231.sld", 0xbd4d43f814e8e83b),
-    ("lib/srfi/231/base.scm", 0xbb236265def20906),
+    ("lib/srfi/231/base.scm", 0xeb944a4ca29e83ae),
     ("lib/srfi/231/base.sld", 0x38e27820c5d4ec8e),
-    ("lib/srfi/231/transforms.scm", 0xe80b71d315de15e3),
+    ("lib/srfi/231/transforms.scm", 0x279d0127380149a7),
     // SRFI 165, byte-identical to the tarball recorded in
     // lib/srfi/PROVENANCE.md. Both files carry the full MIT text inline, so
     // nothing about its licence had to be established.
