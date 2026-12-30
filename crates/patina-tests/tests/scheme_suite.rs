@@ -175,6 +175,7 @@ const SUITE: &[(&str, i64)] = &[
     ("reader/unicode-identifiers.scm", 20),
     ("reader/vertical-bar-identifiers.scm", 32),
     ("srfi/and-let.scm", 21),
+    ("srfi/arrays.scm", 20),
     ("srfi/bitvector.scm", 31),
     ("srfi/bitwise.scm", 92),
     ("srfi/char-sets.scm", 87),
