@@ -5496,8 +5496,8 @@ order the files are easiest to read:
 | `definitions.scm` | 385 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `kept.scm` | 262 | does the program keep a continuation, and what can happen twice then | 7 |
 | `records.scm` | 134 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 541 | which tests of a program may stand in types, and what their answers mean | 12 |
-| `constants.scm` | 125 | what a test of the program says to constants | 12 |
+| `steady.scm` | 542 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `constants.scm` | 133 | what a test of the program says to constants | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 881 | what a macro stands for | [here](#what-a-macro-stands-for) |

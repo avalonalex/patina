@@ -36,6 +36,7 @@
 (define (note-asked! x) (if (not (memq x asked-in-types)) (set! asked-in-types (cons x asked-in-types))))
 
 (define (begin-sources! items sc)       ; before the types of the program are read
+  (forget-calculations!)
   (set! home-now (new-home items (scope-names sc) sc '() #f #f assigned))
   (if guards-near? (set! guarded-homes (cons home-now guarded-homes)))
   (for-each (lambda (x) (let ((s (source-of x home-now))) (if s (ask-for! s)))) asked-in-types))

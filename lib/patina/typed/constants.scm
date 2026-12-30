@@ -5,7 +5,16 @@
 (define calculation-limit 20000)
 (define largest-in-a-calculation (expt 10 100))
 (define nothing-yet (list 'nothing-yet))        ; what a variable of a body has before its definition
+;; One question is asked many times until a complaint is written, and always has the same answer.
+(define last-calculations '())          ; ((s args . answer) ...)
 (define (calculated s args)             ; args: the constants.  (the-answer), or `too-long`, or #f
+  (cond ((any? (lambda (l) (and (eq? s (first l)) (equal? args (second l)) l)) last-calculations) => cddr)
+        (else
+         (let ((answer (calculate s args)))
+           (set! last-calculations (cons (cons s (cons args answer)) (first-ones last-calculations 20)))
+           answer))))
+(define (forget-calculations!) (set! last-calculations '()))
+(define (calculate s args)
   (call-with-current-continuation
    (lambda (out)
      (define steps 0)
