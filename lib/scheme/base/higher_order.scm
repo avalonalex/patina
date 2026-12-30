@@ -107,23 +107,37 @@
                     (loop (+ i 1)))
                   (if #f #f)))))))
 
+;; A continuation captured inside `proc` can come back after the map has
+;; returned, and more than once. R7RS §6.7 and §6.10 say that the values
+;; returned before are not mutated then. So neither map writes into a result
+;; that it has given out, and what a continuation finds of the elements before
+;; its own is what was there when it was captured (#1471).
+;;
+;; `string-map` keeps the characters in a list, which nothing changes, and
+;; makes the string from it at the end.
+(define (%reversed-list->string n chars)
+  (let ((out (make-string n)))
+    (let loop ((i (- n 1)) (chars chars))
+      (if (< i 0)
+          out
+          (begin (string-set! out i (car chars))
+                 (loop (- i 1) (cdr chars)))))))
+
 (define (string-map proc . strings)
   (if (null? strings)
       (error "string-map: requires at least one string argument")
-      (let* ((n (%shortest-string strings))
-             (out (make-string n)))
-        (if (null? (cdr strings))
-            (let ((s (car strings)))
-              (let loop ((i 0))
-                (if (< i n)
-                    (begin (string-set! out i (proc (string-ref s i))) (loop (+ i 1)))
-                    out)))
-            (let loop ((i 0))
+      (if (null? (cdr strings))
+          (let ((s (car strings)) (n (string-length (car strings))))
+            (let loop ((i 0) (done '()))
               (if (< i n)
-                  (begin
-                    (string-set! out i (apply proc (map (lambda (s) (string-ref s i)) strings)))
-                    (loop (+ i 1)))
-                  out))))))
+                  (loop (+ i 1) (cons (proc (string-ref s i)) done))
+                  (%reversed-list->string n done))))
+          (let ((n (%shortest-string strings)))
+            (let loop ((i 0) (done '()))
+              (if (< i n)
+                  (loop (+ i 1)
+                        (cons (apply proc (map (lambda (s) (string-ref s i)) strings)) done))
+                  (%reversed-list->string n done)))))))
 
 (define (%shortest-vector vectors)
   (let loop ((vs (cdr vectors)) (n (vector-length (car vectors))))
@@ -146,23 +160,58 @@
                     (loop (+ i 1)))
                   (if #f #f)))))))
 
+;; `vector-map` fills a vector of its own, `out`, and returns a copy of it. A
+;; slot of `out` is written once. It holds `%unset` until then, which no `proc`
+;; can return, since nothing outside of this file sees it. If the slot of
+;; element i is already written when `proc` returns, a continuation has come
+;; back. Then the loop goes on with a new vector that has the elements before
+;; i, and leaves the old one as it is for the other continuations. The copy at
+;; the end is needed too: the program may write into what it gets, and a
+;; continuation must not find that.
+;;
+;; Measured on the VM with a procedure that does nothing, against the old loop,
+;; which wrote into its result: this takes 5% more cycles for 3 elements and
+;; 15 to 25% for 100 and more. A list, as in `string-map`, takes 15 to 50%. A
+;; recursion that makes the vector at its end takes about as many as this, but
+;; its stack is as deep as the vector is long, and a program that captures a
+;; continuation in each element copies all of it each time.
+;;
+;; Every start of Patina compiles this file, and nested macros take most of
+;; that time. So these are `if`s, and not a `cond` around everything.
+(define %unset (list 'unset))
+
+(define (%vector-map-again out i n)
+  (let ((new (make-vector n %unset)))
+    (vector-copy! new 0 out 0 i)
+    new))
+
+;; `unset` is a local because the loop reads it faster than `%unset`.
 (define (vector-map proc . vectors)
   (if (null? vectors)
       (error "vector-map: requires at least one vector argument")
-      (let* ((n (%shortest-vector vectors))
-             (out (make-vector n)))
-        (if (null? (cdr vectors))
-            (let ((v (car vectors)))
-              (let loop ((i 0))
-                (if (< i n)
-                    (begin (vector-set! out i (proc (vector-ref v i))) (loop (+ i 1)))
-                    out)))
-            (let loop ((i 0))
+      (if (null? (cdr vectors))
+          (let ((v (car vectors)) (n (vector-length (car vectors))) (unset %unset))
+            (let loop ((i 0) (out (make-vector n unset)))
               (if (< i n)
-                  (begin
-                    (vector-set! out i (apply proc (map (lambda (v) (vector-ref v i)) vectors)))
-                    (loop (+ i 1)))
-                  out))))))
+                  (let ((x (proc (vector-ref v i))))
+                    (if (eq? (vector-ref out i) unset)
+                        (begin (vector-set! out i x)
+                               (loop (+ i 1) out))
+                        (let ((new (%vector-map-again out i n)))
+                          (vector-set! new i x)
+                          (loop (+ i 1) new))))
+                  (vector-copy out))))
+          (let ((n (%shortest-vector vectors)) (unset %unset))
+            (let loop ((i 0) (out (make-vector n unset)))
+              (if (< i n)
+                  (let ((x (apply proc (map (lambda (v) (vector-ref v i)) vectors))))
+                    (if (eq? (vector-ref out i) unset)
+                        (begin (vector-set! out i x)
+                               (loop (+ i 1) out))
+                        (let ((new (%vector-map-again out i n)))
+                          (vector-set! new i x)
+                          (loop (+ i 1) new))))
+                  (vector-copy out)))))))
 
 ;; ── Procedures that call back into the program ──────────────────────────────
 ;;
