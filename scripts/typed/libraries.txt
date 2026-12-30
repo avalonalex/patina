@@ -479,7 +479,7 @@ strict
 in srfi/143/fixnum.scm
 - (define fxsqrt exact-integer-sqrt)
 + (define fxsqrt square)
-= square is (case-> (-> Integer Natural) (-> Rational Rational) (-> Real Real) (-> Number Number)) and has to be (-> Natural (Values Natural Natural))
+= square is (case-> (-> Integer Natural) (-> Rational Rational) (-> Float Float) (-> Real Real) (-> Number Number)) and has to be (-> Natural (Values Natural Natural))
 in srfi/143/fixnum.scm
 - (define fxquotient quotient)
 + (define fxquotient /)

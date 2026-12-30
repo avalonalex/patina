@@ -4131,7 +4131,7 @@ second name:
 ```
 ```text
 in (f -)
-   - is (case-> (-> Integer Integer * Integer) (-> Rational Rational * Rational) (-> Real Real * Real) (-> Number Number * Number)) and has to be (-> Integer String)
+   - is (case-> (-> Integer Integer * Integer) (-> Rational Rational * Rational) (-> Float Real * Float) (-> Integer Float Real * Float) (-> Real Real * Real) (-> Number Number * Number)) and has to be (-> Integer String)
 ```
 
 ```scheme
@@ -4806,7 +4806,10 @@ What the types say depends on the procedure:
 
 * **One type says it all** for most of them, such as `(string-upcase s)`.
 * **Several arrows** are needed where the result depends on the kind of the arguments. `(+ 1 2)` is an `Integer`, and
-  `(+ 1 2.5)` is a `Real`. So `+` has one arrow for each.
+  `(+ 1 2.5)` is a `Float`. So `+` has one arrow for each. In a sum, one `Float` is enough, but it has to be one of the
+  first two numbers. In a product, all others also have to be known not to be an exact 0: `(* 0 2.5)` is `0.0` in
+  Patina and `0` in chibi. And `(- 1/2 0.0)` is `1/2` in Gauche. So if a fraction may come first in a difference, the
+  result is only a `Real`.
 * **A rule** is needed where no arrow can say it. `(cadr l)` is a way into a pair. `(append l m)` ends with `m`
   itself. `(map f l m)` calls `f` with two arguments because there are two lists. `(equal? x "a")` tells something
   about `x`. A rule is a procedure of the checker, in [`rules.scm`](../lib/patina/typed/rules.scm). If you give such a
@@ -5437,7 +5440,7 @@ order the files are easiest to read:
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 849 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 565 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `shapes.scm`, `table.scm`, `front.scm` | 576 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 455 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
