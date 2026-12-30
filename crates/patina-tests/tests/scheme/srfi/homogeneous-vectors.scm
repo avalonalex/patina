@@ -400,4 +400,22 @@
        (valid-vector-hash? c128vector-comparator
          (c128vector (make-rectangular 1.0 +nan.0)))))
 
+;; A single float is the one closest to the number, once rounded. A number just
+;; below a power of two raised an error, the smallest lost a little more than
+;; the rounding, and an exact fraction was refused (#1334).
+(test-equal "f32vector rounds up to a power of two"
+  '(2.0 -2.0 1.0 0.5)
+  (f32vector->list (f32vector 1.9999999999 -1.9999999999 0.99999999999 0.49999999999)))
+(test-equal "f32vector rounds up to an infinity past the largest single float"
+  (list +inf.0 -inf.0 (* (- 2.0 (expt 2.0 -23)) (expt 2.0 127)))
+  (f32vector->list (f32vector 3.4028235677973366e38 -3.5e38 3.4028235677973362e38)))
+(test-equal "f32vector rounds the smallest numbers once"
+  (map (lambda (n) (* n (expt 2.0 -149))) '(1.0 1.0 0.0 3.0 8388607.0 8388608.0))
+  (f32vector->list
+   (f32vector 1.4e-45 7.1e-46 7e-46 (* 2.50001 (expt 2.0 -149))
+              (* 8388607.4999 (expt 2.0 -149)) (* 8388607.5001 (expt 2.0 -149)))))
+(test-equal "f32vector rounds an exact number"
+  (list (/ 11184811.0 (expt 2.0 25)) 0.5 2.0)
+  (f32vector->list (f32vector 1/3 1/2 (- 2 (expt 1/10 20)))))
+
 (test-end)

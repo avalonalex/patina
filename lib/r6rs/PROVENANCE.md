@@ -1,7 +1,7 @@
 # Provenance of `lib/r6rs/`
 
 William D Clinger's R7RS ports of the R6RS libraries, from snow-fort. The
-bundled files are **byte-identical to the vendored tarballs**, with two
+bundled files are **byte-identical to the vendored tarballs**, with three
 documented exceptions noted below, so there is no per-file note to carry — the
 model is `lib/srfi/PROVENANCE.md`.
 
@@ -50,6 +50,14 @@ the same frontend implementation exposed as `splicing-let-syntax` and
 of definitions and expressions. R6RS §11.18 is stricter about that mixture;
 the facade deliberately accepts the extension. The import change is marked
 `PATINA DEVIATION`; `base.body.scm` remains upstream's original file.
+
+`bytevectors.body.scm` rounds a number to a single or double float in one step
+(#1334). Upstream's `bytevector:ieee-parts` did not raise the exponent when
+rounding reached the next power of two, which stored a byte of 256 and so raised
+an error; it halved the smallest numbers step by step and lost a little each
+time; and it raised an error for most exact fractions. Both edits are marked
+`PATINA LOCAL EDIT`, and the rows for them are in
+`crates/patina-tests/tests/scheme/srfi/homogeneous-vectors.scm`.
 
 ## Files
 

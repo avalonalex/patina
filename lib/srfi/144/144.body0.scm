@@ -20,26 +20,34 @@
 ;;; returns a flonum procedure that restricts the generic operation
 ;;; to flonum arguments and result.
 
+;;; PATINA LOCAL EDIT: flonum-result, for flop1 and flop2, which raised an
+;;; error for every result but a flonum. SRFI 144: "If the mathematically
+;;; correct result is not a real number, the result is +nan.0". Where that is
+;;; so, as for the square root of -1.0, the generic procedure answers a complex
+;;; number here (#1325).
+
+(define (flonum-result name result)
+  (cond ((flonum? result)
+         result)
+        ((and (complex? result) (not (real? result)))
+         +nan.0)
+        (else
+         (error (string-append "non-flonum result from "
+                               (symbol->string name))
+                result))))
+
 (define (flop1 name op)
   (lambda (x)
     (check-flonum! name x)
     (let ((result (op x)))
-      (if (not (flonum? result))
-          (error (string-append "non-flonum result from "
-                                (symbol->string name))
-                 result))
-      result)))
+      (flonum-result name result))))
 
 (define (flop2 name op)
   (lambda (x y)
     (check-flonum! name x)
     (check-flonum! name y)
     (let ((result (op x y)))
-      (if (not (flonum? result))
-          (error (string-append "non-flonum result from "
-                                (symbol->string name))
-                 result))
-      result)))
+      (flonum-result name result))))
 
 (define (flop3 name op)
   (lambda (x y z)

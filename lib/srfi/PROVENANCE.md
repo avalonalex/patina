@@ -407,8 +407,16 @@ Two of the seven carry a note worth keeping, because in both cases the shim is
 bundled where `(srfi 4)` was not.**
 
 `lib/srfi/159.sld` and the seventeen files under `159/` are
-`contrib/duy-nguyen/` from the SRFI's own distribution, unedited. Upstream's
-own suite passes **316 of 316 on both backends**, with no adaptation.
+`contrib/duy-nguyen/` from the SRFI's own distribution, unedited but for
+`internal/write.scm`. Upstream's own suite passes **316 of 316 on both
+backends**, with no adaptation.
+
+The edits in `internal/write.scm` are marked `PATINA LOCAL EDIT`, and chibi and
+Gauche have upstream's answers. A number written with a fixed precision is
+rounded by all that is dropped, not by the first digit alone (#1336).
+`numeric/si` writes 0, negative numbers, infinities and NaNs, which raised
+errors, and has peta and exa the right way round (#1326). The rows for these are
+in `crates/patina-tests/tests/scheme/srfi/show-numbers.scm`.
 
 It came close to the `(srfi 4)` treatment, and the difference is worth
 recording because the surface facts looked the same. **Ten of its files carry
@@ -679,7 +687,7 @@ reaches a library R7RS or Patina had made redundant:
   `(scheme case-lambda)`, which is *already* SRFI 16's reference
   implementation, so a second copy would be two definitions to keep in step.
 
-**SRFI 144 carries three marked local edits, and no others.**
+**SRFI 144 carries marked local edits in four of its files, and no others.**
 
 `144.sld` is upstream's own library declaration — export list, imports,
 `cond-expand`s and includes — with the *include paths* rewritten: Patina
@@ -696,10 +704,28 @@ infinities: R6RS gives `(numerator +inf.0)` as `+inf.0` and
 error, and Patina and chibi both raise. SRFI 144 requires the R6RS answers, so
 the delegation supplies them.
 
-`144/144.body.scm` has one more clause in `make-flonum`, for exponents above
-2200: the answer is an infinity, or the zero it was given, and upstream finds
-that by the exact `(expt 2 n)`, which Patina refuses to compute once it would
-be longer than about 2³² bits (#1393).
+The others are where upstream's answers were not those of the C99 functions
+that the SRFI refers to:
+
+- **A result that is not a real number is `+nan.0`** (#1325). `flop1` and
+  `flop2` in `144/144.body0.scm` raised an error when the generic procedure
+  answered a complex number. `flexpt` in `144/144.r6rs.scm` decides by its
+  arguments, since such a number can be too small to be seen, and since C has
+  answers for infinite ones.
+- **`flexponent` and `flinteger-exponent`** in `144/144.body.scm` took the floor
+  of a rounded logarithm, and passed 0.0, infinities and NaNs on to `exact`
+  (#1335, #1325).
+- **`flremquo` and `flremainder`**, there too, were wrong when the signs of
+  their arguments differ, or the first is negative. They work with the absolute
+  values now and set the signs at the end (#1335).
+- **`flhypot`** compared its arguments with their signs, so it could divide by
+  the smaller one and overflow. **`make-flonum`** answered 0.0 for every
+  exponent below −1074, and has clauses for exponents beyond ±2200, for which
+  Patina would refuse to compute the exact `(expt 2 n)` once it is longer than
+  about 2³² bits (#1393). **`flexp-1` and `flcbrt`** lost the sign of −0.0
+  (#1535).
+
+The rows for these are in `crates/patina-tests/tests/scheme/srfi/flonums.scm`.
 
 **No upstream suite is registered for it, and that is recorded rather than
 quiet** — see the `srfi 144` entry in `upstream_srfi_suites.rs`'s `NO_SUITE`.

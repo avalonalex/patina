@@ -224,29 +224,32 @@
               (let ((biased-exponent (+ exponent bias)))
                 (cond ((< 0 biased-exponent (+ bias bias 1))
                        ; within the range of normalized numbers
-                       (if (<= den q)
-                           (let* ((factor (/ q den))
-                                  (num*factor (* num factor)))
-                             (if (integer? factor)
-                                 (values sign biased-exponent num*factor)
-                                 (error 'bytevector:ieee-parts
-                                        "this shouldn't happen: " x bias q)))
-                           (let* ((factor (/ den q))
-                                  (num*factor (/ num factor)))
-                             (values sign
-                                     biased-exponent
-                                     (round num*factor)))))
+                       ;; PATINA LOCAL EDIT: rounding can give 2q, which is q
+                       ;; with the next exponent, or infinity where there is
+                       ;; none. Upstream left the exponent as it was, and
+                       ;; raised an error for an exact number such as 1/3
+                       ;; (#1334).
+                       (let ((p (round (/ (* num q) den))))
+                         (cond ((< p (+ q q))
+                                (values sign biased-exponent p))
+                               ((= biased-exponent (+ bias bias))
+                                (values sign (+ bias bias 1) 0))
+                               (else
+                                (values sign (+ biased-exponent 1) q)))))
                       ((>= biased-exponent (+ bias bias 1))
                        ; infinity
                        (values (if (positive? x) 0 1) (+ bias bias 1) 0))
                       (else
                        ; denormalized
-                       ; FIXME: this has the double rounding bug
-                       (do ((biased biased-exponent (+ biased 1))
-                            (num (round (/ (* q num) den))
-                                 (round (bytevector:div num 2))))
-                           ((and (< num q) (= biased 1))
-                            (values sign biased num))))))))))))
+                       ;; PATINA LOCAL EDIT: rounded once, to a multiple of
+                       ;; the smallest number there is. Upstream halved step
+                       ;; by step and lost a little each time (#1334). If this
+                       ;; gives q, it is the smallest normalized number.
+                       (values sign
+                               1
+                               (round (/ (* q num)
+                                         (* den
+                                            (expt 2 (- 1 biased-exponent)))))))))))))))
 
 ;;; This procedure should work even if
 ;;;     exact integers are limited to as little as 20 bits

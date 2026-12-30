@@ -103,7 +103,19 @@
 
 (define flexp      (flop1 'flexp  exp))
 (define flsqrt     (flop1 'flsqrt sqrt))
-(define flexpt     (flop2 'flexpt expt))
+;;; PATINA LOCAL EDIT: a negative x with a y that is not an integer. The generic
+;;; procedure answers a complex number there, or a zero where that is too small
+;;; for one, and C's pow a NaN. An infinite y counts as an even number in C, and
+;;; the power of -inf.0 is positive unless y is odd (#1325).
+(define flexpt
+  (flop2 'flexpt
+         (lambda (x y)
+           (cond ((or (not (negative? x)) (integer? y))
+                  (expt x y))
+                 ((or (nan? y) (and (finite? x) (finite? y)))
+                  +nan.0)
+                 (else
+                  (expt (abs x) y))))))
 (define fllog      (flop1 'fllog  log))
 (define flsin      (flop1 'flsin  sin))
 (define flcos      (flop1 'flcos  cos))

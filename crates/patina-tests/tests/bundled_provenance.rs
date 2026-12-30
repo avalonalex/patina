@@ -84,15 +84,14 @@ const PINNED: &[(&str, u64)] = &[
     ("lib/srfi/134.sld", 0x8cc0b0c42ba84809),
     ("lib/srfi/134/ideque-stream-impl.scm", 0xeadd47dfb4dc28e8),
     // SRFI 144's own `srfi/144.sld` and its body files. The `.sld` carries a
-    // marked local edit for include paths only; `144.r6rs.scm` carries one for
-    // the infinities, which the R7RS `numerator` it delegates to does not
-    // accept, and `144.body.scm` one for `make-flonum`'s large exponents. All
-    // are described in PROVENANCE.md.
+    // marked local edit for include paths only; `144.r6rs.scm`,
+    // `144.body0.scm` and `144.body.scm` carry some where the answers were not
+    // C99's. All are described in PROVENANCE.md.
     ("lib/srfi/144.sld", 0x6b65aaa445fe327e),
-    ("lib/srfi/144/144.body.scm", 0x0c6ed6e5648d6417),
-    ("lib/srfi/144/144.body0.scm", 0xfe113242007e0f8c),
+    ("lib/srfi/144/144.body.scm", 0x14054935cf0c2523),
+    ("lib/srfi/144/144.body0.scm", 0x439e123fb7cb3a69),
     ("lib/srfi/144/144.constants.scm", 0x416e0cfcce318bdc),
-    ("lib/srfi/144/144.r6rs.scm", 0xa7e1f30e6b5cac90),
+    ("lib/srfi/144/144.r6rs.scm", 0x9057c4c55e1526e1),
     ("lib/srfi/144/144.special.scm", 0x447d7e808fd68d38),
     // SRFI 135, laid out exactly as upstream ships it — `135.sld` beside
     // `135.body.scm`, the kernel under `135/` — so every `include` resolves
@@ -131,7 +130,8 @@ const PINNED: &[(&str, u64)] = &[
     // what it replaced and why.
     //
     // SRFI 159, byte-identical to the tarball recorded in
-    // lib/srfi/PROVENANCE.md. Ten of its files carry no licence notice — see
+    // lib/srfi/PROVENANCE.md but for `internal/write.scm`, whose marked local
+    // edits are described there. Ten of its files carry no licence notice — see
     // that record for how the licence was established rather than inferred,
     // which is the reason this one is bundled where (srfi 4) was not.
     ("lib/srfi/159.sld", 0xa407641c8392965d),
@@ -148,7 +148,7 @@ const PINNED: &[(&str, u64)] = &[
     ("lib/srfi/159/internal/pretty.sld", 0x588585eb814777bc),
     ("lib/srfi/159/internal/util.scm", 0x918ae187a947aa83),
     ("lib/srfi/159/internal/util.sld", 0x44666082df285bdf),
-    ("lib/srfi/159/internal/write.scm", 0xb875b9d52bacc6cb),
+    ("lib/srfi/159/internal/write.scm", 0x26aafa3aac70ed92),
     ("lib/srfi/159/unicode.scm", 0xda5fa29d72ac51dd),
     ("lib/srfi/159/unicode.sld", 0x505181e5fcf138d6),
     // SRFI 231, chibi's own implementation, pinned *post-edit*: two

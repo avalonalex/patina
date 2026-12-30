@@ -137,8 +137,6 @@
                          (list dec-sep)
                          (reverse (string->list dec-sep)))))
         ;; General formatting utilities.
-        (define (get-scale q)
-          (expt radix (- (integer-log q radix) 1)))
         (define (char-digit d)
           (cond ((char? d) d)
                 ((< d 10) (integer->char (+ d (char->integer #\0))))
@@ -159,11 +157,14 @@
               (lp (cdr ls) (cons 0 res)))
              (else
               (append (reverse res) (cons (+ 1 (car ls)) (cdr ls)))))))
+        ;; PATINA LOCAL EDIT: n/d is all of what is dropped, in units of the
+        ;; first digit dropped, and is compared with half of the radix.
+        ;; Upstream took that digit alone (#1336).
         (define (maybe-round n d ls)
-          (let* ((q (quotient n d))
-                 (digit (* 2 (if (>= q radix) (quotient q (get-scale q)) q))))
-            (if (or (> digit radix)
-                    (and (= digit radix)
+          (let ((twice (* 2 n))
+                (middle (* radix d)))
+            (if (or (> twice middle)
+                    (and (= twice middle)
                          (let ((prev (find integer? ls)))
                            (and prev (odd? prev)))))
                 (round-up ls)
@@ -241,6 +242,13 @@
                        (string-cursor<? last end)
                        (let ((next (digit-value (string-ref/cursor s last))))
                          (or (> next 5)
+                             ;; PATINA LOCAL EDIT: this clause. It is the
+                             ;; middle only if nothing but zeros follows the 5
+                             ;; (#1336).
+                             (and (= next 5)
+                                  (string-any
+                                   (lambda (c) (memv c '(#\1 #\2 #\3 #\4 #\5 #\6 #\7 #\8 #\9)))
+                                   (string-copy/cursors s (string-cursor-next s last))))
                              (and (= next 5)
                                   (string-cursor>? last (string-cursor-start s))
                                   (memv (digit-value
@@ -342,8 +350,21 @@
                   "i"))))
         (write-complex n)))))
 
-(define numeric/si
-  (let* ((names10 '#("" "k" "M" "G" "T" "E" "P" "Z" "Y"))
+;; PATINA LOCAL EDIT: peta and exa, which upstream had the wrong way round, and
+;; numbers that have no logarithm to find the suffix by: 0, an infinity and a
+;; NaN are written without a suffix, and a negative number as a minus sign and
+;; the number without it (#1326).
+(define (numeric/si n . o)
+  (let-optionals* o ((base 1024)
+                     (separator ""))
+    (cond
+     ((zero? n) (each "0" separator))
+     ((not (finite? n)) (each (number->string n) separator))
+     ((negative? n) (each "-" (positive/si (- n) base separator)))
+     (else (positive/si n base separator)))))
+
+(define positive/si
+  (let* ((names10 '#("" "k" "M" "G" "T" "P" "E" "Z" "Y"))
          (names-10 '#("" "m" "µ" "n" "p" "f" "a" "z" "y"))
          (names2 (list->vector
                   (cons ""
