@@ -29,8 +29,12 @@
             (define found '())          ; ((identifier . number) ...)
             (define same '())
             (define others '())         ; ((name identifier ...) ...), those that are not in same
-            (define (constant? x)       ; it can be a circle
-              (and (pair? (cdr x)) (null? (cddr x)) (identifier? (car x)) (compare (car x) (rename 'quote))))
+            (define (endless? x)        ; it can be a circle, and then the checker does not want it
+              (let next ((todo (list x)) (n 0))
+                (cond ((null? todo) #f) ((> n 1000000) #t)
+                      ((pair? (car todo)) (next (cons (caar todo) (cons (cdar todo) (cdr todo))) (+ n 1)))
+                      ((vector? (car todo)) (next (append (vector->list (car todo)) (cdr todo)) (+ n 1)))
+                      (else (next (cdr todo) n)))))
             (define (mark x)
               (cond ((symbol? x) x)
                     ((assq x found) => cdr)
@@ -46,11 +50,11 @@
                             ((compare x (car ys)) (same-as! (cdr (assq (car ys) found))))
                             (else (next (cdr ys))))))))
             (define (marks x)
-              (cond ((pair? x) (if (constant? x) (list (mark (car x)) #f) (cons (marks (car x)) (marks (cdr x)))))
+              (cond ((pair? x) (cons (marks (car x)) (marks (cdr x))))
                     ((vector? x) (vector-map marks x))
                     ((identifier? x) (mark x))
                     (else #f)))
-            (let ((all (marks (cadr form)))) (list (rename 'quote) (cons same all))))))))
+            (let ((all (if (endless? (cadr form)) #f (marks (cadr form))))) (list (rename 'quote) (cons same all))))))))
     (else
      (import (scheme base))
      (begin (define-syntax marks-in (syntax-rules () ((_ text) '(() . text))))))))

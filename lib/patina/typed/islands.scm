@@ -55,11 +55,11 @@
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
     ((_ (x ...) #f form ...)
-     (look-first '(form ...) (marks-in ((x ...) form ...)) (meanings-in (form ...))
+     (look-first '(form ...) (marks-in ((x ...) () form ...)) (meanings-in (form ...))
                  (list (value-named x x) ...) (values-named value-named form ...) #f))
     ;; here the names of the body mean something else, and perhaps a macro
     ((_ (x ...) (name ...) form ...)
-     (look-first '(form ...) (marks-in ((x ...) form ...)) (meanings-in (form ...))
+     (look-first '(form ...) (marks-in ((x ...) (name ...) form ...)) (meanings-in (form ...))
                  (list (value-named x x) ...) (values-named only-named form ...)
                  (list (value-named name name) ...)))))
 (define (look-first text marks names used defined exports)

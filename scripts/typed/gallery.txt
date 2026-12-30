@@ -1722,8 +1722,8 @@ in known.scm
 A macro has written the form.  The text that is added comes from whoever uses the macro, and there x is
 not the parameter x of the template.
 in known.scm
--   (if (null? two-in-one) text (apart text (cddr marks))))
-+   text)
+-       (apart text (cdr (cddr marks)))
++       text
 (import (scheme base) (patina typed))
 (define x "text")
 (define-syntax define-adder
@@ -1745,6 +1745,46 @@ in known.scm
 (let ((f (lambda () "text")))
   (define-sum sum (f))
   sum)
+
+# an-exported-name-of-the-template
+The name that is exported comes from whoever uses the macro, and there f is not the f of the template.
+in known.scm
+-   (look! (cons used (cons exported text)) (cdr marks) #f)
++   (look! (cons used (cons '() text)) (cdr marks) #f)
+(import (scheme base) (patina typed))
+(define (f) "text")
+(define-syntax define-one
+  (syntax-rules ()
+    ((_ name) (typed (export name) (: f (-> Integer)) (define (f) 1)))))
+(define-one f)
+(typed (use f) (+ 1 (f)))
+
+# a-quoted-name-of-the-template
+A macro puts something for its a, behind a quote too.  If the a behind the quote is left out when the two
+are told apart, then the checker takes 'a for a symbol.
+in known.scm
+-     (cond ((pair? x) (cons (apart (car x) (car m)) (apart (cdr x) (cdr m))))
++     (cond ((pair? x) (cons (apart (car x) (car m)) (if (constant? x) (cdr x) (apart (cdr x) (cdr m)))))
+(import (scheme base) (patina typed))
+(define-syntax define-text
+  (syntax-rules ()
+    ((_ name e)
+     (typed (define-syntax written (syntax-rules () ((_ a) 'a)))
+            (define name (string-append e (symbol->string (written 5))))))))
+(define-text text (let ((a "text")) a))
+
+# a-quoted-name-of-the-user
+Here the a of the template stands for 5, and the quoted a of whoever uses the macro for itself.
+in known.scm
+-           (any? (lambda (l) (any? (lambda (m) (not (plain? (car l) m))) (cdr l))) quoted))
++           #f)
+(import (scheme base) (patina typed))
+(define-syntax define-sum
+  (syntax-rules ()
+    ((_ name x)
+     (typed (define-syntax both (syntax-rules () ((_ a) (list 'a 'x))))
+            (define name (+ 1 (cadr (both 5))))))))
+(define-sum sum a)
 
 # two-beliefs-about-one-variable
 A template believes something of f, and whoever uses the macro something else, of the same f.

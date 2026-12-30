@@ -739,6 +739,19 @@
       (define-syntax with-type
         (syntax-rules ()
           ((_ name low) (typed (: name (-> (n : Integer) (m : Integer where (< low m)) Integer)) (define (name n m) m)))))
+      (define-syntax with-export
+        (syntax-rules ()
+          ((_ name e)
+           (typed (export name) (: hidden (-> Integer)) (define (hidden) 1)
+                  (: name (-> Integer)) (define (name) (+ (hidden) e))))))
+      (define-syntax with-quote
+        (syntax-rules ()
+          ((_ name e)
+           (typed (define-syntax two-34 (syntax-rules () ((_ a) (list 'a 'e)))) (define name (+ 1 (car (two-34 5))))))))
+      (define-syntax with-wrong-quote
+        (syntax-rules ()
+          ((_ name e)
+           (typed (define-syntax pair-34 (syntax-rules () ((_ a) '(a . e)))) (define name (+ 1 (cdr (pair-34 5))))))))
       (typed (: used-34 (-> Integer)) (define (used-34) 4))
       1))
   ;; what the form defines has to be one variable
@@ -771,7 +784,19 @@
   (gives 1 (begin (typed (: n Integer) (define n 5)) 1))
   (says-in ("in (: between (-> (n : Integer) (m : Integer where (< n m)) Integer))"
             "   a macro has a n of its own in this type, and gets another one: call it something else")
-    (with-type between n)))
+    (with-type between n))
+  ;; others see what is exported by its name, so that has to be one variable, too
+  (gives 6 (begin (with-export exported-34 (let ((shown "text")) (+ 1 (string-length shown)))) (exported-34)))
+  (says-in ("in (define (hidden) 1)" "   a macro has written this form, and hidden stands for two variables in it"
+            "   give one of them another name"
+            "in (define (hidden) (+ (hidden) 1))"
+            "   a macro has written this form, and hidden stands for two variables in it"
+            "   give one of them another name")
+    (with-export hidden 1))
+  ;; a macro of the form puts something for its own a, behind a quote too, and not for another a
+  (gives 6 (begin (with-quote quoted-34 a) quoted-34))
+  (says-in ("no-34: in (+ 1 (cdr '(5 . a)))" "   (cdr '(5 . a)) is 'a and has to be Number")
+    (with-wrong-quote no-34 a)))
 
 (test-group "a guard: what uses it has the procedure behind it"
   (fine (export doubled) (: doubled (-> Integer Integer)) (define (doubled n) (* 2 n)))

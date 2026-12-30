@@ -111,54 +111,66 @@
 
 ;;; If a macro has written a form, then two names in it can be written alike and be two variables: one
 ;;; comes from the template, and one from whoever uses the macro.  marks says which names are the same,
-;;; see marks.sld, for (used text).  This is the text where all but one of the two are aliases, as if a
-;;; macro of the form had brought them in.  `two-in-one` has the names that this is about, and
-;;; `one-outside` those of them that are one variable outside of the form.
-(define (told-apart text marks used)
+;;; see marks.sld, for (used exported . text).  This is the text where all but one of the two are aliases,
+;;; as if a macro of the form had brought them in.  `two-in-one` has the names that are two variables,
+;;; and `one-outside` those of them that are one variable outside of the form.
+(define (told-apart text marks used exported)
   (define seen '())                     ; ((name mark ...) ...)
+  (define quoted '())                   ; the same for constants: a macro can put something there
   (define made '())                     ; ((mark . alias) ...)
   (define believed '())                 ; ((name . mark) ...): these keep their names
   (define around (make-frame '() #f 0 #f))      ; what none of them is bound in means what it means outside
-  (define (constant? x)                 ; it has no variables, and can be a circle
-    (and (eq? 'quote (car x)) (pair? (cdr x)) (null? (cddr x))))
+  (define (constant? x) (and (eq? 'quote (car x)) (pair? (cdr x)) (null? (cddr x))))
+  (define (marks-of x l) (cond ((assq x l) => cdr) (else '())))
+  (define (with-mark x m l)
+    (cond ((assq x l) => (lambda (b) (if (not (memv m (cdr b))) (set-cdr! b (cons m (cdr b)))) l))
+          (else (cons (list x m) l))))
+  (define (two? ms) (and (pair? ms) (pair? (cdr ms))))
   (define (twice? x)                    ; that would be two types for one variable
     (any? (lambda (b) (and (eq? x (car b)) (not (plain? x (cdr b))))) believed))
   (define (meant-outside m) (cond ((assv m (car marks)) => cdr) (else m)))
-  (define (plain? x m)
-    (cond ((assq x believed) => (lambda (b) (eqv? m (cdr b)))) (else (symbol? m))))
-  (define (look! x m)
-    (if (and (pair? x) (eq? 'believe (car x)) (pair? (cdr x)) (symbol? (second x)))
-        (set! believed (cons (cons (second x) (second m)) believed)))
-    (cond ((pair? x) (if (not (constant? x)) (begin (look! (car x) (car m)) (look! (cdr x) (cdr m)))))
-          ((vector? x) (for-each look! (vector->list x) (vector->list m)))
+  (define (plain? x m)                  ; does this one keep its name?  The only variable does
+    (let ((ms (marks-of x seen)))
+      (cond ((assq x believed) => (lambda (b) (eqv? m (cdr b))))
+            ((two? ms) (symbol? m))
+            (else (or (null? ms) (eqv? m (car ms)))))))
+  (define (look! x m in-constant?)
+    (cond ((pair? x)
+           (if (and (eq? 'believe (car x)) (pair? (cdr x)) (symbol? (second x)) (not in-constant?))
+               (set! believed (cons (cons (second x) (second m)) believed)))
+           (look! (car x) (car m) in-constant?)
+           (look! (cdr x) (cdr m) (or in-constant? (constant? x))))
+          ((vector? x) (for-each (lambda (x m) (look! x m in-constant?)) (vector->list x) (vector->list m)))
           ((not (symbol? x)) #t)
-          ((assq x seen) => (lambda (l) (if (not (memv m (cdr l))) (set-cdr! l (cons m (cdr l))))))
-          (else (set! seen (cons (list x m) seen)))))
+          (in-constant? (set! quoted (with-mark x m quoted)))
+          (else (set! seen (with-mark x m seen)))))
   (define (apart x m)
-    (cond ((pair? x) (cons (apart (car x) (car m)) (if (constant? x) (cdr x) (apart (cdr x) (cdr m)))))
+    (cond ((pair? x) (cons (apart (car x) (car m)) (apart (cdr x) (cdr m))))
           ((vector? x) (vector-map apart x m))
-          ((or (not (symbol? x)) (not (memq x two-in-one)) (plain? x m)) x)
+          ((or (not (symbol? x)) (plain? x m)) x)
           ((assv m made) => cdr)
           (else (let ((new (make-alias x (list around)))) (set! made (cons (cons m new) made)) new))))
   (set-frame-outside! around
     (lambda (x)
       (cond ((assq x (frame-names program-frame)) => second)    ; that is believed
             (else (ask! x program-frame) (outside x)))))
-  (check-size! text)
-  (look! (cons used text) (cdr marks))
-  (set! two-in-one (map car (filter (lambda (l) (pair? (cddr l))) seen)))
+  (check-size! text)                    ; so it is no circle
+  (look! (cons used (cons exported text)) (cdr marks) #f)
+  (set! two-in-one (map car (filter (lambda (l) (two? (cdr l))) seen)))
   (set! one-outside
     (filter (lambda (x)
-              (let ((ms (map meant-outside (cdr (assq x seen)))))
+              (let ((ms (map meant-outside (marks-of x seen))))
                 (and (not (twice? x)) (not (any? (lambda (m) (not (eqv? m (car ms)))) ms)))))
             two-in-one))
   (for-each (lambda (x) (parameterize ((place (list 'use x))) (not-two! x #t))) used)
-  (if (null? two-in-one) text (apart text (cddr marks))))
+  (if (or (pair? two-in-one)
+          (any? (lambda (l) (any? (lambda (m) (not (plain? (car l) m))) (cdr l))) quoted))
+      (apart text (cdr (cddr marks)))
+      text))
 
 ;;; Is this program right, at this place?  Then it runs now, and `remember!` comes later, with what
-;;; this gives.  marks: see `told-apart`.  used, defined and exports: ((name . thunk)
-;;; ...), and home is for `libraries`.
-;;; exports is #f if others see all that is defined; if not, then defined has thunks only for what
+;;; this gives.  marks: see `told-apart`.  used, defined and exports: ((name . thunk) ...), and home is
+;;; for `libraries`.  exports is #f if others see all that is defined; if not, then defined has thunks only for what
 ;;; the form believes.
 (define (accepted text marks names used defined exports home)
   (define things '())                   ; what it defines
@@ -177,7 +189,7 @@
            (listen
             (lambda ()
               (let* ((found (map-in-order (lambda (u) (cons (car u) (used-thing u))) used))
-                     (sc (look-at-program (told-apart text marks (map car used))
+                     (sc (look-at-program (told-apart text marks (map car used) (map car (or exports '())))
                                                (lambda ()
                                                  (let ((l (filter (lambda (f) (thing-door (cdr f))) found)))
                                                    (if (or exports (pair? l)) (note-behind! (map car l))))

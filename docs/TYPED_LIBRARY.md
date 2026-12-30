@@ -3989,7 +3989,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 146 of them. Each entry weakens the checker in one
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 149 of them. Each entry weakens the checker in one
 place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
 weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
@@ -5464,8 +5464,8 @@ order the files are easiest to read:
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 852 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 576 | how each form is written; what standard Scheme has; `check-forms` | 19 |
-| `islands.scm`, `standard.scm`, `marks.sld` | 317 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 512 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `islands.scm`, `standard.scm`, `marks.sld` | 321 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
+| `known.scm` | 525 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 263 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 616 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
@@ -5533,7 +5533,7 @@ there, as in `(define commands (list (cons "help" help)))`. Then it counts as me
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
     ((_ (x ...) #f form ...)
-     (look-first '(form ...) (marks-in ((x ...) form ...)) (meanings-in (form ...))
+     (look-first '(form ...) (marks-in ((x ...) () form ...)) (meanings-in (form ...))
                  (list (value-named x x) ...) (values-named value-named form ...) #f))
 ```
 
@@ -5541,7 +5541,8 @@ there, as in `(define commands (list (cons "help" help)))`. Then it counts as me
 that it has to know, and for that it writes the same forms down four times:
 
 * `'(form ...)` is quoted. That is data, lists and symbols, and this is what the checker reads.
-* `(marks-in ((x ...) form ...))` says which names in it are the same. More about that below.
+* `(marks-in ((x ...) () form ...))` says which names in it are the same. More about that below. In
+  the place of `()` stand the names of `(export name ...)`, if there are any.
 * `(meanings-in (form ...))` goes through the text and asks for each name in it whether it means here what it means in
   standard Scheme, in the way of `standard-upcase?` in [chapter 16](#from-one-typed-to-another). The checker learns,
   for example, that `string-length` is the standard one, and that `size` is none of them. This is asked when the
@@ -5701,7 +5702,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 144 right uses and 97 wrong ones |
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
-| weakened checkers | 146 | [chapter 17](#a-program-for-every-rule) |
+| weakened checkers | 149 | [chapter 17](#a-program-for-every-rule) |
 | places that say no, each with its reason | 293 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
