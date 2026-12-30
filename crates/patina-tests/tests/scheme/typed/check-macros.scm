@@ -522,9 +522,9 @@
         (+ 1 (g))
         3)
   (bad (define (g) (define (f) (m 1)) (define-syntax m (syntax-rules () ((_ x) (car x)))) (f)) (g))
-  ;; also what has no value yet: only Gauche runs this
+  ;; also what has no value yet.  (Gauche gives a procedure its value before the others: hence the car)
   (bad (define-syntax m (syntax-rules () ((_ x) (list 'macro x))))
-       (define (f) (define a (m 1)) (define (m x) (list 'procedure x)) a)
+       (define (f) (define a (m 1)) (define m (car (list (lambda (x) (list 'procedure x))))) a)
        (f))
   ;; one name, one thing
   (refused (define-syntax m (syntax-rules () ((_) 1))) (define (m) 2) (m))
