@@ -84,6 +84,23 @@
            (storage-class-default storage)
            (if (pair? o) (cdr o) '()))))
 
+;; PATINA LOCAL EDIT: #1541. Each of the procedures below makes its result and
+;; then fills it. If the getter of a source is the program's procedure, it can
+;; capture a continuation, and calling that after the return went on to fill the
+;; array that was returned before. So all elements are taken before the result is
+;; made: `array-copy` puts those of a generalized array in a list, and the others
+;; copy each source that is a generalized array. A specialized array is not
+;; copied, since its elements come from its storage.
+(define (array-evaluated array)
+  (if (specialized-array? array) array (array-copy array)))
+
+;; The same for an array of arrays, and for each of its elements.
+(define (array-elements-evaluated a)
+  (let ((a (array-evaluated a)))
+    (if (array-every specialized-array? a)
+        a
+        (array-copy (array-map array-evaluated a)))))
+
 (define (array-copy array . o)
   (assert (array? array))
   (let ((specialized? (specialized-array? array))
@@ -101,7 +118,9 @@
                         (else (specialized-array-default-safe?)))))
       (assert
        (and (storage-class? storage) (boolean? mutable?) (boolean? safe?)))
-      (let* ((body ((storage-class-maker storage)
+      (let* ((rev-elements            ; PATINA LOCAL EDIT: #1541, see above
+              (if specialized? '() (array-fold-left xcons '() array)))
+             (body ((storage-class-maker storage)
                     (interval-volume domain)
                     (storage-class-default storage)))
              (coeffs (default-coeffs domain))
@@ -112,7 +131,15 @@
                                          (storage-class-setter storage)))
              (res (%make-specialized domain storage body coeffs indexer
                                      safe? #t #t)))
-        (array-assign! res array)
+        ;; PATINA LOCAL EDIT: #1541. The elements of `body` are in the order of
+        ;; the multi-indices.
+        (if specialized?
+            (array-assign! res array)
+            (let ((set (storage-class-setter storage)))
+              (do ((ls rev-elements (cdr ls))
+                   (i (- (interval-volume domain) 1) (- i 1)))
+                  ((null? ls))
+                (set body i (car ls)))))
         (if mutable? res (array-freeze! res))))))
 
 (define array-copy! array-copy)
@@ -702,7 +729,9 @@
     (assert (every (lambda (b)
                      (dimensions-compatible? a-domain (array-domain b) axis))
                    (cdr arrays)))
-    (let* ((a-lo (interval-lower-bounds->vector a-domain))
+    (let* ((arrays (map array-evaluated arrays)) ; PATINA LOCAL EDIT: #1541
+           (a (car arrays))
+           (a-lo (interval-lower-bounds->vector a-domain))
            (c-lo (make-vector (interval-dimension a-domain) 0))
            (c-hi (interval-widths a-domain)))
       (vector-set! c-hi
@@ -758,7 +787,8 @@
                      (interval= (array-domain a)
                                 (array-domain b)))
                    (cdr arrays)))
-    (let* ((a-lbs (interval-lower-bounds->list (array-domain a)))
+    (let* ((arrays (map array-evaluated arrays)) ; PATINA LOCAL EDIT: #1541
+           (a-lbs (interval-lower-bounds->list (array-domain a)))
            (a-ubs (interval-upper-bounds->list (array-domain a)))
            (domain
             (make-interval
@@ -799,7 +829,7 @@
                    (car (cddr o))
                    (specialized-array-default-safe?))))
     (assert (and (array? a) (not (interval-empty? (array-domain a)))))
-    (let* ((a (if (specialized-array? a) a (array-copy a)))
+    (let* ((a (array-elements-evaluated a)) ; PATINA LOCAL EDIT: #1541
            (a-domain (array-domain a))
            (get (array-getter a))
            (index0 (interval-lower-bounds->list a-domain)))
@@ -859,7 +889,7 @@
          (safe? (if (and (pair? o) (pair? (cdr o)) (pair? (cddr o)))
                     (car (cddr o))
                     (specialized-array-default-safe?)))
-         (a (if (specialized-array? a) a (array-copy a)))
+         (a (array-elements-evaluated a)) ; PATINA LOCAL EDIT: #1541
          (a-domain (array-domain a))
          (elt0 (apply array-ref a (interval-lower-bounds->list a-domain)))
          (elt-domain (array-domain elt0))

@@ -161,6 +161,20 @@
                           (vector-ref ivc 3))
          (values ivc (vector-ref ivc 0)))))
 
+;; PATINA LOCAL EDIT: #1541. The multi-index after `index`, or #f if it is the
+;; last one. The folds below went from index to index with a cursor, which is
+;; changed in place. A continuation captured in `f` and called again later found
+;; the cursor where the first pass had left it, so it skipped the elements in
+;; between. SRFI 231 says that procedures without a `!` work with this.
+(define (multi-index-next index lowers uppers)
+  (and (pair? index)
+       (let ((rest (multi-index-next (cdr index) (cdr lowers) (cdr uppers))))
+         (cond
+          (rest (cons (car index) rest))
+          ((< (+ (car index) 1) (car uppers))
+           (cons (+ (car index) 1) (cdr lowers)))
+          (else #f)))))
+
 (define (interval-fold-left f kons knil iv)
   (if (interval-empty? iv)
       knil
@@ -181,11 +195,14 @@
                          ((>= j end1) acc))))
                ((>= i end0) acc))))
         (else
-         (let ((ivc (interval-cursor iv)))
-           (let lp ((acc knil))
-             (let ((acc (kons acc (apply f (interval-cursor-get ivc)))))
-               (if (interval-cursor-next! ivc)
-                   (lp acc)
+         ;; PATINA LOCAL EDIT: #1541, no cursor.
+         (let ((lowers (interval-lower-bounds->list iv))
+               (uppers (interval-upper-bounds->list iv)))
+           (let lp ((acc knil) (index lowers))
+             (let ((acc (kons acc (apply f index)))
+                   (next (multi-index-next index lowers uppers)))
+               (if next
+                   (lp acc next)
                    acc))))))))
 
 (define (interval-fold kons knil iv)
@@ -194,11 +211,14 @@
 (define (interval-fold-right f kons knil iv)
   (if (interval-empty? iv)
       knil
-      (let ((ivc (interval-cursor iv)))
-        (let lp ()
-          (let ((item (apply f (interval-cursor-get ivc))))
-            (if (interval-cursor-next! ivc)
-                (kons item (lp))
+      ;; PATINA LOCAL EDIT: #1541, no cursor.
+      (let ((lowers (interval-lower-bounds->list iv))
+            (uppers (interval-upper-bounds->list iv)))
+        (let lp ((index lowers))
+          (let ((item (apply f index))
+                (next (multi-index-next index lowers uppers)))
+            (if next
+                (kons item (lp next))
                 (kons item knil)))))))
 
 (define (interval-for-each f iv)
@@ -339,46 +359,57 @@
 
 ;; Indexing
 
+;; PATINA LOCAL EDIT: #1541. `indexer` can be the program's procedure, which
+;; `specialized-array-share` gets. So a step makes a new `multi-index` and a new
+;; `res`, for the reason given at `multi-index-next`; it changed both in place.
+(define (multi-index-with multi-index i x)
+  (if (zero? i)
+      (cons x (cdr multi-index))
+      (cons (car multi-index) (multi-index-with (cdr multi-index) (- i 1) x))))
+
 (define (indexer->coeffs indexer domain . o)
   (let* ((verify? (and (pair? o) (car o)))
-         (res (make-vector (+ 1 (interval-dimension domain)) 0))
          (multi-index (interval-lower-bounds->list domain))
-         (base (apply indexer multi-index)))
+         (base (apply indexer multi-index))
+         (res (make-vector (+ 1 (interval-dimension domain)) 0)))
     (vector-set! res 0 base)
     (let lp ((i 1)
-             (ls multi-index)
+             (multi-index multi-index)
+             (res res)
              (offset base)
              (count 0))
       (cond
-       ((null? ls)
+       ((= i (vector-length res))
         (if (and verify? (zero? count))
-            (lp 1 multi-index offset (+ count 1))
+            (lp 1 multi-index res offset (+ count 1))
             res))
        ((= (+ 1 (interval-lower-bound domain (- i 1)))
            (interval-upper-bound domain (- i 1)))
         ;; (vector-set! res i (if (< i (interval-dimension domain))
         ;;                        (interval-width domain i)
         ;;                        1))
-        (lp (+ i 1) (cdr ls) offset count))
+        (lp (+ i 1) multi-index res offset count))
        (else
-        (let ((dir (if (and (> count 0)
-                            (= (+ (car ls) 1)
-                               (interval-upper-bound domain (- i 1))))
-                       -1
-                       1)))
-          (set-car! ls (+ (car ls) dir))
-          (let* ((offset2 (apply indexer multi-index))
-                 (coeff (* dir (- offset2 offset))))
-            (cond
-             ((> count 0)
-              (and (= coeff (vector-ref res i))
-                   (lp (+ i 1) (cdr ls) offset2 count)))
-             (else
+        (let* ((x (list-ref multi-index (- i 1)))
+               (dir (if (and (> count 0)
+                             (= (+ x 1)
+                                (interval-upper-bound domain (- i 1))))
+                        -1
+                        1))
+               (multi-index (multi-index-with multi-index (- i 1) (+ x dir)))
+               (offset2 (apply indexer multi-index))
+               (coeff (* dir (- offset2 offset))))
+          (cond
+           ((> count 0)
+            (and (= coeff (vector-ref res i))
+                 (lp (+ i 1) multi-index res offset2 count)))
+           (else
+            (let ((res (vector-copy res)))
               (vector-set! res i coeff)
               (vector-set! res 0 (- (vector-ref res 0)
                                     (* coeff
                                        (interval-lower-bound domain (- i 1)))))
-              (lp (+ i 1) (cdr ls) offset2 count))))))))))
+              (lp (+ i 1) multi-index res offset2 count))))))))))
 
 (define (coeffs->indexer coeffs domain)
   (case (vector-length coeffs)
