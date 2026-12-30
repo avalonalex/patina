@@ -308,6 +308,36 @@
   (bad (apply + (if (pair? 1) '(5) (memq 1 5))))
   (bad (syntax-error)))
 
+;; A Float among the numbers makes the result a Float (#1436).  Until 2026-12-29 the types only said
+;; that it is a Real, and all of this was refused.
+(test-group "arithmetic with a Float"
+  (good (: area (-> Float Float Float)) (define (area x y) (* x y)) (area 1.5 2.0) 3.0)
+  (good (: f (-> Float Real Float)) (define (f x y) (+ x y)) (list (f 1.5 1) (f 1.5 1.0)) (2.5 2.5))
+  (good (: f (-> Real Float Float)) (define (f x y) (+ x y 1)) (list (f 1/2 1.5) (f 0 1.5)) (3.0 2.5))
+  (good (: f (-> Float Real Float)) (define (f x y) (- x y 1)) (f 2.5 1/2) 1.0)
+  (good (: f (-> Integer Float Float)) (define (f n x) (- n x)) (f 2 1.5) 0.5)
+  (good (: f (-> Float Float)) (define (f x) (- (- x) 1)) (f 1.5) -2.5)
+  (good (: f (-> Float Float)) (define (f r) (* 2 3.5 r r)) (f 1.0) 7.0)
+  (good (: f (-> Float Float)) (define (f x) (/ (* (- x 32) 5) 9)) (f 212.0) 100.0)
+  (good (: f (-> Float Float Float)) (define (f x y) (- (/ x y) (/ y))) (f 3.0 2.0) 1.0)
+  (good (: f (-> Integer Float Float)) (define (f n x) (if (< 0 n) (/ n (* n x)) x)) (f 2 0.5) 2.0)
+  (good (: f (-> Float Float)) (define (f x) (max 0 (min x 1))) (list (f 0.5) (f 3.5) (f -1.5))
+        (0.5 1.0 0.0))
+  (good (: f (-> Float Float)) (define (f x) (+ (abs x) (square x) (expt x 3))) (f -1.5) 0.375)
+  (good (: total (-> (Listof Float) Float))
+        (define (total l) (let loop ((l l) (s 0.0)) (if (null? l) s (loop (cdr l) (+ s (car l))))))
+        (total '(1.5 2.5)) 4.0)
+  (good (: f (-> (-> Float Float Float) Float)) (define (f g) (g 1.5 2.0)) (list (f +) (f *) (f max))
+        (3.5 3.0 2.0))
+  ;; an exact 0 times a Float can be this 0, and in chibi and Gauche it is
+  (refused (: f (-> Integer Float Float)) (define (f n x) (* n x)) (f 0 1.5))
+  (refused (: f (-> Float Real Float)) (define (f x y) (* x y)) (f 1.5 0))
+  (refused (: f (-> Integer Float Float)) (define (f n x) (/ n x)) (f 0 1.5))
+  (refused (: f (-> Float Integer Float)) (define (f x n) (expt x n)) (f 1.5 0))
+  ;; Gauche: (- 1/2 0.0) is 1/2
+  (refused (: f (-> Rational Float Float)) (define (f q x) (- q x)) (f 1/2 0.0))
+  (refused (: f (-> Real Real Float)) (define (f x y) (+ x y)) (f 1 2)))
+
 (test-group "numbers, and what a comparison says"
   (good (: f (-> (Listof Integer) Integer))
         (define (f l) (apply gcd l))
