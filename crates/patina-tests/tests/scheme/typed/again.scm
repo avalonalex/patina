@@ -49,6 +49,23 @@
 
 (test-begin "typed-again")
 
+;; A continuation that untyped code has kept comes back into the first form, and c has another value.
+;; `below` was made for the old one.  (Once typed code keeps one, `c` cannot be used at all: this comes first.)
+(test-equal "the variable has another value now"
+  '("typed: this program is refused, and was not run"
+    "r-18: in (below-18 7)" "   I cannot see that (< 7 c-18)" "   it is not so if (= c-18 0)")
+  (run '(begin
+          (define back-18 #f) (define times-18 0) (define (after-18) 0)
+          (define (ask-18) (call/cc (lambda (k) (set! back-18 k) 5)))
+          (typed (believe ask-18 (-> Natural)) (: c-18 Natural) (define c-18 (ask-18)))
+          (after-18)
+          (typed (use c-18) (define v-18 (make-vector c-18 1))
+                 (: below-18 (-> (l : Natural where (< l c-18)) Integer)) (define (below-18 l) (vector-ref v-18 l)))
+          (set! after-18 (lambda () (typed (use c-18 below-18) (define r-18 (if (< 7 c-18) (below-18 7) 0)) r-18)))
+          (set! times-18 (+ times-18 1))
+          (if (= times-18 1) (back-18 9))
+          (after-18))))
+
 (test-group "another form cannot give it a value, also where nobody looks" ; #1509
   (fine (: pair (Listof Integer)) (define pair (list 1 2)))
   (says ("change: in (set! pair '())" "   pair is defined outside, and cannot be assigned here")
@@ -990,5 +1007,43 @@
   (says ("in (use z-15)"
          "   z-15 gets other values, and only the form that defines it sees when: define a procedure there that gives its value")
     (use z-15) z-15))
+
+;; The c in a type line of the first form is the c that a later form uses (#1438).
+(test-group "a condition mentions a variable that another form uses, too"
+  (fine (define c-17 (string-length "ab"))
+        (: below-17 (-> (l : Integer where (< l c-17)) Integer)) (define (below-17 l) 1))
+  (gives (1 5) (typed (use below-17 c-17) (: e-17 (-> Integer Integer))
+                      (define (e-17 x) (if (< x c-17) (below-17 x) x)) (list (e-17 1) (e-17 5))))
+  (says ("f-17: in (below-17 x)" "   I cannot see that (< x c-17)" "   it is not so if (= c-17 0) and (= x 0)")
+    (use below-17 c-17) (: f-17 (-> Integer Integer)) (define (f-17 x) (if (<= x c-17) (below-17 x) x)))
+  ;; a third form has a condition about it, and a fourth one uses both
+  (fine (use c-17) (: also-17 (-> (l : Integer where (< l c-17)) Integer)) (define (also-17 l) 2))
+  (gives 3 (typed (use below-17 also-17 c-17) (: g-17 (-> Integer Integer))
+                  (define (g-17 x) (if (< x c-17) (+ (below-17 x) (also-17 x)) x)) (g-17 1)))
+  ;; the same vector under another name, and another vector
+  (fine (define v-17 (vector 1 2 3)) (define w-17 (vector 1 2 3 4))
+        (: at-17 (-> (i : Natural where (< i (vector-length v-17))) Integer)) (define (at-17 i) (vector-ref v-17 i)))
+  (gives #t (begin (define same-17 v-17) #t))
+  (gives 3 (typed (use at-17 same-17) (: h-17 (-> Natural Integer))
+                  (define (h-17 i) (if (< i (vector-length same-17)) (at-17 i) 0)) (h-17 2)))
+  (says ("i-17: in (at-17 i)" "   I cannot see that (< i (vector-length v-17))"
+         "   it is not so if (= (vector-length v-17) 0) and (= i 0)")
+    (use at-17 w-17) (: i-17 (-> Natural Integer))
+    (define (i-17 i) (if (< i (vector-length w-17)) (at-17 i) 0)))
+  ;; a variable that is only believed, and what comes out of a form with a guard
+  (gives #t (begin (define d-17 3) #t))
+  (fine (believe d-17 Integer) (: to-17 (-> (l : Integer where (< l d-17)) Integer)) (define (to-17 l) l))
+  (gives 2 (typed (use to-17 d-17) (if (< 2 d-17) (to-17 2) 0)))
+  (fine (export s-17 in-17) (: s-17 Natural) (define s-17 4)
+        (: in-17 (-> (l : Integer where (< l s-17)) Integer)) (define (in-17 l) l))
+  (gives 3 (typed (use s-17 in-17) (if (< 3 s-17) (in-17 3) 0)))
+  ;; (define-values all x) makes a list of what x is
+  (fine (: l-17 (Listof Integer)) (define l-17 (list))
+        (: nth-17 (-> (i : Natural where (< i (length l-17))) Integer)) (define (nth-17 i) i)
+        (define-values all-17 l-17) (define-values (one-17 . more-17) l-17))
+  (says ("in (nth-17 0)" "   I cannot see that (< 0 (length l-17))" "   it is not so if (= (length l-17) 0)")
+    (use all-17 nth-17) (nth-17 0))
+  (says ("in (nth-17 0)" "   I cannot see that (< 0 (length l-17))" "   it is not so if (= (length l-17) 0)")
+    (use more-17 nth-17) (if (null? more-17) (nth-17 0) 0)))
 
 (test-end "typed-again")

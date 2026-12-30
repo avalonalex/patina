@@ -2139,4 +2139,47 @@
      "   this is what it does for (wrong (make-room 0))"
      "main.scm: refused, 1 complaint; 1 procedure with a type line; 2 without"))
 
+;; A condition of a library mentions a variable that it exports: this is the one that others see (#1438).
+(test-group "a condition mentions a variable of the library"
+  (refused "under another name, and not every use is right" ("main.scm")
+     (("plain.sld" "(define-library (plain) (export below c) (import (scheme base) (patina typed notation))"
+       "  (begin (: below (-> (l : Natural where (< l c)) Integer)) (define (below l) l) (define c 4)))")
+      ("two.sld" "(define-library (two) (export also (rename c limit))"
+       "  (import (scheme base) (plain) (patina typed notation))"
+       "  (begin (: also (-> (l : Natural where (< l c)) Integer)) (define (also l) (below l))))")
+      ("main.scm" "(import (scheme base) (prefix (plain) p:) (two) (patina typed notation))"
+       "(: f (-> Natural Integer))"
+       "(define (f x) (if (< x limit) (+ (p:below x) (also x)) 0))"
+       "(p:below 3)"
+       "(: g (-> Natural Integer))"
+       "(define (g x) (if (<= x limit) (also x) 0))"))
+     "plain.sld (plain): accepted; 1 procedure with a type line"
+     "two.sld (two): accepted; 1 procedure with a type line"
+     "main.scm:6:32: g: in (also x)"
+     "   I cannot see that (< x c)"
+     "   it is not so if (= c 4) and (= x 4)"
+     "main.scm: refused, 1 complaint; 2 procedures with type lines")
+  (accepted "from a form that exports it" ("main.scm")
+     (("lib.sld" "(define-library (lib) (export below c) (import (scheme base) (patina typed))"
+       "  (begin (typed (export below c) (: c Natural) (define c 4)"
+       "    (: below (-> (l : Natural where (< l c)) Integer)) (define (below l) l))))")
+      ("main.scm" "(import (scheme base) (lib) (patina typed))"
+       "(typed (use below c) (: f (-> Natural Integer)) (define (f x) (if (< x c) (below x) 0)))"))
+     "lib.sld (lib): accepted; 1 procedure with a type line"
+     "main.scm: accepted; 1 procedure with a type line")
+  (refused "another library has a c, too" ("main.scm")
+     (("one.sld" "(define-library (one) (export below) (import (scheme base) (patina typed notation))"
+       "  (begin (: below (-> (l : Natural where (< l c)) Integer)) (define (below l) l) (define c 4)))")
+      ("other.sld" "(define-library (other) (export c) (import (scheme base) (patina typed notation))"
+       "  (begin (: c Natural) (define c 7)))")
+      ("main.scm" "(import (scheme base) (one) (other) (patina typed notation))"
+       "(: f (-> Natural Integer))"
+       "(define (f x) (if (< x c) (below x) 0))"))
+     "one.sld (one): accepted; 1 procedure with a type line"
+     "other.sld (other): accepted"
+     "main.scm:3:27: f: in (below x)"
+     "   I cannot see that (< x c)"
+     "   it is not so if (= c 4) and (= x 4)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"))
+
 (test-end)

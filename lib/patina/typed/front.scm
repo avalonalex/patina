@@ -113,7 +113,7 @@
 (define (believe-in i sc)
   (parameterize ((place (item-form i)))
     (let ((x (car (item-names i))) (t (type-written (item-expression i) sc)))
-      (with-outside x t (computed-by x t sc) 'belief sc))))
+      (with-outside x t (computed-by x t sc) 'belief #f sc))))
 (define (check-size! forms)
   (if (larger-than? 300000 forms)       ; that would be about 30,000 lines
       (wrong "this is a circle, or far too long"))
