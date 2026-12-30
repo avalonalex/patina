@@ -105,6 +105,21 @@
                                         ; form uses it, and #f if there is no guard
   (object thing-object set-thing-object!))      ; what conditions call this value, or #f
 (define known '())
+;; What a form defined when it ran before.  In a procedure that calls itself, one run of a form can stand
+;; inside the time of another one, which goes on afterwards; and what a run has made can be kept.  Those
+;; are other variables than the ones of now, so only `use` looks here, for a value that nobody else has.
+;; The last ten thousand are kept, and as many tests of records.
+(define of-earlier-runs '())
+(define records-of-earlier-runs '())
+(define room-for-new 10000)             ; so that the lists are not cut each time
+(define (keep-from-this-run! things records)
+  (set! of-earlier-runs (append things of-earlier-runs))
+  (set! records-of-earlier-runs (append records records-of-earlier-runs))
+  (set! room-for-new (- room-for-new (length things) (length records)))
+  (if (< room-for-new 0)
+      (let ((cut (lambda (l) (if (< (length l) 10000) l (first-ones l 10000)))))
+        (set! of-earlier-runs (cut of-earlier-runs)) (set! records-of-earlier-runs (cut records-of-earlier-runs))
+        (set! room-for-new 10000))))
 ;; The forms that have been accepted and have not come to their end: (text uses names things), where
 ;; uses says how many times it is running, and names are those that mean something of standard Scheme
 ;; until the form defines them.  A form that is left by an error stays here.
@@ -191,7 +206,7 @@
     (let ((fine?
            (listen
             (lambda ()
-              (let* ((found (map-in-order (lambda (u) (cons (car u) (used-thing u))) used))
+              (let* ((found (used-things used))
                      (sc (look-at-program (told-apart text marks (map car used) (map car (or exports '())))
                                                (lambda ()
                                                  (let ((l (filter (lambda (f) (thing-door (cdr f))) found)))
@@ -229,8 +244,12 @@
                                                    (note-replaced! (thing-rule k))))
                                    known))
                        things)
-             ;; If this form has run before, as one in a procedure can, then that is forgotten.  But a
+             ;; If this form has run before, as one in a procedure can, then nobody relies on that.  But a
              ;; variable of then can still be there, and get other values: its name stays.
+             (keep-from-this-run! (filter (lambda (k) (and (eq? text (thing-text k)) (not (assigned? k))
+                                                           (not (memq (thing-value k) '(#f inside)))))
+                                          known)
+                                  (filter (lambda (r) (eq? text (car r))) records-known))
              (set! known (append uses things
                                  (map (lambda (x) (make-thing x 'assigned 'any #f #f #f #f text '() #f #f #f))
                                       (once-each-item
@@ -331,7 +350,28 @@
 (define (same-value? a b)               ; in Gauche +nan.0 is not even the same as itself
   (or (eqv? a b) (and (real? a) (real? b) (not (= a a)) (not (= b b)))))
 
-;;; (use x)
+;;; (use x ...), and this is ((x . thing) ...).  A number can be the value of a variable in two runs of a
+;;; form.  Then it is the one that the other things here speak of, or that speaks of them.
+(define (used-things used)
+  (define found (map-in-order (lambda (u) (cons (car u) (used-thing u))) used))
+  (define (is-here? o) (any? (lambda (f) (eqv? o (thing-object (cdr f)))) found))
+  (define speaks-of-others?
+    (any? (lambda (f) (not (every? is-here? (objects-in (list (thing-type (cdr f))))))) found))
+  (define (of-one-place? f) (not (simple? (car (values-now (cdr (assq (car f) used)))))))
+  (define (goes-with? k sure)
+    (define (speaks-of? k other) (and (thing-object other) (memv (thing-object other) (objects-in (list (thing-type k))))))
+    (any? (lambda (f) (or (speaks-of? k (cdr f)) (speaks-of? (cdr f) k))) sure))
+  (define (better f sure)               ; (x . thing), or #f
+    (any? (lambda (k)
+            (and (eq? 'value (thing-kind k)) (eq? (car f) (thing-name k)) (pair? (thing-value k)) (not (unsaid? k))
+                 (same-value? (car (thing-value k)) (car (values-now (cdr (assq (car f) used)))))
+                 (goes-with? k sure) (cons (car f) k)))
+          (append known of-earlier-runs)))
+  (let next ((sure (filter of-one-place? found)))
+    (define (new f) (and (not (assq (car f) sure)) (better f sure)))
+    (cond ((not speaks-of-others?) found)
+          ((any? new found) => (lambda (f) (next (cons f sure))))
+          (else (map (lambda (f) (or (assq (car f) sure) f)) found)))))
 (define (used-thing u)
   (let* ((x (car u)) (now (values-now (cdr u))))
     (define (has-this-value? k)
@@ -350,7 +390,8 @@
           (wrong (list "a typed form defines a" (code x) "that gets other values, in a macro or in a"
                        "procedure that ran twice, and I cannot see whether this is that one:"
                        "define a procedure there that gives its value")))
-      (let* ((ks (filter has-this-value? known))
+      (let* ((ks (let ((now (filter has-this-value? known)))
+                   (if (null? now) (filter has-this-value? of-earlier-runs) now)))
              (checked (filter (lambda (k) (not (belief? k))) ks)))
         (cond ((any? (lambda (k) (and (assigned? k) (called-x? k))) ks)
                (wrong (list (code x) "gets other values, and only the form that defines it sees when:"
@@ -561,7 +602,8 @@
     (cond ((assoc key records)
            => (lambda (r) (and (assq (cdr r) defined) (let ((f (later (cdr r)))) (lambda (v) ((f) v))))))
           ((pair? finders) car)         ; in a file: where it comes from is not looked at
-          (else (any? (lambda (r) (and (equal? key (second r)) (cddr r))) records-known))))
+          (else (any? (lambda (r) (and (equal? key (second r)) (cddr r)))
+                      (append records-known records-of-earlier-runs)))))
   (define (value-of-test o)             ; o: its number, or a name of standard Scheme
     (let* ((s (cond ((assv o sources) => cdr) (else #f))) (x (and s (name-of (source-name s)))))
       (cond ((not s) (let ((test (assq o standard-tests))) (and test (lambda () (cdr test)))))
@@ -569,7 +611,7 @@
             ((eq? home-now (source-home s)) (and x (assq x defined) (later x)))
             (else (any? (lambda (k) (and (eq? s (source-of-rule (thing-rule k))) (pair? (thing-value k))
                                          (lambda () (car (thing-value k)))))
-                        known)))))
+                        (append known of-earlier-runs))))))
   (define (value-of o) (if (or (symbol? o) (assv o sources)) (value-of-test o) (value-of-variable o)))
   (define (value-of-variable o)         ; a thunk for what a variable holds, or #f
     (let* ((b (any? (lambda (b) (and (memq (second b) '(variable object))
@@ -619,6 +661,6 @@
 (define (behind v)                      ; what is behind this guard, or v
   (let ((k (and (procedure? v)
                 (any? (lambda (k) (let ((d (thing-door k))) (and d (pair? (cdr d)) (eq? v (third d)) k)))
-                      known))))
+                      (append known of-earlier-runs)))))
     (if k (second (thing-door k)) v)))
 (define (guarded? . vs) (any? (lambda (v) (not (eq? v (behind v)))) vs))

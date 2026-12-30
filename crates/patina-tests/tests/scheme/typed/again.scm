@@ -1230,4 +1230,83 @@
                          (define (g-20 n) (if (small-20 n) (if (tiny-20 n) 1 2) 3))
                          (list (g-20 0) (g-20 2) (g-20 5)))))
 
+;; One run of a procedure can stand inside the time of another one.  Both have checked the same forms, and each
+;; goes on with its own variables.
+(test-group "a form that has run again before others use what it made"                 ; #1461
+  (gives (1 1)
+    (begin (define (p-61) (typed (: v-61 Integer) (define v-61 0) (: g-61 (-> Integer)) (define (g-61) (+ 1 v-61))) (g-61))
+           (list (p-61) (p-61))))
+  (gives 2
+    (begin
+      (define (p-61 n)
+        (typed (: h-61 (-> Integer)) (define (h-61) 1))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use h-61) (: g-61 (-> Integer)) (define (g-61) (+ 1 (h-61))))
+        (g-61))
+      (p-61 1)))
+  (gives (4 3 2 1)                      ; h-61 has a variable in it, and so is another one each time
+    (begin
+      (define (p-61 n)
+        (typed (believe n Integer) (: h-61 (-> Integer)) (define (h-61) n))
+        (define r (if (> n 0) (p-61 (- n 1)) '()))
+        (typed (use h-61) (: g-61 (-> Integer)) (define (g-61) (+ 1 (h-61))))
+        (cons (g-61) r))
+      (p-61 3)))
+  (gives 1                              ; what a run has made can be kept
+    (begin
+      (define (made-61 l)
+        (typed (believe l (Listof Integer))
+               (: h-61 (-> Integer)) (define h-61 (if (pair? l) (lambda () (car l)) (lambda () 0))))
+        h-61)
+      (define one-61 (made-61 '(1))) (define none-61 (made-61 '()))
+      (typed (use one-61) (one-61))))
+  (gives 18                             ; the same with a record type, which is another one each time
+    (begin
+      (define (p-61 n)
+        (typed (: mk-61 (-> Integer r-61)) (define-record-type r-61 (mk-61 v) r-61? (v v-61))
+               (: one-61 r-61) (define one-61 (mk-61 5)))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use one-61 v-61) (: g-61 (-> Integer)) (define (g-61) (+ 1 (v-61 one-61))))
+        (+ r (g-61)))
+      (p-61 2)))
+  (gives 9                              ; and with guards, that ask what is a record, or ask a test
+    (begin
+      (define (p-61 n)
+        (typed (export mk-61 v-61 low-61? h-61) (: mk-61 (-> Integer r-61)) (define-record-type r-61 (mk-61 v) r-61? (v v-61))
+               (: low-61? (-> Integer Boolean)) (define (low-61? n) (< n 9))
+               (: h-61 (-> (n : Integer where (low-61? n)) Integer)) (define (h-61 n) (+ n 1)))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use mk-61 v-61 low-61? h-61) (export g-61)
+               (: g-61 (-> (n : Integer where (low-61? n)) Integer)) (define (g-61 n) (v-61 (mk-61 (h-61 n)))))
+        (+ r (g-61 2)))
+      (p-61 2)))
+  (gives 4                              ; k-61 is 5 each time, and h-61 says which one it means
+    (begin
+      (define (p-61 n)
+        (typed (: k-61 Integer) (define k-61 5)
+               (: h-61 (-> (i : Integer where (< i k-61)) Integer)) (define (h-61 i) i))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use k-61 h-61) (: g-61 (-> Integer)) (define (g-61) (h-61 (- k-61 1))))
+        (g-61))
+      (p-61 2)))
+  ;; here the inner run gets h-62 of the outer one, and its own k-62 is less
+  (says-in ("g-62: in (mine (- k-62 1))" "   I cannot see that (<= k-62 k-62)" "   it is not so if (= k-62 -1) and (= k-62 0)")
+    (begin
+      (define (p-62 n other)
+        (typed (believe n Integer) (: k-62 Integer) (define k-62 n)
+               (: h-62 (-> (i : Integer where (< i k-62)) Integer)) (define (h-62 i) (if (< i k-62) i (car '()))))
+        (define r (if (< n 7) (p-62 (+ n 1) h-62) 0))
+        (define mine (if other other h-62))
+        (typed (use k-62 mine) (: g-62 (-> Integer)) (define (g-62) (mine (- k-62 1))))
+        (g-62))
+      (p-62 5 #f)))
+  (says-in ("g-61: in (+ 1 (h-61))" "   (h-61) is String and has to be Number")
+    (begin
+      (define (p-61 n)
+        (typed (believe n Integer) (: h-61 (-> String)) (define (h-61) (number->string n)))
+        (define r (if (> n 0) (p-61 (- n 1)) 0))
+        (typed (use h-61) (: g-61 (-> Integer)) (define (g-61) (+ 1 (h-61))))
+        (g-61))
+      (p-61 1))))
+
 (test-end "typed-again")

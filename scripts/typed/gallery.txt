@@ -1922,3 +1922,18 @@ in steady.scm
 (typed (use small? tiny?)
   (: f (-> Integer Integer)) (define (f n) (if (small? n) (if (tiny? n) 1 (car '())) 0))
   (write (f 2)))
+
+# a-number-of-another-run
+A form has run twice, and each time `k` is another number. `h` says that it means the first one, and so somebody takes that for the one that is used.
+in known.scm
+- (same-value? (car (thing-value k)) (car (values-now (cdr (assq (car f) used)))))
++ #t
+(import (scheme base) (scheme write) (patina typed))
+(define (p n other)
+  (typed (believe n Integer) (: k Integer) (define k n)
+    (: h (-> (i : Integer where (< i k)) Integer)) (define (h i) (if (< i k) i (car '()))))
+  (define r (if (< n 7) (p (+ n 1) h) 0))
+  (define mine (if other other h))
+  (typed (use k mine) (: g (-> Integer)) (define (g) (mine (- k 1))))
+  (g))
+(write (p 5 #f))
