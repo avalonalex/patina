@@ -471,6 +471,13 @@
 (test-equal "expt with an exponent past 32 bits" '(0 1 -1)
   (list (expt 0 (expt 2 32)) (expt -1 (expt 2 32)) (expt -1 (+ 1 (expt 2 32)))))
 
+;; Such an exponent is an infinity as a flonum, and the power of a real number is still real (#1565).
+(test-equal "expt of a negative flonum with an exponent past the flonums" '(+inf.0 0.0 1.0 +inf.0 0.0 +inf.0)
+  (let ((n (expt 2 1024)))
+    (list (expt -1.5 n) (expt -0.5 n) (expt -1.0 n) (expt -inf.0 n) (expt -1.5 (- n)) (expt -0.5 (- n)))))
+(test-equal "expt of a negative flonum with a flonum that is an integer" '(4.0 -8.0 0.25 1.0)
+  (list (expt -2.0 2.0) (expt -2 3.0) (expt -2.0 -2.0) (expt -1.0 1e300)))
+
 ;; R7RS §6.2.6: the ordering predicates are transitive, so a flonum and an
 ;; exact number are compared exactly, not as flonums (#1198).
 (test-equal "ordering a flonum and an exact number" '(#t #f #f #f #t #t #t #t)
