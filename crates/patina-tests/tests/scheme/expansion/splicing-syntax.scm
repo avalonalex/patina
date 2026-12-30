@@ -150,6 +150,24 @@
       (define-syntax def (syntax-rules () ((_ name) (define name 57)))))
     (def if)
     (list (earlier) if)))
+;; A splice's keywords are for what stands in it, be it another splice or a
+;; macro defined there. What a template defines in one has the scope of the
+;; expansion, as what it defines beside it (#889).
+(test-equal "a splice in a splice has the outer one's keyword" '((l k) (l k))
+  (let ()
+    (splicing-let-syntax ((k (syntax-rules () ((_) 'k))))
+      (splicing-let-syntax ((l (syntax-rules () ((_) (list 'l (k))))))
+        (define x (l))
+        (define-syntax y (syntax-rules () ((_) (l))))))
+    (list x (y))))
+(define-syntax with-spliced-if
+  (syntax-rules ()
+    ((_ y) (begin
+             (splicing-let-syntax ((k (syntax-rules () ((_) 'k))))
+               (define (if a b c) (list 'mine (k))))
+             (define y (if 1 2 3))))))
+(test-equal "a template can define a procedure named if in a splice" '((mine k) 2)
+  (let () (with-spliced-if z) (list z (if #t 2 3))))
 ;; #1406: the search for the body's definitions did not read a `cond-expand`,
 ;; and read a use after the splice by the outer macro, which would define `if`.
 (define-syntax defines-it (syntax-rules () ((_ p) (define (p) 1))))

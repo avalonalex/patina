@@ -355,6 +355,13 @@
     (define when 2)
     (when #t 5)))
 
+;; What stands above the macro was a definition when it was read, and is one.
+(test-equal "but one above the body's own define is" 1
+  (let ()
+    (define x 1)
+    (define-syntax define (syntax-rules () ((_ n v) 'mine)))
+    x))
+
 (define-syntax splice (syntax-rules () ((_ form ...) (begin form ...))))
 (test-equal "nor is it in one begin with the macro, or in one expansion" '(5 5)
   (list (let ()

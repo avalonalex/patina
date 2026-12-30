@@ -23,10 +23,10 @@
 ;;
 ;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15, Chez 10.4.1) ────────────
 ;;
-;;   patina VM / tree-walker   22 pass; 4 of them passed before
-;;   chibi                     21: DIVERGENCES.tsv has the other
-;;   Gauche                    22
-;;   Chez, by hand             17. It refuses the programs of the other five: a
+;;   patina VM / tree-walker   23 pass; 5 of them passed before
+;;   chibi                     22: DIVERGENCES.tsv has the other
+;;   Gauche                    23
+;;   Chez, by hand             18. It refuses the programs of the other five: a
 ;;                             definition in a `let-syntax` that is an operand,
 ;;                             a body with no expression, `cond-expand`, and
 ;;                             R7RS's record form
@@ -146,6 +146,26 @@
                      (define-syntax hidden (syntax-rules () ((_) 'mine)))))))
 (test-equal "or of a name that nothing else has" 'mine
   (let () (with-new-keyword call) (call)))
+
+;; Of its own procedure's name, in the body of another one. Whether a body
+;; defines anything has to be seen in a `begin` too, and above many other forms.
+(define-syntax with-keyword-inside
+  (syntax-rules ()
+    ((_ call form ...)
+     (begin (define (hidden) 'outside)
+            (define (call)
+              (begin (define-syntax hidden (syntax-rules () ((_) 'inside))))
+              form ...
+              (hidden))))))
+(with-keyword-inside in-a-begin)
+(with-keyword-inside above-many-forms
+  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+(test-equal "or of a procedure that it defines around the body"
+  '(inside inside inside)
+  (list (in-a-begin)
+        (above-many-forms)
+        (let () (with-keyword-inside call) (call))))
 
 ;; ── A use above the definition (#1515) ──────────────────────────────────────
 

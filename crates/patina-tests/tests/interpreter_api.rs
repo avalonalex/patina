@@ -485,6 +485,23 @@ fn a_desugar_error_is_rendered_at_the_form_that_raised_it() {
     }
 }
 
+/// A definition that a body meets too late (`desugarer/body.rs`) is placed at
+/// the use that made it, which is what has to move, and not at the definition
+/// in the use's argument, which reads as a good one.
+#[test]
+fn a_definition_that_comes_too_late_is_rendered_at_the_macros_use() {
+    let program = "(define (f)\n  \
+                   (id (define z 1))\n  \
+                   (define-syntax id (syntax-rules () ((_ x) x)))\n  \
+                   z)";
+    for (backend, rendered) in rendered_on_both(program, "late.scm") {
+        assert!(
+            rendered.contains("has to be defined above its use\n  at late.scm:2:3\n"),
+            "[{backend}] {rendered}"
+        );
+    }
+}
+
 /// A located error names its position once. The tree-walker's
 /// `EvalError::WithLocation` displays `at <location>` itself, and the
 /// formatter added its own, so the line was on the screen twice there and
