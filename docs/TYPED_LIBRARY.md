@@ -3625,6 +3625,12 @@ begins a new session, or takes another name. Loading a file for a second time wo
 procedures of each other. And if a form was stopped by an error in the middle, then what it had defined until then
 stays taken, too.
 
+A procedure can have a typed form in it, and run many times. Each time the form is checked, and its variables are new
+ones. But they have the names of the old ones, and code that was checked then relies on those. How does the checker
+know that they are others? It looks at what they hold *before* their definitions run. If that is nothing, they are new.
+In Gauche a variable can hold a constant already at that time. If the same form defines it with the same constant again,
+it does not matter whether it is a new one.
+
 There is one more nuisance. Here are two procedures *without* types that have a typed form inside of them:
 
 ```scheme
@@ -3989,7 +3995,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 149 of them. Each entry weakens the checker in one
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 151 of them. Each entry weakens the checker in one
 place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
 weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
@@ -5464,8 +5470,8 @@ order the files are easiest to read:
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 852 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 576 | how each form is written; what standard Scheme has; `check-forms` | 19 |
-| `islands.scm`, `standard.scm`, `marks.sld` | 321 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 525 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `islands.scm`, `standard.scm`, `marks.sld` | 335 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
+| `known.scm` | 534 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 263 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 616 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
@@ -5534,7 +5540,7 @@ there, as in `(define commands (list (cons "help" help)))`. Then it counts as me
   (syntax-rules ()
     ((_ (x ...) #f form ...)
      (look-first '(form ...) (marks-in ((x ...) () form ...)) (meanings-in (form ...))
-                 (list (value-named x x) ...) (values-named value-named form ...) #f))
+                 (list (value-named x x) ...) (names-inside x ...) (values-named value-named form ...) #f))
 ```
 
 `look-first` is a procedure, and it calls the checker. It cannot see the program. So the macro hands it everything
@@ -5552,6 +5558,8 @@ that it has to know, and for that it writes the same forms down four times:
   'size (lambda () size))`. The checker cannot ask a symbol for its value. But it can call this procedure, now or
   later, and gets what the variable holds then. This is how `use` finds things by their values, and `(value-named x
   x)` makes such a pair for each name that is used.
+* `(names-inside x ...)` is for Gauche: which of the used names nothing has at the top of the program. Those are
+  variables of a procedure. If such a name is defined at the top later, that is another variable.
 
 If the answer is yes, the forms stand there once more, as they are, and run. The type lines are among them. But
 `:` is a macro too, and it stands for nothing. What runs is what would run without `typed`, and that is what it means
@@ -5702,7 +5710,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 144 right uses and 97 wrong ones |
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
-| weakened checkers | 149 | [chapter 17](#a-program-for-every-rule) |
+| weakened checkers | 151 | [chapter 17](#a-program-for-every-rule) |
 | places that say no, each with its reason | 293 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
