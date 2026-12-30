@@ -3,8 +3,9 @@
 ;;; the outside gets is guarded, see guards.scm.
 ;;;
 ;;; The macro uses its text twice.  Once it is quoted, for the checker, and once it stands there as
-;;; it is.  With the text the checker gets what a name in it means at this place, `meanings-in`, and
-;;; for each name that is used or defined a procedure that says what its value is now.
+;;; it is.  With the text the checker gets which names in it are the same, `marks-in`, what a name
+;;; means at this place, `meanings-in`, and for each name that is used or defined a procedure that says
+;;; what its value is now.
 (define-syntax typed
   (syntax-rules (use export)
     ((_ (use x ...) (export name ...) form ...) (typed-behind (x ...) (name ...) form ...))
@@ -54,14 +55,15 @@
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
     ((_ (x ...) #f form ...)
-     (look-first '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
-                 (values-named value-named form ...) #f))
+     (look-first '(form ...) (marks-in ((x ...) () form ...)) (meanings-in (form ...))
+                 (list (value-named x x) ...) (names-inside x ...) (values-named value-named form ...) #f))
     ;; here the names of the body mean something else, and perhaps a macro
     ((_ (x ...) (name ...) form ...)
-     (look-first '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
-                 (values-named only-named form ...) (list (value-named name name) ...)))))
-(define (look-first text names used defined exports)
-  (or (accepted text names used defined exports standard-names)
+     (look-first '(form ...) (marks-in ((x ...) (name ...) form ...)) (meanings-in (form ...))
+                 (list (value-named x x) ...) (names-inside x ...) (values-named only-named form ...)
+                 (list (value-named name name) ...)))))
+(define (look-first text marks names used inside defined exports)
+  (or (accepted text marks names used inside defined exports standard-names)
       (error "typed: this program is refused, and was not run")))
 (define-syntax known-now                ; it asks again what the values are, since on some systems
   (syntax-rules ()                      ; a definition makes a new variable

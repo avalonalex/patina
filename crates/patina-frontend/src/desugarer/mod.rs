@@ -2554,6 +2554,7 @@ impl<'a> Desugarer<'a> {
             CoreForm::SyntaxError => self.desugar_syntax_error_tagged(cdr, cx),
             CoreForm::Expand => self.desugar_expand_tagged(cdr, cx),
             CoreForm::IdentifierPosition => self.desugar_identifier_position_tagged(cdr, cx),
+            CoreForm::IdentifierMarks => self.desugar_identifier_marks_tagged(cdr, cx),
 
             // Auxiliary keywords mean something only inside an enclosing form:
             // `else` inside `cond`, `unquote` inside a template, `syntax-rules`
@@ -3150,6 +3151,85 @@ impl<'a> Desugarer<'a> {
         };
         let places = cx.literals.add(places);
         Ok(CoreExpr::new(CoreExprKind::Literal(places)))
+    }
+
+    /// `(%identifier-marks datum)`: a constant `(same . marks)`. The marks are
+    /// the datum as `quote` answers it, except that each identifier with
+    /// scopes, one that a macro's template brought in, is a number: the same
+    /// number for the same identifier, and another for every other, also for
+    /// one of the same name. `same` has a pair `(number . other)` for each of
+    /// them that has, where the form stands, the binding of another of its
+    /// name: the name itself, or an identifier of a smaller number.
+    ///
+    /// `(patina typed)` gives its checker the text of a form as a constant,
+    /// in which two such names are one symbol, and this beside it
+    /// (`lib/patina/typed/marks.sld`, #1434).
+    fn desugar_identifier_marks_tagged<'gc>(
+        &self,
+        args: Value<'gc>,
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> Result<CoreExpr> {
+        let args_vec = utils::list_to_vec_tagged(args, cx)?;
+        let [datum] = args_vec[..] else {
+            return Err(DesugarError::WrongArgCount {
+                form: CoreForm::IdentifierMarks.to_string(),
+                expected: "1".to_string(),
+                got: args_vec.len(),
+            });
+        };
+        // By spelling and not by name as data, since relinking gives the
+        // names of two bindings two spellings.
+        let mut marks: HashMap<(Rc<str>, ScopeSet), i64> = HashMap::new();
+        // Those of a number, with their name, in the order of the numbers.
+        let mut numbered: Vec<(Value<'gc>, Option<Value<'gc>>)> = Vec::new();
+        let datum = cx.map_syntax_identifiers(datum, |cx, identifier, spelling, scopes| {
+            let name = self.identifier_datum(identifier, cx);
+            if scopes.is_empty() {
+                return name;
+            }
+            let mark = *marks.entry((spelling, scopes)).or_insert_with(|| {
+                numbered.push((identifier, name));
+                numbered.len() as i64 - 1
+            });
+            Some(Value::fixnum(mark))
+        });
+        let same = self.one_binding_outside(&numbered, cx);
+        let same: Vec<_> = same
+            .into_iter()
+            .map(|(mark, other)| cx.alloc_pair(Value::fixnum(mark), other))
+            .collect();
+        let same = cx.list_from_iter(same);
+        let answer = cx.alloc_pair(same, datum);
+        Ok(CoreExpr::new(CoreExprKind::Quote(cx.literals.add(answer))))
+    }
+
+    /// `same` of `%identifier-marks`: of the identifiers `numbered`, each with
+    /// its name, those that have the binding of another here.
+    fn one_binding_outside<'gc>(
+        &self,
+        numbered: &[(Value<'gc>, Option<Value<'gc>>)],
+        cx: &mut FormCx<'_, 'gc>,
+    ) -> Vec<(i64, Value<'gc>)> {
+        let env = self.expansion_env(&self.env, cx);
+        let relinks = self.form_relinks(cx);
+        let site = self.site(&env, &relinks);
+        let mut others: HashMap<Value<'gc>, Vec<(i64, Value<'gc>)>> = HashMap::new();
+        let mut same = Vec::new();
+        for (mark, (identifier, name)) in (0..).zip(numbered) {
+            let Some(name) = *name else { continue };
+            let others = others.entry(name).or_default();
+            if site.have_one_binding(name, *identifier, cx) {
+                same.push((mark, name));
+            } else if let Some((first, _)) = others
+                .iter()
+                .find(|(_, other)| site.have_one_binding(*other, *identifier, cx))
+            {
+                same.push((mark, Value::fixnum(*first)));
+            } else {
+                others.push((mark, *identifier));
+            }
+        }
+        same
     }
 
     /// What `%identifier-position` compares of `field`.

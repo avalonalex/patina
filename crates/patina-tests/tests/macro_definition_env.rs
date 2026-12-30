@@ -2534,10 +2534,10 @@ fn a_relinked_reference_beside_a_definition_its_expansion_produces_at_top_level(
 /// assignment to it, where its own expansion produces a definition of that
 /// name into a body and runs them before the definition: each means the
 /// body's definition, not yet run, and the library's binding is untouched.
-/// The VM reads and writes the body's variable before its definition has
-/// run, `#<unspecified>`, as chibi 0.12 answers `#<undef>`; the tree-walker
-/// raises its own undefined-variable error for each, as it does for a body
-/// nothing expanded (guarded here). Gauche 0.9.15 answers `(1
+/// Both backends read and write the body's variable before its definition
+/// has run, `#<unspecified>`, as chibi 0.12 answers `#<undef>`; until #1539
+/// the tree-walker, whose frame had no such variable yet, raised its
+/// undefined-variable error for each. Gauche 0.9.15 answers `(1
 /// written-by-body lib-hidden)`. Before #837's switch the tree-walker
 /// reached the library's binding by the alias's name: the read answered
 /// `lib-hidden`, and the assignment wrote the library's variable, which
@@ -2568,7 +2568,7 @@ fn an_expansions_own_definition_reached_before_it_runs_is_not_the_librarys() {
         on_both_backends(program),
         [
             "(#<unspecified> #<unspecified> lib-hidden)".to_string(),
-            "(error error lib-hidden)".to_string()
+            "(#<unspecified> #<unspecified> lib-hidden)".to_string()
         ],
         "[VM, tree-walker]"
     );
@@ -3487,4 +3487,46 @@ fn a_private_name_quoted_by_a_library_defined_again_makes_no_symbol() {
         symbols_after(prelude, form, 40),
         "[VM, tree-walker] after 10 and 40 definitions"
     );
+}
+
+/// `%identifier-marks` (#1434): a datum whose identifiers from templates are
+/// numbers, one for each identifier, behind the pairs that say which of them
+/// have one binding where the form stands. `(patina typed)` tells two
+/// variables of one name apart by it.
+///
+/// - `x` of the template and `x` of the use are two identifiers, and outside
+///   of the form both are unbound; its inner `let` does not count.
+/// - `h` of both is the program's variable, unless a `let` around the use
+///   gives the use one of its own.
+/// - `u` hands its `x` to `v`, which adds one and gets the program's.
+/// - `m` is of a library that binds `hidden`, and that is relinked (#837).
+#[test]
+fn identifier_marks_tell_two_variables_of_one_name_apart() {
+    let program = "(define-library (t marks)
+  (export m)
+  (import (scheme base) (only (patina internal syntax) %identifier-marks))
+  (begin
+    (define hidden 1)
+    (define-syntax m (syntax-rules () ((_ e) (%identifier-marks (hidden car hidden e)))))))
+(import (scheme base) (t marks) (only (patina internal syntax) %identifier-marks))
+(define h 1)
+(define hidden 2)
+(define-syntax t (syntax-rules () ((_ e) (%identifier-marks (x (let ((x h)) e) \"s\" . h)))))
+(define-syntax u (syntax-rules () ((_ e) (v x e))))
+(define-syntax v (syntax-rules () ((_ a b) (%identifier-marks (a x b)))))
+(list (cdr (t (x h)))
+      (assv (cdddr (cdr (t (x h)))) (car (t (x h))))
+      (let ((h 2)) (assv (cdddr (cdr (t (x h)))) (car (t (x h)))))
+      (u x)
+      (let ((x 1)) (u x))
+      (m (hidden car)))";
+    for (backend, answer) in ["vm", "tree-walker"].iter().zip(on_both_backends(program)) {
+        assert_eq!(
+            answer,
+            "((1 (2 ((1 0)) (x h)) \"s\" . 0) (0 . h) #f \
+             (((0 . x) (1 . x)) 1 0 x) (((1 . 0)) 1 0 x) \
+             (((1 . car)) 0 1 0 (hidden car)))",
+            "{backend}"
+        );
+    }
 }

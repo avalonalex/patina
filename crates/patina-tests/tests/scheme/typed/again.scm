@@ -714,6 +714,147 @@
       (with-helper from-macro)
       (typed (use from-macro) (from-macro)))))
 
+;; In what such a macro writes, two names can be written alike and be two variables: one is from the
+;; template, and one from whoever uses the macro.
+(define-syntax says-in
+  (syntax-rules ()
+    ((_ (line ...) form)
+     (test-equal (as-text 'form) '("typed: this program is refused, and was not run" line ...) (run 'form)))))
+(test-group "one name and two variables, and a macro has written the form (#1434)"
+  (gives 1
+    (begin
+      (define hidden "text")
+      (define (doubled-34 n) (* 2 n))
+      (define-syntax with-hidden
+        (syntax-rules () ((_ name e) (typed (define hidden 1) (: name Integer) (define name (+ hidden e))))))
+      (define-syntax with-parameter
+        (syntax-rules () ((_ name e) (typed (: name (-> Integer Integer)) (define (name arg) (+ arg e))))))
+      (define-syntax with-variable
+        (syntax-rules () ((_ name e) (typed (define name (let ((tmp 1)) (+ tmp e)))))))
+      (define-syntax with-use
+        (syntax-rules () ((_ name e) (typed (use used-34) (define name (+ (used-34) e))))))
+      (define-syntax with-belief
+        (syntax-rules ()
+          ((_ name d e) (typed (believe doubled-34 (-> Integer Integer)) d (define name (+ (doubled-34 1) e))))))
+      (define-syntax with-type
+        (syntax-rules ()
+          ((_ name low) (typed (: name (-> (n : Integer) (m : Integer where (< low m)) Integer)) (define (name n m) m)))))
+      (define-syntax with-export
+        (syntax-rules ()
+          ((_ name e)
+           (typed (export name) (: hidden (-> Integer)) (define (hidden) 1)
+                  (: name (-> Integer)) (define (name) (+ (hidden) e))))))
+      (define-syntax with-quote
+        (syntax-rules ()
+          ((_ name e)
+           (typed (define-syntax two-34 (syntax-rules () ((_ a) (list 'a 'e)))) (define name (+ 1 (car (two-34 5))))))))
+      (define-syntax with-wrong-quote
+        (syntax-rules ()
+          ((_ name e)
+           (typed (define-syntax pair-34 (syntax-rules () ((_ a) '(a . e)))) (define name (+ 1 (cdr (pair-34 5))))))))
+      (typed (: used-34 (-> Integer)) (define (used-34) 4))
+      1))
+  ;; what the form defines has to be one variable
+  (says-in ("in (define hidden 1)" "   a macro has written this form, and hidden stands for two variables in it"
+            "   give one of them another name")
+    (with-hidden sum-34 hidden))
+  ;; inside of a procedure they are told apart
+  (says-in ("add-34: in (+ arg arg)" "   I do not know arg - it is no variable here"
+            "   if it comes from a library, say what it takes and gives: (believe arg (-> ...))")
+    (with-parameter add-34 arg))
+  (gives 6 (begin (with-parameter add-34 (let ((arg "text")) (string-length arg))) (add-34 2)))
+  (says-in ("sum-34: in (+ tmp tmp)" "   I do not know tmp - it is no variable here"
+            "   if it comes from a library, say what it takes and gives: (believe tmp (-> ...))")
+    (with-variable sum-34 tmp))
+  (gives 5 (begin (with-variable sum-34 (let ((tmp "text")) (string-length tmp))) sum-34))
+  ;; what it uses or believes comes from outside, and there both can be one
+  (gives 8 (begin (with-use both-34 (used-34)) both-34))
+  (says-in ("in (use used-34)" "   a macro has written this form, and used-34 stands for two variables in it"
+            "   give one of them another name")
+    (let ((used-34 (lambda () "text"))) (with-use neither-34 (used-34)) neither-34))
+  (gives 6 (begin (with-belief believed-34 (define one-34 1) (doubled-34 2)) believed-34))
+  (says-in ("in (believe doubled-34 (-> Integer Integer))"
+            "   a macro has written this form, and doubled-34 stands for two variables in it"
+            "   give one of them another name"
+            "in (believe doubled-34 (-> Integer String))"
+            "   a macro has written this form, and doubled-34 stands for two variables in it"
+            "   give one of them another name")
+    (with-belief no-34 (believe doubled-34 (-> Integer String)) (string-length (doubled-34 2))))
+  ;; and a parameter in a type line is not the one of whoever gives the rest of the line
+  (gives 1 (begin (typed (: n Integer) (define n 5)) 1))
+  (says-in ("in (: between (-> (n : Integer) (m : Integer where (< n m)) Integer))"
+            "   a macro has a n of its own in this type, and gets another one: call it something else")
+    (with-type between n))
+  ;; others see what is exported by its name, so that has to be one variable, too
+  (gives 6 (begin (with-export exported-34 (let ((shown "text")) (+ 1 (string-length shown)))) (exported-34)))
+  (says-in ("in (define (hidden) 1)" "   a macro has written this form, and hidden stands for two variables in it"
+            "   give one of them another name"
+            "in (define (hidden) (+ (hidden) 1))"
+            "   a macro has written this form, and hidden stands for two variables in it"
+            "   give one of them another name")
+    (with-export hidden 1))
+  ;; a macro of the form puts something for its own a, behind a quote too, and not for another a
+  (gives 6 (begin (with-quote quoted-34 a) quoted-34))
+  (says-in ("no-34: in (+ 1 (cdr '(5 . a)))" "   (cdr '(5 . a)) is 'a and has to be Number")
+    (with-wrong-quote no-34 a)))
+
+(test-group "a variable of a procedure is not the one of that name outside (#1435)"
+  ;; the systems have different things in it before its definition has run
+  (gives "s"
+    (begin
+      (typed (: h-35 (-> Integer)) (define (h-35) 1) (: g-35 (-> Integer)) (define (g-35) (h-35)))
+      (define (p-35) (typed (: h-35 (-> String)) (define (h-35) "s")) (h-35))
+      (p-35)))
+  (gives 1 (h-35))
+  ;; a procedure that runs again has the same constants again
+  (gives "x"
+    (begin
+      (define (q-35 n)
+        (typed (define a-35 "x") (: b-35 (-> String)) (define (b-35) a-35))
+        (if (= n 0) (b-35) (begin (q-35 (- n 1)) (b-35))))
+      (q-35 1)))
+  (gives (3 3)
+    (begin
+      (define (r-35)
+        (typed (define c-35 "abc") (define d-35 '(1 2)) (define e-35 '#(1 2)))
+        (typed (use c-35 d-35 e-35) (define f-35 (if (< 1 (vector-ref e-35 1)) (string-length c-35) (car d-35))))
+        f-35)
+      (list (r-35) (r-35))))
+  (gives (2 2)
+    (begin
+      (define (s-35) (typed (define i-35 (list 1 2))) (typed (use i-35) (define j-35 (length i-35))) j-35)
+      (list (s-35) (s-35))))
+  ;; the form that uses k-35 is in the procedure, and then k-35 is defined at the top
+  (gives "k"
+    (begin (define (t-35) (typed (define k-35 "k")) (typed (use k-35) (define l-35 k-35)) l-35) (t-35)))
+  (fine (: k-35 (-> Integer)) (define (k-35) 2))
+  (gives 2 (k-35))
+  ;; at the top another constant is still refused, and also the same one from another form
+  (fine (define m-35 "m"))
+  (fine (use m-35) (: n-35 (-> String)) (define (n-35) m-35))
+  (says ("in (define m-35)" "   code that was checked before relies on what this was: (: m-35 \"m\") and it is never assigned"
+         "   give the new one another name")
+    (define m-35 '(1 2)))
+  (still "m" (n-35))
+  ;; what is no name is refused, and the checker says it
+  (test-equal "typed: this program is refused, and was not run" (car (run '(typed (use (m-35 n-35)) 1)))))
+;; z-36 holds what a-36 has, and a form uses it.  Then a continuation goes back, and the first form gives z-36
+;; its own constant again.  That is one of the same form, but not the one that was used.
+(test-equal "a constant of the same form under another name (#1435)"
+  '("typed: this program is refused, and was not run" 1)
+  (let ((said (run '(begin
+                      (define back-36 #f) (define times-36 0) (define z-36 #f) (define sizes-36 '())
+                      (call-with-current-continuation (lambda (k) (set! back-36 k)))
+                      (typed (define a-36 "x") (define z-36 '(1)))
+                      (if (> times-36 0) (set! sizes-36 (cons 'again sizes-36)))
+                      (define z-36 a-36)
+                      (typed (use z-36) (: size-36 (-> Integer)) (define (size-36) (string-length z-36)))
+                      (set! sizes-36 (cons (size-36) sizes-36))
+                      (set! times-36 (+ times-36 1))
+                      (if (< times-36 2) (back-36 1))
+                      sizes-36))))
+    (list (car said) (eval '(car sizes-36) here))))
+
 (test-group "a guard: what uses it has the procedure behind it"
   (fine (export doubled) (: doubled (-> Integer Integer)) (define (doubled n) (* 2 n)))
   (gives 8 (typed (use doubled) (: four-times (-> Integer Integer))

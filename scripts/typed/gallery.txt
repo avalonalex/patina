@@ -832,7 +832,7 @@ in known.scm
 # what-it-did-before
 A procedure without a type line can be another one later, although typed forms have read what it does.
 in known.scm
-- (if (and (thing-new? k) (not (was-read? k)))
+- (if (and (eq? #t (thing-new? k)) (not (was-read? k)))
 -     (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k)
 + (if #t
 +     (and #t
@@ -1717,3 +1717,130 @@ in known.scm
 (typed
   (use all get)
   (get 0))
+
+# a-constant-of-another-form
+A form that runs again defines its constants again, and they are the same.  Those of another form are not.
+in known.scm
+-     (and (pair? c) (pair? d) (eq? (cadr c) (cadr d)) (eq? (cddr c) (cddr d)))))
++     (and (pair? c) (pair? d) (eq? (cadr c) (cadr d)))))
+(import (scheme base) (patina typed))
+(typed
+  (define name "abc")
+  (: size (-> Integer))
+  (define (size) (string-length name)))
+(typed (define name '(1 2)))
+(size)
+
+# a-constant-under-another-name
+When its form runs again, a constant is the same only if it has the same name, too.  Here kept holds the
+text of name when a form uses it, and then its own form gives it the list again.
+in known.scm
+-     (and (pair? c) (pair? d) (eq? (cadr c) (cadr d)) (eq? (cddr c) (cddr d)))))
++     (and (pair? c) (pair? d) (eq? (cddr c) (cddr d)))))
+(import (scheme base) (patina typed))
+(define back #f)
+(define kept #f)
+(define size #f)
+(begin
+  (call-with-current-continuation (lambda (k) (set! back k)))
+  (typed (define name "abc") (define kept '(1 2)))
+  (if size (size))
+  (define kept name)
+  (typed (use kept) (: size (-> Integer)) (define (size) (string-length kept)))
+  (back 1))
+
+# one-name-two-variables
+A macro has written the form.  The text that is added comes from whoever uses the macro, and there x is
+not the parameter x of the template.
+in known.scm
+-       (apart text (cdr (cddr marks)))
++       text
+(import (scheme base) (patina typed))
+(define x "text")
+(define-syntax define-adder
+  (syntax-rules ()
+    ((_ name e) (typed (: name (-> Integer Integer)) (define (name x) (+ x e))))))
+(define-adder add x)
+(add 1)
+
+# a-name-that-is-used-twice
+What (use f) says about f of the template is taken for the f of whoever uses the macro.
+in known.scm
+-   (for-each (lambda (x) (parameterize ((place (list 'use x))) (not-two! x #t))) used)
++   #t
+(import (scheme base) (patina typed))
+(typed (: f (-> Integer)) (define (f) 4))
+(define-syntax define-sum
+  (syntax-rules ()
+    ((_ name e) (typed (use f) (define name (+ (f) e))))))
+(let ((f (lambda () "text")))
+  (define-sum sum (f))
+  sum)
+
+# an-exported-name-of-the-template
+The name that is exported comes from whoever uses the macro, and there f is not the f of the template.
+in known.scm
+-   (look! (cons used (cons exported text)) (cdr marks) #f)
++   (look! (cons used (cons '() text)) (cdr marks) #f)
+(import (scheme base) (patina typed))
+(define (f) "text")
+(define-syntax define-one
+  (syntax-rules ()
+    ((_ name) (typed (export name) (: f (-> Integer)) (define (f) 1)))))
+(define-one f)
+(typed (use f) (+ 1 (f)))
+
+# a-quoted-name-of-the-template
+A macro puts something for its a, behind a quote too.  If the a behind the quote is left out when the two
+are told apart, then the checker takes 'a for a symbol.
+in known.scm
+-     (cond ((pair? x) (cons (apart (car x) (car m)) (apart (cdr x) (cdr m))))
++     (cond ((pair? x) (cons (apart (car x) (car m)) (if (constant? x) (cdr x) (apart (cdr x) (cdr m)))))
+(import (scheme base) (patina typed))
+(define-syntax define-text
+  (syntax-rules ()
+    ((_ name e)
+     (typed (define-syntax written (syntax-rules () ((_ a) 'a)))
+            (define name (string-append e (symbol->string (written 5))))))))
+(define-text text (let ((a "text")) a))
+
+# a-quoted-name-of-the-user
+Here the a of the template stands for 5, and the quoted a of whoever uses the macro for itself.
+in known.scm
+-           (any? (lambda (l) (any? (lambda (m) (not (plain? (car l) m))) (cdr l))) quoted))
++           #f)
+(import (scheme base) (patina typed))
+(define-syntax define-sum
+  (syntax-rules ()
+    ((_ name x)
+     (typed (define-syntax both (syntax-rules () ((_ a) (list 'a 'x))))
+            (define name (+ 1 (cadr (both 5))))))))
+(define-sum sum a)
+
+# two-beliefs-about-one-variable
+A template believes something of f, and whoever uses the macro something else, of the same f.
+in known.scm
+- (and (not (twice? x)) (not (any?
++ (and #t (not (any?
+(import (scheme base) (patina typed))
+(define (f n) (* 2 n))
+(define-syntax define-sum
+  (syntax-rules ()
+    ((_ name d e) (typed (believe f (-> Integer Integer)) d (define name (+ (f 1) e))))))
+(define-sum sum (believe f (-> Integer String)) (string-length (f 2)))
+
+# a-parameter-of-a-type-line
+In (-> (n : ...) (m : ... where (< m limit))) of a template, a limit called n is not the parameter n.
+in expand.scm
+-           (if (item? (car ts)) (own-letters! (list (caar ts)) (cdr ts)))
++           #t
+(import (scheme base) (patina typed))
+(define n 5)
+(define-syntax define-get
+  (syntax-rules ()
+    ((_ name limit)
+     (typed
+       (: name (-> (n : Natural) (m : Natural where (< m limit)) Integer))
+       (define (name n m) (vector-ref (make-vector n 1) m))))))
+(define-get get n)
+(get 1 3)

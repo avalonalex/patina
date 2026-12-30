@@ -502,49 +502,48 @@ fn a_second_captures_tail_stays_in_l_after_the_first_dies() {
 }
 
 /// A define into a frame a closure has captured is charged as it grows the
-/// frame (#991, 4f.6b): `f`'s body closes over its frame, still empty, with
+/// frame (#991, 4f.6b): the body closes over its frame, still empty, with
 /// its first definition's lambda, charging the frame at 192 B, and binding
-/// `a` makes the frame's scoped table, 308 B more, so 500 B at the first
-/// reading, taken in `x`'s initializer. Five bindings land before the
-/// second, in `y`'s: `x` and `b` fill the table's capacity of 3, and `c`,
-/// the fourth binding, takes it to capacity 7, 292 B more (8 buckets
-/// against 4, at 73 B a bucket: `patina-core`'s `hash_table_bytes`), so 792
-/// B; `d` and `e` fit. Each is charged at the define, not booked at the
-/// next collection: with the charge dropped the figures read 192, 192 and
-/// 792. Once the frame is held by `keep` across a collection, the account
-/// holds it at what it holds, the figure after the defines. 500,
-/// 792 and 792 B, pinned on 64-bit, where
-/// the figures are `patina-core`'s pins.
+/// `a` makes the frame's scoped table, 308 B more, so 500 B once `b` is
+/// bound too. With `c`, `d` and `e` the fourth binding takes the table from
+/// capacity 3 to 7, 292 B more (8 buckets against 4, at 73 B a bucket:
+/// `patina-core`'s `hash_table_bytes`), so 792 B. Each is charged at the
+/// define, not booked at the next collection: with the charge dropped both
+/// bodies read 192 before the collection. Once the frame is held by `keep`
+/// across a collection, the account holds it at what it holds, the figure
+/// after the defines. Pinned on 64-bit, where the figures are
+/// `patina-core`'s pins.
+///
+/// The definitions are a procedure and constants, between which nothing
+/// runs: a definition that something can come before is made at the start
+/// of the body since #1539, before any closure captures the frame, and then
+/// the frame does not grow.
 #[test]
 fn a_define_into_a_captured_frame_is_charged_as_it_grows() {
-    let body = "(define keep #f)
+    let read = |definitions: &str| -> i64 {
+        let body = format!(
+            "(define keep #f)
 (define (f)
   (define a (lambda () b))
-  (define x (begin (set! keep a) (write (frames)) (newline) 0))
-  (define b 1)
-  (define c 2)
-  (define d 3)
-  (define e 4)
-  (define y (begin (write (frames)) (newline) 0))
+  {definitions}
+  (set! keep a)
+  (write (frames)) (newline)
   (a))
 (f)
-(gc) (write (frames)) (newline)";
-    let lines = run_lines(&["--tree-walker"], body);
-    let [captured, grown, held] = lines[..] else {
-        panic!("want three figures, got {lines:?}")
+(gc) (write (frames)) (newline)"
+        );
+        let lines = run_lines(&["--tree-walker"], &body);
+        let [grown, held] = lines[..] else {
+            panic!("want two figures, got {lines:?}")
+        };
+        assert_eq!(held, grown, "held at what it holds: {lines:?}");
+        grown
     };
-    assert!(captured > 0, "{lines:?}");
-    assert!(
-        grown > captured,
-        "the growth charged at the define: {lines:?}"
-    );
+    let two = read("(define b 1)");
+    let five = read("(define b 1) (define c 2) (define d 3) (define e 4)");
+    assert!(five > two, "the growth charged at the define: {two} {five}");
     #[cfg(target_pointer_width = "64")]
-    assert_eq!(
-        (captured, grown - captured),
-        (500, 292),
-        "the growth charged exactly: {lines:?}"
-    );
-    assert_eq!(held, grown, "held at what it holds: {lines:?}");
+    assert_eq!((two, five - two), (500, 292), "the growth charged exactly");
 }
 
 /// #637's remainder: a loop of closures over wide frames is bounded. Each
