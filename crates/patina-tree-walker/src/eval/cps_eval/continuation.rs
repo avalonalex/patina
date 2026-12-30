@@ -133,7 +133,7 @@ impl<'a> CpsEvaluator<'a> {
                 let body = CpsExpr::rc(CpsExprKind::Halt(CpsExpr::rc(value)));
                 (
                     body,
-                    param,
+                    Some(param),
                     self.evaluator.global_env.clone(),
                     cont_env.clone(),
                     Some(other.clone()),
@@ -194,7 +194,7 @@ impl<'a> CpsEvaluator<'a> {
                 env: captured_env,
                 cont_env: captured_cont_env,
             } => {
-                // The body's step binds the parameter, where a `LetVal`
+                // The body's step binds the parameter, if it has one, where a `LetVal`
                 // temporary binds (`eval_one_step`). It was defined into the
                 // captured environment itself, which at a top level is the
                 // program's own: each form's value stayed bound there under
@@ -211,7 +211,7 @@ impl<'a> CpsEvaluator<'a> {
                 Ok(StepResult::Continue {
                     expr: body,
                     env: captured_env,
-                    param: Some((param, value)),
+                    param: param.map(|param| (param, value)),
                     cont_env: captured_cont_env,
                     prompt_stack,
                     dynamic_winds,

@@ -259,7 +259,7 @@ fn every_evaluator_root_is_traced() {
         escaping,
         Rc::new(CpsContinuation {
             body: literal(TaggedValue::NULL),
-            param: Rc::from("v"),
+            param: Some(Rc::from("v")),
             env: env_holding(&shared, held),
             boundary: None,
             trampoline: patina_core::Trampoline::new(patina_core::TrampolineKind::Form, None),

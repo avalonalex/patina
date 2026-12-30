@@ -654,7 +654,7 @@ mod tests {
                 ContValue::CallWithValuesConsumer {
                     consumer: TaggedValue::fixnum(i as i64),
                     original_cont: SharedCont::new(ContValue::Local {
-                        param: Rc::from("v"),
+                        param: Some(Rc::from("v")),
                         body: Rc::clone(&body),
                         env: Rc::clone(&frame),
                         cont_env: below,
@@ -692,7 +692,7 @@ mod tests {
             ContValue::CallWithValuesConsumer {
                 consumer: TaggedValue::fixnum(1),
                 original_cont: SharedCont::new(ContValue::Local {
-                    param: Rc::from("v"),
+                    param: Some(Rc::from("v")),
                     body,
                     env: frame,
                     cont_env: ContEnv::new(),
