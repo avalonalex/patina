@@ -109,7 +109,10 @@ procedure (#792). With neither, it adds an entry of no location if the map
 has an entry already, so the instruction does not report an expression
 before it; the error's report stops there, as at a pc before the first
 entry. A procedure with no entry keeps an empty map, and the report skips
-its frame for its caller's.
+its frame for its caller's. It skips the frame of code from a library Patina
+comes with too, told by the file the entry names, so an error under `map` or in
+a converter `parameterize` calls is reported at the program's call (#806).
+Where no frame is the program's, the innermost of those is reported.
 
 `register_roots` names the registers live at each pc (#1410). Collection and
 continuation capture clear excluded slots; ordinary instruction dispatch

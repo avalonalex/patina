@@ -1,7 +1,7 @@
 //! The CLI's diagnostic protocol through both real backends and loading paths.
 mod common;
 
-use common::{BOTH_BACKENDS, run_with_deadline};
+use common::{BOTH_BACKENDS, run_patina_env, run_with_deadline};
 use patina_runtime::{Diagnostic, DiagnosticKind as K, diagnostic::read_stream};
 use std::fs;
 use std::path::Path;
@@ -953,6 +953,118 @@ fn run_time_errors_are_located_at_their_forms_on_the_vm() {
         match at {
             Some(at) => assert_located(&stderr, "program.scm", &program, at, chain),
             None => assert_unlocated(&stderr),
+        }
+    }
+}
+
+/// An error under a procedure of a bundled library is located at the program's
+/// call, not in the library's own file (#806): a converter or a setter that
+/// `parameterize` calls, what `map` calls, and what such a procedure raises
+/// itself. The first two cases are the issue's.
+#[test]
+fn an_error_under_a_bundled_library_is_located_at_the_programs_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let parameterize = |steps| {
+        Some(format!(
+            "  macro expansion chain: parameterize{}",
+            " → let*".repeat(steps)
+        ))
+    };
+    for (lines, at, chain) in [
+        (
+            &[
+                "(define p (make-parameter 1 (lambda (x) (if (number? x) x (error \"bad\" x)))))",
+                "(parameterize ((p 'a)) 1)",
+            ][..],
+            (3, 1, 25),
+            parameterize(2),
+        ),
+        (
+            &[
+                "(define (p . v) (if (null? v) 1 (error \"rejected\" (car v))))",
+                "(parameterize ((p 2)) 'body)",
+            ][..],
+            (3, 1, 28),
+            parameterize(4),
+        ),
+        // In a procedure, at the form and not at the procedure's call.
+        (
+            &[
+                "(define (f) (list (parameterize ((current-input-port 5)) 1)))",
+                "(f)",
+            ][..],
+            (2, 19, 41),
+            parameterize(2),
+        ),
+        (&["(map car '(1))"][..], (2, 1, 14), None),
+        (
+            &["(for-each (lambda (x) (error \"no\" x)) '(1))"][..],
+            (2, 1, 43),
+            None,
+        ),
+        (&["(assoc 1 '((2)) 5)"][..], (2, 1, 18), None),
+        (&["(vector-map)"][..], (2, 1, 12), None),
+        // The program's procedure, where it is still there to report.
+        (&["(map (lambda (x) (car x)) '(1))"][..], (2, 18, 7), None),
+        (
+            &["(guard (e (#f 1)) (error \"no\"))"][..],
+            (2, 1, 31),
+            Some("  macro expansion: guard".to_string()),
+        ),
+    ] {
+        let program = program_of(lines);
+        fs::write(dir.path().join("program.scm"), &program).unwrap();
+        let (_, _, stderr, ok) = run(dir.path(), &[], &["program.scm"], None);
+        assert!(!ok, "{program}");
+        assert_located(&stderr, "program.scm", &program, at, chain.as_deref());
+    }
+}
+
+/// A library the program brings is the program's: an error in it is located
+/// there, and only a library Patina comes with is passed over. In the body of
+/// one of those nothing is the program's, so the library's own file is named.
+/// Here the libraries Patina comes with are the test's copy of `lib/scheme`,
+/// with one more beside it.
+#[test]
+fn an_error_in_a_library_is_located_in_it_unless_the_program_called_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mine = "(define-library (mine)
+  (import (scheme base))
+  (export firsts)
+  (begin (define (firsts l) (list (map car l)))))\n";
+    fs::write(dir.path().join("mine.sld"), mine).unwrap();
+    let program = "(import (scheme base) (mine))\n(firsts '(1))\n";
+    fs::write(dir.path().join("program.scm"), program).unwrap();
+    let (_, _, stderr, ok) = run(dir.path(), &[], &["program.scm"], None);
+    assert!(!ok);
+    assert!(stderr.contains("mine.sld:4:35\n"), "{stderr}");
+
+    let bundled = dir.path().join("bundled");
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/scheme");
+    copy_directory(&lib, &bundled.join("scheme"));
+    let broken = "(define-library (broken)
+  (import (scheme base))
+  (begin (define x (list (map car '(1))))))\n";
+    fs::write(bundled.join("broken.sld"), broken).unwrap();
+    fs::write(dir.path().join("program.scm"), "(import (broken))\n").unwrap();
+    let roots = [("PATINA_LIBRARY_PATH", bundled.to_str().unwrap())];
+    let (_, stderr, ok) = run_patina_env(dir.path(), &["program.scm"], &roots);
+    assert!(!ok);
+    assert!(
+        stderr.contains("bundled/scheme/base/higher_order.scm:"),
+        "{stderr}"
+    );
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
         }
     }
 }
