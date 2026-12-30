@@ -23,10 +23,10 @@
 ;;
 ;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15, Chez 10.4.1) ────────────
 ;;
-;;   patina VM / tree-walker   20 pass; 3 of them passed before
-;;   chibi                     19: DIVERGENCES.tsv has the other
-;;   Gauche                    20
-;;   Chez, by hand             15. It refuses the programs of the other five: a
+;;   patina VM / tree-walker   22 pass; 4 of them passed before
+;;   chibi                     21: DIVERGENCES.tsv has the other
+;;   Gauche                    22
+;;   Chez, by hand             17. It refuses the programs of the other five: a
 ;;                             definition in a `let-syntax` that is an operand,
 ;;                             a body with no expression, `cond-expand`, and
 ;;                             R7RS's record form
@@ -96,6 +96,27 @@
 (test-equal "a literal does not match what the expansion has defined"
   '(another the-literal)
   (let () (with-list z) (cons z (cons (is-list? list) '()))))
+
+;; The same where the definition and the literal are written in two places
+;; (#1389). `token` is bound nowhere but in these bodies.
+(define-syntax is-token?
+  (syntax-rules (token) ((_ token) 'the-literal) ((_ x) 'another)))
+(test-equal "nor what a macro of the body has defined" 'another
+  (let ()
+    (define-syntax define-5 (syntax-rules () ((_ name) (define name 5))))
+    (define-5 token)
+    (is-token? token)))
+
+(define-syntax with-question
+  (syntax-rules ()
+    ((_ ask) (begin (define token 1)
+                    (define-syntax ask
+                      (syntax-rules (token)
+                        ((_ token) 'the-literal)
+                        ((_ x) 'another)))))))
+(test-equal "and a literal that is the template's variable matches no other name"
+  'another
+  (let () (with-question ask) (ask token)))
 
 ;; A macro that the expansion defines brings the name along.
 (define-syntax with-getter

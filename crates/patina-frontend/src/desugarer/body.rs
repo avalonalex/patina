@@ -18,12 +18,13 @@
 //! expression is read again in the second step, since its head may be a macro of
 //! the body by then. One that makes a definition comes too late, and is refused.
 //!
-//! chibi, Gauche, Chez and Racket read a body in the same order. Until #889 the
-//! body was searched for the names it defines first, with expansions that were
-//! thrown away, and then desugared form by form. A name that an expansion had
-//! introduced could not be entered so, since the next expansion of the same use
-//! gave it another scope; and a procedure did not see a macro that the body
-//! defines after it (#1515).
+//! chibi, Gauche and Chez read a body in the same order. (An expression above a
+//! definition, which R7RS does not allow, is the exception: chibi expands it
+//! where it stands, and Chez refuses it.) Until #889 the body was searched for
+//! the names it defines first, with expansions that were thrown away, and then
+//! desugared form by form. A name that an expansion had introduced could not be
+//! entered so, since the next expansion of the same use gave it another scope;
+//! and a procedure did not see a macro that the body defines after it (#1515).
 
 use super::*;
 

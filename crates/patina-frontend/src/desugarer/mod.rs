@@ -2212,19 +2212,18 @@ impl<'a> Desugarer<'a> {
     /// One form, and what every form recurses through. Internal recursion
     /// comes here rather than through `desugar_tagged`, whose bookkeeping is
     /// per top-level form and was a measurable cost per *node*.
-    ///
-    /// So it is also where the desugarer's stack grows: every level of the
-    /// code it desugars is a call here, and a few more frames below it, and
-    /// code nested deeply ran the thread out of stack and aborted the process
-    /// (#617). Only a compound form goes deeper. How deep it may go is
-    /// `within_form`'s to say.
     fn desugar_form<'gc>(&self, tagged: Value<'gc>, cx: &mut FormCx<'_, 'gc>) -> Result<CoreExpr> {
         self.desugar_located(tagged, cx, |cx| self.desugar_form_inner(tagged, cx))
     }
 
-    /// Do `work`, which desugars `form`, on a stack with room for it, and give
-    /// what comes of it the location of `form`, be it code or an error, unless
-    /// it has a more precise one.
+    /// Do `work`, which desugars `form`, and give what comes of it the location
+    /// of `form`, be it code or an error, unless it has a more precise one.
+    ///
+    /// It is also where the desugarer's stack grows: every level of the code it
+    /// desugars is a call here, from `desugar_form` or, for a definition in a
+    /// body, from `desugar_body`, and a few more frames below it, and code nested
+    /// deeply ran the thread out of stack and aborted the process (#617). Only a
+    /// compound form goes deeper. How deep it may go is `within_form`'s to say.
     fn desugar_located<'cx, 'gc>(
         &self,
         form: Value<'gc>,
