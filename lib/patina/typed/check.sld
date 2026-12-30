@@ -23,7 +23,7 @@
 ;; (expand.scm).
 (define-library (patina typed check)
   (import (scheme base) (scheme write) (scheme char) (only (scheme inexact) finite? infinite? nan?)
-          (only (scheme lazy) promise?) (patina typed core)
+          (only (scheme lazy) promise?) (only (patina typed marks) hold held) (patina typed core)
           (only (patina typed arithmetic) fixed just constant-of terms-of combine multiply unknowns-in))
   (export check-forms expand-forms standard-type watch-loops! type-rule! no-rule-runs! statement-of set-prover!
           accepted remember! guarded guarded? behind    ; for the macro `typed`, in (patina typed)

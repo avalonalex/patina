@@ -3656,9 +3656,10 @@ it does not matter whether it is a new one.
 And what the first run has made does not vanish when the form runs again. In a procedure that calls itself, the inner
 call checks the same form, defines another `h`, and comes back. Then the outer one goes on with its own `h`. Or
 somebody has kept what a run gave. So where `(use h)` finds nobody else with this value, the checker also looks at what
-earlier runs have defined. (It keeps the last ten thousand of these.) A number is in many places, and if `k` was 5 each
-time, the value does not say which `k` it is. Then it is the one that the others in the `(use ...)` speak of, as `h`
-does with `(-> (i : Integer where (< i k)) Integer)`.
+earlier runs have defined. It remembers the types of the last ten thousand of these, but it does not keep the values:
+if a run has made a long vector and nobody has it any more, the memory is free again. A number is in many places, and
+if `k` was 5 each time, the value does not say which `k` it is. Then it is the one that the others in the `(use ...)`
+speak of, as `h` does with `(-> (i : Integer where (< i k)) Integer)`.
 
 There is one more nuisance. Here are two procedures *without* types that have a typed form inside of them:
 
@@ -4024,7 +4025,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 158 of them. Each entry weakens the checker in one
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 159 of them. Each entry weakens the checker in one
 place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
 weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
@@ -5509,8 +5510,8 @@ order the files are easiest to read:
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 881 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 593 | how each form is written; what standard Scheme has; `check-forms` | 19 |
-| `islands.scm`, `standard.scm`, `marks.sld` | 335 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 571 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `islands.scm`, `standard.scm`, `marks.sld` | 352 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
+| `known.scm` | 600 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 263 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 616 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
@@ -5649,7 +5650,9 @@ two it means, and the checker refuses the form.
 `syntax-rules` could find all this out, by comparing each name with all others. For a form with 2,000 names that takes
 chibi 7 seconds. So [`marks.sld`](../lib/patina/typed/marks.sld) is the one place in this library where each system has
 its own way: a word of its own in Patina, and in chibi and Gauche the macros that they have besides `syntax-rules`. In
-any other system `marks-in` finds nothing, and there two such names are taken for one.
+any other system `marks-in` finds nothing, and there two such names are taken for one. How to remember something about
+a value without keeping it, for [forms that run again](#from-one-typed-to-another), is different in each system
+too, and so it stands there as well.
 
 With `(export name ...)` the forms go into a body, and what comes out of it is guarded:
 
@@ -5749,7 +5752,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 144 right uses and 97 wrong ones |
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
-| weakened checkers | 158 | [chapter 17](#a-program-for-every-rule) |
+| weakened checkers | 159 | [chapter 17](#a-program-for-every-rule) |
 | places that say no, each with its reason | 294 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |

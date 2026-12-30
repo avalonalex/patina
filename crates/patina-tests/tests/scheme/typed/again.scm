@@ -13,6 +13,7 @@
 (for-each (lambda (form) (eval form here))
           '((import (scheme base)) (import (scheme write)) (import (patina typed))
             (import (prefix (only (scheme base) vector-fill!) base:))
+            (import (prefix (only (patina typed marks) hold held) weak:))
             (import (prefix (only (islands one) total) one:))))
 (define (as-text x) (let ((out (open-output-string))) (write x out) (get-output-string out)))
 (define (not-of-chibi? line)            ; which says this if a definition comes after an expression
@@ -1308,5 +1309,29 @@
         (typed (use h-61) (: g-61 (-> Integer)) (define (g-61) (+ 1 (h-61))))
         (g-61))
       (p-61 1))))
+
+;; What nobody has any more is not kept for that.  Some systems leave a few of them for later.
+(test-group "the values of earlier runs do not stay"                                  ; #1461
+  (gives #t
+    (begin
+      (define made-63 '())
+      (define (p-63)
+        (typed (: v-63 (Vectorof Integer)) (define v-63 (make-vector 40000 1))
+               (: size-63 (-> Integer)) (define (size-63) (vector-length v-63)))
+        (set! made-63 (cons (weak:hold v-63 (size-63)) made-63)))
+      (let next ((i 0)) (if (< i 120) (begin (p-63) (next (+ i 1)))))
+      (let next ((l made-63) (n 0)) (if (null? l) (< n 60) (next (cdr l) (if (weak:held (car l)) (+ n 1) n))))))
+  (gives #t                             ; the same with a guard, that has the procedure behind it
+    (begin
+      (define made-64 '())
+      (define (p-64 out)
+        (typed (export size-64) (believe out (-> (Vectorof Integer) Void))
+               (: v-64 (Vectorof Integer)) (define v-64 (make-vector 40000 1))
+               (: size-64 (-> Integer Integer)) (define (size-64 n) (+ n (vector-length v-64)))
+               (out v-64))
+        (size-64 1))
+      (let next ((i 0))
+        (if (< i 120) (begin (p-64 (lambda (v) (set! made-64 (cons (weak:hold v i) made-64)))) (next (+ i 1)))))
+      (let next ((l made-64) (n 0)) (if (null? l) (< n 60) (next (cdr l) (if (weak:held (car l)) (+ n 1) n)))))))
 
 (test-end "typed-again")
