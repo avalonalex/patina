@@ -3488,3 +3488,45 @@ fn a_private_name_quoted_by_a_library_defined_again_makes_no_symbol() {
         "[VM, tree-walker] after 10 and 40 definitions"
     );
 }
+
+/// `%identifier-marks` (#1434): a datum whose identifiers from templates are
+/// numbers, one for each identifier, behind the pairs that say which of them
+/// have one binding where the form stands. `(patina typed)` tells two
+/// variables of one name apart by it.
+///
+/// - `x` of the template and `x` of the use are two identifiers, and outside
+///   of the form both are unbound; its inner `let` does not count.
+/// - `h` of both is the program's variable, unless a `let` around the use
+///   gives the use one of its own.
+/// - `u` hands its `x` to `v`, which adds one and gets the program's.
+/// - `m` is of a library that binds `hidden`, and that is relinked (#837).
+#[test]
+fn identifier_marks_tell_two_variables_of_one_name_apart() {
+    let program = "(define-library (t marks)
+  (export m)
+  (import (scheme base) (only (patina internal syntax) %identifier-marks))
+  (begin
+    (define hidden 1)
+    (define-syntax m (syntax-rules () ((_ e) (%identifier-marks (hidden car hidden e)))))))
+(import (scheme base) (t marks) (only (patina internal syntax) %identifier-marks))
+(define h 1)
+(define hidden 2)
+(define-syntax t (syntax-rules () ((_ e) (%identifier-marks (x (let ((x h)) e) \"s\" . h)))))
+(define-syntax u (syntax-rules () ((_ e) (v x e))))
+(define-syntax v (syntax-rules () ((_ a b) (%identifier-marks (a x b)))))
+(list (cdr (t (x h)))
+      (assv (cdddr (cdr (t (x h)))) (car (t (x h))))
+      (let ((h 2)) (assv (cdddr (cdr (t (x h)))) (car (t (x h)))))
+      (u x)
+      (let ((x 1)) (u x))
+      (m (hidden car)))";
+    for (backend, answer) in ["vm", "tree-walker"].iter().zip(on_both_backends(program)) {
+        assert_eq!(
+            answer,
+            "((1 (2 ((1 0)) (x h)) \"s\" . 0) (0 . h) #f \
+             (((0 . x) (1 . x)) 1 0 x) (((1 . 0)) 1 0 x) \
+             (((1 . car)) 0 1 0 (hidden car)))",
+            "{backend}"
+        );
+    }
+}

@@ -16,14 +16,14 @@
                '(islands one) '(prefix (islands two) two:)
                '(rename (only (islands one) counter) (counter counted))
                '(prefix (only (scheme base) string-length string-append) s:)
-               '(rename (only (scheme base) if) (if when-not-false))
+               '(rename (only (scheme base) if quote) (if when-not-false) (quote as-it-is))
                '(rename (only (islands two) cdr unless) (cdr vector-length) (unless when))))
 (define without-checker
   (environment '(except (scheme base) vector-length when list-tail) '(patina typed notation)
                '(islands one) '(prefix (islands two) two:)
                '(rename (only (islands one) counter) (counter counted))
                '(prefix (only (scheme base) string-length string-append) s:)
-               '(rename (only (scheme base) if) (if when-not-false))
+               '(rename (only (scheme base) if quote) (if when-not-false) (quote as-it-is))
                '(rename (only (islands two) cdr unless) (cdr vector-length) (unless when))))
 (define (as-text x) (let ((out (open-output-string))) (write x out) (get-output-string out)))
 ;; chibi says it on this port when a definition comes after an expression, in a body.
@@ -65,6 +65,7 @@
   (good (: m Integer) (define m 1) (begin (begin (define y 2)) (set! m 5) (+ m y)) 7)
   (good (define-values (x y) (values 1 2)) (+ x y) 3)
   (good (define-values () (values)) 3 3)
+  (good (cdr (as-it-is (a (b c)))) ((b c)))
   (says ("in (+ 1 \"a\")" "   \"a\" has to be Number") (+ 1 "a"))
   (says ("in (car 5)" "   5 has to be (Pairof Any Any)"
          "in (+ 1 \"a\")" "   \"a\" has to be Number")

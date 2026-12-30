@@ -603,6 +603,10 @@ const NO_SUITE: &[(&str, &str)] = &[
         "the checker of (patina typed) for files (#1310); tests/scheme/typed/files.scm has its tests, which chibi and Gauche run too, and patina-repl's typed_check.rs gives it real libraries",
     ),
     (
+        "patina typed marks",
+        "which names of a form are the same variable, for the macro of (patina typed) (#1434); tests/scheme/typed/again.scm and islands.scm cover it, which chibi and Gauche run too",
+    ),
+    (
         "patina typed notation",
         "the words of (patina typed) without the checker; tests/scheme/typed/islands.scm runs each of its right programs with it, too",
     ),
