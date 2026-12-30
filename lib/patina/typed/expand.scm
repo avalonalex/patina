@@ -51,7 +51,10 @@
     (let ((f (car frames)))
       (cond ((assq x (frame-names f))
              => (lambda (b)
-                  (if (and (> (third b) (frame-now f))
+                  ;; In a body it is what the body defines, also before that.  But not in a (begin)
+                  ;; at the top; and a typed form that exports something, when it runs, takes its
+                  ;; forms one after the other too.
+                  (if (and (or (null? (cdr frames)) (behind? frames)) (> (third b) (frame-now f))
                            (or (macro? (second b)) (names-macro? x (cdr frames))))
                       (wrong (list "the systems do not agree what" (code x) "is before its definition")))
                   (second b)))
@@ -61,10 +64,11 @@
                    ((not (alias? x)) ((frame-outside f) x))
                    ((and as-gauche? (alias? (alias-name x))) (look-up (alias-name x) env #t))
                    (else (look-up (alias-name x) (alias-env x) as-gauche?))))))))
-(define (names-macro? x env)            ; this does not count as asking
-  (cond ((null? env) (and (alias? x) (names-macro? (alias-name x) (alias-env x))))
-        ((assq x (frame-names (car env))) => (lambda (b) (macro? (second b))))
-        (else (names-macro? x (cdr env)))))
+(define (names-macro? x env)            ; here, or anywhere further out?  It does not count as asking
+  (if (null? env)
+      (and (alias? x) (names-macro? (alias-name x) (alias-env x)))
+      (let ((b (assq x (frame-names (car env)))))
+        (or (and b (macro? (second b))) (names-macro? x (cdr env))))))
 (define (ask! x f)
   (if (and (frame-asked f) (not (memq x (frame-asked f))))
       (begin
@@ -74,17 +78,20 @@
 ;; Something is defined here: x is the macro m, or if that is #f a variable.
 (define (define! x m env)
   (let* ((f (car env)) (global? (and (null? (cdr env)) (symbol? x)))
-         (new (or m (if global? (outside x) (own-name x)))))
+         (new (or m (if global? (outside x) (own-name x))))
+         ;; Is x a variable of the form too whose body this is?
+         (of-this-form? (and (pair? (cdr env)) (not (frame-asked (cadr env)))
+                             (assq x (frame-names (cadr env))))))
     (if (and (memq x believed-here) (assq x (frame-names f)))
         (begin (set! believed-here (filter (lambda (y) (not (eq? x y))) believed-here))
                (set-frame-names! f (filter (lambda (b) (not (eq? x (car b)))) (frame-names f)))))
     (if (assq x (frame-names f)) (wrong (list (code x) "is defined twice")))
     (if (memq (spelled x) all-words)
         (wrong (list (code x) "is a word of the language, and cannot be defined")))
-    ;; If a template defines it, chibi changes the other one too, also at the top of a program.  And in
-    ;; the body of a procedure it can happen in Patina that a variable is taken for it; until #1406
-    ;; the other one was asked what the body defines (#1380).
-    (if (and (if (pair? (cdr env)) (or m (alias? x)) (and m (alias? x))) (names-macro? x env))
+    ;; If a template defines it, chibi changes the other one too, also at the top of a program, and
+    ;; also if there is a variable of that name between the two.  But not if that is a variable of
+    ;; the form whose body this is: chibi has both in one place.
+    (if (and m (alias? x) (not of-this-form?) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
     (if global? (cond ((assq x reserved) => (lambda (l) (set! called '()) (wrong (cdr l))))))
@@ -677,10 +684,6 @@
 ;;; What may the input be for a literal of a macro?  The same name, and this is the only thing that
 ;;; counts: it has to mean here what the literal means where the macro stands.
 (define (literal? p m x env)
-  (define (macro-defines-it? env)       ; in a body
-    (and (pair? (cdr env))
-         (let ((b (assq x (frame-names (car env)))))
-           (if b (fourth b) (macro-defines-it? (cdr env))))))
   (let ((a (meaning p (macro-env m))) (b (meaning x env)))
     (cond ((and (eq? a b) (memq (spelled x) names-behind))
            (wrong (list "a macro looks for" (code p) "here.  That comes from another typed form, and where it"
@@ -691,10 +694,6 @@
            (reserve! b (list "a macro has looked for" (code b) "before, as a name that means nothing:"
                              "give this one another name"))
            #t)
-          ((and (not (eq? a b)) (eq? (spelled p) (spelled x))
-                (or (alias? p) (macro-defines-it? env)))
-           (wrong (list "a macro looks for" (code p) "here, and finds another" (code x)
-                        "that comes from a macro: Patina does not see that these are two")))
           ((and (not (eq? a b)) (eq? (spelled p) (spelled x))
                 (not (eq? program-frame (last (macro-env m)))))
            (wrong (list "a macro looks for the" (code p) "of its library here, and this is another"

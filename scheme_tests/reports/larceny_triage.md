@@ -917,7 +917,9 @@ in [the archived Track H plan](../../PRD/ARCHIVE/completed_planning/TRACK_H_HYGI
   refusing the whole program; chibi 0.12 and Gauche 0.9.15 read all three as
   the variables they are. `produced_definition_names` now expands each
   body-level macro use once, only to read what it defines, and binds those
-  names too. Rows in `keyword-bindings.scm` pin all three shapes.
+  names too. Rows in `keyword-bindings.scm` pin all three shapes. (That
+  function is gone since 2026-12-29: a body is read once, from left to right,
+  and what a use expands to is kept, #889.)
 - The spelling-based literal observation below is only partly closed by this:
   its local half is, its global half is not.
 

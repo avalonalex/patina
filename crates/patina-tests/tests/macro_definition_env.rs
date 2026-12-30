@@ -2361,9 +2361,10 @@ fn a_relinked_link_keeps_the_old_library_binding_across_a_redefinition() {
 }
 
 /// A library with a private `settled`, a getter of it, and macros that
-/// expand to a definition of that spelling beside references to it.
+/// expand to a definition of that spelling beside references to it, or below
+/// them (`-below`).
 const SETTLE: &str = "(define-library (t settle)
-  (export beside beside-two get-settled m-produced)
+  (export beside beside-two two-below get-settled m-produced produced-below)
   (import (scheme base))
   (begin
     (define settled 42)
@@ -2375,6 +2376,10 @@ const SETTLE: &str = "(define-library (t settle)
       (syntax-rules ()
         ((_ v) (begin (define settled 'introduced)
                       (define v (list settled (get-settled) settled))))))
+    (define-syntax two-below
+      (syntax-rules ()
+        ((_ v) (begin (define (v) (list settled (get-settled) settled))
+                      (define settled 'introduced)))))
     (define (ev? n) 'lib-ev)
     (define (od? n) 'lib-od)
     (define-syntax m-produced
@@ -2383,18 +2388,24 @@ const SETTLE: &str = "(define-library (t settle)
          (begin
            (define (ev? n) (if (= n 0) 'even (od? (- n 1))))
            (define (od? n) (if (= n 0) 'odd (ev? (- n 1))))
-           (ev? x)))))))
+           (ev? x)))))
+    (define-syntax produced-below
+      (syntax-rules ()
+        ((_ v x)
+         (begin
+           (define (ev? n) (if (= n 0) 'even (od? (- n 1))))
+           (define (od? n) (if (= n 0) 'odd (ev? (- n 1))))
+           (define v (ev? x))))))))
 (import (scheme base) (t settle))
 ";
 
 /// A relinked reference beside a definition its own expansion produces
-/// into a body means that definition. When the body is desugared nothing
-/// selects the reference (the body's scan drops the names an expansion
-/// introduced), so the form's table answers it and it is emitted as a link
-/// to the *library's* binding; settling takes the link back at the form's
-/// end, where the form is known to have introduced a definition of that
-/// spelling at scopes the reference carries, and gives the node the
-/// spelling the definition has. chibi 0.12 and Gauche 0.9.15 answer each
+/// into a body means that definition. What a body defines is bound before
+/// any reference in it is resolved, so the reference is selected by its
+/// scopes and the table is never asked, whether the definition is above it
+/// or below. (Until #889 nothing selected it: the table answered, it was
+/// emitted as a link to the *library's* binding, and settling took the link
+/// back at the form's end.) chibi 0.12 and Gauche 0.9.15 answer each
 /// program the same.
 ///
 /// - beside a reference, with the library's own getter after it;
@@ -2404,18 +2415,14 @@ const SETTLE: &str = "(define-library (t settle)
 /// - two expansions' mentions of one written name in one produced form:
 ///   `beside-two`'s own `settled`, twice, which are the definition's, and
 ///   the `settled` its use of `get-settled` expands to, which is given the
-///   same spelling by another expansion and is the library's. Settling
-///   tells them apart by the scopes each carries.
+///   same spelling by another expansion and is the library's. The scopes
+///   that each carries tell them apart.
 /// - two mentions of one written name in one expansion, which relinking
 ///   gives two spellings: a macro `(t settle-two)`'s generator made in the
 ///   library writes `tmp` as the definition it produces and reads that
-///   `tmp` beside the library's own, which the generator was handed.
-///   Settling finds each node's emit by its written name and its scopes,
-///   and takes back only the produced definition's: `(lib local)`, as for
-///   the same template's `let` (`hygiene_matrix.rs`'s
-///   `one_spelling_mentioned_as_two_bindings_is_relinked_as_two`). Found
-///   by the written name alone, the produced definition's reference met
-///   the library's emit first and read `lib` (#837's mutation stage).
+///   `tmp` beside the library's own, which the generator was handed:
+///   `(lib local)`, as for the same template's `let` (`hygiene_matrix.rs`'s
+///   `one_spelling_mentioned_as_two_bindings_is_relinked_as_two`).
 #[test]
 fn a_relinked_reference_beside_a_definition_its_expansion_produces_into_a_body() {
     for (program, expected) in [
@@ -2431,6 +2438,12 @@ fn a_relinked_reference_beside_a_definition_its_expansion_produces_into_a_body()
         (
             "(define (f) (beside-two w) (list w (get-settled)))\n(f)",
             "((introduced 42 introduced) 42)",
+        ),
+        (
+            "(define (f) (two-below w) (list (w) (get-settled)))
+(define (g) (produced-below w 4) w)
+(list (f) (g))",
+            "(((introduced 42 introduced) 42) even)",
         ),
         (
             "(define-library (t settle-two)
@@ -2460,10 +2473,19 @@ fn a_relinked_reference_beside_a_definition_its_expansion_produces_into_a_body()
     }
 }
 
-/// The same templates at top level, where settling has nothing to do: the
-/// produced definition is declared at its scopes before the reference
-/// beside it is resolved, so the reference is selected by its scopes and
-/// the table is never asked.
+/// The same templates at top level, where a definition is bound when it is
+/// reached. A reference below the produced definition is selected by its
+/// scopes, as in a body. One *above* it is not: the form's table answers it
+/// and it is emitted as a link to the *library's* binding. Settling takes the
+/// link back at the form's end, where the form is known to have introduced a
+/// definition of that spelling at scopes the reference carries, and gives the
+/// node the spelling the definition has.
+///
+/// It finds each node's emit by its written name and its scopes, and takes
+/// back only the produced definition's: in the last program relinking gives
+/// one written `tmp` two spellings, and by the written name alone the
+/// produced definition's reference met the library's emit first and read
+/// `lib` (#837's mutation stage). Gauche 0.9.15 answers each program the same.
 #[test]
 fn a_relinked_reference_beside_a_definition_its_expansion_produces_at_top_level() {
     for (program, expected) in [
@@ -2471,6 +2493,32 @@ fn a_relinked_reference_beside_a_definition_its_expansion_produces_at_top_level(
         (
             "(beside-two v)\n(list v (get-settled))",
             "((introduced 42 introduced) 42)",
+        ),
+        (
+            "(two-below v)\n(list (v) (get-settled))",
+            "((introduced 42 introduced) 42)",
+        ),
+        (
+            "(produced-below v 5)\n(produced-below w 4)\n(list v w)",
+            "(odd even)",
+        ),
+        (
+            "(define-library (t settle-two-below)
+  (export m)
+  (import (scheme base))
+  (begin
+    (define tmp 'lib)
+    (define-syntax def-m
+      (syntax-rules ()
+        ((_ name arg)
+         (define-syntax name
+           (syntax-rules ()
+             ((_ v) (begin (define (v) (list arg tmp)) (define tmp 'local))))))))
+    (def-m m tmp)))
+(import (t settle-two-below))
+(m w)
+(w)",
+            "(lib local)",
         ),
     ] {
         let program = format!("{SETTLE}{program}");
@@ -2579,7 +2627,7 @@ fn a_definer_run_twice_in_an_expression_keeps_two_bindings() {
 /// A library whose macro expands to a body headed by a private definer,
 /// a keyword the program cannot name and has a procedure of its own
 /// spelled like.
-const SCAN: &str = "(define-library (t scan)
+const PRIVATE_DEFINER: &str = "(define-library (t private-definer)
   (export with-private get-shown keep-definer)
   (import (scheme base))
   (begin
@@ -2594,28 +2642,27 @@ const SCAN: &str = "(define-library (t scan)
       (syntax-rules ()
         ((_ name value body)
          (let () (def-private name value) body))))))
-(import (scheme base) (t scan))
+(import (scheme base) (t private-definer))
 (define (shown) 'the-programs)
 (define (def-private . args) 'the-programs)
 ";
 
-/// A body is scanned for the definitions its macro uses produce before it
-/// is desugared, and the scan expands those uses. Here the body is one a
-/// library macro's expansion wrote, and its first form is headed by a
-/// keyword private to the library, which that expansion relinked: the
-/// scan reads the enclosing form's table beneath its own, finds the
-/// keyword, expands it and sees the definition, so the body's reference
-/// to the defined name is bound to it. At top level and in a procedure.
+/// A body is read for what it defines before an expression of it is
+/// desugared, and its macro uses are expanded for that. Here the body is one
+/// a library macro's expansion wrote, and its first form is headed by a
+/// keyword private to the library, which that expansion relinked. The form's
+/// table has it, so it is expanded, and the body's reference
+/// to the defined name is bound to the definition. At top level and in a
+/// procedure.
 /// Where the defined name is a keyword at the use site (`when`, `unless`),
-/// the body's variable is what the body's reference reads: a scan that
-/// does not reach the enclosing table cannot expand the private definer,
-/// and the reference was refused as syntax used as a value (#837's
-/// mutation stage). chibi 0.12 and Gauche 0.9.15 answer the same
+/// the body's variable is what the body's reference reads: without the
+/// private definer's expansion the reference was refused as syntax used as a
+/// value (#837's mutation stage). chibi 0.12 and Gauche 0.9.15 answer the same
 /// (2026-11-20).
 #[test]
-fn a_body_scan_sees_the_enclosing_expansions_relinked_keywords() {
+fn a_body_reads_the_enclosing_expansions_relinked_keywords() {
     let program = format!(
-        "{SCAN}(list (with-private x 1 (list x (get-shown)))
+        "{PRIVATE_DEFINER}(list (with-private x 1 (list x (get-shown)))
       ((lambda () (with-private y 2 (+ y 1))))
       (def-private 1 2)
       (with-private when 4 (list when))
@@ -2629,20 +2676,20 @@ fn a_body_scan_sees_the_enclosing_expansions_relinked_keywords() {
     );
 }
 
-/// A body is scanned with what a generated macro carries put back (#837):
-/// `my-def`, which `(t scan-carried)`'s `def-with` made a form earlier,
+/// A body is read with what a generated macro carries put back (#837):
+/// `my-def`, which `(t carried-definer)`'s `def-with` made a form earlier,
 /// carries the library's private definer, relinked there, and a
 /// procedure's body and a `let` body use `my-def` to define `when` and
-/// `unless`, keywords at the use site, and read them. The scan puts back
-/// the macro's carried relinks before it expands it, as the real desugar
-/// does, so it sees the definitions, and the reads are the body's
+/// `unless`, keywords at the use site, and read them. The macro's carried
+/// relinks are put back before it is expanded, so the definitions are found,
+/// and the reads are the body's
 /// variables. chibi 0.12 and Gauche 0.9.15 answer the same (2026-11-20).
-/// Scanned without the put-back, the private definer was no macro to the
-/// scan, the names were not the body's, and each read was refused as
+/// Without the put-back the private definer was no macro there, the names
+/// were not the body's, and each read was refused as
 /// syntax used as a value (#837's mutation stage).
 #[test]
-fn a_body_scan_puts_back_a_generated_macros_carried_keywords() {
-    let program = "(define-library (t scan-carried)
+fn a_body_puts_back_a_generated_macros_carried_keywords() {
+    let program = "(define-library (t carried-definer)
   (export def-with)
   (import (scheme base))
   (begin
@@ -2650,7 +2697,7 @@ fn a_body_scan_puts_back_a_generated_macros_carried_keywords() {
     (define-syntax def-with
       (syntax-rules ()
         ((_ m) (define-syntax m (syntax-rules () ((_ name value) (def-private name value)))))))))
-(import (scheme base) (t scan-carried))
+(import (scheme base) (t carried-definer))
 (define (def-private . args) 'the-programs)
 (def-with my-def)
 (define (f) (my-def when 1) (list when))
@@ -2663,20 +2710,19 @@ fn a_body_scan_puts_back_a_generated_macros_carried_keywords() {
     );
 }
 
-/// What a body scan's expansions relink goes in a table of the scan's own
-/// and is dropped with it: after forms whose bodies were scanned, the
+/// What the expansions in a body relink goes in the table of its form and is
+/// dropped with it: afterwards the
 /// spelling the private definer was given is no name of the program's, and
 /// the program's names and records are what they were. Until the switch
-/// the scan's relinking installed its aliases in a frame of its own, which
-/// it dropped, and the real desugar's in the program's namespace, which
+/// relinking installed its aliases in the program's namespace, which
 /// kept them.
 #[test]
-fn a_body_scan_leaves_no_relinked_name_behind() {
+fn a_body_leaves_no_relinked_name_behind() {
     fn check<B: patina_runtime::Backend>(interp: patina_interpreter::Interpreter<B>, backend: &str)
     where
         B::Error: std::fmt::Display,
     {
-        interp.eval_program(SCAN).expect("the library");
+        interp.eval_program(PRIVATE_DEFINER).expect("the library");
         let before = names_and_records(&interp);
         let answer = answer_or_error(
             &interp,

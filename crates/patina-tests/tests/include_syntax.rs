@@ -250,9 +250,10 @@ fn a_programs_relative_include_resolves_beside_the_program() {
 }
 
 /// A definition in a file that a body includes binds over the whole body, as
-/// one written there does (R7RS 5.3.2). Until 2026-12-27 the body's scan did not
-/// read the file: `(when 3)` was the outer macro's, with no error, and
-/// `(+ if 1)` was refused (#1421).
+/// one written there does (R7RS 5.3.2). Until 2026-12-27 the file was not read
+/// for what the body defines: `(when 3)` was the outer macro's, with no error,
+/// and `(+ if 1)` was refused (#1421). A macro in the file reached no form
+/// above the `include` until #889.
 #[test]
 fn a_body_sees_an_included_files_definitions_ahead() {
     let dir = TempDir::new().expect("temp dir");
@@ -264,6 +265,10 @@ fn a_body_sees_an_included_files_definitions_ahead() {
             "definer.scm",
             "(define-syntax def
                (syntax-rules () ((_ n) (define (n x) (list 'mine x)))))",
+        ),
+        (
+            "macro.scm",
+            "(define-syntax when (syntax-rules () ((_ x) (list 'mine x))))",
         ),
         ("sub/outer.scm", "(include \"inner.scm\")"),
         ("sub/inner.scm", "(define (when x) (list 'mine x))"),
@@ -278,6 +283,8 @@ fn a_body_sees_an_included_files_definitions_ahead() {
         "(include \"definer.scm\") (def when) (when 3)",
         "(cond-expand (r7rs (begin (include \"when.scm\")))) (when 3)",
         "(let-syntax () (include \"when.scm\") (when 3))",
+        "(include \"macro.scm\") (when 3)",
+        "(define (g) (when 3)) (include \"macro.scm\") (g)",
         "(list (let () (include \"when.scm\") (when 1))
                (let () (include \"when.scm\") (when 2)))",
     ] {
@@ -297,10 +304,59 @@ fn a_body_sees_an_included_files_definitions_ahead() {
     }
 }
 
-/// A file that includes itself is refused in a body too, where the scan for
-/// definitions reads it first and has to stop by itself. Each file includes
-/// the other twice, so a scan that went round until it was 32 forms deep would
-/// go round 2^32 times.
+/// What a body keeps from an included file, to be desugared when the whole body
+/// has been read, still stands beside that file: the right side of a definition,
+/// and an expression. Each folder has a `leaf.scm` of its own.
+#[test]
+fn a_form_kept_from_an_included_file_includes_relative_to_that_file() {
+    let dir = TempDir::new().expect("temp dir");
+    std::fs::create_dir_all(dir.path().join("sub/deep")).expect("mkdir");
+    for (name, text) in [
+        ("leaf.scm", "'beside-the-program"),
+        ("sub/leaf.scm", "'beside-the-file"),
+        ("sub/deep/leaf.scm", "'beside-the-inner-file"),
+        (
+            "sub/file.scm",
+            "(define (value) (include \"leaf.scm\"))
+             (include \"deep/inner.scm\")
+             (define (again) (include \"leaf.scm\"))
+             (set! seen (include \"leaf.scm\"))",
+        ),
+        (
+            "sub/deep/inner.scm",
+            "(define (deeper) (include \"leaf.scm\"))",
+        ),
+    ] {
+        std::fs::write(dir.path().join(name), text).expect("write");
+    }
+    let main = scratch_path(&dir, "main.scm");
+    let expected = "(beside-the-file beside-the-inner-file beside-the-file \
+                    beside-the-file beside-the-program)";
+    for file in [
+        "(include \"sub/file.scm\")",
+        "(splicing-let-syntax () (include \"sub/file.scm\"))",
+    ] {
+        let program = format!(
+            "(import (scheme base) (srfi 188))
+             (define seen #f)
+             (define (f)
+               {file}
+               (define (here) (include \"leaf.scm\"))
+               (list (value) (deeper) (again) seen (here)))
+             (f)"
+        );
+        let vm = vm_interpreter();
+        let (value, _) = vm.eval_program_with_source_name(&program, &main);
+        assert_eq!(vm.display_tagged(value.expect(file)), expected, "{file}");
+        let tw = tree_walker_interpreter();
+        let (value, _) = tw.eval_program_with_source_name(&program, &main);
+        assert_eq!(tw.display_tagged(value.expect(file)), expected, "{file}");
+    }
+}
+
+/// A file that includes itself is refused in a body too. Each file includes
+/// the other twice, so a reading that went round until it was 32 forms deep
+/// would go round 2^32 times.
 #[test]
 fn a_file_that_includes_itself_is_refused_in_a_body() {
     let dir = TempDir::new().expect("temp dir");

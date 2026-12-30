@@ -159,6 +159,22 @@ fn code_that_nested_past_the_old_stack_limit_runs_on_a_small_stack() {
     });
 }
 
+/// A procedure whose body defines a procedure, and so on, with nothing else
+/// around the definitions: a body desugars them by a way of its own
+/// (`Desugarer::desugar_body`), beside that of an expression.
+#[test]
+fn procedures_defined_in_one_another_run_on_a_small_stack() {
+    on_small_stack(|| {
+        let depth = 1_000;
+        let program = format!(
+            "(import (scheme base))\n{}(define (f) 1){}\n(f)",
+            "(define (f) ".repeat(depth),
+            " (f))".repeat(depth)
+        );
+        assert_runs(&program, "1", &format!("procedures {depth} deep"));
+    });
+}
+
 #[test]
 fn code_nested_just_short_of_the_limit_compiles_runs_and_is_dropped() {
     // Every tree a stage builds is as deep as this, and dropping one recursed
@@ -320,9 +336,9 @@ fn a_program_nested_past_the_limit_is_refused_before_it_runs() {
 }
 
 /// A macro that expands into two uses of itself is refused as one that expands
-/// into a single use is. A body is scanned for what its macros define before it
-/// is desugared, and the scan bounded only how deep it follows an expansion: it
-/// reached the bound 2^65 times, and the program hung (#1406).
+/// into a single use is. The search for what a body defines, which was a pass of
+/// its own until #889, bounded only how deep it follows an expansion: it reached
+/// the bound 2^65 times, and the program hung (#1406).
 #[test]
 fn a_macro_that_uses_itself_twice_forever_is_refused_in_a_body() {
     const TWICE: &str = "(define-syntax twice \

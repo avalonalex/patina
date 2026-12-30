@@ -64,8 +64,7 @@ fn test_define_syntax_also_shadows_a_syntactic_keyword() {
 /// `define-record-type` leaves each field a macro use of its own
 /// (`lib/scheme/base/records.scm`): expanded in one step with the first, a
 /// second field's `begin` and `define` were read as the program's procedures.
-/// In a body, whose definitions are looked for before it is expanded, they
-/// were not. chibi 0.12 and Gauche 0.9.15 answer as asserted. Two shapes are
+/// In a body they were not. chibi 0.12 and Gauche 0.9.15 answer as asserted. Two shapes are
 /// left out, which the references take and Patina still refuses at top level:
 /// an accessor or a modifier named `lambda`, and an accessor named `define`
 /// of a field that has a modifier.
@@ -99,10 +98,8 @@ fn a_records_accessor_can_have_a_keywords_name() {
     ] {
         assert_program_eval_to(&format!("(import (scheme base)) {program}"), expected);
     }
-    // The search for a body's definitions follows a use through so many steps
-    // of expansion and no more (`collect_produced_names`), and those that
-    // `define-record-type` takes count. With 62 of the program's around it, as
-    // many as before #887 gave it one more, its accessors are the last found.
+    // However many steps of expansion lead to it. Until #889 a body's
+    // definitions were looked for through 64, and no more.
     let nested = format!(
         "(import (scheme base))
          (define-syntax nest
@@ -110,7 +107,7 @@ fn a_records_accessor_can_have_a_keywords_name() {
          (let ()
            (nest ({}) (define-record-type box (make-box value) box? (value when)))
            (when (make-box 5)))",
-        "x ".repeat(62)
+        "x ".repeat(200)
     );
     assert_program_eval_to(&nested, "5");
 }
@@ -439,6 +436,119 @@ fn import_initializers_cannot_observe_expansion_placeholders() {
 }
 
 // ============================================================================
+// The order in which a body is read (#889, #1515)
+// ============================================================================
+//
+// `expansion/bodies.scm` has the shapes that chibi and Gauche answer too.
+
+/// An expression waits until the whole body has been read, as the right side of
+/// a definition does, so it means a macro that the body defines below it.
+///
+/// R7RS 5.3.2 puts every definition above the expressions, so this is Patina's
+/// choice (`PRD/macro/SYNTAX_CASE_DESIGN.md`, "A body"). chibi 0.12 expands the
+/// expression at once, and Gauche 0.9.15 and Chez 10.4.1 refuse the
+/// `define-syntax` below it.
+#[test]
+fn an_expression_means_a_macro_that_its_body_defines_below_it() {
+    for (program, expected) in [
+        // The use is inside an expression, and is one.
+        (
+            "(define-syntax step (syntax-rules () ((_) 'outer)))
+             (let ((seen #f))
+               (let ()
+                 (set! seen (step))
+                 (define-syntax step (syntax-rules () ((_) 'inner)))
+                 seen))",
+            "inner",
+        ),
+        (
+            "(let ((seen #f))
+               (let ()
+                 (note)
+                 (define-syntax note (syntax-rules () ((_) (set! seen 'inner))))
+                 seen))",
+            "inner",
+        ),
+        // What it expands to can be several expressions, or none.
+        (
+            "(let ((seen '()))
+               (let ()
+                 (note 1)
+                 (note 2)
+                 (define-syntax note
+                   (syntax-rules ()
+                     ((_ 2) (begin))
+                     ((_ x) (begin (set! seen (cons x seen)) (set! seen (cons x seen))))))
+                 seen))",
+            "(1 1)",
+        ),
+        // With no expression at its end a body has an unspecified value.
+        (
+            "(eqv? 5 (let () 5 (note) (define-syntax note (syntax-rules () ((_) (begin))))))",
+            "#f",
+        ),
+    ] {
+        assert_program_eval_to(&format!("(import (scheme base)) {program}"), expected);
+    }
+}
+
+/// A macro use that is an expression is expanded where it stands, as one that
+/// makes a definition is, and stays what it was. The first program is a use of
+/// `(scheme base)`'s `when` and then a call of the body's. A body that ends with
+/// a definition has an unspecified value, not that of an expression above it.
+///
+/// chibi 0.12 answers each the same. Gauche 0.9.15 takes a definition below an
+/// expression only in a body that is itself at top level, and there it does too.
+#[test]
+fn a_body_can_have_a_definition_below_an_expression() {
+    for (program, expected) in [
+        (
+            "(define (f)
+               (when #t 1)
+               (define (when a b) (list 'mine b))
+               (when #t 2))
+             (f)",
+            "(mine 2)",
+        ),
+        ("(eqv? 5 (let () 5 (define x 1)))", "#f"),
+        (
+            "(eqv? 5 (let () 5 (define-syntax k (syntax-rules () ((_) 1)))))",
+            "#f",
+        ),
+        (
+            "(eqv? 5 (let () 5 (begin (define-syntax k (syntax-rules () ((_) 1))))))",
+            "#f",
+        ),
+    ] {
+        assert_program_eval_to(&format!("(import (scheme base)) {program}"), expected);
+    }
+}
+
+/// A macro that is defined below its use cannot make a definition: the body has
+/// been read without it. chibi, Gauche and Chez refuse these too. It is a
+/// variable of the definition that has no value there, or the macro that comes
+/// too late.
+#[test]
+fn a_definition_by_a_macro_defined_below_its_use_is_refused() {
+    for (rule, z) in [
+        ("((_ n) (define n 1))", "z"),
+        ("((_ n) (begin 1 (begin (define n 1))))", "z"),
+        ("((_ n) (cond-expand (r7rs (define-values (n) 1))))", "z"),
+        ("((_ n) (define-syntax n (syntax-rules () ((_) 1))))", "(z)"),
+    ] {
+        assert_program_eval_error_at(
+            &format!(
+                "(import (scheme base))
+                 (let () (def z) (define-syntax def (syntax-rules () {rule})) {z})"
+            ),
+            ErrorClass::BeforeRun,
+            ErrorClass::BeforeRun,
+            "a macro that makes a definition has to be defined above its use",
+        );
+    }
+}
+
+// ============================================================================
 // Auxiliary syntax
 // ============================================================================
 
@@ -474,7 +584,9 @@ fn not_the_keyword(head: &str) -> String {
 /// word was the keyword whatever it was bound to. That a renamed or a
 /// prefixed one works is `expansion/keyword-bindings.scm`'s half, which also
 /// has the local shapes here, for chibi and Gauche to answer; what they
-/// cannot show is the message.
+/// cannot show is the message. A body that defines the word as a variable
+/// below the transformer has not changed it: that is in
+/// `expansion/bodies.scm`.
 #[test]
 fn a_transformer_headed_by_a_rebound_syntax_rules_is_refused() {
     for program in [
@@ -496,12 +608,10 @@ fn a_transformer_headed_by_a_rebound_syntax_rules_is_refused() {
         "(define-syntax syntax-rules (syntax-rules () ((_ . args) 'mine)))
          (define-syntax five (syntax-rules () ((_) 5)))
          (five)",
-        // A definition in the same body, which covers all of it, the forms
-        // before it included. chibi 0.12 and Gauche 0.9.15 refuse every
-        // program above, and take this one's transformer: `(5 1)`.
+        // A definition above it in the same body.
         "(define (f)
-           (define-syntax five (syntax-rules () ((_) 5)))
            (define syntax-rules 1)
+           (define-syntax five (syntax-rules () ((_) 5)))
            (list (five) syntax-rules))
          (f)",
     ] {

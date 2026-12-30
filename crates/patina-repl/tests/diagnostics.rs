@@ -1046,6 +1046,33 @@ fn forms_left_without_a_location_report_no_other_form() {
             None,
             Some("  macro expansion: call0"),
         ),
+        // The same form as a macro's whole expansion, in a body: the use of
+        // the macro (kept), and of the inner one where two are involved.
+        (
+            &[
+                base,
+                "(define-syntax call1 (syntax-rules () ((_ f) ((f)))))",
+                "(define (g) 5)",
+                "(define (k) 1 (call1 g) 2)",
+                "(k)",
+            ],
+            Some((4, 15, 9)),
+            None,
+            Some("  macro expansion: call1"),
+        ),
+        (
+            &[
+                base,
+                "(define-syntax call1 (syntax-rules () ((_ f) ((f)))))",
+                "(define-syntax same (syntax-rules () ((_ x) x)))",
+                "(define (g) 5)",
+                "(define (k) 1 (same (call1 g)) 2)",
+                "(k)",
+            ],
+            Some((5, 21, 9)),
+            None,
+            Some("  macro expansion chain: same → call1"),
+        ),
         // One head for two lists, through a datum label: neither list has a
         // location, nor takes the other's, and the caller reports.
         (
@@ -1060,6 +1087,17 @@ fn forms_left_without_a_location_report_no_other_form() {
             &[base, "(define (g) 5)", "(define (k) ((g) . 1))"],
             Some((3, 1, 22)),
             Some((3, 1, 22)),
+            None,
+        ),
+        // In a macro's expansion, the use of the macro.
+        (
+            &[
+                base,
+                "(define-syntax dotted (syntax-rules () ((_ f) ((f) . 1))))",
+                "(define (k) 1 (dotted list) 2)",
+            ],
+            Some((3, 15, 13)),
+            Some((3, 15, 13)),
             None,
         ),
         // Quoted data given to `eval` (decision 11), and data built at run

@@ -406,8 +406,8 @@ as well, so that any reference of that spelling could reach it, is what let a
 **Top-level definition order (#463).** Within one top-level form, including
 nested `begin` and macro-generated definitions, a variable declaration affects
 expansion from its own initializer or procedure body onward. Earlier expressions
-and procedure bodies keep the expansion they already received. Internal bodies
-still use their whole-body definition scan for `letrec*` scope.
+and procedure bodies keep the expansion they already received. A body is not
+taken so, but read to its end first ("A body", below), for its `letrec*` scope.
 
 `Desugarer` records pending declarations in temporary lookup environments using
 the ordinary scoped resolver. Head dispatch, syntax-as-value checks, `apply`
@@ -421,44 +421,45 @@ views are discarded on success or error; actual variable assignment remains
 the runtime's job. The isolated programs in `core_syntax_bindings.rs` exercise
 these cases on both backends.
 
-**What a body defines (§5.3.2).** A definition in a body binds over all of it,
-so the desugarer reads a body for its definitions before it desugars any form.
-It reads the definitions written there first (`body_definition_names`), and
-enters them. Then it expands each macro use of the body, only to see what the
-expansion defines, and throws the expansion away (`produced_definition_names`).
-Both read a `begin`, the clause that a `cond-expand` takes and the files that an
-`include` names as part of the body. A file is read once for the top-level form
-(`included_file`), so that its forms are the same ones when they are desugared
-(#1421). The second goes through the forms in order, in an environment of its own,
-where it binds the macros that the body defines and each variable it finds, so
-that a later form means there what it will mean when it is desugared (#1406,
-#1380). It follows an expansion 65 deep, and gives up on a form that gets there
-more than 64 times. A name that an expansion introduces is not entered (#889).
-A body may bind a macro of its own to `define`, or to another form that the first
-walk reads. A use of it may then define nothing, which that walk cannot tell, so
-the body is read again in one walk that takes the written definitions in order
-too, each after the macros that stand before it (`BodyScan::in_order`, #1426).
-The body of a `let-syntax` or `letrec-syntax` is read in the same way. It has a
-scope of its own inside the one of the form's keywords, so it means what
-`(let () ...)` in its place means: a transformer of a `letrec-syntax` does not
-see what the body defines (#1421).
+**A body (§5.3.2).** A definition in a body binds over all of it, the forms before
+it included, and a form does not say what it defines before it is expanded. So a
+body is taken in two steps (`desugarer/body.rs`, since #889).
 
-**The keywords of a body (#1508, #1296).** All the macros that a body defines are
-compiled and bound in one environment, the body's (`desugar_body_tagged`). So the
-templates and the literals of such a macro find the macro itself, and the ones
-that come after it. The macros of a `letrec-syntax` find each other in the same
-way: they are compiled in the environment that binds the form's keywords, and
-have the form's scope (`prepare_local_syntax`). Those of a `let-syntax` must not
-see the keywords (R7RS §4.3.1). They are compiled in the environment around the
-form, and do not have its scope.
+1. It is *read*, once and from left to right. Each form is expanded until its
+   head is no macro. A form that splices is replaced by its parts: those of a
+   `begin` and of a splicing form, the clause that a `cond-expand` takes, and the
+   files that an `include` names. A `define` binds its name at once, and a
+   `define-syntax` its keyword. The right side of the one waits, and so does an
+   expression.
+2. What waits is *desugared*, in order. All that the body defines is bound by
+   then, so every reference finds it.
 
-A keyword that a template defines in a body gets the body's scope, as the
-variables get it that the body defines. The desugarer puts it on every identifier
-of the body that has this name and the very same scopes, in the definition and in
-the uses (`scope_keywords`). A template gives one scope set to all that it writes.
-Without the body's scope, such a keyword and a definition that the template writes
-for the same name outside of the body have equal scopes, and no reference can say
-which of them it means:
+So a procedure can use a macro that its body defines further down (#1515), and a
+definition under a name of a macro's own template is found, since the expansion
+that is read is the one that is desugared (#889). No macro use is expanded twice:
+
+- A use that has been expanded stays as it is. With a macro `m` outside of the
+  body, `(m a)` before the body's own `(define (m x) x)` is a use of that macro.
+  A literal is compared then too, with what the body has defined up to there.
+- A definition that has been read stays one, though the body may go on to define
+  a macro named `define` (#1426).
+- An expression is read again in the second step, since the body may have made
+  its head a macro by then. If that macro makes a definition, it comes too late:
+  other forms have been read without it. So this is an error, `a macro that makes
+  a definition has to be defined above its use`. chibi, Gauche and Chez refuse
+  such a program too.
+
+A body that ends with a definition has an unspecified value, and one with no form
+at all is an error. An expression can stand above a definition. R7RS does not
+allow that, chibi takes it, and Chez does not.
+
+**The scope of a body.** The parameters of a procedure and what its body defines
+are bound at one scope, the form's. A name that a macro has written has the
+scopes of the template and not those of the place it stands in. So the form's
+scope is put on every such name in the body as the body is entered, before any of
+its forms is expanded (`scope_forms`). A template that defines one name in a body
+and outside of it has therefore written two names (#1508), and a macro from
+outside of the body that brings a reference to the name means the one outside:
 
 ```scheme
 (define-syntax define-four
@@ -473,9 +474,26 @@ which of them it means:
 (a)                                     ; 4
 ```
 
-A keyword that only the expansion of another macro defines gets the scope when the
-scan finds it. The scan may have taken a use of it for something else by then, so
-it reads the body again.
+What an expansion in the body writes later does not get the scope. It has the
+expansion's own, which every name written beside it has too.
+
+To put the scope on a body is a walk through all of it, and for bodies nested in
+one another that takes the square of the depth. So a body without parameters
+whose forms can define nothing goes without (`may_define`).
+
+The body of a `let-syntax` or `letrec-syntax` is read in the same way. It has a
+scope of its own inside the one of the form's keywords, so it means what
+`(let () ...)` in its place means: a transformer of a `letrec-syntax` does not
+see what the body defines (#1421).
+
+**The keywords of a body (#1296).** All the macros that a body defines are
+compiled and bound in one environment, the body's. So the templates and the
+literals of such a macro find the macro itself, and the ones that come after it.
+The macros of a `letrec-syntax` find each other in the same way: they are
+compiled in the environment that binds the form's keywords, and have the form's
+scope (`prepare_local_syntax`). Those of a `let-syntax` must not see the keywords
+(R7RS §4.3.1). They are compiled in the environment around the form, and do not
+have its scope.
 
 **Splicing local syntax (#424).** `(srfi 188)` exports
 `splicing-let-syntax` and `splicing-letrec-syntax`. They share keyword binding
@@ -483,13 +501,10 @@ and transformer compilation with the ordinary forms, but in a definition
 context lower to `Begin` without a new runtime body. Their variable and
 syntax definitions belong to the enclosing body; only the temporary keyword
 scopes are removed from definition binders, preserving any macro-introduced
-identity. The body's definition scan enters those names before lowering its
-expressions, including names generated by macros defined inside a splice.
-That scan uses an isolated environment, so its speculative syntax bindings
-cannot affect real expansion, and a table of relinked identifiers of its
-own over the enclosing form's (`EarlyBinding::for_scan`, below). Library
-macros are relinked there as well, so a splice they introduce is recognized
-even when the caller has not imported `(srfi 188)`.
+identity. A body reads a splice as a part of itself, so those names are bound
+before its expressions are desugared, names generated by macros defined inside
+the splice included. A splice that a library's macro writes is recognized even
+when the caller has not imported `(srfi 188)`, since the macro is relinked.
 
 Private keywords remain scoped bindings in the enclosing expansion environment.
 An escaping transformer retains their scopes; surrounding source does not.
@@ -701,11 +716,13 @@ such name.
   shares, a relinked spelling like any other, where the tree-walker binds
   it at its scopes and chibi and Gauche refuse the program. A debug
   assertion and the scope trace's `RELINK` records hold the rest.
-- **Settling.** A reference beside a definition its own expansion produces
-  into a body is answered by the table, since nothing selects it while the
-  body is desugared, and so is emitted as a link to the library's binding.
+- **Settling.** A reference that stands above a definition which its own
+  expansion produces at top level is answered by the table, since nothing
+  selects it yet, and so is emitted as a link to the library's binding.
   `settle_early_bindings` takes the link back at the form's end, as it does
-  an early one, and gives the node the spelling the definition has.
+  an early one, and gives the node the spelling the definition has. In a body
+  the definition is bound before any reference is desugared, and its scopes
+  select it, so there is nothing to take back (#889).
 - **Across forms.** A relinked identifier reaches a later form only in a
   macro object's literals: a generated macro's template or pattern. When
   such a macro is compiled, the table's entries for the relinked
@@ -717,22 +734,18 @@ such name.
   macro carries is not relinked again by its name.
 - **The literal matcher** asks the table before any name
   (`patina_macros::RelinkedNames`, "Literal Matching" below).
-- **The body scan** has a table of its own, thrown away with the scan's
-  expansions, over the enclosing form's, which it reads: a body form headed
-  by a keyword the enclosing expansion relinked is scanned as it will be
-  desugared.
 
 `expansion/relinked-names.scm` is the scoreboard of these shapes, scored by
 Gauche through the oracle lane and by chibi by hand.
 
-**Open, and unchanged by that PR**, each in an issue: the markers of a
+**Open, and unchanged by that PR**, in an issue: the markers of a
 quasiquote are recognised by the name their template
-wrote and not by their binding (#778); a definition an expansion
-produces into a body does not shadow the library's private keyword of its
-name (#889). Two more are repaired: that a binder a use passes in captured the
-template's own reference to that name at top level (#888), with #1447, and that
-a top-level `define-syntax` of a name that was *not* relinked was bound by name
-(#890, #269's remaining half), with #1448.
+wrote and not by their binding (#778). Three more are repaired: that a binder
+a use passes in captured the template's own reference to that name at top level
+(#888), with #1447; that a top-level `define-syntax` of a name that was *not*
+relinked was bound by name (#890, #269's remaining half), with #1448; and that a
+definition which an expansion produces into a body did not shadow the library's
+private keyword of its name (#889), by the order in which a body is read.
 
 **A template's reference to a name the use site imported is bound when it is
 expanded** (#438). Where the use site and the definition site reach one
@@ -842,9 +855,8 @@ head.
 
 This can be answered at desugar time because every binding form the desugarer
 enters records its binders in the environment at their scopes
-(`enter_binding_form`) — a body's own definitions included, both the ones
-written in it and the ones its macro uses expand into
-(`produced_definition_names`) — so a local binding exists to be found before
+(`enter_binding_form`), and a body each of its definitions as it is read
+("A body", above), so a local binding exists to be found before
 any code runs, and its scope set names it: each binding form mints a fresh
 scope for what it binds.
 
@@ -860,7 +872,9 @@ Two cases compare by something other than which local binding is reached:
   site's own that holds what the library's holds, as a host's `define` of an
   import's value makes, matching the library's literal, as such a copy did
   when it was an import's representation. A name bound on one side and
-  unbound on the other still matches.
+  unbound on the other still matches, as in Gauche; chibi and Chez say no. A
+  name that a body defines below the use counts as unbound here, as the body
+  has not been read so far.
 - **Globals spelled differently match where they are one binding**
   (`denotes_same_binding`, #1285): a keyword is its object, and a variable is
   its location. The two names match where both hold one and the same keyword,
@@ -1233,10 +1247,7 @@ RELINK  phase=desugar name="secret" spelling="secret.57" guard=S140 target=bynam
 Two checks read these records. The spellings they give must not meet the
 names of a run's `BIND … byname=true` records: nothing may be bound by name
 under a spelling relinking gave. And a `record=none` in a lane's traces is a
-relink target with no record that a program reached. A body is scanned for
-the definitions its macro uses produce before it is desugared, and the
-scan's expansions are relinked and recorded too: the same spellings, under
-guards of their own.
+relink target with no record that a program reached.
 
 `via=byname` is common — every reference to a global from a scoped context is
 one — so treat it as a filter, not a verdict. What is worth grepping is

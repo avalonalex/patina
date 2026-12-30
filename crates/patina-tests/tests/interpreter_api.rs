@@ -485,6 +485,23 @@ fn a_desugar_error_is_rendered_at_the_form_that_raised_it() {
     }
 }
 
+/// A definition that a body meets too late (`desugarer/body.rs`) is placed at
+/// the use that made it, which is what has to move, and not at the definition
+/// in the use's argument, which reads as a good one.
+#[test]
+fn a_definition_that_comes_too_late_is_rendered_at_the_macros_use() {
+    let program = "(define (f)\n  \
+                   (id (define z 1))\n  \
+                   (define-syntax id (syntax-rules () ((_ x) x)))\n  \
+                   z)";
+    for (backend, rendered) in rendered_on_both(program, "late.scm") {
+        assert!(
+            rendered.contains("has to be defined above its use\n  at late.scm:2:3\n"),
+            "[{backend}] {rendered}"
+        );
+    }
+}
+
 /// A located error names its position once. The tree-walker's
 /// `EvalError::WithLocation` displays `at <location>` itself, and the
 /// formatter added its own, so the line was on the screen twice there and
@@ -622,7 +639,8 @@ fn a_desugar_error_names_a_datum_as_scheme_writes_it() {
 /// A circular form is refused, and says so (#459). The reader accepts datum
 /// labels anywhere, and every one of these used to run until killed or
 /// overflow the stack and abort, through walks in the desugarer, the macro
-/// expander, the relinker, the body scan and the `syntax-rules` compiler.
+/// expander, the relinker, the reading of a body and the `syntax-rules`
+/// compiler.
 /// Each case is a different one of those walks. A circular *literal* is
 /// untouched, and `data/circular-data.scm` has the rows that say so, with the
 /// ones built at run time and handed to `eval`.
@@ -647,7 +665,7 @@ fn a_circular_form_is_refused() {
             "(when #t #0=(list 1 #0#))",
             "a form cannot contain itself: #0=(list 1 #0#)",
         ),
-        // Through a body's scan for definitions.
+        // Through the reading of a body.
         (
             "(let () #0=(begin #0#))",
             "a form cannot contain itself: #0=(begin #0#)",

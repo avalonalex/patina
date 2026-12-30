@@ -2864,9 +2864,10 @@ Its third step gives the two readers that still went by a name the form's
 table: the literal matcher, which compares a relinked identifier by the
 location of its record's cell, or by one keyword (any one heap object
 until #1285) where the two sides are spelled differently or both
-relinked, after local bindings and before any name; and the body scan,
-whose table is empty and reads the enclosing form's beneath it. With the
-alias installed the end-to-end literal and scan rows answer through it,
+relinked, after local bindings and before any name; and the scan of a body
+for the names it defines, whose table was empty and read the enclosing form's
+beneath it (#889 took the scan out). With the
+alias installed the end-to-end literal and scan rows answered through it,
 so the step's own tests are unit tests: `matcher/literal.rs`'s
 `relinked_tests`, one case for each row of the rule over a hand-made
 table (two relinked identifiers by location under one spelling and two,
@@ -2876,8 +2877,8 @@ location, a program's own binding of the spelling and an unbound name, on
 either side, for one spelling and for two; a local binding of the
 relinked spelling compared first; identifiers the table does not answer
 compared as before; and, since #1285, two names neither of which is
-relinked, spelled differently, by the same rule), and the desugarer's
-`a_scans_table_reads_the_forms_and_keeps_its_own`. No stress count
+relinked, spelled differently, by the same rule), and one of the
+desugarer's on the scan's table, which went with the scan. No stress count
 moved: they are unit tests of crates the stress lane does not run.
 
 The switch itself: relinking installs no alias and itself interns nothing
@@ -2942,7 +2943,7 @@ nothing `get` answers and no slot, and the namespace lists no name that
 starts as one would), `a_relinked_expansion_leaves_the_programs_names_alone`
 (its names three ways, its placeholders, the binding records and what it
 has charged for its tables, before the first expansions and after),
-`a_body_scan_leaves_no_relinked_name_behind`, and `host_environments.rs`'s
+`a_body_leaves_no_relinked_name_behind`, and `host_environments.rs`'s
 `a_relinked_expansion_in_a_host_namespace_leaves_the_global_names_alone`.
 **Only an identifier of the expansion is the relinked one**:
 `only_an_identifier_of_the_expansion_is_the_relinked_one` (a macro of the
@@ -2963,7 +2964,7 @@ early-link tests (`a_relinked_reference_reads_the_library_inside_a_frame_binding
 (beside a reference, a forward reference, in a `lambda` body, and two
 expansions' mentions of one written name of which settling takes back
 only its own) and its top-level twin, where settling has nothing to do;
-`a_body_scan_sees_the_enclosing_expansions_relinked_keywords`; and
+`a_body_reads_the_enclosing_expansions_relinked_keywords`; and
 `hygiene_matrix.rs`'s `a_generated_macros_relinked_literal_still_matches`,
 `a_relinked_else_is_conds_else` and
 `relinked_literals_from_two_libraries_are_one_binding`, each answered the
@@ -3043,13 +3044,13 @@ another library's generator and expands the macro it made in its own
 later forms, which one desugarer desugars one after another (a program's
 forms each get a desugarer of their own), so a form that left its table of
 relinked identifiers to the next passed every other test in a release
-build. `a_body_scan_sees_the_enclosing_expansions_relinked_keywords` now
+build. `a_body_reads_the_enclosing_expansions_relinked_keywords` now
 also defines `when` and `unless` in such a body, and
-`a_body_scan_puts_back_a_generated_macros_carried_keywords` does so with a
-generated macro's carried definer: a scan that cannot expand the private
+`a_body_puts_back_a_generated_macros_carried_keywords` does so with a
+generated macro's carried definer: a body that cannot expand the private
 definer refuses the reads as syntax used as a value, where the defined
-names the control had used were bound by the backends whatever the scan
-saw. `a_generators_written_name_spelled_as_a_relinked_one_reads_nothing`,
+names the control had used were bound by the backends whatever the body's
+reading saw. `a_generators_written_name_spelled_as_a_relinked_one_reads_nothing`,
 alone in a process like the range tests, reaches the second clause of
 `relink_spelling`'s `taken`, which the switch's record said no program
 reaches: a generator whose template writes the names around the number
@@ -3084,7 +3085,7 @@ keyword, a frame's keyword by a snapshot;
 `a_template_that_writes_the_relinked_spelling_reads_its_own` and the
 scoreboard's collision row hold the one hazard of a spelling left; and
 `macro_definition_env.rs`'s `a_relinked_keyword_leaves_no_alias` and
-`a_body_scan_leaves_no_relinked_name_behind` hold that nothing is left.
+`a_body_leaves_no_relinked_name_behind` hold that nothing is left.
 `a_bare_alias_is_the_introduced_global_it_was_installed_for` went with the
 shape it named, which nothing had made since #427. The tests that read a
 scoped definition through a scoped alias read it through a relinked
@@ -3158,8 +3159,9 @@ stay so, and one on what `%record-type-field-index` answers for an index.
 `a_records_accessor_can_have_a_keywords_name` holds `define-record-type` to a
 macro use for each field: a version that defined all fields in one step
 passed every other test, and refused a record at top level whose first
-field's accessor is named `begin`. It also holds the depth to which a body's
-definitions are looked for, which the step to those uses counts towards.
+field's accessor is named `begin`. It also has a record form that two hundred
+steps of expansion lead to: until #889 a body's definitions were looked for
+through 64.
 `sld_file_loading.rs`'s
 `test_scheme_base_does_not_export_an_internal_keyword` keeps
 `%identifier-position` out of `(scheme base)`. In a debug
@@ -3185,6 +3187,28 @@ now enters a quote, to data nested 20,000 deep, shared 40 levels deep and
 circular; before, a deep vector literal overflowed the native stack and a
 shared one did not end. The stress count of `macro_definition_env` was
 re-pinned for that test.
+
+**The order in which a body is read (#889, #1515, #1389).**
+`expansion/bodies.scm` is new, with twenty-two rows on what a body defines and
+who sees it: a definition under a name of the template, a use above the
+definition of its macro, what is expanded where it stands, how a body may end,
+and a definition that comes too late. Four of them passed before. chibi
+answers twenty-one (`DIVERGENCES.tsv` has the other), Gauche all, and Chez by
+hand seventeen, since it refuses the programs of the other five. What the
+oracles do not agree about is in Rust: an expression above a definition, which
+R7RS has nowhere and Gauche refuses, in `core_syntax_bindings.rs`'s
+`a_body_can_have_a_definition_below_an_expression`, beside
+`an_expression_means_a_macro_that_its_body_defines_below_it` and
+`a_definition_by_a_macro_defined_below_its_use_is_refused`; and a body without
+any form in `callability.rs`'s
+`a_body_with_no_form_is_rejected_before_the_program_runs`. A form waits until
+its body has been read, so it has to keep the file it came from, for which
+`include_syntax.rs` has
+`a_form_kept_from_an_included_file_includes_relative_to_that_file`. And
+`deep_nesting.rs`'s `procedures_defined_in_one_another_run_on_a_small_stack`
+holds the walk to growing its stack at a definition: 3,000 procedures, each the
+only form of the next, ended the process in a version that grew it at
+expressions only.
 
 **Every stress run must have collected (#626).** A lane that passes
 without collecting has tested nothing, and four have (#5, #164, #200, #201):

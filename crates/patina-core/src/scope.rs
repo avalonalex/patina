@@ -328,9 +328,9 @@ impl ScopeSet {
     /// scope is minted after every scope its template already carried, a
     /// pass-through identifier's set is unchanged by an expansion, and at
     /// namespace level no desugarer walk adds a scope after expansion:
-    /// splicing `let-syntax`'s scope is stripped from define targets
-    /// (`spliced_definition_scopes`), and `scope_body` and `scope_keywords`
-    /// run only in bodies.
+    /// `scope_forms` runs only where a form with a scope is entered, a body or
+    /// a local syntax form, and the scope of a splicing one is stripped from
+    /// define targets (`spliced_definition_scopes`).
     ///
     /// **Namespace-level only.** A frame's introduced define carries its
     /// body's binding scope, minted later, as a keyword that a template defines

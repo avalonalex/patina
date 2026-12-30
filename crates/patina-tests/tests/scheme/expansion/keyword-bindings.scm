@@ -49,12 +49,13 @@
 ;; ── An internal definition shadows a keyword over the whole body ───────────
 ;;
 ;; Like `letrec*` — over the whole body, including the forms before it
-;; (R7RS §5.3.2). The body scan has to run before any form is desugared, or
-;; the value-position check sees the core binding and rejects a legal program
-;; (audit C2), and head position silently picks the core form over the local
-;; binding (audit D6).
+;; (R7RS §5.3.2). So a body is read for what it defines before an expression of
+;; it is desugared, or the value-position check would see the core binding and
+;; reject a legal program (audit C2), and head position would silently pick the
+;; core form over the local binding (audit D6). `bodies.scm` has the order in
+;; which it is read.
 
-;; C2: value position. Rejected outright before the scan existed.
+;; C2: value position. Once rejected outright.
 (test-equal "an internal define over a keyword, in value position" '(4 4 4)
   (list (let () (define if 3) (+ if 1))
         (let () (define when 3) (+ when 1))
@@ -70,13 +71,13 @@
 ;; `begin` splices into the body it appears in, so its definitions bind there
 ;; too; an inner body's definitions stay inside it; and a body that defines
 ;; nothing of the sort is untouched.
-(test-equal "the body scan: begin splices, inner bodies stay inner" '(5 7 yes)
+(test-equal "begin splices into its body, and inner bodies stay inner" '(5 7 yes)
   (list ((lambda () (begin (define if 4)) (+ if 1)))
         ((lambda () (define (g) (define if 7) if) (g)))
         ((lambda () (define x 3) (if (> x 1) 'yes 'no)))))
 
 ;; A definition a macro use produces binds over the body as a written one does.
-;; The body scan used to read only the definitions written in a body, so these
+;; Patina used to find only the definitions written in a body, so these
 ;; had no binding while the body was desugared: each `else` was matched as
 ;; `cond`'s literal — the second from a procedure defined before the
 ;; definition — and the `when` refused the whole program as syntax used as a
@@ -109,12 +110,12 @@
         ((lambda () (define-values (if) (values 3)) (+ if 1)))))
 
 ;; The clause that a `cond-expand` takes is spliced in too, and a macro that
-;; makes the definition can be one that the body itself defines (#1406). The
-;; body scan read neither, so the name meant until then what it means outside:
+;; makes the definition can be one that the body itself defines (#1406).
+;; Patina found neither, so the name meant until then what it means outside:
 ;; `when` was the macro in the first and fourth of these, with no error, and
 ;; the second, third and fifth were refused. Measured 2026-12-27: chibi 0.12 and Gauche 0.9.15
 ;; answer these five rows as asserted.
-(test-equal "the body scan: a cond-expand splices the clause it takes"
+(test-equal "a cond-expand splices the clause it takes into its body"
   '((mine 3) 2 4 (mine 3) 3 kept)
   (list (let ()
           (cond-expand (r7rs (define (when x) (list 'mine x))))
@@ -184,7 +185,7 @@
           (def if)
           (+ if 1))))
 
-;; #1380: the scan asked the outer `defines-it` what the body defines, and took
+;; #1380: Patina asked the outer `defines-it` what the body defines, and took
 ;; `if` for a variable. The second is hidden by a variable that a macro defines.
 (define-syntax defines-it (syntax-rules () ((_ p) (define (p) 1))))
 (define-syntax define-to (syntax-rules () ((_ n v) (define n v))))
@@ -296,10 +297,8 @@
 
 ;; The word bound to something else is not the keyword. A program cannot see a
 ;; form of its own refused, so these ask `eval`; under a name that shadows
-;; nothing, each of the same programs answers 5. (A body that defines the word
-;; as a variable *after* a transformer that uses it is left out: chibi and
-;; Gauche take the transformer, and Patina, where a variable covers the whole
-;; body, refuses it. `core_syntax_bindings.rs` has it.)
+;; nothing, each of the same programs answers 5. (A transformer *above* a
+;; definition of the word is taken. `bodies.scm` has it.)
 (define (five-or-refused form . import-sets)
   (guard (e (#t 'refused)) (eval form (apply environment import-sets))))
 (define (fives-beside name)
@@ -329,9 +328,9 @@
 
 ;; ── A body's own macro named `define` (#1426) ───────────────────────────────
 ;;
-;; A use of it defines nothing, unless its expansion does. The scan that reads
-;; a body for its definitions (R7RS 5.3.2) read the written ones before it knew
-;; the body's macros, so it took `(define when 1)` for a definition, and `when`
+;; A use of it defines nothing, unless its expansion does. Patina looked for the
+;; definitions written in a body (R7RS 5.3.2) before it knew the body's macros,
+;; so it took `(define when 1)` for one, and `when`
 ;; was a variable in the whole body. Until 2026-12-27 the second row answered `#f`,
 ;; and the others but the last raised an error. A body's own `include` is in
 ;; `include_syntax.rs`.
@@ -355,6 +354,13 @@
     (define define 1)
     (define when 2)
     (when #t 5)))
+
+;; What stands above the macro was a definition when it was read, and is one.
+(test-equal "but one above the body's own define is" 1
+  (let ()
+    (define x 1)
+    (define-syntax define (syntax-rules () ((_ n v) 'mine)))
+    x))
 
 (define-syntax splice (syntax-rules () ((_ form ...) (begin form ...))))
 (test-equal "nor is it in one begin with the macro, or in one expansion" '(5 5)

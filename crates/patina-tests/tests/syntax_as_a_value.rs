@@ -33,13 +33,12 @@
 //! on the VM's hottest instruction. The residual is the price; it is written
 //! down rather than implied.
 //!
-//! A second residual rejected legal programs, and closed on 2026-09-14. The
-//! body scan read only the definitions written in a body, so a keyword a
-//! *macro use* rebinds there — `(define-values (if) (values 3))` — left the
-//! check seeing the core binding. The scan now expands a copy of each
-//! body-level macro use to read what it defines, without moving the real
-//! expansion (`produced_definition_names`); its programs are rows in
-//! `keyword-bindings.scm`, since they are the rule accepting something.
+//! A second residual rejected legal programs, and closed on 2026-09-14. Only
+//! the definitions written in a body were found, so a keyword a *macro use*
+//! rebinds there — `(define-values (if) (values 3))` — left the check seeing
+//! the core binding. A body's macro uses are expanded now before any of its
+//! expressions is desugared (`Desugarer::desugar_body`); the programs are rows
+//! in `keyword-bindings.scm`, since they are the rule accepting something.
 
 mod common;
 use common::{

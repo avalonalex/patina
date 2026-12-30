@@ -74,7 +74,7 @@ definitions.scm: this is a procedure, and its type line says
 expand.scm: a macro that comes from a macro mentions
     systems
 expand.scm: the systems do not agree what
-    test
+    systems
 expand.scm: a name that ends in a space and a number is for the checker
     test
 expand.scm: is defined twice
@@ -82,7 +82,7 @@ expand.scm: is defined twice
 expand.scm: is a word of the language, and cannot be defined
     systems
 expand.scm: outside there is a macro
-    test
+    systems
 expand.scm: (wrong (cdr l))
     form
 expand.scm: is used before this, and there it is something else
@@ -179,8 +179,6 @@ expand.scm: I know only macros that are made with syntax-rules
     test
 expand.scm: a macro looks for
     gallery a-literal-behind-a-guard
-expand.scm: a macro looks for #2
-    test
 expand.scm: a macro looks for the
     systems
 files.scm: Gauche can take

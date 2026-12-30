@@ -3985,7 +3985,7 @@ away, and see that something breaks. A rule for which nothing breaks is either n
 it.
 
 But who says that no rule has been forgotten? A small program does. It looks for all the places in the
-checker where it can say no. There are 293. Then it compares them with
+checker where it can say no. There are 292. Then it compares them with
 [a list](../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
 is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
 Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
@@ -5324,9 +5324,8 @@ The first is what the program says, and the second what the macro has made of it
 | it says | it means | what helps |
 |---|---|---|
 | `no rule of this macro fits here.  It has rules for: ...` | the use does not have the form of any of its patterns | the line shows the patterns |
-| `outside there is a macro m too, and with both of them the systems do not agree` | a macro in a body has the name of one outside, or a macro that a template has named has the name of another one. Chibi can take the two for one | another name |
+| `outside there is a macro m too, and with both of them the systems do not agree` | a macro whose name comes from a template has the name of another macro that is there already. Chibi can take the two for one | another name |
 | `a macro that comes from a macro mentions a and where it is used there is another a that Gauche takes for it` | a template has `(let ((a 1)) (define-syntax t (syntax-rules () ((_) a))) (let ((a 2)) (t)))` in it. The `a` that `t` mentions is the first one, and Gauche takes the second | another name for one of the two |
-| `a macro looks for x here, and finds another x that comes from a macro` | `x` is a literal of the one macro, and another macro has made a variable `x`. They are two, but [not always in Patina](https://github.com/avalonalex/patina/issues/1389) | another name for that variable |
 | `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
 | `a macro has a A of its own in this type, and gets another one` | the template has `(All (A) (-> A t))`, and `A` comes in for `t`. In `syntax-rules` nobody knows that types have letters. So the two would become one | another letter in the macro |
 | `macros make more and more of this, and it does not seem to come to an end` | what the macro makes has a use of the same macro in it, and so on. Or it doubles its argument each time | is there a rule in which it stops? |
@@ -5345,7 +5344,8 @@ The first is what the program says, and the second what the macro has made of it
 | `this form does something before it defines it again` | checked code uses the name, and in some systems it has no value from the moment when this form begins | the definition first, or in a form of its own |
 | `I do not know load yet` | what it does depends on a file, or on the prompt. The same goes for `interaction-environment` | say what it takes and gives: `(believe load (-> String Any))` |
 | `there is no type with this name: Shape` | the same for the name of a type | a `define-type`, or `(use Shape)`. For a letter: `(All (A) ...)` around the type |
-| `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet` | a definition further down has not run at this moment. The same is said of macros. If `(f 5)` has nothing to do with it: the name in front was defined before, and other checked code calls it | put the definition first |
+| `x has no value yet when (f 5) runs`, or `(f 5) can get here, and then x has no value yet` | a definition further down has not run at this moment. If `(f 5)` has nothing to do with it: the name in front was defined before, and other checked code calls it | put the definition first |
+| `m is used before this, and there it is something else`, or `the systems do not agree what m is before its definition` | at the top of a program a macro comes after its first use. In the body of a procedure that is no mistake | put the macro first |
 | `if the lambda around this is for later ...` | the same in a `lambda` that stands in the middle of a definition. It is looked at where it stands, and that is too early | `(define (show-help) ...)` with a type line, and put the name where the `lambda` was |
 | `x has a type line and no definition here` | often a name with a typing error, or a type line for an argument | correct it. An argument gets its type in the type line of the procedure. For something that is defined elsewhere it is `believe` |
 | `a body ends with an expression` | the last thing in it is a definition, a type line or an empty `(begin)`. What comes out then is nothing, or not the same on all systems | an expression at the end |
@@ -5639,7 +5639,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 140 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 293 | the same |
+| places that say no, each with its reason | 292 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 
