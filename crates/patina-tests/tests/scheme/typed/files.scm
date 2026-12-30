@@ -1033,6 +1033,13 @@
      "   I do not know helper"
      "   the typed form that defines it does not export it"
      "main.scm: refused, 1 complaint; 2 procedures with type lines")
+  (refused "a macro that comes after its use: the form itself refuses that when it runs" ("main.scm")
+     (("main.scm" "(import (scheme base) (patina typed))"
+       "(typed (export f) (define (f) (m 1)) (define-syntax m (syntax-rules () ((_ x) (+ x 1)))))"
+       "(f)"))
+     "main.scm:2:31: f: in (m 1)"
+     "   the systems do not agree what m is before its definition"
+     "main.scm: refused, 1 complaint")
   (refused "the outside has the names when the form has come to its end" ("main.scm")
      (("main.scm" "(import (scheme base) (patina typed))"
        "(: g (-> Integer)) (define (g) (f 1))"

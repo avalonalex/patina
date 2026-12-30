@@ -149,7 +149,7 @@ and templates.
 | `include`, `cond-expand`, `define-values`, `define-record-type` | silent | The first two splice, the others are macros, as today. The forms of an included file count as written by the program, also when a macro wrote the `include`, as in chibi and Gauche |
 | Which names does an `import` bind that a macro wrote? | silent | The program sees them, as today and as in Gauche and Guile |
 | A variable used in another phase | undefined | A local one is a syntax error that says why. For the others see [Levels](#levels) |
-| A definition that changes what an earlier form of its body meant, as in `(m a) (define (m x) x)` with an outer macro `m` | undefined (2.6) | A macro use that has been expanded stays as it is, as in the five other systems. Today Patina says that `a` is unbound. A call is looked at again when the whole body is known ([A body](#a-body)) |
+| A definition that changes what an earlier form of its body meant, as in `(m a) (define (m x) x)` with an outer macro `m` | undefined (2.6) | A macro use that has been expanded stays as it is, as in the five other systems, and in Patina since 2026-12-29 ([#889]). A call is looked at again when the whole body is known ([A body](#a-body)) |
 | A right side in `letrec-syntax` that needs one of the form's keywords while it is evaluated | undefined (2.2) | An error that the program can catch |
 | A continuation that returns into a finished transformer call | undefined | An error that the program can catch |
 | Properties and phases | a Todo (2.5) | A property is seen in every phase |
@@ -504,8 +504,9 @@ So a procedure can use a macro that the body defines further down:
   (f))                                ; inner
 ```
 
-Patina answers `outer` today, on both backends and without an error. Chez,
-Racket, Guile, chibi and Gauche answer `inner`.
+Chez, Racket, Guile, chibi and Gauche answer `inner`, and Patina does since
+2026-12-29, when its desugarer took over this order ([#889], [#1515]). Until then
+it answered `outer`, on both backends and without an error.
 
 ### Libraries, programs and `eval`
 
@@ -1071,11 +1072,12 @@ it for the new expander, so the record has to come first.
 **Fixed since, in today's expander:** [#1285], [#1295] and [#887], and with them
 [#1394], [#1508], [#1406], [#1380], [#1421] and [#1426]. With [#1508] came the
 half of [#1296] that is about the macros of a body. Their tests hold for the new
-expander too. The last four repaired how today's desugarer looks ahead in a body
-for its definitions, which the order in [A body](#a-body) replaces. And on
-2026-12-29 the lookup rule itself, [#1447], with [#771], [#888] and [#1381], and
-after it the other half of [#1296], about the macros of a `letrec-syntax`, and
-the private keywords, [#1448], with [#874] and [#890].
+expander too. The last four repaired how the desugarer looked ahead in a body for
+its definitions. And on 2026-12-29 the lookup rule itself, [#1447], with [#771],
+[#888] and [#1381], after it the other half of [#1296], about the macros of a
+`letrec-syntax`, and the private keywords, [#1448], with [#874] and [#890]. Last
+came the order in [A body](#a-body), which has taken the place of the look-ahead,
+with [#889], [#1515] and what was left of [#1389].
 
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
@@ -1095,7 +1097,7 @@ the private keywords, [#1448], with [#874] and [#890].
 
 Two more were on this list. A variable that a macro binds and its own inner
 macros do not see (`sum-from`) was part of [#1447], and a body that uses a
-macro above its definition, and gets an outer one, is [#1515].
+macro above its definition, and gets an outer one, was [#1515].
 
 **Fixes in today's expander need not wait for this.** Their tests carry over,
 and so do the rules, though not the code.
@@ -1327,8 +1329,10 @@ meaning or get the right one. All of the following comes with stage 1 at the
 latest, but for the last four rows: three come with the engine's repairs, and
 syntax errors with stage 3. What is cheap comes earlier, in [today's
 expander](#issues-that-this-closes): what the rows say of [#887], [#1285] and
-[#1295] is so since 2026-12-26, and what they say of [#771], [#874], [#888],
-[#890], [#1296] and `sum-from` since 2026-12-29.
+[#1295] is so since 2026-12-26, and since 2026-12-29 what they say of [#771],
+[#874], [#888], [#889], [#890], [#1296] and `sum-from`, and of a body: one that
+uses a macro above its definition, that defines a name after a use of an outer
+macro of that name, or that ends with a `define-syntax`.
 
 | What | Today | Then |
 |---|---|---|
@@ -1798,6 +1802,7 @@ waiting on, #289–#291 were closed by #316 and triage family 41 by #318 and
 [#1304]: https://github.com/avalonalex/patina/issues/1304
 [#1380]: https://github.com/avalonalex/patina/issues/1380
 [#1381]: https://github.com/avalonalex/patina/issues/1381
+[#1389]: https://github.com/avalonalex/patina/issues/1389
 [#1394]: https://github.com/avalonalex/patina/issues/1394
 [#1406]: https://github.com/avalonalex/patina/issues/1406
 [#1421]: https://github.com/avalonalex/patina/issues/1421
