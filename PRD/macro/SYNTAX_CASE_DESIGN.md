@@ -1092,7 +1092,6 @@ with [#889], [#1515] and what was left of [#1389].
 - what one macro expands into at top level reads a name before its own
   definition of it, and the backends differ;
 - the kind of a syntax error is guessed from its text;
-- `(scheme r5rs)` lacks `eq?`, `eqv?` and `equal?`;
 - the engine's [repairs](#repairs-of-the-pattern-and-template-engine).
 
 Two more were on this list. A variable that a macro binds and its own inner
@@ -1378,9 +1377,10 @@ ends in `define-syntax`, and a macro whose result reads a name before defining
 it. No library has one. Apart from tests that pin one of today's answers, three
 places need a change:
 
-- `srfi-78` of the corpus names `equal?` in a macro and today gets the
-  program's. The library imports `(scheme r5rs)`, which in Patina lacks `eq?`,
-  `eqv?` and `equal?`. They are added first.
+- `srfi-78` of the corpus names `equal?` in a macro and got the program's,
+  because the library imports `(scheme r5rs)`, which in Patina lacked `eq?`,
+  `eqv?` and `equal?`. This one is done
+  ([#1375](https://github.com/avalonalex/patina/issues/1375)).
 - One of Larceny's tests uses `=>` in `(null-environment 5)`, which gets the
   auxiliary keywords.
 - Two macros of the example `04_ellipsis_complex.scm`, by [decision

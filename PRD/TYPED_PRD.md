@@ -480,7 +480,7 @@ complex when it is read, so that `real?` and `<` do not agree about it
 `eq?`, `eqv?` and `equal?` ([#1375](https://github.com/avalonalex/patina/issues/1375)); a macro in a body can lose the
 words of the language, if there is one with its name outside
 ([#1380](https://github.com/avalonalex/patina/issues/1380)); and a template's reference is captured by a variable whose
-name comes from the use ([#1381](https://github.com/avalonalex/patina/issues/1381)). The last two are repaired.
+name comes from the use ([#1381](https://github.com/avalonalex/patina/issues/1381)). All three are repaired.
 One more thing is no mistake, and may be worth a look: bytes that are no text are an error for `utf8->string` in Patina,
 and chibi and Gauche put in a replacement character.
 
