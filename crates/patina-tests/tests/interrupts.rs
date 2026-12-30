@@ -196,6 +196,80 @@ fn the_after_thunks_run_on_the_way_out() {
     );
 }
 
+/// One that nothing handles runs them too, as any error does that nothing
+/// handles (#776), before the evaluation answers it.
+#[test]
+fn an_unhandled_one_runs_the_after_thunks() {
+    fn check<B: Backend>(backend: &str, interp: &Interpreter<B>)
+    where
+        B::Error: HasDiagnostic,
+    {
+        let looping = "(define p (make-parameter 'old))
+            (define log '())
+            (parameterize ((p 'new))
+              (dynamic-wind (lambda () #f)
+                            (lambda () (let loop () (loop)))
+                            (lambda () (set! log (cons (p) log)))))";
+        assert_eq!(run_interrupted(interp, looping), Interrupted, "{backend}");
+        let after = interp.eval_program("(list log (p))").unwrap();
+        assert_eq!(interp.display_tagged(&after), "((new) old)", "{backend}");
+    }
+    check("vm", &vm_interpreter());
+    check("tree-walker", &tree_walker_interpreter());
+}
+
+/// A second one ends the form there and then: an after thunk that never returns,
+/// or that starts the form again, does not keep a program from being stopped.
+#[test]
+fn a_second_one_stops_the_after_thunks() {
+    fn check<B: Backend>(backend: &str, interp: &Interpreter<B>, after: &str)
+    where
+        B::Error: HasDiagnostic,
+    {
+        let handle = interp.interrupt_handle();
+        let (finished, done) = std::sync::mpsc::channel::<()>();
+        let poster = std::thread::spawn(move || {
+            for _ in 0..1200 {
+                let waited = done.recv_timeout(Duration::from_millis(50));
+                if waited != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    return;
+                }
+                handle.post(event::SIGNAL);
+            }
+            eprintln!("the interrupts did not stop the program within 60 s");
+            std::process::abort();
+        });
+        let program = format!(
+            "(define outer 'not-run)
+             (define (forever) (let loop () (loop)))
+             (dynamic-wind
+               (lambda () #f)
+               (lambda ()
+                 (let ((k (call-with-current-continuation (lambda (k) k))))
+                   (dynamic-wind (lambda () #f) forever (lambda () {after}))))
+               (lambda () (set! outer 'run)))"
+        );
+        let result = interp
+            .eval_program(&program)
+            .map(|value| interp.display_tagged(value));
+        finished.send(()).expect("the poster waits");
+        poster.join().expect("the poster");
+        // One posted since the evaluation ended.
+        interp.take_interrupt();
+        assert_eq!(outcome(result), Interrupted, "{backend} {after}");
+        let outer = interp.eval_program("outer").unwrap();
+        assert_eq!(
+            interp.display_tagged(&outer),
+            "not-run",
+            "{backend} {after}"
+        );
+    }
+    for after in ["(forever)", "(k k)"] {
+        check("vm", &vm_interpreter(), after);
+        check("tree-walker", &tree_walker_interpreter(), after);
+    }
+}
+
 /// A loop a primitive runs, beneath a `NoGcScope`, where collections stay
 /// deferred, still takes the interrupt: here `(test from-rust)`'s
 /// `member`, which calls its comparator from Rust on a nested loop.

@@ -3,7 +3,7 @@
 //! These tests verify the public API provided by the main `patina` crate
 
 use patina_interpreter::{Interpreter, TaggedValue, TreeWalkInterpreter};
-use patina_runtime::Backend;
+use patina_runtime::{Backend, HasDiagnostic};
 use patina_vm::VmBackend;
 
 fn command_line<B: Backend>(interp: &Interpreter<B>) -> String {
@@ -257,6 +257,54 @@ fn an_error_leaves_the_interpreter_ready_for_the_next_form() {
                 interp.raw_value(&result).as_fixnum(),
                 Some(3),
                 "{name}: after `{failing}`"
+            );
+        }
+    }
+    check(TreeWalkInterpreter::new_tree_walker(), "tree-walker");
+    check(Interpreter::new(VmBackend::new()), "vm");
+}
+
+/// A host sees the same (#776): when an evaluation answers an error, the extents
+/// it was raised in have been left. The error says what their thunks raised, and
+/// its diagnostic lists it.
+#[test]
+fn an_evaluation_that_fails_has_left_its_extents() {
+    fn check<B: Backend>(mut interp: Interpreter<B>, name: &str)
+    where
+        B::Error: HasDiagnostic,
+    {
+        interp
+            .eval_program(
+                "(define p (make-parameter 'old))
+                 (define log '())
+                 (define (fail)
+                   (parameterize ((p 'new))
+                     (dynamic-wind (lambda () #f)
+                                   (lambda () (car 5))
+                                   (lambda () (set! log (cons (p) log)) (vector-ref 'v 0)))))",
+            )
+            .unwrap();
+        let fail = interp.lookup("fail").expect("defined above");
+        for (runs, entry) in [(1, "eval_str"), (2, "call")] {
+            let answer = match entry {
+                "call" => interp.call(&fail, &[]),
+                _ => interp.eval_str("(fail)"),
+            };
+            let error = answer
+                .err()
+                .unwrap_or_else(|| panic!("{name} {entry}: it fails"));
+            let text = error.to_string();
+            let (first, later) = text
+                .split_once("and while the form was left: ")
+                .unwrap_or_else(|| panic!("{name} {entry}: two errors in {text}"));
+            assert!(first.contains("car expects a pair"), "{name}: {text}");
+            assert!(later.contains("vector"), "{name}: {text}");
+            assert_eq!(error.diagnostic().while_leaving.len(), 1, "{name}: {text}");
+            let after = interp.eval_str("(list (p) (length log))").unwrap();
+            assert_eq!(
+                interp.display_tagged(&after),
+                format!("(old {runs})"),
+                "{name} {entry}"
             );
         }
     }

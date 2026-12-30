@@ -95,8 +95,8 @@ fn pair<A: Backend, B: Backend>(
     );
 
     // 4. A's redirection is a parameterize its body leaves by an uncaught
-    // error, after writing into the port. What A writes afterwards is
-    // #776's; B's display reaches standard output.
+    // error, after writing into the port, which puts A's port back (#776).
+    // B's display reaches standard output all along.
     let a = new_a();
     let b = new_b();
     must(

@@ -571,8 +571,8 @@ buffer, so the depth at which the cap is met has not moved.
 - **The hard cap.** A frame entry at the cap while the reserve is open is a
   handler that ran through it: `VmError::StackOverflow`, which nothing
   catches. The form is abandoned by the path an uncaught error takes
-  (`run_top_frame` clears the machine), with no handler and no after thunk
-  run, as #776 records for any abandoned form.
+  (§5.6): with no handler run, and its after thunks run once its frames are
+  gone, with the whole stack to run on (#776).
 - **Re-arming.** The soft limit is armed again when the stack top is at or
   below it, with no margin (`VmState::rearm_stack_limit`), asked in three
   kinds of place: where a transfer has cut the stack (a continuation's
@@ -1501,6 +1501,7 @@ component nobody carried, that one catches a shape nobody tried.
 | wind thunk (invoke re-entry) | push stub | — | — | the invoke site's | the region's part of the record's, on the invoke site's |
 | wind thunk (ordinary call) | — | — | — | — | — |
 | `exit` | *travels to a target with nothing in it* — the `full invoke` row, except that arrival ends the process | | | | |
+| an error nothing handles | drop, and then *travel as an `exit` does*; arrival ends the form | drop | leave | drop | drop |
 
 Notes on the cells that are not a plain yes:
 
@@ -1528,8 +1529,9 @@ Notes on the cells that are not a plain yes:
   instead of installing a machine. So an after thunk that escapes abandons the
   exit, one that calls `exit` starts a new travel from where the first had got
   to, and an error nothing handles while the travel's stub frames are still on
-  the stack is reported and still ends the process: `execute` finds the exit
-  in the frames (`exit_in_progress`) and notes it for the runner.
+  the stack is reported, once the extents still open have been left, and still
+  ends the process: the exit is found in the frames (`exit_in_progress`) and
+  noted for the runner.
 - **An escape out of a callback is told by the continuation, not by the
   frames.** Every Rust primitive that calls back into the VM does it across
   a re-entry boundary (`across_reentry`), each with an id
@@ -1604,10 +1606,20 @@ Notes on the cells that are not a plain yes:
   parameter state rides on `dynamic_winds` and needs no snapshot of its own.
   Anything else built on `parameterize` — `current-output-port` and the
   redirecting `with-*` procedures — inherits that.
-- **`execute` clears all five** when a form abandons the machine with an
-  uncaught error. Winds are dropped rather than unwound: an abandoned
-  after-thunk was never owed a run, and one that raised would abort the
-  recovery.
+- **An error that nothing handles leaves every extent of its form** before
+  `execute` answers it (#776; the owner's ruling of 2026-12-29), so a
+  `parameterize` is undone and a redirected port put back before the next form
+  runs. `run_top_frame` drops the frames, prompts and handlers, which nothing can
+  resume, and keeps the winds. It then runs the machine again on a wind-step
+  stub whose target is empty (`leave_every_extent`), so each after thunk is a
+  step of an ordinary travel, under its record's handlers. An error a thunk
+  raises starts another travel over what is left, and joins the first in the
+  answer. A thunk that escapes is followed, and an `exit` in one leaves the rest
+  and is noted for the runner. `patina_runtime::abandoned_form` states the rules,
+  which the tree-walker shares (`leave_abandoned`), and
+  `patina-repl/tests/uncaught_error_unwinds.rs` holds the oracle table. Gauche
+  and Chez run the thunks too; chibi runs none, and puts only its parameters
+  back. Until then the winds were dropped.
 
 #### What the reference implementations answer
 

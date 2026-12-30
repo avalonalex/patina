@@ -298,6 +298,7 @@ pub fn format_error_with_source<E: std::error::Error + HasSourceLocation>(
             }
         }
         parts.join("\n")
+            + &patina_runtime::abandoned_form::show_while_leaving(error.while_leaving())
     } else {
         error.to_string()
     }

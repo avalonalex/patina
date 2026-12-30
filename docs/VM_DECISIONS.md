@@ -344,7 +344,10 @@ pub type CxHandler =
   as the machine calls any. On its first use on a heap the swap has the
   machine evaluate the loop (`Step::Eval`, in an environment of `(scheme
   base)`'s exports), and the heap keeps it; so the template names nothing
-  more than it did before #784, and a start compiles none of the loop.
+  more than it did before #784, and a start compiles none of the loop. Both
+  read every old value before they store any (#808, #809), and the loop makes
+  each binding in a `dynamic-wind` of its own around the rest, so that an
+  install left half-made undoes itself (#810, #811).
 - **No heap in `patina-primitives`** (#706): a primitive reaches the heap
   only through its context. `ApplyContext` hands out neither the heap nor the
   file system, and every context comes from the machine (`call_cx`,

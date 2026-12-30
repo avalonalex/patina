@@ -31,6 +31,9 @@ pub enum CompileError {
 pub enum VmError {
     /// Reporting metadata only; the inner error still determines catchability
     /// and the Scheme condition delivered to an exception handler.
+    ///
+    /// What else the diagnostic holds, the errors raised as the form was left
+    /// (#776), is shown by the backend's error, which is made of this one's text.
     #[error("{error}")]
     WithDiagnostic {
         error: Box<VmError>,
@@ -66,8 +69,8 @@ pub enum VmError {
 
     /// A handler for `&stack-exhausted` ran past the cap itself: the hard
     /// cap. Not catchable: the form is abandoned by the path an uncaught
-    /// error takes, with no handler and no after thunk run (the owner's
-    /// ruling on Q6, 2026-11-24, on #782).
+    /// error takes, with no handler run (the owner's ruling on Q6, 2026-11-24,
+    /// on #782).
     #[error(
         "stack exhausted: a handler for the first exhaustion ran out of room in the last MiB \
          under the cap of {cap} bytes, and the form was abandoned"
@@ -176,6 +179,12 @@ impl VmError {
             }
             other => other,
         }
+    }
+}
+
+impl patina_core::error::HasSourceLocation for VmError {
+    fn source_location(&self) -> Option<&SourceLocation> {
+        self.source_location()
     }
 }
 

@@ -330,7 +330,7 @@ fn an_interpreter_outlives_a_form_that_filled_its_heap() {
 /// A handler that needs more than the reserve has left is raised another
 /// condition, and with no handler for that one the form is abandoned, as
 /// where nothing handles an error: the interpreter goes on with the next
-/// form. No after-thunk runs, and what the form parameterized stays (#776).
+/// form. Its after thunks run first (#776), with room for what they allocate.
 #[test]
 fn a_form_whose_handler_has_no_room_is_abandoned() {
     fn abandoned<B: Backend>(interp: &Interpreter<B>) {
@@ -353,7 +353,7 @@ fn a_form_whose_handler_has_no_room_is_abandoned() {
             interp,
             "(set! kept '()) (list trace (level) (vector-length (make-vector (* 3 mib) 0)))",
         );
-        assert_eq!(next, "((handler in) 1 3145728)");
+        assert_eq!(next, "((out handler in) 0 3145728)");
     }
     abandoned(&Interpreter::new_vm_with_config(&config()));
     abandoned(&Interpreter::new_tree_walker_with_config(&config()));

@@ -40,6 +40,11 @@ pub struct Diagnostic {
     pub identifier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
+    /// The errors nothing handled that the program raised after this one,
+    /// while the `after` thunks of the form it abandoned were run
+    /// ([`crate::abandoned_form`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub while_leaving: Vec<String>,
 }
 
 impl Diagnostic {
@@ -51,6 +56,7 @@ impl Diagnostic {
             library: None,
             identifier: None,
             extension: None,
+            while_leaving: Vec::new(),
         }
     }
 

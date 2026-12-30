@@ -212,9 +212,9 @@ fn every_step_result_field_is_traced() {
     s.assert_survived(&shared.borrow());
 }
 
-/// `Evaluator`, every field: its global environment, and the value and
+/// `Evaluator`, every field: its global environment, the value and
 /// continuation parked between `set_pending_escape` and
-/// `take_pending_escape`.
+/// `take_pending_escape`, and the extents an error left open.
 #[test]
 fn every_evaluator_root_is_traced() {
     let shared = patina_core::new_shared_heap();
@@ -224,6 +224,7 @@ fn every_evaluator_root_is_traced() {
     let global = s.pair(&heap, "Evaluator.global_env");
     let escaping = s.vector(&heap, "Evaluator.pending_escape: the value");
     let held = s.string(&heap, "Evaluator.pending_escape: the continuation");
+    let after = s.pair(&heap, "Evaluator.abandoned_winds");
     let mutator = Pin::clone(heap.mutator());
     let instance = Rc::clone(heap.instance());
     drop(heap);
@@ -238,6 +239,14 @@ fn every_evaluator_root_is_traced() {
         library_registry,
         library_roots,
         pending_escape: RefCell::new(None),
+        abandoned_winds: RefCell::new(vec![DynamicWindRecord {
+            id: 1,
+            before: TaggedValue::NULL,
+            after,
+            handlers: HandlerChain::EMPTY,
+            prompts: 0,
+        }]),
+        form_abandoned: std::cell::Cell::new(false),
         loader_registry: Rc::new(RefCell::new(LibraryLoaderRegistry::new())),
         primitive_registry: patina_primitives::PrimitiveRegistry::new(),
         fs: Arc::new(patina_core::NativeFs),

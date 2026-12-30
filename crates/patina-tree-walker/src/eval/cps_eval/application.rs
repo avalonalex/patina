@@ -758,12 +758,8 @@ impl<'a> CpsEvaluator<'a> {
                     irritants_display: String::new(),
                 }
             };
-            Err(super::exceptions::unhandled(
-                err,
-                &cont,
-                &cont_env,
-                &prompt_stack,
-            ))
+            self.abandon(&cont, &cont_env, &prompt_stack, dynamic_winds);
+            Err(err)
         }
     }
 
@@ -961,15 +957,13 @@ impl<'a> CpsEvaluator<'a> {
             )
         };
         // Taken whatever the result, so it can never describe a later call.
-        let declined_by_every_handler = super::types::take_unhandled_in_callback();
+        let declined_by_every_handler = self.declined_in_callback(prim_result.is_err());
 
         match prim_result {
-            Err(err) if declined_by_every_handler => Err(super::exceptions::unhandled(
-                err,
-                &cont,
-                &cont_env,
-                &prompt_stack,
-            )),
+            Err(err) if declined_by_every_handler => {
+                self.abandon_outside(&cont, &cont_env, &prompt_stack);
+                Err(err)
+            }
             Ok(result_tagged) => {
                 // Return InvokeContinuation step instead of recursive call
                 Ok(StepResult::InvokeContinuation {
@@ -1143,7 +1137,7 @@ impl<'a> CpsEvaluator<'a> {
         exception_handlers: HandlerChain,
     ) -> Result<StepResult, EvalError> {
         // Taken whatever the result, so it can never describe a later call.
-        let declined_by_every_handler = super::types::take_unhandled_in_callback();
+        let declined_by_every_handler = self.declined_in_callback(step.is_err());
         match step {
             Ok(patina_primitives::TaggedBuiltinStep::Done(value)) => {
                 Ok(StepResult::InvokeContinuation {
@@ -1235,7 +1229,7 @@ impl<'a> CpsEvaluator<'a> {
                               so)"
                 )]
                 let evaluated = self.eval_step(expr, &env, &context);
-                let declined = super::types::take_unhandled_in_callback();
+                let declined = self.declined_in_callback(evaluated.is_err());
                 match evaluated {
                     // On this trampoline, under a continuation environment
                     // of its own that binds only where its value goes.
@@ -1248,12 +1242,10 @@ impl<'a> CpsEvaluator<'a> {
                         dynamic_winds,
                         exception_handlers,
                     }),
-                    Err(err) if declined => Err(super::exceptions::unhandled(
-                        err,
-                        &cont,
-                        &cont_env,
-                        &prompt_stack,
-                    )),
+                    Err(err) if declined => {
+                        self.abandon_outside(&cont, &cont_env, &prompt_stack);
+                        Err(err)
+                    }
                     Err(err) => self.maybe_route_error_through_cps(
                         err,
                         cont,
@@ -1264,12 +1256,10 @@ impl<'a> CpsEvaluator<'a> {
                     ),
                 }
             }
-            Err(err) if declined_by_every_handler => Err(super::exceptions::unhandled(
-                err,
-                &cont,
-                &cont_env,
-                &prompt_stack,
-            )),
+            Err(err) if declined_by_every_handler => {
+                self.abandon_outside(&cont, &cont_env, &prompt_stack);
+                Err(err)
+            }
             Err(err) => self.maybe_route_error_through_cps(
                 err,
                 cont,

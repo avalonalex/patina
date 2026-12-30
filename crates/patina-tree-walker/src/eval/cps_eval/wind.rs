@@ -103,8 +103,11 @@ impl<'a> CpsEvaluator<'a> {
         // the program: the callback's value became the form's, and the
         // `define` around the primitive never bound anything.
         // At `exit`'s landing (`apply_exit`) every extent has been left, and
-        // there is nothing to resume.
-        if let Some(ContValue::ExitLanding { status }) = &target.resume {
+        // there is nothing to resume. In a form an error has abandoned, that
+        // error is still to be reported, so the outermost run is ended first.
+        if let Some(ContValue::ExitLanding { status }) = &target.resume
+            && !self.evaluator.form_abandoned.get()
+        {
             patina_runtime::exit_status::end_process(*status);
         }
         if super::types::is_current_trampoline(&target.trampoline) {
@@ -150,7 +153,7 @@ impl<'a> CpsEvaluator<'a> {
             &ContValue::ExitLanding { status },
             &cont_env,
             None,
-            super::types::current_trampoline(),
+            super::types::outermost_trampoline(),
             false,
             &[],
             HandlerChain::EMPTY,
@@ -249,7 +252,7 @@ impl<'a> CpsEvaluator<'a> {
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, EvalError> {
         self.apply_from_direct_with(
-            TrampolineGuard::enter(TrampolineKind::Callback)?,
+            TrampolineGuard::enter(TrampolineKind::Callback, self.evaluator)?,
             proc,
             args,
             Vec::new(),

@@ -380,7 +380,7 @@ impl<'a> CpsEvaluator<'a> {
     ) -> Result<TaggedValue, EvalError> {
         let literals = patina_core::LiteralPool::new(&self.evaluator.heap.borrow());
         self.eval_in_env_with(
-            types::TrampolineGuard::enter(types::TrampolineKind::Form)?,
+            types::TrampolineGuard::enter(types::TrampolineKind::Form, self.evaluator)?,
             expr,
             literals,
             env,
@@ -501,6 +501,13 @@ impl<'a> CpsEvaluator<'a> {
 
         let mut current_step = initial;
         let mut step_count = 0;
+        // The error that has abandoned the form, while the extents it was in
+        // are left (`Self::leave_abandoned`).
+        let mut abandoned = None;
+        if trampoline.is_outermost() {
+            self.evaluator.form_abandoned.set(false);
+            self.evaluator.abandoned_winds.borrow_mut().clear();
+        }
 
         loop {
             // GC safe point: all live state is in `current_step` and `expr`,
@@ -529,7 +536,10 @@ impl<'a> CpsEvaluator<'a> {
                 // and a nested run's `Done` leaves it for the run outside.
                 let raise_here = outermost || !matches!(current_step, StepResult::Done(_));
                 if raise_here && self.evaluator.mutator.take_signal() {
-                    current_step = self.raise_at_poll(EvalError::Interrupt, current_step)?;
+                    current_step = match self.raise_at_poll(EvalError::Interrupt, current_step) {
+                        Ok(step) => step,
+                        Err(e) => self.leave_abandoned(e, &trampoline, &mut abandoned)?,
+                    };
                 }
                 let collected = driver
                     .as_mut()
@@ -542,7 +552,10 @@ impl<'a> CpsEvaluator<'a> {
                     };
                     if let Some(full) = full {
                         let error = EvalError::heap_exhausted(full);
-                        current_step = self.raise_at_poll(error, current_step)?;
+                        current_step = match self.raise_at_poll(error, current_step) {
+                            Ok(step) => step,
+                            Err(e) => self.leave_abandoned(e, &trampoline, &mut abandoned)?,
+                        };
                     }
                 } else if self.evaluator.mutator.sweep_posted() {
                     // A slice of the last collection's sweep (5e.5, #1057).
@@ -567,7 +580,10 @@ impl<'a> CpsEvaluator<'a> {
                         result = %value,
                         "CPS evaluation complete"
                     );
-                    return Ok(value);
+                    return match abandoned {
+                        None => Ok(value),
+                        Some(form) => Err(exceptions::reported(form)),
+                    };
                 }
 
                 StepResult::Continue {
@@ -726,7 +742,7 @@ impl<'a> CpsEvaluator<'a> {
                     // turn.
                     current_step = continuation::resume_step(&k, value_tagged);
                 }
-                Err(e) => return Err(e),
+                Err(e) => current_step = self.leave_abandoned(e, &trampoline, &mut abandoned)?,
             }
         }
     }
@@ -883,7 +899,7 @@ pub fn eval_cps(
                   it is entered with, and the pool moves into it"
     )]
     let value = cps_evaluator.eval_in_env_with(
-        types::TrampolineGuard::enter(types::TrampolineKind::Form)?,
+        types::TrampolineGuard::enter(types::TrampolineKind::Form, evaluator)?,
         Rc::new(cps_expr),
         literals,
         env,
@@ -1204,7 +1220,8 @@ mod tests {
 
         let answer = CpsEvaluator::new(&evaluator)
             .eval_in_env_with(
-                types::TrampolineGuard::enter(types::TrampolineKind::Form).expect("outermost"),
+                types::TrampolineGuard::enter(types::TrampolineKind::Form, &evaluator)
+                    .expect("outermost"),
                 Rc::new(cps),
                 literals,
                 evaluator.global_env.clone(),
@@ -1268,7 +1285,8 @@ mod tests {
             .run_trampoline(
                 step,
                 None,
-                types::TrampolineGuard::enter(types::TrampolineKind::Form).expect("outermost"),
+                types::TrampolineGuard::enter(types::TrampolineKind::Form, &evaluator)
+                    .expect("outermost"),
             )
             .expect("runs");
         assert_eq!(answer, pair, "the step answers the pair it quoted");
@@ -1316,8 +1334,8 @@ mod tests {
             assert_eq!(registered(), before + 1, "one pool retired");
             last = Some(step);
         }
-        let trampoline =
-            types::TrampolineGuard::enter(types::TrampolineKind::Form).expect("outermost");
+        let trampoline = types::TrampolineGuard::enter(types::TrampolineKind::Form, &evaluator)
+            .expect("outermost");
         cps.run_trampoline(last.expect("made"), None, trampoline)
             .expect("runs");
         assert_eq!(registered(), before, "released as the run returns");

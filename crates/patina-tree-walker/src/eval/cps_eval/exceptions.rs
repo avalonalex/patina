@@ -13,9 +13,13 @@
 //! runtime errors using `guard` or `with-exception-handler`.
 
 use super::CpsEvaluator;
-use super::types::{ContEnv, ContValue, HandlerChain, PromptFrame, SharedCont, StepResult};
+use super::types::{
+    ContEnv, ContValue, HandlerChain, PromptFrame, SharedCont, StepResult, TrampolineGuard,
+};
 use crate::eval::error::EvalError;
+use patina_core::error::ErrorKind;
 use patina_core::{DynamicWindRecord, TaggedValue};
+use patina_runtime::abandoned_form::AbandonedForm;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -38,6 +42,9 @@ impl<'a> CpsEvaluator<'a> {
     ) -> Result<StepResult, EvalError> {
         // Non-catchable errors always propagate as Rust errors
         if !err.is_catchable() {
+            if !matches!(err.to_error_kind(), ErrorKind::ControlFlow) {
+                self.abandon(&cont, &cont_env, &prompt_stack, dynamic_winds);
+            }
             return Err(err);
         }
 
@@ -48,6 +55,9 @@ impl<'a> CpsEvaluator<'a> {
         // If there are exception handlers, route through them
         let raised = exception_handlers.raise(&self.evaluator.heap.borrow());
         if let Some((handler, running)) = raised {
+            // One that a host's primitive answers after a run of its own failed
+            // is caught here, and that run's extents went with it.
+            self.evaluator.abandoned_winds.borrow_mut().clear();
             let heap = self.evaluator.heap.borrow();
             let irritants = err.limit_irritants(&heap);
             let exception_tagged = heap.alloc_exception(exception_kind, message, irritants);
@@ -67,8 +77,99 @@ impl<'a> CpsEvaluator<'a> {
             ))
         } else {
             // No handlers - propagate the error as-is
-            Err(unhandled(err, &cont, &cont_env, &prompt_stack))
+            self.abandon(&cont, &cont_env, &prompt_stack, dynamic_winds);
+            Err(err)
         }
+    }
+
+    /// Note what an error that no handler takes leaves behind, as it starts its
+    /// way out to be reported from the continuation it was raised in:
+    ///
+    /// - The extents open there, for the outermost run to leave
+    ///   ([`Self::leave_abandoned`]).
+    /// - The `exit` it interrupted, when an after thunk that `exit` is running
+    ///   raised it, or something that thunk called, so that the runner reporting
+    ///   it still ends the process (`patina_runtime::exit_status`).
+    ///
+    /// An error on its way out of a primitive's callback passes the primitive's
+    /// own step too, which calls [`Self::abandon_outside`]: the extents at the
+    /// callback are that step's and those opened since.
+    pub(super) fn abandon(
+        &self,
+        cont: &ContValue,
+        cont_env: &ContEnv,
+        prompt_stack: &[PromptFrame],
+        dynamic_winds: Vec<DynamicWindRecord>,
+    ) {
+        self.evaluator.abandoned_winds.replace(dynamic_winds);
+        self.abandon_outside(cont, cont_env, prompt_stack);
+    }
+
+    /// [`Self::abandon`] where the error comes from a run inside this step, which
+    /// has noted the extents.
+    pub(super) fn abandon_outside(
+        &self,
+        cont: &ContValue,
+        cont_env: &ContEnv,
+        prompt_stack: &[PromptFrame],
+    ) {
+        if let Some(status) = exit_in_progress(cont, cont_env, prompt_stack) {
+            patina_runtime::exit_status::note_interrupted_exit(status);
+        }
+    }
+
+    /// Whether the error a primitive answered was declined by every handler, in a
+    /// callback of the primitive (`types::take_unhandled_in_callback`). `failed`
+    /// says that the primitive did answer one: a host's may have kept the
+    /// callback's to itself, and then the extents the callback was in are nobody's
+    /// to leave.
+    pub(super) fn declined_in_callback(&self, failed: bool) -> bool {
+        let declined = super::types::take_unhandled_in_callback();
+        if declined && !failed {
+            self.evaluator.abandoned_winds.borrow_mut().clear();
+        }
+        declined
+    }
+
+    /// The step an outermost run goes on with once `error` has left it unhandled:
+    /// a jump out of every extent the error was raised in, which ends the run
+    /// (#776). Or the error itself, with those raised since it abandoned the
+    /// form, where no extent is left or the run is not the outermost.
+    ///
+    /// The jump is what an `exit` makes ([`Self::apply_exit`]). The rules are
+    /// `patina_runtime::abandoned_form`'s, for both backends.
+    pub(super) fn leave_abandoned(
+        &self,
+        error: EvalError,
+        trampoline: &TrampolineGuard,
+        abandoned: &mut Option<AbandonedForm<EvalError>>,
+    ) -> Result<StepResult, EvalError> {
+        if !trampoline.is_outermost() {
+            return Err(error);
+        }
+        let winds = self.evaluator.abandoned_winds.take();
+        let form = AbandonedForm::record(abandoned, error);
+        if form.stopped() || winds.is_empty() {
+            return Err(reported(abandoned.take().expect("just recorded")));
+        }
+        self.evaluator.form_abandoned.set(true);
+        let end = self.capture(
+            &ContValue::Halt,
+            &ContEnv::new(),
+            None,
+            super::types::current_trampoline(),
+            false,
+            &[],
+            HandlerChain::EMPTY,
+            &[],
+        );
+        self.jump_to_continuation(
+            TaggedValue::UNSPECIFIED,
+            end,
+            ContEnv::new(),
+            Vec::new(),
+            winds,
+        )
     }
 
     /// The step that calls `handler` with `exception`, for a raise that found it
@@ -110,23 +211,12 @@ impl<'a> CpsEvaluator<'a> {
     }
 }
 
-/// `err`, which no handler takes, on its way out to be reported: noting the
-/// `exit` it interrupted, when it was raised by an after thunk that `exit` is
-/// running or by something that thunk called, so that the runner reporting it
-/// still ends the process (`patina_runtime::exit_status`).
-///
-/// Called wherever an error leaves the evaluator unhandled, with the
-/// continuation it was raised in.
-pub(super) fn unhandled(
-    err: EvalError,
-    cont: &ContValue,
-    cont_env: &ContEnv,
-    prompt_stack: &[PromptFrame],
-) -> EvalError {
-    if let Some(status) = exit_in_progress(cont, cont_env, prompt_stack) {
-        patina_runtime::exit_status::note_interrupted_exit(status);
+/// The error a run answers for a form that errors abandoned.
+pub(super) fn reported(form: AbandonedForm<EvalError>) -> EvalError {
+    match form.into_report() {
+        (error, Some(diagnostic)) => error.with_diagnostic(diagnostic),
+        (error, None) => error,
     }
-    err
 }
 
 /// The status of the `exit` whose travel `cont` runs on into, if any.

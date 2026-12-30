@@ -684,20 +684,7 @@ fn handle_control_primitive(
                 patina_runtime::exit_status::requested_status(args).map_err(eval_to_vm_error)?;
             // The target is held only here until the jump writes it.
             let window = AssertNoGc::new(state.heap());
-            let target = state.alloc_vm_continuation(
-                VmContinuation {
-                    dynamic_winds: Extent::EMPTY,
-                    prompt_stack: Extent::EMPTY,
-                    handlers: HandlerChain::EMPTY,
-                    deliver_reg: 0,
-                    exit_status: Some(status),
-                    stack_reserve_open: false,
-                },
-                // No frame, and inside no re-entry boundary: arriving ends the
-                // process first.
-                CaptureFrames::Copy(&FrameStack::default()),
-                0,
-            );
+            let target = outside_every_extent(state, Some(status));
             step_wind_jump(
                 state,
                 target,
@@ -1286,9 +1273,14 @@ pub(super) fn step_wind_jump_with(
     }
 
     // Arrived. At `exit`'s target every extent has been left, and there is no
-    // machine to restore.
+    // machine to restore. In a form an error has abandoned, that error is still
+    // to be reported, and the runner that does so ends the process: the arrival
+    // at a machine with no frame ends the form.
     if let Some(status) = cc.exit_status {
-        patina_runtime::exit_status::end_process(status);
+        if !state.form_abandoned {
+            patina_runtime::exit_status::end_process(status);
+        }
+        patina_runtime::exit_status::note_interrupted_exit(status);
     }
     // Which of the re-entry boundaries now on the Rust stack the target is
     // inside: those it was captured inside that are still there, a prefix of
@@ -1387,6 +1379,50 @@ pub(super) fn exit_in_progress(state: &VmState) -> Option<i32> {
         })
 }
 
+/// A continuation outside every extent, with no frame and inside no re-entry
+/// boundary: where an `exit` with `exit_status` arrives, and with none, where an
+/// abandoned form ends.
+///
+/// # State contract
+///
+/// Allocates the continuation and changes nothing else. The caller holds an
+/// `AssertNoGc` until the machine roots the answer.
+fn outside_every_extent(state: &mut VmState, exit_status: Option<i32>) -> TaggedValue {
+    state.alloc_vm_continuation(
+        VmContinuation {
+            dynamic_winds: Extent::EMPTY,
+            prompt_stack: Extent::EMPTY,
+            handlers: HandlerChain::EMPTY,
+            deliver_reg: 0,
+            exit_status,
+            stack_reserve_open: false,
+        },
+        CaptureFrames::Copy(&FrameStack::default()),
+        0,
+    )
+}
+
+/// Make the machine's next run leave every extent it is in, innermost first, and
+/// end: the travel of an `exit`, for a form that an error abandoned (#776).
+///
+/// The travel's stub frame is pushed as a step leaves it once its thunk has
+/// returned, so that the run takes the first step itself, and whatever that step
+/// raises is routed as any other's is.
+///
+/// # State contract
+///
+/// Requires an empty stack. Pushes the stub frame; runs nothing.
+pub(super) fn leave_every_extent(state: &mut VmState) -> Result<(), VmError> {
+    let window = AssertNoGc::new(state.heap());
+    let target = outside_every_extent(state, None);
+    let base = wind_step_frame(state, target, TaggedValue::UNSPECIFIED, WindStub::Push)?;
+    state
+        .execution
+        .set_top(base, wind_step::ENTERING, TaggedValue::FALSE);
+    drop(window);
+    Ok(())
+}
+
 /// The stub frame a wind step's thunk runs above, which carries the rest of
 /// the jump (#714): pushed at the travel's first step ([`WindStub::Push`]),
 /// with the target and value written into it, or the travel's own, on top,
@@ -1448,8 +1484,8 @@ fn wind_step_frame(
 /// (`ExecutionState::push_carried_wind`). An error that the thunk's *call*
 /// raises (a `dynamic-wind` whose after is `42`) is routed in the thunk's
 /// environment too, which is where a raise from the thunk belongs. A travel
-/// abandoned by an error that nothing catches abandons the machine with it —
-/// `execute` clears the frames and everything else on the way out.
+/// stopped by an error that nothing catches goes with the form's frames, and
+/// `run_top_frame` starts another over the extents that are left.
 ///
 /// Closes the jump's `window` once the stub holds the operands, before the
 /// call: a thunk may run a nested loop, which polls.
