@@ -380,7 +380,7 @@ impl<'a> CpsEvaluator<'a> {
     ) -> Result<TaggedValue, EvalError> {
         let literals = patina_core::LiteralPool::new(&self.evaluator.heap.borrow());
         self.eval_in_env_with(
-            types::TrampolineGuard::enter(types::TrampolineKind::Form)?,
+            types::TrampolineGuard::enter(types::TrampolineKind::Form, self.evaluator)?,
             expr,
             literals,
             env,
@@ -899,7 +899,7 @@ pub fn eval_cps(
                   it is entered with, and the pool moves into it"
     )]
     let value = cps_evaluator.eval_in_env_with(
-        types::TrampolineGuard::enter(types::TrampolineKind::Form)?,
+        types::TrampolineGuard::enter(types::TrampolineKind::Form, evaluator)?,
         Rc::new(cps_expr),
         literals,
         env,
@@ -1220,7 +1220,8 @@ mod tests {
 
         let answer = CpsEvaluator::new(&evaluator)
             .eval_in_env_with(
-                types::TrampolineGuard::enter(types::TrampolineKind::Form).expect("outermost"),
+                types::TrampolineGuard::enter(types::TrampolineKind::Form, &evaluator)
+                    .expect("outermost"),
                 Rc::new(cps),
                 literals,
                 evaluator.global_env.clone(),
@@ -1284,7 +1285,8 @@ mod tests {
             .run_trampoline(
                 step,
                 None,
-                types::TrampolineGuard::enter(types::TrampolineKind::Form).expect("outermost"),
+                types::TrampolineGuard::enter(types::TrampolineKind::Form, &evaluator)
+                    .expect("outermost"),
             )
             .expect("runs");
         assert_eq!(answer, pair, "the step answers the pair it quoted");
@@ -1332,8 +1334,8 @@ mod tests {
             assert_eq!(registered(), before + 1, "one pool retired");
             last = Some(step);
         }
-        let trampoline =
-            types::TrampolineGuard::enter(types::TrampolineKind::Form).expect("outermost");
+        let trampoline = types::TrampolineGuard::enter(types::TrampolineKind::Form, &evaluator)
+            .expect("outermost");
         cps.run_trampoline(last.expect("made"), None, trampoline)
             .expect("runs");
         assert_eq!(registered(), before, "released as the run returns");

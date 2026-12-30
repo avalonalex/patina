@@ -1193,6 +1193,14 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   `backend_divergence.rs` is gone: its rows are in
   `control/cps-features.scm`, `control/callability.scm`, `control/prompts.scm`
   and `expansion/hygiene.scm`, the open ones as backend-scoped expectations
+- `crates/patina-repl/tests/uncaught_error_unwinds.rs` — an error that nothing
+  handles runs the after thunks of the extents it was raised in before the next
+  form (#776): in a file and from standard input under `-k`, and in a session,
+  on both backends, with the table of what chibi, Gauche and Chez answer. An
+  after thunk that raises, escapes or exits, a `parameterize`, a redirected port
+  and a file are among its rows. Interrupts are `interrupts.rs`'s, a host's
+  evaluations `interpreter_api.rs`'s and `host_calls.rs`'s, and `exit`'s own
+  travel `exit_unwinds.rs`'s
 - `control_flow_matrix.rs` — the 92-row transfer matrix behind
   `docs/VM_RUNTIME.md` §5.6; the prompt rows it does not cover are
   `control/prompts.scm`. `cps_features.rs` holds three tests: one needs a
@@ -1222,8 +1230,8 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   re-entry; and 20,000 aborts whose handler makes the next prompt, with one
   value, two and three, which fit because the handler is called in tail
   position (#1029). Eleven more tests: three rows under zeal; the depth the limit is
-  met at against the bytes; the interpreter going on after the hard cap; no
-  after thunk on that path (#776); a re-entry that would not fit, and one
+  met at against the bytes; the interpreter going on after the hard cap; the
+  after thunks on that path, with room to run (#776); a re-entry that would not fit, and one
   refused under the soft limit, which leaves it armed; the condition
   reaching a handler outside a nested loop, and the hard cap met inside
   one; the predicate's `#f` for everything else, on both backends;
@@ -1315,7 +1323,7 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   after thunks, a port's text, a procedure Rust calls, what is not the
   condition, and a heap whose room is in pieces (#1345); then an interpreter
   that outlives a form that filled its heap, a form abandoned where its
-  handler fills it too (#776's after-thunks as they are), a load that has a
+  handler fills it too, whose after thunks run (#776), a load that has a
   collection first where there may be no room (5g.6), and the VM's
   captures refused. No
   oracle: chibi and Gauche raise nothing at their limits
@@ -4102,6 +4110,8 @@ on success. Subsequent records have a `kind` and human-readable `message`,
 with `path`, `library` (an array of name components), `identifier` or
 `extension` where relevant. Names and paths are JSON strings, including
 whitespace, quotes and Unicode; they are never recovered from printed prose.
+An error whose after thunks raised others lists their messages in
+`while_leaving` (#776).
 Only uncaught, reported errors produce records. Under `-k` each reported error
 gets one, and a later `(exit 0)` cannot erase the failed status.
 

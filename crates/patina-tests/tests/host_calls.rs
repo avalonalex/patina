@@ -9,7 +9,7 @@
 
 #![expect(
     clippy::disallowed_macros,
-    reason = "`WAITS`, how a host primitive reaches the interpreter that calls it, for one test"
+    reason = "`WAITS`, how a host primitive reaches an interpreter, for two tests"
 )]
 
 mod common;
@@ -52,8 +52,8 @@ fn a_call_collects_with_its_arguments_held_by_their_handles() {
 }
 
 thread_local! {
-    /// What `(host-waits)` calls: a primitive is a plain function, with no
-    /// interpreter of its own to ask.
+    /// What `(host-waits)` and `(run-the-other)` call: a primitive is a plain
+    /// function, with no interpreter of its own to ask.
     static WAITS: std::cell::RefCell<Box<dyn Fn() -> bool>> =
         std::cell::RefCell::new(Box::new(|| unreachable!("no test set it")));
 }
@@ -104,6 +104,50 @@ fn a_host_that_waits<B: Backend + HostPrimitives + 'static>(mut interp: Interpre
 fn a_host_that_waits_collects_first() {
     a_host_that_waits(vm_interpreter());
     a_host_that_waits(tree_walker_interpreter());
+}
+
+/// A host primitive may run an interpreter of its own (#776): its form is not the
+/// other's, and an error that nothing in it handles leaves its extents before the
+/// primitive goes on. The program that called the primitive notices nothing.
+fn an_interpreter_inside_another<B: Backend + HostPrimitives + 'static>(
+    mut outer: Interpreter<B>,
+    inner: Interpreter<B>,
+) {
+    let waits: patina_interpreter::Prim =
+        |_, _| Ok(Value::boolean(WAITS.with(|waits| waits.borrow()())));
+    let spec = PrimSpec {
+        f: waits,
+        arity: Arity::Exact(0),
+        class: PrimClass::Transfer,
+    };
+    outer
+        .register_primitive(&["host"], "run-the-other", spec)
+        .unwrap();
+    inner
+        .eval_program("(define p (make-parameter 'old))")
+        .unwrap();
+    WAITS.with(|waits| {
+        *waits.borrow_mut() = Box::new(move || {
+            assert!(inner.eval_str("(parameterize ((p 'new)) (car 5))").is_err());
+            let after = inner.eval_str("(p)").unwrap();
+            inner.display_tagged(&after) == "old"
+        });
+    });
+    let answer = outer
+        .eval_program(
+            "(import (scheme base) (host))
+             (define q (make-parameter 'old))
+             (define inside (parameterize ((q 'new)) (list (run-the-other) (q))))
+             (list inside (q))",
+        )
+        .unwrap();
+    assert_eq!(outer.display_tagged(&answer), "((#t new) old)");
+}
+
+#[test]
+fn an_interpreter_inside_another_leaves_its_own_extents() {
+    an_interpreter_inside_another(vm_interpreter(), vm_interpreter());
+    an_interpreter_inside_another(tree_walker_interpreter(), tree_walker_interpreter());
 }
 
 /// Captures a continuation in its argument's computation and keeps it in `k`.

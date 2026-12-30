@@ -252,7 +252,7 @@ impl<'a> CpsEvaluator<'a> {
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, EvalError> {
         self.apply_from_direct_with(
-            TrampolineGuard::enter(TrampolineKind::Callback)?,
+            TrampolineGuard::enter(TrampolineKind::Callback, self.evaluator)?,
             proc,
             args,
             Vec::new(),

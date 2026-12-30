@@ -15,9 +15,11 @@ use crate::tagged_value::TaggedValue;
 pub struct Trampoline {
     /// What the run is for.
     pub kind: TrampolineKind,
-    /// The run it was entered from, in one step of it; `None` for the outermost.
+    /// The run it was entered from, in one step of it; `None` for the
+    /// interpreter's outermost.
     pub caller: Option<Rc<Trampoline>>,
-    /// How many runs it is inside: its caller, its caller's, and so on.
+    /// How many runs it is inside: its caller, its caller's, and so on, with
+    /// those of any other interpreter that this one's outermost run is inside.
     pub depth: usize,
 }
 

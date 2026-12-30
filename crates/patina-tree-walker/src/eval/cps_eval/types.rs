@@ -7,6 +7,7 @@
 //! - `PromptFrame` - Prompt frames for delimited continuations
 //! - `HandlerChain` - The exception handlers in effect
 
+use crate::eval::Evaluator;
 use crate::eval::error::EvalError;
 use patina_core::DynamicWindRecord;
 use patina_core::Environment;
@@ -33,49 +34,76 @@ use std::rc::Rc;
 // at the REPL or under `load`. A callback's ends at `ContValue::ReturnToRust`,
 // which gives the value to the Rust code that asked for it, or refuses.
 //
-// Thread-local, like the pending escape: the running trampolines are no
-// property of any value the steps thread.
+// A chain of runs is one interpreter's. A host's primitive may run a second
+// interpreter, whose form has nothing to do with the one the primitive was called
+// in: its run is the outermost of a chain of its own.
+//
+// Thread-local: the running trampolines are no property of any value the steps
+// thread.
 thread_local! {
-    static CURRENT_TRAMPOLINE: RefCell<Option<Rc<Trampoline>>> = const { RefCell::new(None) };
+    static CURRENT_TRAMPOLINE: RefCell<Option<Running>> = const { RefCell::new(None) };
     static UNHANDLED_IN_CALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The innermost run, and whose it is.
+#[derive(Clone)]
+struct Running {
+    run: Rc<Trampoline>,
+    /// Compared, never read through.
+    interpreter: *const Evaluator,
 }
 
 /// Marks a trampoline as the current one for as long as the guard lives,
 /// including when the loop leaves by `?`, which is how an escape unwinds
 /// through it.
-pub(super) struct TrampolineGuard(Rc<Trampoline>);
+pub(super) struct TrampolineGuard {
+    run: Rc<Trampoline>,
+    /// What was running where this run was entered.
+    outside: Option<Running>,
+}
 
 impl TrampolineGuard {
-    /// Enter a run inside the current one, or answer the error that raises
+    /// Enter a run of `interpreter` inside the current one, or answer the error that raises
     /// `&stack-exhausted` where [`MAX_REENTRY_DEPTH`] of them are running
     /// (#1520). No handler has been offered it: it is the caller's to raise.
     ///
     /// [`MAX_REENTRY_DEPTH`]: patina_core::walk::MAX_REENTRY_DEPTH
-    pub(super) fn enter(kind: TrampolineKind) -> Result<Self, EvalError> {
+    pub(super) fn enter(kind: TrampolineKind, interpreter: &Evaluator) -> Result<Self, EvalError> {
+        let interpreter = std::ptr::from_ref(interpreter);
         CURRENT_TRAMPOLINE.with_borrow_mut(|current| {
-            let run = Trampoline::new(kind, current.clone());
+            let caller = (current.as_ref())
+                .filter(|outside| outside.interpreter == interpreter)
+                .map(|outside| Rc::clone(&outside.run));
+            let run = Rc::new(Trampoline {
+                kind,
+                caller,
+                depth: (current.as_ref()).map_or(0, |outside| outside.run.depth + 1),
+            });
             if run.depth > patina_core::walk::MAX_REENTRY_DEPTH {
                 return Err(EvalError::reentry_too_deep());
             }
-            *current = Some(Rc::clone(&run));
-            Ok(Self(run))
+            let outside = current.replace(Running {
+                run: Rc::clone(&run),
+                interpreter,
+            });
+            Ok(Self { run, outside })
         })
     }
 
     pub(super) fn kind(&self) -> TrampolineKind {
-        self.0.kind
+        self.run.kind
     }
 
-    /// Whether no other run is around this one.
+    /// Whether no other run of the interpreter is around this one.
     pub(super) fn is_outermost(&self) -> bool {
-        self.0.caller.is_none()
+        self.run.caller.is_none()
     }
 
     /// The continuation of what this run is entered with, for a run whose value
     /// Rust waits for.
     pub(super) fn return_to_rust(&self) -> ContValue {
         ContValue::ReturnToRust {
-            trampoline: Rc::clone(&self.0),
+            trampoline: Rc::clone(&self.run),
         }
     }
 
@@ -95,15 +123,15 @@ impl TrampolineGuard {
         while !self.is_inside(target) {
             match (target.kind, &target.caller) {
                 (TrampolineKind::Callback, Some(caller)) => target = caller,
-                _ => return self.kind() == TrampolineKind::Form || self.0.caller.is_none(),
+                _ => return self.kind() == TrampolineKind::Form || self.run.caller.is_none(),
             }
         }
-        Rc::ptr_eq(target, &self.0)
+        Rc::ptr_eq(target, &self.run)
     }
 
     /// Whether `run` is this run or one further out, and so still running.
     fn is_inside(&self, run: &Rc<Trampoline>) -> bool {
-        let mut running = Some(&self.0);
+        let mut running = Some(&self.run);
         while let Some(this) = running {
             if Rc::ptr_eq(this, run) {
                 return true;
@@ -116,9 +144,9 @@ impl TrampolineGuard {
 
 impl Drop for TrampolineGuard {
     fn drop(&mut self) {
-        let left = CURRENT_TRAMPOLINE.replace(self.0.caller.clone());
+        let left = CURRENT_TRAMPOLINE.replace(self.outside.take());
         debug_assert!(
-            left.is_some_and(|left| Rc::ptr_eq(&left, &self.0)),
+            left.is_some_and(|left| Rc::ptr_eq(&left.run, &self.run)),
             "trampolines leave in LIFO order"
         );
     }
@@ -131,11 +159,11 @@ impl Drop for TrampolineGuard {
 /// Outside of any run: only a step captures or jumps.
 pub(super) fn current_trampoline() -> Rc<Trampoline> {
     CURRENT_TRAMPOLINE
-        .with_borrow(Clone::clone)
+        .with_borrow(|current| current.as_ref().map(|current| Rc::clone(&current.run)))
         .expect("a step runs on a trampoline")
 }
 
-/// The run that every other one now running is inside.
+/// The run that every other one of the current one's interpreter is inside.
 ///
 /// # Panics
 ///
@@ -150,8 +178,9 @@ pub(super) fn outermost_trampoline() -> Rc<Trampoline> {
 
 /// Whether `run` is the current trampoline.
 pub(super) fn is_current_trampoline(run: &Rc<Trampoline>) -> bool {
-    CURRENT_TRAMPOLINE
-        .with_borrow(|current| (current.as_ref()).is_some_and(|current| Rc::ptr_eq(current, run)))
+    CURRENT_TRAMPOLINE.with_borrow(|current| {
+        (current.as_ref()).is_some_and(|current| Rc::ptr_eq(&current.run, run))
+    })
 }
 
 /// Whether any trampoline is running: whether this is a step's work, or was

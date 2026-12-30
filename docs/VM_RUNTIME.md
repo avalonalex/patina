@@ -1530,8 +1530,8 @@ Notes on the cells that are not a plain yes:
   exit, one that calls `exit` starts a new travel from where the first had got
   to, and an error nothing handles while the travel's stub frames are still on
   the stack is reported, once the extents still open have been left, and still
-  ends the process: `execute` finds the exit
-  in the frames (`exit_in_progress`) and notes it for the runner.
+  ends the process: the exit is found in the frames (`exit_in_progress`) and
+  noted for the runner.
 - **An escape out of a callback is told by the continuation, not by the
   frames.** Every Rust primitive that calls back into the VM does it across
   a re-entry boundary (`across_reentry`), each with an id

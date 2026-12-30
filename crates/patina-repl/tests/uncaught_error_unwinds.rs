@@ -52,8 +52,12 @@ impl Ran {
         lines.filter(|line| line.starts_with("- ")).collect()
     }
 
-    fn all(&self) -> String {
-        format!("{}{}", self.stdout, self.stderr)
+    /// How many lines report `error`, not counting the source an error quotes.
+    fn reports(&self, error: &str) -> usize {
+        let lines = self.stdout.lines().chain(self.stderr.lines());
+        lines
+            .filter(|line| line.contains(error) && !line.contains(" | "))
+            .count()
     }
 }
 
@@ -94,7 +98,7 @@ fn check(program: &str, expected: &[&str], errors: &[&str]) {
             assert_eq!(ran.lines(), expected, "{backend:?} {way}: {ran:?}");
             for error in errors {
                 assert_eq!(
-                    ran.all().matches(error).count(),
+                    ran.reports(error),
                     1,
                     "{backend:?} {way}: `{error}` once in {ran:?}"
                 );
