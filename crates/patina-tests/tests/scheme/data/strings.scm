@@ -238,6 +238,36 @@
 (test-equal "string-copy of the whole range" "hello" (string-copy "hello" 0 5))
 (test-equal "string-copy of a CJK range" "好世" (string-copy "你好世界" 1 3))
 
+;; ─── string-map, when a continuation comes back ──────────────────────────────
+
+;; R7RS §6.7: "If multiple returns occur from `string-map`, the values returned
+;; by earlier returns are not mutated." Until #1471 every return gave the same
+;; string. The program takes a continuation in B and in D. When the map has
+;; returned, it goes back into B, then into D, then into B again. The third
+;; result has the old B: the continuation of D was taken before B had another
+;; value. `vectors.scm` has the same rows for `vector-map`.
+(define (string-map-and-come-back do-map)
+  (let ((k1 #f) (k3 #f) (results '()))
+    (let ((s (do-map (lambda (c)
+                       (call/cc (lambda (k)
+                         (if (and (char=? c #\B) (not k1)) (set! k1 k))
+                         (if (and (char=? c #\D) (not k3)) (set! k3 k))
+                         c))))))
+      (set! results (cons s results))
+      (case (length results)
+        ((1) (k1 #\1))
+        ((2) (k3 #\λ))
+        ((3) (k1 #\2))
+        (else (reverse results))))))
+
+(test-equal "a continuation that comes back into string-map leaves earlier strings alone"
+  '("ABCDE" "A1CDE" "ABCλE" "A2CDE")
+  (string-map-and-come-back (lambda (f) (string-map f "ABCDE"))))
+(test-equal "and into string-map over two strings"
+  '("ABCDE" "A1CDE" "ABCλE" "A2CDE")
+  (string-map-and-come-back
+    (lambda (f) (string-map (lambda (c d) (f c)) "ABCDE" "vwxyz"))))
+
 ;; ─── Combined ────────────────────────────────────────────────────────────────
 
 (test-equal "the length of an appended string" 11

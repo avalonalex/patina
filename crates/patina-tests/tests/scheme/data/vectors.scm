@@ -186,6 +186,67 @@
                      #(1 2 3) #(10 20 30))
     (reverse result)))
 
+;; ─── vector-map, when a continuation comes back ──────────────────────────────
+;;
+;; R7RS §6.10: "If multiple returns occur from `vector-map`, the values
+;; returned by earlier returns are not mutated." Until #1471 every return gave
+;; the same vector. The order in which `vector-map` goes through the elements
+;; is unspecified, and no row here depends on it.
+
+;; Takes a continuation in each of two elements, 1 and 3, of a map over five.
+;; When the map has returned, it goes back into element 1, then into element 3,
+;; then into element 1 again, with a new value each time. `do-map` gets the
+;; procedure for one element, which takes its value and its index. The answer
+;; is the list of the four results.
+(define (map-and-come-back do-map)
+  (let ((k1 #f) (k3 #f) (results '()))
+    (let ((v (do-map (lambda (x i)
+                       (call/cc (lambda (k)
+                         (if (and (= i 1) (not k1)) (set! k1 k))
+                         (if (and (= i 3) (not k3)) (set! k3 k))
+                         x))))))
+      (set! results (cons v results))
+      (case (length results)
+        ((1) (k1 'one))
+        ((2) (k3 'three))
+        ((3) (k1 'one-again))
+        (else (reverse results))))))
+
+;; The third result has the old element 1: the continuation of element 3 was
+;; taken when element 1 was still b.
+(test-equal "a continuation that comes back into vector-map leaves earlier vectors alone"
+  '(#(a b c d e) #(a one c d e) #(a b c three e) #(a one-again c d e))
+  (map-and-come-back
+    (lambda (f)
+      (vector-map (lambda (p) (f (car p) (cdr p)))
+                  (vector '(a . 0) '(b . 1) '(c . 2) '(d . 3) '(e . 4))))))
+(test-equal "and into vector-map over two vectors"
+  '(#(a b c d e) #(a one c d e) #(a b c three e) #(a one-again c d e))
+  (map-and-come-back
+    (lambda (f) (vector-map f (vector 'a 'b 'c 'd 'e) (vector 0 1 2 3 4)))))
+;; What the program writes into a result is not in the next one either.
+(test-equal "a vector that vector-map returned is not the one a continuation fills"
+  '(#(changed b c) #(a new c))
+  (let ((k #f) (results '()))
+    (let ((v (vector-map (lambda (x) (call/cc (lambda (c) (if (eq? x 'b) (set! k c)) x)))
+                         (vector 'a 'b 'c))))
+      (set! results (cons v results))
+      (if (null? (cdr results))
+          (begin (vector-set! v 0 'changed) (k 'new))
+          (reverse results)))))
+;; Here the continuation comes back before the map has returned: the third call
+;; goes back into the second, three times. The last value it takes there is 300.
+(test-equal "a continuation that comes back while vector-map runs" 302
+  (let ((k #f) (calls 0) (jumps 0))
+    (define (f x)
+      (set! calls (+ calls 1))
+      (cond ((= calls 2) (call/cc (lambda (c) (set! k c) x)))
+            ((and (> calls 2) (< jumps 3))
+             (set! jumps (+ jumps 1))
+             (k (* jumps 100)))
+            (else x)))
+    (apply + (vector->list (vector-map f (vector 1 1 1))))))
+
 ;; ─── equal? on vectors ───────────────────────────────────────────────────────
 
 (test-equal "equal? of empty vectors" #t (equal? #() #()))
