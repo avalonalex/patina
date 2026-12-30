@@ -31,6 +31,9 @@ pub(super) fn numeric_err(e: NumericError, op: &str) -> EvalError {
         NumericError::NoExactRepresentation { value } => {
             EvalError::TypeError(format!("{}: no exact representation for {}", op, value))
         }
+        NumericError::TooLarge => {
+            EvalError::TypeError(format!("{}: the exact result is too large", op))
+        }
     }
 }
 

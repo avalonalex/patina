@@ -110,12 +110,18 @@ impl Heap {
         real
     }
 
-    /// Allocate a Complex number
+    /// The number `real` + `imag`·i: `real` itself where `imag` is an exact
+    /// zero, so that no complex object is a real number (#1365). Whatever
+    /// wants a real number, an integer or an index asks for one by its kind,
+    /// and refused the ones that `real?` said yes to.
     ///
     /// # Panics
     ///
     /// While a collection has the collector out.
     pub fn alloc_complex(&self, real: TaggedValue, imag: TaggedValue) -> TaggedValue {
+        if imag == TaggedValue::fixnum(0) {
+            return real;
+        }
         let words = [
             COMPLEX,
             real.raw(),

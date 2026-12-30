@@ -431,12 +431,15 @@ fn test_alias_bindings_are_usable() {
         // fails if the divisor's sign is ignored, the second if the
         // *numerator's* is, so neither can pass for the other's reason. Then
         // `flnumerator` at an infinity, which the R7RS `numerator` the
-        // reference implementation delegates to will not take.
+        // reference implementation delegates to will not take. And
+        // `make-flonum` with an exponent whose exact power no memory holds.
         (
             "(import (scheme flonum) (scheme base)) \
              (list (fl+ 1.0 2.0) (flfloor 2.7) (fl/ -0.0) (fl/ -1.0 -0.0) \
-                   (flnumerator +inf.0) (fldenominator -inf.0) (flsign-bit -1.0))",
-            "(3.0 2.0 -inf.0 +inf.0 +inf.0 1.0 1)",
+                   (flnumerator +inf.0) (fldenominator -inf.0) (flsign-bit -1.0) \
+                   (make-flonum -1.0 (expt 2 40)) (make-flonum 0.0 (expt 2 40)) \
+                   (make-flonum 1.0 (- (expt 2 40))) (make-flonum 5e-324 1100))",
+            "(3.0 2.0 -inf.0 +inf.0 +inf.0 1.0 1 -inf.0 0.0 0.0 67108864.0)",
         ),
         // The two SRFI 146 aliases. Both are immutable, so the interesting
         // part is that `mapping-set` leaves its argument alone and returns a

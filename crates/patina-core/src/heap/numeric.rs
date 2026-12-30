@@ -19,10 +19,11 @@ use super::Heap;
 use super::block_numbers::HeapNumber;
 use crate::numeric::NumericError;
 use crate::tagged_value::TaggedValue;
-use num_bigint::BigInt;
+use num_bigint::{BigInt, BigUint};
 use num_complex::Complex64;
 use num_rational::BigRational;
 use num_traits::{FromPrimitive, One, Pow, Signed, ToPrimitive, Zero};
+use std::f64::consts::{FRAC_PI_2, LN_2, PI};
 
 // =============================================================================
 // Private Data Types
@@ -129,6 +130,104 @@ fn floor_div_bigint(a: &BigInt, b: &BigInt) -> BigInt {
     } else {
         q
     }
+}
+
+/// The most bits that a power of exact numbers may have, about: `expt`
+/// refuses a longer one ([`NumericError::TooLarge`]), where the memory for it
+/// would run out or the program would not come back (#1393).
+const LONGEST_POWER: u64 = 1 << 32;
+
+/// acosh of `x`, at least 1. `f64::acosh` adds two numbers as large as `x`,
+/// which overflows, and takes the logarithm of a sum near 1, which loses the
+/// digits of an `x` near 1.
+fn acosh(x: f64) -> f64 {
+    // From here on `x * x - 1` is `x * x`.
+    if x >= f64::from(1 << 28) {
+        return x.ln() + LN_2;
+    }
+    let above_one = x - 1.0;
+    (above_one + (above_one * (above_one + 2.0)).sqrt()).ln_1p()
+}
+
+// The root and the inverse functions of a complex number `z` that is off the
+// real axis. `Complex64`'s root goes by the angle of `z`, whose cosine has no
+// right digit near the negative axis, and its others are the formulas of R7RS
+// §6.2.6 as they stand, which subtract numbers that are almost the same where
+// `z` is large or near the axis. These are Kahan's ("Branch Cuts for Complex
+// Elementary Functions", 1987), which do neither (#1319, #1324).
+
+fn complex_sqrt(z: Complex64) -> Complex64 {
+    if z.im.is_infinite() {
+        return Complex64::new(f64::INFINITY, z.im);
+    }
+    // Among the smallest flonums half of a part may be 0: so the root of
+    // 2¹⁰⁸·z, over 2⁵⁴.
+    if z.re.abs().max(z.im.abs()) < f64::MIN_POSITIVE {
+        let up = f64::from(1 << 27);
+        return complex_sqrt(z * up * up * up * up) / up / up;
+    }
+    // The larger part, and from it the other, since 2·re·im is `z.im`.
+    let larger = (z.re.abs() / 2.0 + z.re.hypot(z.im) / 2.0).sqrt();
+    let smaller = z.im.abs() / larger / 2.0;
+    if z.re >= 0.0 {
+        Complex64::new(larger, smaller.copysign(z.im))
+    } else {
+        Complex64::new(smaller, larger.copysign(z.im))
+    }
+}
+
+fn complex_asin(z: Complex64) -> Complex64 {
+    let (below, above) = (complex_sqrt(1.0 - z), complex_sqrt(1.0 + z));
+    Complex64::new(
+        z.re.atan2((below * above).re),
+        (below.conj() * above).im.asinh(),
+    )
+}
+
+fn complex_acos(z: Complex64) -> Complex64 {
+    let (below, above) = (complex_sqrt(1.0 - z), complex_sqrt(1.0 + z));
+    Complex64::new(
+        2.0 * below.re.atan2(above.re),
+        (above.conj() * below).im.asinh(),
+    )
+}
+
+/// The real part is a difference of two angles, and right as it is.
+fn complex_atan(z: Complex64) -> Complex64 {
+    let height = z.im.abs();
+    let distance = z.re.hypot(1.0 - height);
+    // ln(1 + 4·height/distance²)/4, where the square may be out of range:
+    // next to i or -i that is ln(2/distance)/2.
+    let im = if distance < 1e-150 {
+        (LN_2 - distance.ln()) / 2.0
+    } else {
+        (height / distance * 4.0 / distance).ln_1p() / 4.0
+    };
+    Complex64::new(z.atan().re, im.copysign(z.im))
+}
+
+/// The first 128 bits of `n`, not 0, and the power of two that is left out:
+/// `n` is about the one times 2 to the other.
+fn leading_bits(n: &BigUint) -> (BigUint, i64) {
+    let rest = n.bits() as i64 - 128;
+    let bits = if rest > 0 { n >> rest } else { n << -rest };
+    (bits, rest)
+}
+
+/// `x`, not 0, as m·2ᵏ, with |m| between 1/2 and 4 and `k` even.
+#[cold]
+fn mantissa_and_exponent(x: &BigRational) -> (f64, i64) {
+    let (numer, over) = leading_bits(x.numer().magnitude());
+    let (denom, under) = leading_bits(x.denom().magnitude());
+    // Two integers of the same length, so the quotient is near 1.
+    let quotient = BigRational::new_raw(numer.into(), denom.into());
+    let mut m = quotient.to_f64().unwrap_or(f64::NAN);
+    let mut k = over - under;
+    if k % 2 != 0 {
+        m *= 2.0;
+        k -= 1;
+    }
+    (if x.is_negative() { -m } else { m }, k)
 }
 
 /// Checked integer power for i64
@@ -342,10 +441,12 @@ impl Heap {
         self.alloc_rational(r)
     }
 
-    /// Convert Complex64 to tagged, simplifying if imaginary is near zero
+    /// Convert Complex64 to tagged, a real number if the imaginary part is
+    /// zero. Not if it is only small: next to a small real part it may be
+    /// the larger one (#1319).
     #[inline]
     fn complex64_to_tagged(&self, c: Complex64) -> TaggedValue {
-        if c.im.abs() < 1e-15 {
+        if c.im == 0.0 {
             self.alloc_result(c.re)
         } else {
             let real = self.alloc_result(c.re);
@@ -535,21 +636,6 @@ impl Heap {
         }
     }
 
-    /// Extract integer value from exponent if it's an exact integer
-    fn exponent_as_integer_tv(&self, tv: TaggedValue) -> Option<i64> {
-        if tv.is_fixnum() {
-            return Some(tv.as_fixnum_unchecked());
-        }
-        let number = self.number(tv)?;
-        match number {
-            HeapNumber::BigInt(n) => n.to_i64(),
-            HeapNumber::Rational { num, den } if den == TaggedValue::fixnum(1) => {
-                self.exponent_as_integer_tv(num)
-            }
-            _ => None,
-        }
-    }
-
     /// Convert to BigRational for exact comparisons
     fn to_bigrational(&self, tv: TaggedValue) -> Result<BigRational, NumericError> {
         if tv.is_fixnum() {
@@ -584,15 +670,11 @@ impl Heap {
             return Ok(equal);
         }
 
-        // NaN is never equal to anything
-        if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
-            return Ok(false);
-        }
-
         self.numeric_eq_impl(a, b)
     }
 
-    /// Equality implementation (no NaN check)
+    /// Equality implementation. A NaN is equal to nothing, and what stands
+    /// beside it has to be a number all the same (#1320).
     fn numeric_eq_impl(&self, a: TaggedValue, b: TaggedValue) -> Result<bool, NumericError> {
         // Handle complex cases
         let a_complex = self.get_complex(a);
@@ -603,16 +685,16 @@ impl Heap {
             }
             (Some((ar, ai)), None) => {
                 // Complex equals real iff imaginary is zero and real parts equal
-                Ok(self.is_numeric_zero_tv(ai) && self.numeric_eq_impl(ar, b)?)
+                Ok(self.numeric_eq_impl(ar, b)? && self.is_numeric_zero_tv(ai))
             }
             (None, Some((br, bi))) => {
-                Ok(self.is_numeric_zero_tv(bi) && self.numeric_eq_impl(a, br)?)
+                Ok(self.numeric_eq_impl(a, br)? && self.is_numeric_zero_tv(bi))
             }
             (None, None) => self.eq_real_values(a, b),
         }
     }
 
-    /// Equality for non-complex values, none a NaN: two flonums as flonums,
+    /// Equality for non-complex values: two flonums as flonums,
     /// and an exact number with any other by what each is, not by the
     /// flonum it rounds to.
     fn eq_real_values(&self, a: TaggedValue, b: TaggedValue) -> Result<bool, NumericError> {
@@ -687,11 +769,7 @@ impl Heap {
         if let Some((x, y)) = self.two_flonums(a, b) {
             return Ok(f64_cmp(x, y));
         }
-        // NaN comparisons always return false
-        if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
-            return Ok(false);
-        }
-        // Complex numbers can't be ordered
+        // Complex numbers can't be ordered, one with a NaN in it neither.
         if self.get_complex(a).is_some() || self.get_complex(b).is_some() {
             return Err(NumericError::NotReal {
                 got: "complex".into(),
@@ -713,13 +791,16 @@ impl Heap {
         Ok(f64_cmp(f64::from(order as i8), 0.0))
     }
 
-    /// The sign of `exact - flonum`, no NaN, as -1, 0 or 1. Exactly, so that
+    /// The sign of `exact - flonum` as -1, 0 or 1, and a NaN, which is in no
+    /// order with anything, where `flonum` is one. Exactly, so that
     /// the ordering predicates are transitive (R7RS §6.2.6, #1198): rounding
     /// `exact` to a flonum keeps the order of what it tells apart, and what
     /// it does not is compared as it is.
     fn exact_minus_flonum(&self, exact: TaggedValue, flonum: f64) -> Result<f64, NumericError> {
         let rounded = self.numeric_to_f64(exact)?;
-        let order = if flonum.is_infinite() {
+        let order = if flonum.is_nan() {
+            return Ok(flonum);
+        } else if flonum.is_infinite() {
             return Ok(-flonum.signum());
         } else if rounded != flonum {
             return Ok(if rounded < flonum { -1.0 } else { 1.0 });
@@ -759,11 +840,6 @@ impl Heap {
         }
         if let Some(integer) = self.integer_sum(a, b, false) {
             return Ok(integer);
-        }
-
-        // NaN propagation
-        if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
-            return Ok(self.alloc_real(f64::NAN));
         }
 
         let inexact = self.is_inexact_number(a) || self.is_inexact_number(b);
@@ -854,10 +930,6 @@ impl Heap {
         }
         if let Some(integer) = self.integer_sum(a, b, true) {
             return Ok(integer);
-        }
-
-        if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
-            return Ok(self.alloc_real(f64::NAN));
         }
 
         let inexact = self.is_inexact_number(a) || self.is_inexact_number(b);
@@ -961,10 +1033,6 @@ impl Heap {
             return Ok(integer);
         }
 
-        if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
-            return Ok(self.alloc_real(f64::NAN));
-        }
-
         let inexact = self.is_inexact_number(a) || self.is_inexact_number(b);
         let result = self.mul_impl(a, b)?;
         Ok(self.apply_contagion_tagged(result, inexact))
@@ -1044,14 +1112,23 @@ impl Heap {
         if let Some((x, y)) = self.two_flonums(a, b) {
             return Ok(self.alloc_result(x / y));
         }
-
-        // NaN propagation
-        if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
-            return Ok(self.alloc_real(f64::NAN));
-        }
+        let inexact = self.is_inexact_number(a) || self.is_inexact_number(b);
 
         // Division by zero.
         if self.is_numeric_zero_tv(b) {
+            if !self.is_number(a) {
+                return Err(NumericError::NotANumber {
+                    got: "non-numeric".into(),
+                });
+            }
+            // A complex number by a real one is divided part by part.
+            if let Some((real, imag)) = self.get_complex(a)
+                && !self.is_complex(b)
+            {
+                let part = |part| self.numeric_div(self.apply_contagion_tagged(part, inexact), b);
+                return Ok(self.simplify_complex_tagged(part(real)?, part(imag)?));
+            }
+
             // The one case with no value to return. Everything below has an
             // inexact operand, so it has an f64 answer.
             if self.is_exact_number(a) && self.is_exact_number(b) {
@@ -1069,13 +1146,10 @@ impl Heap {
                 return Ok(self.alloc_result(x / y));
             }
 
-            // A complex operand has no single f64. It cannot fall through
-            // either: `div_impl`'s complex path divides by the exact zero it
-            // computes for the denominator, which panics in `BigRational`.
+            // `b` is the complex number `0.0+0.0i`, which has no single f64.
             return Ok(self.alloc_real(f64::INFINITY));
         }
 
-        let inexact = self.is_inexact_number(a) || self.is_inexact_number(b);
         let result = self.div_impl(a, b)?;
         Ok(self.apply_contagion_tagged(result, inexact))
     }
@@ -1448,7 +1522,8 @@ impl Heap {
             }
             let r = self.numeric_to_f64(real)?;
             let i = self.numeric_to_f64(imag)?;
-            return Ok(self.alloc_result((r * r + i * i).sqrt()));
+            // The squares may overflow, or be 0, where the root does not.
+            return Ok(self.alloc_result(r.hypot(i)));
         }
 
         if self.is_exact_number(a) {
@@ -1480,11 +1555,6 @@ impl Heap {
         real: TaggedValue,
         imag: TaggedValue,
     ) -> Result<TaggedValue, NumericError> {
-        // If imag is fixnum 0, return real directly
-        if imag.is_fixnum() && imag.as_fixnum_unchecked() == 0 {
-            return Ok(real);
-        }
-
         // Reject complex components
         if self.get_complex(real).is_some() {
             return Err(NumericError::NotReal {
@@ -1544,16 +1614,7 @@ impl Heap {
 
         let r = self.numeric_to_f64(magnitude)?;
         let theta = self.numeric_to_f64(angle)?;
-        let real = r * theta.cos();
-        let imag = r * theta.sin();
-
-        if imag.abs() < 1e-15 {
-            Ok(self.alloc_result(real))
-        } else {
-            let rv = self.alloc_result(real);
-            let iv = self.alloc_result(imag);
-            Ok(self.alloc_complex(rv, iv))
-        }
+        Ok(self.complex64_to_tagged(Complex64::new(r * theta.cos(), r * theta.sin())))
     }
 
     // =========================================================================
@@ -1685,8 +1746,9 @@ impl Heap {
         for arg in &args[1..] {
             let bi = self.extract_bigint(*arg)?.abs();
             if result.is_zero() || bi.is_zero() {
-                let tv = TaggedValue::fixnum(0);
-                return Ok(self.apply_contagion_tagged(tv, inexact));
+                // The answer, but the rest have to be integers too (#1320).
+                result = BigInt::zero();
+                continue;
             }
             let g = gcd_bigint(&result, &bi);
             result = (&result / &g) * &bi;
@@ -1777,20 +1839,15 @@ impl Heap {
             return Ok(TaggedValue::fixnum(x.max(y)));
         }
 
-        // NaN propagation
-        if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
-            return Ok(self.alloc_real(f64::NAN));
-        }
-
-        // Complex can't be compared
-        if self.get_complex(a).is_some() || self.get_complex(b).is_some() {
-            return Err(NumericError::NotReal {
-                got: "complex".into(),
-            });
-        }
-
+        // The comparison refuses what is no real number, beside a NaN too,
+        // and a NaN is the answer whichever of the two it is (#1320).
+        let greater = self.numeric_gt(a, b)?;
         let inexact = self.is_inexact_number(a) || self.is_inexact_number(b);
-        let result = if self.numeric_gt(a, b)? { a } else { b };
+        let result = if greater || self.is_numeric_nan(a) {
+            a
+        } else {
+            b
+        };
         Ok(self.apply_contagion_tagged(result, inexact))
     }
 
@@ -1802,24 +1859,32 @@ impl Heap {
             return Ok(TaggedValue::fixnum(x.min(y)));
         }
 
-        if self.is_numeric_nan(a) || self.is_numeric_nan(b) {
-            return Ok(self.alloc_real(f64::NAN));
-        }
-
-        if self.get_complex(a).is_some() || self.get_complex(b).is_some() {
-            return Err(NumericError::NotReal {
-                got: "complex".into(),
-            });
-        }
-
+        // As in `numeric_max`.
+        let less = self.numeric_lt(a, b)?;
         let inexact = self.is_inexact_number(a) || self.is_inexact_number(b);
-        let result = if self.numeric_lt(a, b)? { a } else { b };
+        let result = if less || self.is_numeric_nan(a) { a } else { b };
         Ok(self.apply_contagion_tagged(result, inexact))
     }
 
     // =========================================================================
     // Transcendental Operations
     // =========================================================================
+
+    /// The number `tv` as m·2ᵏ, with |m| between 1/2 and 4 and `k` even,
+    /// where it is exact and `x`, the flonum nearest to it, is an infinity or
+    /// so small that it lacks digits (#1337); `None` for any other number.
+    #[inline]
+    fn beyond_flonums(&self, tv: TaggedValue, x: f64) -> Option<(f64, i64)> {
+        if (f64::MIN_POSITIVE..=f64::MAX).contains(&x.abs())
+            || tv.is_fixnum()
+            || !self.is_exact_number(tv)
+        {
+            return None;
+        }
+        self.to_bigrational(tv)
+            .ok()
+            .map(|x| mantissa_and_exponent(&x))
+    }
 
     /// Square root
     pub fn numeric_sqrt(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
@@ -1845,16 +1910,33 @@ impl Heap {
                 return Ok(self.alloc_complex(rv, iv));
             }
             let c = Complex64::new(re_in, im_in);
-            return Ok(self.complex64_to_tagged(c.sqrt()));
+            return Ok(self.complex64_to_tagged(if im_in == 0.0 {
+                c.sqrt()
+            } else {
+                complex_sqrt(c)
+            }));
         }
 
+        // The sign of `a`, and the root of its magnitude.
         let x = self.numeric_to_f64(a)?;
+        let (x, root) = match self.beyond_flonums(a, x) {
+            // In two steps: 2^(k/2) alone may be out of range where the root
+            // is not.
+            Some((m, k)) => {
+                let half = k / 2;
+                let first = half / 2;
+                let root = m.abs().sqrt() * (first as f64).exp2();
+                (m, root * ((half - first) as f64).exp2())
+            }
+            // `-0.0` is its own root.
+            None => (x, if x < 0.0 { -x } else { x }.sqrt()),
+        };
         if x >= 0.0 {
-            Ok(self.alloc_real(x.sqrt()))
+            Ok(self.alloc_real(root))
         } else if x < 0.0 {
             // A negative real's principal root has a known exact zero real
             // component, as Chibi returns and imaginary literals read (#418).
-            let iv = self.alloc_real((-x).sqrt());
+            let iv = self.alloc_real(root);
             Ok(self.alloc_complex(TaggedValue::fixnum(0), iv))
         } else {
             // A NaN, which is in neither range. It is a real number (R7RS
@@ -1893,7 +1975,7 @@ impl Heap {
         }
 
         // Special case: 1^anything = 1
-        if base.is_fixnum() && base.as_fixnum_unchecked() == 1 {
+        if base.is_fixnum() && base.as_fixnum_unchecked() == 1 && self.is_number(power) {
             let one = TaggedValue::fixnum(1);
             return Ok(self.apply_contagion_tagged(one, inexact));
         }
@@ -1912,16 +1994,26 @@ impl Heap {
             };
         }
 
-        // Exact base with exact integer exponent → exact result. An exponent
-        // past a `u32`, whose power no memory holds, goes through floating
-        // point, as one past an `i64` does.
-        if self.is_exact_number(base)
-            && self.is_exact_number(power)
-            && let Some(exp_int) = self.exponent_as_integer_tv(power)
-            && let Ok(exp) = u32::try_from(exp_int.unsigned_abs())
-        {
+        // Exact base with exact integer exponent → exact result, or an error
+        // where that is too long to have: an infinity would be no answer, and
+        // the wrong type where the program counts on an integer (#1393).
+        if self.is_number(base) && !self.is_inexact_number(base) && self.is_integer(power) {
+            let exp = if power.is_fixnum()
+                && let Ok(exp) = u32::try_from(power.as_fixnum_unchecked().unsigned_abs())
+            {
+                exp
+            } else if let Some((real, imag)) = self.get_complex(base)
+                && real == TaggedValue::fixnum(0)
+                && [1, -1].map(TaggedValue::fixnum).contains(&imag)
+            {
+                // The powers of i and -i go round in a circle.
+                let power = self.extract_bigint(power)?;
+                u32::from(power.magnitude().bit(0)) + 2 * u32::from(power.magnitude().bit(1))
+            } else {
+                return Err(NumericError::TooLarge);
+            };
             let positive = self.exact_integer_power(base, exp)?;
-            if exp_int >= 0 {
+            if self.numeric_ge(power, TaggedValue::fixnum(0))? {
                 return Ok(positive);
             }
             // Negative integer exponent: 1/base^|exp|
@@ -1962,7 +2054,17 @@ impl Heap {
         }
     }
 
-    /// Compute exact integer power: base^exp where exp is non-negative
+    /// How many bits the longest integer in the exact number `tv` has.
+    fn longest_part(&self, tv: TaggedValue) -> Result<u64, NumericError> {
+        if let Some((real, imag)) = self.get_complex(tv) {
+            return Ok(self.longest_part(real)?.max(self.longest_part(imag)?));
+        }
+        let x = self.to_bigrational(tv)?;
+        Ok(x.numer().bits().max(x.denom().bits()))
+    }
+
+    /// Compute exact integer power: base^exp where exp is non-negative and
+    /// base an exact number, neither 0 nor 1 nor -1
     fn exact_integer_power(
         &self,
         base: TaggedValue,
@@ -1975,33 +2077,40 @@ impl Heap {
             return Ok(base);
         }
 
-        if base.is_fixnum() {
-            let b = base.as_fixnum_unchecked();
-            if let Some(result) = checked_pow_i64(b, u64::from(exp)) {
-                if TaggedValue::fits_fixnum(result) {
-                    return Ok(TaggedValue::fixnum(result));
+        if base.is_fixnum()
+            && let Some(result) = checked_pow_i64(base.as_fixnum_unchecked(), u64::from(exp))
+        {
+            return Ok(self.i64_to_tagged(result));
+        }
+
+        // A number of n bits is at least 2^(n-1).
+        if (self.longest_part(base)? - 1).saturating_mul(u64::from(exp)) >= LONGEST_POWER {
+            return Err(NumericError::TooLarge);
+        }
+        if self.is_complex(base) {
+            let mut power = TaggedValue::fixnum(1);
+            let mut square = base;
+            for bit in 0..=exp.ilog2() {
+                if bit > 0 {
+                    square = self.mul_impl(square, square)?;
                 }
-                return Ok(self.alloc_bigint(BigInt::from(result)));
+                if exp >> bit & 1 == 1 {
+                    power = self.mul_impl(power, square)?;
+                }
             }
-            let big = BigInt::from(b).pow(exp);
-            return Ok(self.bigint_to_tagged(big));
+            return Ok(power);
         }
 
         let data = self.extract_num_data(base)?;
         match data {
-            NumData::BigInt(n) => {
-                let result = n.pow(exp);
-                Ok(self.bigint_to_tagged(result))
-            }
+            NumData::Fixnum(n) => Ok(self.bigint_to_tagged(BigInt::from(n).pow(exp))),
+            NumData::BigInt(n) => Ok(self.bigint_to_tagged(n.pow(exp))),
             NumData::Rational(r) => {
                 let numer = r.numer().pow(exp);
                 let denom = r.denom().pow(exp);
                 Ok(self.rational_to_tagged(BigRational::new(numer, denom)))
             }
-            _ => {
-                let f = self.numeric_to_f64(base)?;
-                Ok(self.alloc_result(f.powi(exp as i32)))
-            }
+            NumData::Real(_) => unreachable!("the power of an exact number"),
         }
     }
 
@@ -2035,39 +2144,48 @@ impl Heap {
         Ok(self.alloc_result(x.tan()))
     }
 
+    /// The real and the imaginary part of a number, as flonums.
+    fn f64_parts(&self, a: TaggedValue) -> Result<(f64, f64), NumericError> {
+        let (real, imag) = self.get_complex(a).unwrap_or((a, TaggedValue::fixnum(0)));
+        Ok((self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?))
+    }
+
     /// Arc sine (returns complex for |x| > 1)
     pub fn numeric_asin(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        if let Some((real, imag)) = self.get_complex(a) {
-            let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
-            return Ok(self.complex64_to_tagged(c.asin()));
+        let (x, y) = self.f64_parts(a)?;
+        if y != 0.0 {
+            return Ok(self.complex64_to_tagged(complex_asin(Complex64::new(x, y))));
         }
-        let x = self.numeric_to_f64(a)?;
         if x.abs() <= 1.0 {
             Ok(self.alloc_result(x.asin()))
         } else if x.abs() > 1.0 {
-            let c = Complex64::new(x, 0.0);
-            Ok(self.complex64_to_tagged(c.asin()))
+            // The side of the branch cut that R7RS §6.2.6's formula is on.
+            let c = Complex64::new(FRAC_PI_2, -acosh(x.abs()));
+            Ok(self.complex64_to_tagged(if x > 0.0 { c } else { -c }))
         } else {
             // A NaN, as in `numeric_sqrt`.
-            Ok(a)
+            Ok(self.alloc_real(x))
         }
     }
 
     /// Arc cosine (returns complex for |x| > 1)
     pub fn numeric_acos(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
-        if let Some((real, imag)) = self.get_complex(a) {
-            let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
-            return Ok(self.complex64_to_tagged(c.acos()));
+        let (x, y) = self.f64_parts(a)?;
+        if y != 0.0 {
+            return Ok(self.complex64_to_tagged(complex_acos(Complex64::new(x, y))));
         }
-        let x = self.numeric_to_f64(a)?;
         if x.abs() <= 1.0 {
             Ok(self.alloc_result(x.acos()))
         } else if x.abs() > 1.0 {
-            let c = Complex64::new(x, 0.0);
-            Ok(self.complex64_to_tagged(c.acos()))
+            // π/2 less the arc sine.
+            Ok(self.complex64_to_tagged(if x > 0.0 {
+                Complex64::new(0.0, acosh(x))
+            } else {
+                Complex64::new(PI, -acosh(-x))
+            }))
         } else {
             // A NaN, as in `numeric_sqrt`.
-            Ok(a)
+            Ok(self.alloc_real(x))
         }
     }
 
@@ -2075,7 +2193,7 @@ impl Heap {
     pub fn numeric_atan(&self, a: TaggedValue) -> Result<TaggedValue, NumericError> {
         if let Some((real, imag)) = self.get_complex(a) {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
-            return Ok(self.complex64_to_tagged(c.atan()));
+            return Ok(self.complex64_to_tagged(complex_atan(c)));
         }
         let x = self.numeric_to_f64(a)?;
         Ok(self.alloc_result(x.atan()))
@@ -2108,15 +2226,17 @@ impl Heap {
             let c = Complex64::new(self.numeric_to_f64(real)?, self.numeric_to_f64(imag)?);
             return Ok(self.complex64_to_tagged(c.ln()));
         }
+        // The sign of `a`, and the logarithm of its magnitude: -∞ for 0.
         let x = self.numeric_to_f64(a)?;
-        if x > 0.0 {
-            Ok(self.alloc_real(x.ln()))
-        } else if x == 0.0 {
-            Ok(self.alloc_real(f64::NEG_INFINITY))
+        let (x, log) = match self.beyond_flonums(a, x) {
+            Some((m, k)) => (m, m.abs().ln() + k as f64 * LN_2),
+            None => (x, x.abs().ln()),
+        };
+        if x >= 0.0 {
+            Ok(self.alloc_real(log))
         } else if x < 0.0 {
             // Negative: log(x) = log(|x|) + πi
-            let c = Complex64::new(x, 0.0);
-            Ok(self.complex64_to_tagged(c.ln()))
+            Ok(self.complex64_to_tagged(Complex64::new(log, PI)))
         } else {
             // A NaN, as in `numeric_sqrt`.
             Ok(a)
@@ -2328,6 +2448,13 @@ mod tests {
             assert_eq!(heap.lcm_many(&args).unwrap(), TaggedValue::fixnum(lcm));
             assert_eq!(heap.gcd_many(&args).unwrap(), TaggedValue::fixnum(gcd));
         }
+        // After a zero too, and past a second one (#1320).
+        let [zero, half] = [0.0, 0.5].map(|f| heap.alloc_real(f));
+        let zeros = heap.lcm_many(&[zero, TaggedValue::fixnum(0), zero]);
+        assert_eq!(heap.get_real(zeros.unwrap()), Some(0.0));
+        for wrong in [half, TaggedValue::NULL] {
+            assert!(heap.lcm_many(&[TaggedValue::fixnum(0), wrong]).is_err());
+        }
     }
 
     /// `gcd` and `lcm` of one argument are its magnitude, a bignum's and a
@@ -2350,8 +2477,8 @@ mod tests {
     }
 
     /// An exact 0, 1 or -1 to an integer past a `u32`, or past an `i64`, is
-    /// exact, and another number's power there no truncated exponent's
-    /// (#1197).
+    /// exact, and another number's power there is refused, not a truncated
+    /// exponent's (#1197) or an infinity (#1393).
     #[test]
     fn a_power_reads_its_whole_exponent() {
         let heap = Heap::new();
@@ -2376,12 +2503,24 @@ mod tests {
             }
         }
         for exponent in [1i64 << 32, (1 << 32) + 1, 1 << 59] {
-            for (exponent, expected) in [(exponent, f64::INFINITY), (-exponent, 0.0)] {
-                let power = TaggedValue::fixnum(exponent);
-                let answer = heap.numeric_expt(TaggedValue::fixnum(2), power).unwrap();
-                assert_eq!(heap.get_real(answer), Some(expected), "(expt 2 {exponent})");
+            for power in [exponent, -exponent].map(TaggedValue::fixnum) {
+                let answer = heap.numeric_expt(TaggedValue::fixnum(2), power);
+                assert_eq!(answer, Err(NumericError::TooLarge), "(expt 2 {exponent})");
             }
         }
+        // The powers of i go round, however large the exponent.
+        let i = heap.alloc_complex(TaggedValue::fixnum(0), TaggedValue::fixnum(1));
+        for (exponent, expected) in [(0i64, 1), (2, -1), (1 << 40, 1), ((1 << 40) + 2, -1)] {
+            for power in [exponent, -exponent].map(TaggedValue::fixnum) {
+                let answer = heap.numeric_expt(i, power).unwrap();
+                assert_eq!(answer, TaggedValue::fixnum(expected), "(expt i {exponent})");
+            }
+        }
+        // By the length of the power, not by the exponent alone.
+        let long = heap.bigint_to_tagged(BigInt::one() << 1000);
+        let answer = heap.numeric_expt(long, TaggedValue::fixnum(1 << 23));
+        assert_eq!(answer, Err(NumericError::TooLarge));
+        assert!(heap.numeric_expt(long, TaggedValue::fixnum(8)).is_ok());
     }
 
     /// The ordering predicates put a flonum among the exact numbers where it

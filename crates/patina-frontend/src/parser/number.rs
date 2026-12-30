@@ -495,6 +495,13 @@ impl Number<'_> {
                     None if self.exactness == Some(false) => cx.alloc_real(0.0),
                     None => Value::fixnum(0),
                 };
+                // An exact zero as it is written, before #i coerces it: #i1+0i
+                // is the real number 1.0, as #i1@0 is below (#1365).
+                let written =
+                    imag.convert(cx, self.radix, self.exactness.filter(|exact| *exact))?;
+                if cx.is_exact_zero(written) {
+                    return Ok(re);
+                }
                 let im = part(imag, cx)?;
                 Ok(cx.alloc_complex(re, im))
             }
