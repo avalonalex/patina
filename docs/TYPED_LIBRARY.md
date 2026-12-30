@@ -3989,7 +3989,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 142 of them. Each entry weakens the checker in one
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 146 of them. Each entry weakens the checker in one
 place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
 weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
@@ -4008,7 +4008,7 @@ away, and see that something breaks. A rule for which nothing breaks is either n
 it.
 
 But who says that no rule has been forgotten? A small program does. It looks for all the places in the
-checker where it can say no. There are 292. Then it compares them with
+checker where it can say no. There are 293. Then it compares them with
 [a list](../scripts/typed/refusals.txt), where each has a line that says why it is needed: a test that notices if it
 is gone, an entry of the gallery, two systems that do different things there, or a search that would take too long.
 Whoever writes a new rule, or removes one, has to change this list too, or the tests of Patina fail.
@@ -4434,7 +4434,6 @@ program for most of them, which is accepted and fails:
 | A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. If one thing was imported twice, as `stop` and under another name, then the other name fits too. The checker sees two names, and takes another rule than the one that is used |
 | The types of standard procedures leave something open | `(exact +inf.0)`: a number that is not finite has no exact one. [Chapter 19](#what-the-types-of-standard-scheme-leave-open) has the list |
 | Ports and bytes | `(read-char (open-output-string))`: the type is `Port`, and does not say in which direction it goes, or that it is still open. `(utf8->string (bytevector 255))`: these bytes are no text |
-| A macro writes a `typed` form around a piece of the program | if a variable of the macro and one of the program have the same name, the form cannot see that they are two, unless one of them is a name of standard Scheme |
 | A system has an answer of its own | `(log +nan.0)` is an error in Gauche, and a number elsewhere. The ones that are known stand below |
 | A promise is a pair | in chibi, and `force` writes into it. So a program that looks into a promise as if it was a pair can find something else there after `force` |
 
@@ -5354,6 +5353,7 @@ The first is what the program says, and the second what the macro has made of it
 | `a macro that comes from a macro mentions a and where it is used there is another a that Gauche takes for it` | a template has `(let ((a 1)) (define-syntax t (syntax-rules () ((_) a))) (let ((a 2)) (t)))` in it. The `a` that `t` mentions is the first one, and Gauche takes the second | another name for one of the two |
 | `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
 | `a macro has a A of its own in this type, and gets another one` | the template has `(All (A) (-> A t))`, and `A` comes in for `t`. In `syntax-rules` nobody knows that types have letters. So the two would become one | another letter in the macro |
+| `a macro has written this form, and x stands for two variables in it` | the macro has a whole `(typed ...)` in its template, with an `x`, and an `x` from outside comes in too. One of them is defined there, or used, or believed ([how `typed` is made](#how-typed-is-made)) | another name in the macro |
 | `macros make more and more of this, and it does not seem to come to an end` | what the macro makes has a use of the same macro in it, and so on. Or it doubles its argument each time | is there a rule in which it stops? |
 
 **About names, and what comes first:**
@@ -5462,10 +5462,10 @@ order the files are easiest to read:
 | `steady.scm` | 484 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
-| `macros.scm`, `expand.scm` | 849 | what a macro stands for | [here](#what-a-macro-stands-for) |
+| `macros.scm`, `expand.scm` | 852 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 576 | how each form is written; what standard Scheme has; `check-forms` | 19 |
-| `islands.scm`, `standard.scm` | 271 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 470 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `islands.scm`, `standard.scm`, `marks.sld` | 317 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
+| `known.scm` | 512 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 263 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 616 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |
@@ -5527,20 +5527,21 @@ there, as in `(define commands (list (cons "help" help)))`. Then it counts as me
 
 ### How `typed` is made
 
-`typed` is written with `syntax-rules`, and so it runs on every Scheme. This is its heart:
+`typed` is written with `syntax-rules`, all but one small part of it, and so it runs on every Scheme. This is its heart:
 
 ```scheme lib/patina/typed/islands.scm
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
     ((_ (x ...) #f form ...)
-     (look-first '(form ...) (meanings-in (form ...)) (list (value-named x x) ...)
-                 (values-named value-named form ...) #f))
+     (look-first '(form ...) (marks-in ((x ...) form ...)) (meanings-in (form ...))
+                 (list (value-named x x) ...) (values-named value-named form ...) #f))
 ```
 
 `look-first` is a procedure, and it calls the checker. It cannot see the program. So the macro hands it everything
-that it has to know, and for that it writes the same forms down three times:
+that it has to know, and for that it writes the same forms down four times:
 
 * `'(form ...)` is quoted. That is data, lists and symbols, and this is what the checker reads.
+* `(marks-in ((x ...) form ...))` says which names in it are the same. More about that below.
 * `(meanings-in (form ...))` goes through the text and asks for each name in it whether it means here what it means in
   standard Scheme, in the way of `standard-upcase?` in [chapter 16](#from-one-typed-to-another). The checker learns,
   for example, that `string-length` is the standard one, and that `size` is none of them. This is asked when the
@@ -5551,7 +5552,7 @@ that it has to know, and for that it writes the same forms down three times:
   later, and gets what the variable holds then. This is how `use` finds things by their values, and `(value-named x
   x)` makes such a pair for each name that is used.
 
-If the answer is yes, the forms stand there a fourth time, as they are, and run. The type lines are among them. But
+If the answer is yes, the forms stand there once more, as they are, and run. The type lines are among them. But
 `:` is a macro too, and it stands for nothing. What runs is what would run without `typed`, and that is what it means
 that types are **erased**. No type is there any more when the program runs, and nobody looks at one.
 
@@ -5565,6 +5566,42 @@ Two things make it longer than it looks here. `(lambda () if)` is an error, so t
 no variables. And a definition may not stand everywhere. If the forms define something, then in some systems the check
 in front of them has to be a definition as well. So it is `(define-values (typed:run) (checked ...))`, and since a
 macro has brought in the name `typed:run`, nobody else can see it.
+
+Why does it have to be said which names are the same? They are written alike! But perhaps a macro has written them:
+
+```scheme
+(define x "text")
+(define-syntax define-adder
+  (syntax-rules ()
+    ((_ name e) (typed (: name (-> Integer Integer)) (define (name x) (+ x e))))))
+(begin
+  (define-adder add-size (let ((x "abc")) (string-length x)))
+  (add-size 1))
+(define-adder add x)
+```
+```text
+4
+add: in (+ x x)
+   I do not know x - it is no variable here
+   if it comes from a library, say what it takes and gives: (believe x (-> ...))
+```
+
+In `(+ x x)` the first `x` is the parameter from the template, and the second one is the text. The procedure would add
+a text to a number. But a quoted name is only a symbol, and then both are one. Until
+[#1434](https://github.com/avalonalex/patina/issues/1434) the checker took both for the parameter, and accepted this.
+Now `marks-in` gives it the same forms once more, with a number in place of each name that comes from a template. Two
+names with different numbers are two, and the checker treats them as it treats names from macros in the text
+([below](#what-a-macro-stands-for)). So `add-size` is right, and `add` is not.
+
+It says no more than it has to: a name that the form takes from outside, with `use` or `believe`, can come from the
+template and from the program, and mean one thing. For that `marks-in` also says which of these names mean the same
+outside. If they do not, or if the form defines such a name for everybody, then no other form could say which of the
+two it means, and the checker refuses the form.
+
+`syntax-rules` could find all this out, by comparing each name with all others. For a form with 2,000 names that takes
+chibi 7 seconds. So [`marks.sld`](../lib/patina/typed/marks.sld) is the one place in this library where each system has
+its own way: a word of its own in Patina, and in chibi and Gauche the macros that they have besides `syntax-rules`. In
+any other system `marks-in` finds nothing, and there two such names are taken for one.
 
 With `(export name ...)` the forms go into a body, and what comes out of it is guarded:
 
@@ -5664,8 +5701,8 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 144 right uses and 97 wrong ones |
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
-| weakened checkers | 142 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 292 | the same |
+| weakened checkers | 146 | [chapter 17](#a-program-for-every-rule) |
+| places that say no, each with its reason | 293 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 

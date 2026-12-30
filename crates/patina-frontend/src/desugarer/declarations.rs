@@ -171,12 +171,8 @@ impl Desugarer<'_> {
             .as_ref()
             .map(|env| self.expansion_env(env, cx));
         let depth = self.open_forms.borrow().depth();
-        let names = FormRelinks {
-            early: &self.early,
-            literals: cx.literals,
-        };
-        let relinked: Option<&dyn patina_macros::RelinkedNames> =
-            self.early.any_relinked.get().then_some(&names);
+        let names = self.form_relinks(cx);
+        let use_site = self.site(&use_env, &names);
         patina_macros::macro_expander::expand_macro_at_sites(
             mac,
             form,
@@ -184,22 +180,40 @@ impl Desugarer<'_> {
             definition_env.as_ref().map(|env| patina_macros::Site {
                 env,
                 scopes: &compiled.definition_scopes,
-                relinked,
+                relinked: use_site.relinked,
             }),
-            Some(patina_macros::Site {
-                env: &use_env,
-                scopes: &self.current_scopes,
-                relinked,
-            }),
+            Some(use_site),
             depth,
             stamp,
         )
+    }
+
+    /// What this form relinked, for [`Self::site`].
+    pub(super) fn form_relinks<'a>(&'a self, cx: &FormCx<'a, '_>) -> FormRelinks<'a> {
+        FormRelinks {
+            early: &self.early,
+            literals: cx.literals,
+        }
+    }
+
+    /// The place this desugarer is at, as the literal matcher asks for it.
+    /// `env` is its expansion environment.
+    pub(super) fn site<'a>(
+        &'a self,
+        env: &'a Rc<Environment>,
+        names: &'a FormRelinks<'a>,
+    ) -> patina_macros::Site<'a> {
+        patina_macros::Site {
+            env,
+            scopes: &self.current_scopes,
+            relinked: self.early.any_relinked.get().then_some(names as _),
+        }
     }
 }
 
 /// A form's relinked names as the literal matcher asks for them (#837): the
 /// form's table, and the pool its links are entries of.
-struct FormRelinks<'a> {
+pub(super) struct FormRelinks<'a> {
     early: &'a EarlyBinding,
     literals: &'a LiteralPool,
 }

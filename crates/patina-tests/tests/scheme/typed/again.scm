@@ -714,6 +714,65 @@
       (with-helper from-macro)
       (typed (use from-macro) (from-macro)))))
 
+;; In what such a macro writes, two names can be written alike and be two variables: one is from the
+;; template, and one from whoever uses the macro.
+(define-syntax says-in
+  (syntax-rules ()
+    ((_ (line ...) form)
+     (test-equal (as-text 'form) '("typed: this program is refused, and was not run" line ...) (run 'form)))))
+(test-group "one name and two variables, and a macro has written the form (#1434)"
+  (gives 1
+    (begin
+      (define hidden "text")
+      (define (doubled-34 n) (* 2 n))
+      (define-syntax with-hidden
+        (syntax-rules () ((_ name e) (typed (define hidden 1) (: name Integer) (define name (+ hidden e))))))
+      (define-syntax with-parameter
+        (syntax-rules () ((_ name e) (typed (: name (-> Integer Integer)) (define (name arg) (+ arg e))))))
+      (define-syntax with-variable
+        (syntax-rules () ((_ name e) (typed (define name (let ((tmp 1)) (+ tmp e)))))))
+      (define-syntax with-use
+        (syntax-rules () ((_ name e) (typed (use used-34) (define name (+ (used-34) e))))))
+      (define-syntax with-belief
+        (syntax-rules ()
+          ((_ name d e) (typed (believe doubled-34 (-> Integer Integer)) d (define name (+ (doubled-34 1) e))))))
+      (define-syntax with-type
+        (syntax-rules ()
+          ((_ name low) (typed (: name (-> (n : Integer) (m : Integer where (< low m)) Integer)) (define (name n m) m)))))
+      (typed (: used-34 (-> Integer)) (define (used-34) 4))
+      1))
+  ;; what the form defines has to be one variable
+  (says-in ("in (define hidden 1)" "   a macro has written this form, and hidden stands for two variables in it"
+            "   give one of them another name")
+    (with-hidden sum-34 hidden))
+  ;; inside of a procedure they are told apart
+  (says-in ("add-34: in (+ arg arg)" "   I do not know arg - it is no variable here"
+            "   if it comes from a library, say what it takes and gives: (believe arg (-> ...))")
+    (with-parameter add-34 arg))
+  (gives 6 (begin (with-parameter add-34 (let ((arg "text")) (string-length arg))) (add-34 2)))
+  (says-in ("sum-34: in (+ tmp tmp)" "   I do not know tmp - it is no variable here"
+            "   if it comes from a library, say what it takes and gives: (believe tmp (-> ...))")
+    (with-variable sum-34 tmp))
+  (gives 5 (begin (with-variable sum-34 (let ((tmp "text")) (string-length tmp))) sum-34))
+  ;; what it uses or believes comes from outside, and there both can be one
+  (gives 8 (begin (with-use both-34 (used-34)) both-34))
+  (says-in ("in (use used-34)" "   a macro has written this form, and used-34 stands for two variables in it"
+            "   give one of them another name")
+    (let ((used-34 (lambda () "text"))) (with-use neither-34 (used-34)) neither-34))
+  (gives 6 (begin (with-belief believed-34 (define one-34 1) (doubled-34 2)) believed-34))
+  (says-in ("in (believe doubled-34 (-> Integer Integer))"
+            "   a macro has written this form, and doubled-34 stands for two variables in it"
+            "   give one of them another name"
+            "in (believe doubled-34 (-> Integer String))"
+            "   a macro has written this form, and doubled-34 stands for two variables in it"
+            "   give one of them another name")
+    (with-belief no-34 (believe doubled-34 (-> Integer String)) (string-length (doubled-34 2))))
+  ;; and a parameter in a type line is not the one of whoever gives the rest of the line
+  (gives 1 (begin (typed (: n Integer) (define n 5)) 1))
+  (says-in ("in (: between (-> (n : Integer) (m : Integer where (< n m)) Integer))"
+            "   a macro has a n of its own in this type, and gets another one: call it something else")
+    (with-type between n)))
+
 (test-group "a guard: what uses it has the procedure behind it"
   (fine (export doubled) (: doubled (-> Integer Integer)) (define (doubled n) (* 2 n)))
   (gives 8 (typed (use doubled) (: four-times (-> Integer Integer))

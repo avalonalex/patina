@@ -295,6 +295,15 @@ pub struct Site<'a> {
     pub relinked: Option<&'a dyn RelinkedNames>,
 }
 
+impl Site<'_> {
+    /// Whether the identifiers `a` and `b`, one of which can be a symbol,
+    /// have one binding at this site, or have one name and none: the
+    /// comparison of a literal with an input, both of them read here.
+    pub fn have_one_binding<'gc>(self, a: Value<'gc>, b: Value<'gc>, cx: &Cx<'gc>) -> bool {
+        matcher::matches_literal(a, b, cx, Some(self), Some(self), None)
+    }
+}
+
 /// What one expansion produced, in the context it was expanded in.
 pub struct MacroExpansion<'gc> {
     /// The expanded form.

@@ -445,8 +445,8 @@ fn test_library_can_export_core_syntax() {
 ///
 /// The library imports `(patina internal syntax)` rather than `(scheme base)`
 /// because that is the one that exports the whole set: R7RS keeps `import` out
-/// of `(scheme base)`, the two `splicing-` forms are SRFI 188's, and `expand`
-/// and `%identifier-position` are Patina's own.
+/// of `(scheme base)`, the two `splicing-` forms are SRFI 188's, and `expand`,
+/// `%identifier-position` and `%identifier-marks` are Patina's own.
 ///
 /// There is no list to pin any more. `build_library` treats a keyword like any
 /// other name, so what this checks is that the marker really is a binding the

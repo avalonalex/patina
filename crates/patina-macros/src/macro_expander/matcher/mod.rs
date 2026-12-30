@@ -19,6 +19,7 @@ mod list_match;
 mod literal;
 
 pub use error::MatchError;
+pub(crate) use literal::matches_literal;
 
 use crate::macro_expander::utils::pattern_to_string_with_names;
 use crate::macro_expander::{Pattern, Site};

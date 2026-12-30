@@ -75,6 +75,14 @@
         (if (not (eq? (spelled x) (without-number (spelled x))))
             (wrong "a name that ends in a space and a number is for the checker itself"))
         (set-frame-asked! f (cons x (frame-asked f))))))
+;; The names that stand for two variables in this form, see `told-apart` in known.scm.  A definition at the top,
+;; or a (use x), is known to others by its name, so there it has to be one.
+(define two-in-one '())
+(define one-outside '())
+(define (not-two! x from-outside?)
+  (if (and (memq (spelled x) two-in-one) (not (and from-outside? (memq (spelled x) one-outside))))
+      (wrong (list "a macro has written this form, and" (code x) "stands for two variables in it")
+             "give one of them another name")))
 ;; Something is defined here: x is the macro m, or if that is #f a variable.
 (define (define! x m env)
   (let* ((f (car env)) (global? (and (null? (cdr env)) (symbol? x)))
@@ -94,6 +102,7 @@
     (if (and m (alias? x) (not of-this-form?) (names-macro? x env))
         (wrong (list "outside there is a macro" (code x) "too, and with both of them the systems do"
                      "not agree: give this one another name")))
+    (if (null? (cdr env)) (not-two! x (eq? 'believe (head (place) env))))
     (if global? (cond ((assq x reserved) => (lambda (l) (set! called '()) (wrong (cdr l))))))
     (if (and (memq x (frame-asked f)) (or m (not global?)))
         (wrong (list (code x) "is used before this, and there it is something else")))
@@ -402,6 +411,7 @@
   (define (procedure ts bound)          ; each parameter can be mentioned by all that is after it
     (if (not (pair? ts)) (as-data ts)
         (let ((new (type-with bound (car ts) env)))
+          (if (item? (car ts)) (own-letters! (list (caar ts)) (cdr ts)))
           (cons new (procedure (cdr ts) (if (item? (car ts)) (cons (spelled (caar ts)) bound) bound))))))
   (cond ((and (pair? t) (eq? 'quote (spelled (car t)))) (as-data t))
         ((and (pair? t) (eq? 'All (spelled (car t))) (pair? (cdr t)))
@@ -451,7 +461,7 @@
 (define words-in-types '(U List Values -> case-> All * : / where))
 (define (own-letters! letters t)        ; the A of a template is not the A that somebody gives it
   (for-each (lambda (x)
-              (if (mixed-up? (cons x (written-names t)))
+              (if (any? (lambda (y) (and (eq? (spelled x) (spelled y)) (not (eq? x y)))) (written-names t))
                   (wrong (list "a macro has a" (code x) "of its own in this type, and gets another"
                                "one: call it something else"))))
             (names-of letters)))
@@ -592,7 +602,7 @@
                  (set! reserved (filter (lambda (r) (not (eq? x (car r)))) reserved)))
              (define! x (and (assq (spelled x) standard-procedures) (own-name x)) env)
              (set! believed-behind (cons (just-defined x env) believed-behind))
-             (if (and (null? (uses)) (alias? (car (place)))) (set! believed-here (cons x believed-here)))
+             (if (and (null? (uses)) (null? two-in-one) (alias? (car (place)))) (set! believed-here (cons x believed-here)))
              (lambda ()
                (let ((new (list 'believe (as-variable x env) (as-type (second l) env))))
                  (if (null? (cddr l)) new
