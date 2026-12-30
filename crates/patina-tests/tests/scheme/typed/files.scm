@@ -163,6 +163,19 @@
      "   (a) was refused, so nobody looks at what imports it"
      "main.scm: refused, 1 complaint"))
 
+(test-group "two tests of a library that no type asks for"                       ; #1548
+  (refused "their answers are two" ("main.scm")
+     (("a.sld" "(define-library (a) (export small? tiny?) (import (scheme base) (patina typed notation))"
+       "  (begin (: small? (-> Integer Boolean)) (define (small? n) (< n 3))"
+       "         (: tiny? (-> Integer Boolean)) (define (tiny? n) (< n 1))))")
+      ("main.scm" "(import (scheme base) (a) (patina typed notation))"
+       "(: f (-> Integer Integer))"
+       "(define (f n) (if (small? n) (if (tiny? n) 1 (car '())) 0))"))
+     "a.sld (a): accepted; 2 procedures with type lines"
+     "main.scm:3:46: f: in (car '())"
+     "   '() has to be (Pairof Any Any)"
+     "main.scm: refused, 1 complaint; 1 procedure with a type line"))
+
 (test-group "what a library lets others see"
   (refused "no type line" ("main.scm")
      (("a.sld" "(define-library (a) (export f) (import (scheme base) (patina typed notation))"

@@ -3995,7 +3995,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 151 of them. Each entry weakens the checker in one
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 152 of them. Each entry weakens the checker in one
 place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
 weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
@@ -4325,6 +4325,12 @@ From 70,000 kept programs, 55 of 111 weakened checkers were caught, a little les
 into one typed form, it was 51 of 69. Where it takes two forms, some files, or code from outside, it was 4 of 42. So
 the random programs are a good net inside of a form, and a poor one at its borders. There one still needs somebody who
 thinks. Of the holes that the attackers found, most were at the borders too.
+
+And nobody had seen the plainest one, which was at a border as well. Take two procedures that say yes or no from
+another form, and use both: `(if (small? n) (if (tiny? n) 1 (car '())) 0)`. The checker took them for one, as long as no
+type asked for either: after the yes of `small?` it was sure of the yes of `tiny?`
+([#1548](https://github.com/avalonalex/patina/issues/1548)). All programs that came near it, by hand or by machine, were
+about conditions in types, and so there was one in each of them. **Also try what your new part has nothing to do with.**
 
 And who tests the tests? A line that said "15 of 15 are caught" stood in the notes for this chapter for half a day. It
 was wrong. The random programs had failed for each of the fifteen, and they failed for the strong checker too, because
@@ -5466,7 +5472,7 @@ order the files are easiest to read:
 | `definitions.scm` | 385 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `kept.scm` | 262 | does the program keep a continuation, and what can happen twice then | 7 |
 | `records.scm` | 132 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 484 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `steady.scm` | 485 | which tests of a program may stand in types, and what their answers mean | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 881 | what a macro stands for | [here](#what-a-macro-stands-for) |
@@ -5711,7 +5717,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 144 right uses and 97 wrong ones |
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
-| weakened checkers | 151 | [chapter 17](#a-program-for-every-rule) |
+| weakened checkers | 152 | [chapter 17](#a-program-for-every-rule) |
 | places that say no, each with its reason | 294 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
