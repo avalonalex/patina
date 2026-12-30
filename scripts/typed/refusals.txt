@@ -373,6 +373,8 @@ known.scm: I see no typed form that has defined this
     gallery found-by-its-name
 known.scm: one typed form believes
     gallery two-beliefs
+known.scm: code that was checked before relies on what this test did: a
+    gallery what-a-callee-did
 known.scm: code that was checked before uses the
     gallery a-later-form
 known.scm: code that was checked before uses this, and this form does
@@ -383,8 +385,6 @@ known.scm: a typed form gives this variable other values, so it does no
     gallery believed-and-assigned-elsewhere
 known.scm: a typed form that has not come to its end defines
     gallery while-it-still-runs
-known.scm: a type of code that was checked before asks for this test, o
-    gallery what-a-macro-defines
 known.scm: (complain lines)
     unknown
 known.scm: cannot pass the border:

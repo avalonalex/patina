@@ -2558,12 +2558,13 @@ clear at every place of the program whether the test has been made, and it is ma
 ### What a yes means
 
 But the checker can also read. For `(least '(1 2 3))` it had to find out whether `(sorted? '(1 2 3))` is true. It
-looked at the text of `sorted?`, and followed it to the end of the list. A test in a type has to have a type line, as
-here. That says what one may ask it about, and that it answers with yes or no.
+took the text of `sorted?` and did what the program would do, down to the end of the list. A test in a type has to have
+a type line, as here. That says what one may ask it about, and that it answers with yes or no.
 
-A constant has an end. For a list that the checker does not know, it reads the text of `sorted?` once, and does not go
-into the `sorted?` that it finds there. So it learns what a yes means for `l`, and what it means for `(cdr l)` is
-another fact with the name `sorted?`:
+With a constant the text has an answer, and one can find it. (If that takes too long, some ten thousand steps, the
+checker gives up.) For a list that it does not know, it reads the text of `sorted?` once, and does not go into the
+`sorted?` that it finds there. So it learns what a yes means for `l`, and what it means for `(cdr l)` is another fact
+with the name `sorted?`:
 
 ```scheme
 (typed (use sorted?)
@@ -2613,6 +2614,27 @@ So `sort` gives a sorted list, whatever its argument. This was not tested, it wa
 goes through the list. With a loop that has a variable `(out '())` and goes on with
 `(loop (cdr l) (insert (car l) out))` it is accepted too. And who needs such a type often gives it a name:
 `(define-type Sorted (l : (Listof Integer) where (sorted? l)))`.
+
+A test can also help where no type mentions it. The digits here are good for the vector, because `digits?` has said so:
+
+```scheme
+(typed
+  (: digits? (-> (Listof Integer) Boolean))
+  (define (digits? l) (or (null? l) (and (<= 0 (car l) 9) (digits? (cdr l)))))
+  (: name-of-first (-> (Listof Integer) String))
+  (define (name-of-first l)
+    (if (and (pair? l) (digits? l))
+        (vector-ref (vector "zero" "one" "two" "three" "four" "five" "six" "seven" "eight" "nine") (car l))
+        "?"))
+  (name-of-first '(7 1)))
+```
+```text
+"seven"
+```
+
+The checker does not begin with this. It looks at the program without the texts of such tests first, and only if
+something is wrong then, it reads them and looks once more. There is a reason for this order: code that has relied on
+what a test says holds on to it, and nobody may define that test again.
 
 ### It has the type, and it is wrong
 
@@ -2676,9 +2698,9 @@ start: in (: start (-> (v : (Vectorof Boolean) where (full? v)) Integer))
 ```
 
 Somebody can write into `v` after the test. So a test in a type has to be *steady*: it only looks at what never
-changes, and it calls only procedures that are steady too. (`(eqv? a b)` will do, and so will `(eq? a 'left)`. But
-`(eq? a b)` may say yes and no about the same large number, and `(equal? a b)` looks into vectors and strings, which
-can change.) The checker finds this out by reading. (At a prompt you can define a procedure again. A test that calls
+changes, and it calls only procedures that are steady too. (`(eqv? a b)` will do, and so will `(eq? a 'left)`, or
+`(eq? a b)` for two symbols. But `(eq? a b)` may say yes and no about the same large number, and `(equal? a b)` looks
+into vectors and strings, which can change.) The checker finds this out by reading. (At a prompt you can define a procedure again. A test that calls
 it does something else from then on, and is steady no more. If a type has asked for the test before that, then the new
 definition is refused.)
 
@@ -3995,7 +4017,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 152 of them. Each entry weakens the checker in one
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 157 of them. Each entry weakens the checker in one
 place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
 weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
@@ -4805,7 +4827,8 @@ four of them is too large. As in a program, a test may need the ones before it: 
 
 And [your own tests](#12-your-own-tests-in-types) are possible, if they are made with `define` at the top of the
 program, have a type line with one arrow, and read nothing that changes ([chapter
-12](#which-tests-may-stand-in-a-type)). A test of another typed form comes in with `use`. The type that a
+12](#which-tests-may-stand-in-a-type)). In such a test `eq?`, `memq` and `assq` may also compare symbols that it gets,
+and `equal?`, `member` and `assoc` numbers and characters too. A test of another typed form comes in with `use`. The type that a
 [rule](#13-types-that-are-computed) computes cannot ask for your own tests, but the name of a type that does can stand
 in it.
 
@@ -5377,6 +5400,7 @@ The first is what the program says, and the second what the macro has made of it
 | `I see no typed form that has defined this f` | after `(use f)`: nothing that was checked has the value that `f` has here. It was defined without `typed`, or defined again | `typed` around its definition, or `(believe f type)` |
 | `code that was checked before relies on what this was: ...` | an earlier typed form uses this name, and with what you give it now that form would no longer be right | another name. Or, for a procedure, keep to the type that stands there |
 | `code that was checked before relies on what this did, and not only on its type` | the same, for a procedure without a type line. Its form has read its text | another name. And with a type line it could have been written again |
+| `code that was checked before relies on what this test did: ...` | a type asks for this test or for one that calls it, or an earlier form is right only because of what its yes or its no says | another name for the new one |
 | `counter has the same value now, and it gets others: ...` | after `(use limit)`: `counter` is assigned somewhere, and `limit` could be the same variable under another name | `(believe limit type)`, if it is not. Or a procedure in the other form that gives the value |
 | `a typed form that has not come to its end defines f in another way, ...` | while one form runs, it has called something with another typed form in it, and that one uses `f` | another name for one of the two |
 | `this form does something before it defines it again` | checked code uses the name, and in some systems it has no value from the moment when this form begins | the definition first, or in a form of its own |
@@ -5459,24 +5483,25 @@ order the files are easiest to read:
 | `notation.scm` | 525 | types as people write them, and back | 19 |
 | `arithmetic.scm` | 219 | sums, and whether some of them can all be true | 10 |
 | `complain.scm` | 104 | complaints; and it counts the work, so that there always is an answer | 19 |
-| `facts.scm` | 455 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
-| `look.scm` | 243 | an expression, and what comes out of it | 3 |
+| `facts.scm` | 458 | what is known at a place, what a new fact adds to it, and what follows from all of them | 4, 9, 10 |
+| `look.scm` | 245 | an expression, and what comes out of it | 3 |
 | `hints.scm` | 115 | what helps, for a complaint that does not say it itself | 19 |
-| `forms.scm` | 284 | `if`, `cond`, `let` and the other forms | 4 |
+| `forms.scm` | 294 | `if`, `cond`, `let` and the other forms | 4 |
 | `rules.scm` | 367 | `car`, `not`, `eq?`, `<`, `+` and the others for which a type says too little | 4, 9 |
 | `lambdas.scm` | 103 | procedures, held against their type lines | 5 |
-| `calls.scm` | 314 | calls, and what `A` is at each of them | 5, 6 |
+| `calls.scm` | 315 | calls, and what `A` is at each of them | 5, 6 |
 | `texts.scm` | 343 | procedures without a type line, and loops | 5, 8 |
 | `guesses.scm` | 82 | what could stay true in every round of a loop | 11 |
 | `cells.scm` | 132 | what can change: variables that somebody assigns, and new vectors | 7 |
 | `definitions.scm` | 385 | a program or a body from top to bottom: what has a value when | [here](#what-happens-to-a-program) |
 | `kept.scm` | 262 | does the program keep a continuation, and what can happen twice then | 7 |
-| `records.scm` | 132 | what a `define-record-type` defines | 7 |
-| `steady.scm` | 485 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `records.scm` | 134 | what a `define-record-type` defines | 7 |
+| `steady.scm` | 542 | which tests of a program may stand in types, and what their answers mean | 12 |
+| `constants.scm` | 133 | what a test of the program says to constants | 12 |
 | `computed.scm` | 138 | types that a rule computes for each call | 13 |
 | `lemmas.scm` | 71 | the statement that a theorem has to prove. `proof.sld`, next to it, asks the kernel | 15 |
 | `macros.scm`, `expand.scm` | 881 | what a macro stands for | [here](#what-a-macro-stands-for) |
-| `shapes.scm`, `table.scm`, `front.scm` | 576 | how each form is written; what standard Scheme has; `check-forms` | 19 |
+| `shapes.scm`, `table.scm`, `front.scm` | 593 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm`, `marks.sld` | 335 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
 | `known.scm` | 534 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
@@ -5717,7 +5742,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 144 right uses and 97 wrong ones |
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
-| weakened checkers | 152 | [chapter 17](#a-program-for-every-rule) |
+| weakened checkers | 157 | [chapter 17](#a-program-for-every-rule) |
 | places that say no, each with its reason | 294 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |

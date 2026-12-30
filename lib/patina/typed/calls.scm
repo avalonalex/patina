@@ -7,6 +7,7 @@
   (guessed argument-guessed set-argument-guessed!))
 (define (make-argument e sc r) (new-argument e sc r #f))
 (define (call e sc want)
+  (if meaning-of (read-meanings!))      ; for `map`: what it takes is looked at within one question
   (let* ((f (car e)) (t (text-of f sc)))
     (cond (t (if (symbol? f) (must-be-there! f sc))
              (apply-to t (read-arguments (cdr e) sc) sc want))

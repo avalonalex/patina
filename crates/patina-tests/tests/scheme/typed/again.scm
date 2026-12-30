@@ -912,11 +912,11 @@
   (says ("in (root 40)" "   I cannot see that (tiny? 40)") (use root) (root 40))
   (gives 5 (typed (use root tiny?) (: tiny-root (-> Integer Integer)) (define (tiny-root n) (if (tiny? n) (root n) 0)) (tiny-root 5)))
   (says ("in (define tiny?)"
-         "   a type of code that was checked before asks for this test, or one that calls it does, and it relies on what this did"
+         "   code that was checked before relies on what this test did: a type there asks for it, or for one that calls it, or what its answer means was needed there"
          "   give the new one another name")
     (: tiny? (-> Integer Boolean)) (define (tiny? n) #t))
   (says ("in (define below?)"
-         "   a type of code that was checked before asks for this test, or one that calls it does, and it relies on what this did"
+         "   code that was checked before relies on what this test did: a type there asks for it, or for one that calls it, or what its answer means was needed there"
          "   give the new one another name")
     (: below? (-> Integer Integer Boolean)) (define (below? n k) #t))
   (still 5 (typed (use tiny-root) (tiny-root 5)))
@@ -958,7 +958,7 @@
         (: lowest? (-> Integer Boolean)) (define (lowest? n) (low? n))
         (: low (-> (n : Integer where (lowest? n)) Integer)) (define (low n) n))
   (says ("in (define low?)"
-         "   a type of code that was checked before asks for this test, or one that calls it does, and it relies on what this did"
+         "   code that was checked before relies on what this test did: a type there asks for it, or for one that calls it, or what its answer means was needed there"
          "   give the new one another name")
     (: low? (case-> (-> Integer Boolean) (-> Char Boolean))) (define (low? x) #t))
   ;; a form that was refused has asked for nothing
@@ -978,6 +978,27 @@
          "   I do not see that seat? always gives the same answer for the same arguments, so a type cannot speak of it"
          "   this is in the way: (define in-row? ...) in a later typed form")
     (use seat?) (: sit (-> (n : Integer where (seat? n)) Integer)) (define (sit n) (vector-ref (vector 1 2 3) n)))
+  ;; what an older definition says to its arguments, if it does not call itself by a name that has another one now
+  (fine (: ten? (-> Integer Boolean)) (define (ten? n) (< n 10)))
+  (gives 5 (begin (define below-ten? ten?) 5))
+  (fine (: ten? (-> Integer Boolean)) (define (ten? n) (< n 20)))
+  (gives 1 (typed (use below-ten?) (: f-ten (-> (n : Integer where (below-ten? n)) Integer))
+                  (define (f-ten n) (if (< n 10) n (car '()))) (f-ten 1)))
+  ;; a test for which no type asks: somebody relies on it only if the form is refused without that
+  (fine (: digit? (-> Integer Boolean)) (define (digit? n) (<= 0 n 9))
+        (: say-it (-> Integer Integer)) (define (say-it n) (if (digit? n) n 0)))
+  (fine (: digit? (-> Integer Boolean)) (define (digit? n) (<= 0 n 8)))
+  (gives 1 (typed (use digit?) (: at-digit (-> Integer Integer))
+                  (define (at-digit n) (if (digit? n) (vector-ref (make-vector 9 1) n) 0)) (at-digit 8)))
+  (says ("in (define digit?)"
+         "   code that was checked before relies on what this test did: a type there asks for it, or for one that calls it, or what its answer means was needed there"
+         "   give the new one another name")
+    (: digit? (-> Integer Boolean)) (define (digit? n) (<= 0 n 9)))
+  ;; a variable of another form
+  (fine (define a-limit-of-ten 10))
+  (gives 1 (typed (use a-limit-of-ten) (: in-ten? (-> Integer Boolean)) (define (in-ten? n) (< -1 n a-limit-of-ten))
+                  (: at-ten (-> (n : Integer where (in-ten? n)) Integer))
+                  (define (at-ten n) (vector-ref (make-vector 10 1) n)) (at-ten 9)))
   ;; nobody knows whether what is only believed stays as it is
   (gives 5 (begin (define a-limit 5) a-limit))
   (fine (believe a-limit Integer))
@@ -1201,7 +1222,7 @@
     (define (f-20 n) (if (small-20 n) (if (tiny-20 n) 1 (car '())) 0)))
   (says ("f-20: in (car '())" "   '() has to be (Pairof Any Any)")
     (use small-20 tiny-20) (: f-20 (-> Integer Integer))
-    (define (f-20 n) (if (small-20 n) 0 (if (tiny-20 n) (car '()) 1))))
+    (define (f-20 n) (if (tiny-20 n) 0 (if (small-20 n) (car '()) 1))))
   (says ("f-20: in (car '())" "   '() has to be (Pairof Any Any)")      ; one test, and it changes its mind
     (use first-20) (: f-20 (-> Integer Integer))
     (define (f-20 n) (if (first-20 n) (if (first-20 n) 1 (car '())) 0)))

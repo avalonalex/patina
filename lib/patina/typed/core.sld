@@ -24,7 +24,7 @@
           type-of has-type? length-known? length-by-type fits-here? takes-enough? part-type owner size? set-worker! set-object-of-variable!
           set-field-read! type-named sizes reading-scope
           term-in names-of-paths steps-of written-tests written-object gap nobody-gets-here? numbers-against
-          set-meaning-of! meaning-of looks in-a-question? set-own-test! yes-to compared-as
+          set-meaning-of! meaning-of looks choices-deep in-a-question? set-own-test! yes-to compared-as
           tests-by-name facts-about
           ;; what the variables of a call have to stand for
           fit solution uppers-of steps-so-far)

@@ -21,9 +21,10 @@
   (tries source-tries set-source-tries!)        ; so often it could not be read
   (replaced? source-replaced? set-source-replaced?!))   ; has another form defined its variable again?
 (define-record-type home
-  (new-home items outside sources names scope assigned) home?
+  (new-home items outside known sources names scope assigned) home?
   (items home-items)
   (outside home-outside)                ; what is there before the program
+  (known home-known)                    ; and what is known of that
   (sources home-sources set-home-sources!)      ; ((name . source) ...), as far as somebody asked
   (names home-names set-home-names!)    ; what its names stand for, or #f while its types are read
   (scope home-scope set-home-scope!)    ; the same, when all has a definition
@@ -35,9 +36,31 @@
 (define (note-asked! x) (if (not (memq x asked-in-types)) (set! asked-in-types (cons x asked-in-types))))
 
 (define (begin-sources! items sc)       ; before the types of the program are read
-  (set! home-now (new-home items (scope-names sc) '() #f #f assigned))
+  (forget-calculations!)
+  (set! home-now (new-home items (scope-names sc) sc '() #f #f assigned))
   (if guards-near? (set! guarded-homes (cons home-now guarded-homes)))
   (for-each (lambda (x) (let ((s (source-of x home-now))) (if s (ask-for! s)))) asked-in-types))
+;; Also where no type asks for a test, what its answer means can help.  But who relies on that holds on to
+;; the test: nobody may define it again.  So it is asked for only if the program is refused without.
+(define second-look? #f)                ; see `look-at-program`
+(define more-to-ask? #f)                ; are there such tests?
+(define (ask-for-all-tests!)
+  (define names (home-names home-now))
+  (define (test? t) (and (tagged? t 'fn) (not (fn-rest t)) (fits? (plain (fn-result t)) '(or true false))))
+  (define (type-of s) (catch (lambda () (type-of-source s names)) (lambda (c) #f)))
+  (define (ask! s)
+    (let ((all (parameterize ((names-there names)) (judge s))))
+      (if (and (not (first all)) (every? type-of (cdr all)) (ends? s) (not (and (near-guards? s) (sees-guards? s))))
+          (for-each ask-for! (cdr all))
+          (set-source-verdict! s #f))))         ; as `note-replaced!` does not see this one
+  (define tests
+    (filter (lambda (s) (and s (not (source-asked? s)) (test? (type-of s))))
+            (append (map (lambda (i) (and ((kind? 'procedure) i) (source-of (car (item-names i)) home-now)))
+                         (home-items home-now))
+                    (map (lambda (b) (and (eq? 'standard (second b)) (source-of-rule (fourth b))))
+                         (home-outside home-now)))))
+  (set! more-to-ask? (pair? tests))
+  (if second-look? (for-each ask! tests)))
 (define (source-of x home)              ; of this name in that program, or #f
   (define (item-of x)
     (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) (home-items home)))
@@ -136,6 +159,7 @@
       (substitute (map (lambda (v) (cons v 'any)) (fn-vars f)) (cons 'fn (cons '() (cddr f))))))
 ;; For the types, see `test-in`.  p: (test term ...)
 (define in-an-answer? (make-parameter #f))      ; see computed.scm
+(define names-there (make-parameter #f))        ; what names mean where a type asks for a test
 (set-own-test!
  (lambda (p names)
    (let* ((x (car p)) (b (assq x names)))
@@ -149,7 +173,8 @@
            (no (list "a type rule can only ask for tests of standard Scheme, and not for" (code x))
                "give the type a name, with define-type beside the believe, and use that"))
        (cond (s (ask-for! s)
-                (let* ((t (type-of-source s names)) (bad (first (judge s))))
+                (let* ((t (type-of-source s names))
+                       (bad (first (parameterize ((names-there names)) (judge s)))))
                   ;; and what an answer means can be that another one is so
                   (for-each (lambda (s) (if (type-of-source s names) (ask-for! s))) (cdr (judge s)))
                   (cond ((not t) (no (list "a type asks for" (code x) "- then it" needs-a-line
@@ -246,6 +271,9 @@
           (else #f)))
   (define (item-of x)
     (any? (lambda (i) (and (memq x (item-names i)) (not ((kind? 'line 'belief) i)) i)) (home-items home)))
+  (define (reads-outside? f)            ; does it read a field that nobody changes, of a record from there?
+    (let ((b (assq f (home-outside home))))
+      (and b (not (item-of f)) (eq? 'standard (second b)) (rule-of-reader? (fourth b)))))
   (define (standard? f)                 ; and not one of the program with this name
     (let ((o (assq f (home-outside home))))
       (and o (not (item-of f)) (eq? 'standard (second o)) (standard-name-of f))))
@@ -268,29 +296,38 @@
              => (lambda (other) (if (not (memq other callees)) (set! callees (cons other callees)))
                                 (arguments)))
             (i (bad! e))
+            ((reads-outside? f) (arguments))
             (else
-             (cond ((not (and (standard? f) (steady-call? e))) (bad! e))
+             (cond ((not (and (standard? f) (steady-call? e (lambda (e) (type-of-part e env))))) (bad! e))
                    (else (if (not (ends-for-sure? e)) (set! ends? #f))
                          (if (compares-objects? e) (set! compares e))
                          (arguments)))))))
-  ;; what e is a part of, and how: by `tail`, only with cdr, or `part`, or `less`
+  ;; (x how type): what e is a part of, and how: by `tail`, only with cdr, or `part`, or `less`; and
+  ;; the type of e, or #f
   (define (part-of e env)
     (cond ((symbol? e) (let ((b (assq e env))) (and b (pair? (cdr b)) (cdr b))))
           ((not (and (pair? e) (list? e) (pair? (cdr e)))) #f)
           ((let ((i (item-of (car e))))
              (if i (and ((kind? 'record) i) (field-read-by (car e) i))
-                 (and (path-name? (car e)) (standard? (car e)))))
+                 (or (reads-outside? (car e)) (and (path-name? (car e)) (standard? (car e))))))
            (let ((p (part-of (second e) env)))
-             (and p (cons (car p) (if (and (memq (car e) '(cdr cddr cdddr cddddr)) (memq (cdr p) '(#f tail)))
-                                      'tail 'part)))))
+             (and p (list (car p)
+                          (if (and (memq (car e) '(cdr cddr cdddr cddddr)) (memq (second p) '(#f tail))) 'tail 'part)
+                          (and (third p) (path-name? (car e)) (standard? (car e))
+                               (fold part-type (third p) (steps-of (car e))))))))
           ((and (eq? '- (car e)) (standard? '-) (= 3 (length e)) (whole? (third e)) (> (third e) 0))
-           (let ((p (part-of (second e) env))) (and p (memq (cdr p) '(#f less)) (cons (car p) 'less))))
+           (let ((p (part-of (second e) env))) (and p (memq (second p) '(#f less)) (list (car p) 'less #f))))
           (else #f)))
+  (define (type-of-part e env) (let ((p (part-of e env))) (and p (third p))))
   (define formals (first (source-lines s)))
   (define xs (names-of formals))
+  (define types                         ; of the parameters, as far as somebody knows
+    (let ((t (if (names-there) (type-of-source s (names-there)) (source-type s))))
+      (if (and (tagged? t 'fn) (list? formals) (= (length xs) (length (fn-params t))))
+          (fn-params (for-any-type t))
+          (map (lambda (x) #f) xs))))
   (if (assigned-in-home? (source-name s) home) (bad! (list 'set! (source-name s) '...)))
-  (if (source-replaced? s) (bad! (list 'define (source-name s) '...)))
-  (body (cdr (source-lines s)) (append (map (lambda (x) (cons x (cons x #f))) xs) '()))
+  (body (cdr (source-lines s)) (map (lambda (x t) (list x x #f t)) xs types))
   (list wrong-place ends? callees own-calls (and (list? formals) formals) compares))
 ;; What has a procedure in it is another object behind a guard.  A test that compares objects can have
 ;; one answer there, and another one here; and in a form that uses something with a guard, a definition
@@ -314,7 +351,7 @@
 (define (standard-name-of f) (assq f standard-procedures))
 
 ;; A list, a pair and a number never change here.  Strings and vectors do, but their length does not.
-(define always-ends
+(define always-ends                     ; without an error, if the arguments are in its type
   '(null? pair? list? string? symbol? char? boolean? vector? procedure? bytevector? eof-object? number? complex?
     real? rational? integer? exact-integer? exact? inexact? not finite? infinite? nan? even? odd?
     boolean=? symbol=?
@@ -322,9 +359,10 @@
     char>=? char-alphabetic? char-numeric? char-whitespace? char-upper-case? char-lower-case? char-upcase
     char-downcase digit-value char->integer string-length vector-length bytevector-length cons list + - *
     < <= = > >= zero? positive? negative? eq? eqv? equal? memq memv member assq assv assoc max min
-    remainder modulo quotient floor-quotient floor-remainder truncate-quotient truncate-remainder))
-(define can-fail '(list-tail list-ref / exact inexact numerator denominator integer->char floor/ truncate/))
-(define (steady-call? e)
+    remainder modulo quotient floor-quotient floor-remainder truncate-quotient truncate-remainder floor/ truncate/))
+(define can-fail '(list-tail list-ref / exact inexact numerator denominator integer->char))
+(define only-one '(or symbol true false null))  ; of each of these there is only one
+(define (steady-call? e type-of)        ; type-of: from what stands there to a type, or #f
   (define f (car e))
   (define (constant e)                  ; (datum), or ()
     (cond ((symbol? e) '()) ((not (pair? e)) (list e)) ((eq? 'quote (car e)) (list (second e))) (else '())))
@@ -338,19 +376,20 @@
         ;; eq? can say no to the same number, and equal? looks into strings and vectors
         ((memq f '(eq? equal? memq member assq assoc))
          (and (= 3 (length e))
-              (let ((a (constant (second e))) (b (constant (third e))))
+              (let ((a (constant (second e))) (b (constant (third e)))
+                    (one (if (memq f '(eq? memq assq)) only-one (join* (list only-one number 'char)))))
+                (define (is? e t) (let ((u (type-of e))) (and u (fits? u t))))
                 (or (and (pair? a) (one? (car a)))
-                    (and (pair? b) ((if (memq f '(eq? equal?)) one? each?) (car b)))))))
+                    (and (pair? b) ((if (memq f '(eq? equal?)) one? each?) (car b)))
+                    (is? (second e) one)
+                    (is? (third e) (cond ((memq f '(eq? equal?)) one) ((memq f '(memq member)) (list-of one))
+                                         (else (list-of (pair-type one 'any)))))))))
         (else (or (memq f always-ends) (memq f can-fail)))))
 (define (compares-objects? e)
   (define (constant? e) (if (pair? e) (eq? 'quote (car e)) (not (symbol? e))))
   (and (memq (car e) '(eqv? memv assv)) (not (any? constant? (cdr e)))))
 (define (ends-for-sure? e)              ; without an error, if the arguments are what it takes
-  (cond ((path-name? (car e)) #t)
-        ((memq (car e) '(remainder modulo quotient floor-quotient
-                         floor-remainder truncate-quotient truncate-remainder))
-         (and (= 3 (length e)) (whole? (third e)) (not (= 0 (third e)))))
-        (else (memq (car e) always-ends))))
+  (or (path-name? (car e)) (memq (car e) always-ends)))
 
 ;;; All that s calls, directly or not, has to be steady.  And it ends if all of these do, if none leads
 ;;; back to s, and if there is one argument that is, at every call of itself, a part of what it was, or
@@ -366,6 +405,10 @@
                  (if (not (source-calls s)) (set-source-calls! s (walk-through s)))
                  (let ((l (source-calls s)))
                    (if (and (first l) (not bad)) (set! bad (first l)))
+                   ;; the procedure stays what it is, but what it calls by this name is another one
+                   (for-each (lambda (c)
+                               (if (and (source-replaced? c) (not bad)) (set! bad (list (list 'define (source-name c) '...)))))
+                             (if (pair? (fourth l)) (cons s (third l)) (third l)))
                    (if (not (second l)) (set! ends? #f))
                    (for-each (lambda (other) (visit! other (cons s path))) (third l))))
                 ((leads-back? s path) (set! ends? #f))))
@@ -391,7 +434,7 @@
                                   (and (= (length call) (length formals))
                                        (let ((p (list-ref call i)))
                                          (and p (eq? x (car p))
-                                              (case (cdr p)
+                                              (case (second p)
                                                 ((tail) tails-end?) ((part) parts-end?) ((less) natural?)
                                                 (else #f))))))
                                 (fourth l))
@@ -428,13 +471,13 @@
   (define (read)
     (let* ((f (for-any-type (source-type s))) (formals (first (source-lines s))) (ids (map fresh formals))
            (places (map cons (if (null? (fn-names f)) ids (fn-names f)) ids))
-           (names (home-scope (source-home s)))
+           (names (home-scope (source-home s))) (known (home-known (source-home s)))
            (sc (fold (lambda (id+t sc) (assume (list 'is (car id+t) (with-objects-in-type places (cdr id+t)))
                                                sc))
-                     (with-names names nothing-known) (map cons ids (fn-params f))))
+                     (with-names names known) (map cons ids (fn-params f))))
            (last-id (fresh 'limit))
            (text (parameterize ((whose (cons 0 (source-name s))))
-                   (make-text #f (cons 'lambda (source-lines s)) (with-names names nothing-known))))
+                   (make-text #f (cons 'lambda (source-lines s)) (with-names names known))))
            (r (and sc (apply-text text (map (lambda (x id) (make-argument x sc (value-of id sc)))
                                             formals ids) sc #f))))
       (cons ids
@@ -466,6 +509,7 @@
     (else (if (any? (lambda (o) (and (integer? o) (> o last-id))) (objects-in-fact f)) yes f))))
 
 ;; See `meaning-of` in facts.scm.  An answer about a constant is followed to its end.
+(define calculate? (make-parameter #t))
 (define deep (make-parameter 0))
 (define (read-meanings!)                ; before there is a question, as nothing is read in one
   (for-each (lambda (x)
@@ -475,20 +519,39 @@
   (let* ((s (cond ((assv (second a) sources) => cdr) (else #f))) (os (cddr a))
          (again? (and s (source-calls s) (pair? (fourth (source-calls s)))))
          (known? (and again? (let ((i (falling-argument s)))
-                               (and i (all-there? (type-of (list-ref os i) sc))))))
-         (left (if (or (not again?) known?) (looks) (- (looks) 1))))
-    (and s (<= 0 left) (< (deep) 200)
-         (let ((m (what-it-says s)))
-           (and m (= (length os) (length (car m)))
-                (let* ((f (for-any-type (source-type s)))
-                       (places (append (map cons (car m) os)
-                                       (if (null? (fn-names f)) '() (map cons (fn-names f) os)))))
-                  (and (every? (lambda (o+t) (has-type? (car o+t) (with-objects-in-type places (cdr o+t)) sc))
-                               (map cons os (fn-params f)))
-                       (lambda (k)
-                         (parameterize ((looks left) (deep (+ 1 (deep))))
-                           (k (with-objects places ((if yes? cadr cddr) m))))))))))))
-(define (all-there? t)                  ; is its whole shape known?  Then the test comes to an end in it
+                               (and i (shape-known? (type-of (list-ref os i) sc))))))
+         (left (cond ((or (not again?) known?) (looks)) ((< (choices-deep) 4) (- (looks) 1)) (else -1))))
+    (define (fit? places)               ; are these the arguments that it takes?
+      (every? (lambda (o+t) (has-type? (car o+t) (with-objects-in-type places (cdr o+t)) sc))
+              (map cons os (fn-params (for-any-type (source-type s))))))
+    (define (named-places) (let ((names (fn-names (source-type s)))) (if (null? names) '() (map cons names os))))
+    (define vs                          ; (constant) for each argument that is one, or #f
+      (map (lambda (o) (cond ((assv o (constants-here)) => (lambda (b) (list (cdr b))))
+                             (else (only-value (type-of o sc)))))
+           (if (and s (calculate?)) os '())))
+    (define constants? (every? (lambda (v) v) vs))
+    (define (answer-to-constants)       ; (#t) or (#f), `too-long`, or #f
+      (let ((t (source-type s)))
+        (and (calculate?) constants? (tagged? t 'fn) (= (length os) (length (fn-params t)))
+             (not (first (judge s))) (ends? s) (fit? (named-places)) (calculated s (map car vs)))))
+    (cond ((not s) #f)
+          ((answer-to-constants)
+           => (lambda (answer) (and (pair? answer) (lambda (k) (k (if (eq? yes? (car answer)) yes no))))))
+          ((not (and (<= 0 left) (< (deep) 200))) #f)
+          (else
+           (let ((m (what-it-says s)))
+             (and m (= (length os) (length (car m)))
+                  (let ((places (append (map cons (car m) os) (named-places))))
+                    (and (fit? places)
+                         (lambda (k)
+                           ;; where this cannot be calculated, what it leads to is not tried either: that
+                           ;; can be as much work each time
+                           (parameterize ((looks left) (deep (+ 1 (deep)))
+                                          (calculate? (and (calculate?) (not constants?))))
+                             (k (with-objects places ((if yes? cadr cddr) m)))))))))))))
+(define (shape-known? t)                ; then the test comes to an end in it.  A number can be any number
+  (and (all-there? t) (not (any? (lambda (m) (memq m '(nat int))) (parts (plain t))))))
+(define (all-there? t)
   (let ((t (plain t)))
     (case (tag t)
       ((use any var) #f) ((or) (every? all-there? (cdr t)))

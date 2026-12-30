@@ -193,15 +193,17 @@
   (if (or (pair? d) (vector? d)) (any? in? (all-members t))
       (or (fits? (type-of-datum d) t)
           (any? (lambda (m) (and (tagged? m 'such) (in? m))) (all-members t)))))
+(define constants-here (make-parameter '()))    ; ((o . datum) ...), as the type of a long list does not say it
 (define (so-for-constant? m d)          ; the condition of (such x A P)
   (let* ((o (fresh 'constant)) (facts (list 'is o (type-of-datum d))))
     (define (of size n) (compare '= (just (list size o)) (fixed n)))
-    (prove (condition-of m o)
-           (assume (cond ((vector? d) (conj facts (of 'vector-length (vector-length d))))
-                         ((bytevector? d) (conj facts (of 'bytevector-length (bytevector-length d))))
-                         ((list? d) (conj facts (of 'length (length d))))
-                         (else facts))
-                   nothing-known))))
+    (parameterize ((constants-here (cons (cons o d) (constants-here))))
+      (prove (condition-of m o)
+             (assume (cond ((vector? d) (conj facts (of 'vector-length (vector-length d))))
+                           ((bytevector? d) (conj facts (of 'bytevector-length (bytevector-length d))))
+                           ((list? d) (conj facts (of 'length (length d))))
+                           (else facts))
+                     nothing-known)))))
 
 ;;; The value of e can be outside of want.  After the complaint we go on as if it was in there.  If
 ;;; what is known of it says the opposite, it has no name any more, and this way has `failed`.

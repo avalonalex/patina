@@ -284,6 +284,7 @@ Telling apart what a macro writes ([#1434](https://github.com/avalonalex/patina/
 and telling a variable of a procedure from one outside ([#1435](https://github.com/avalonalex/patina/issues/1435)) 9,042.
 Names that a form with `(export ...)` keeps to itself ([#1439](https://github.com/avalonalex/patina/issues/1439)) made it 9,074,
 and two tests that no type asks for are two ([#1548](https://github.com/avalonalex/patina/issues/1548)) since 9,075.
+More right programs with tests of their own ([#1452](https://github.com/avalonalex/patina/issues/1452)) made it 9,300.
 
 <a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),

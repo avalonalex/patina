@@ -23,6 +23,23 @@
 ;; What is known in the end, or #f if something is not written as it has to be.  see! gives what is
 ;; known before the program begins.
 (define (look-at-program forms see!)
+  (define before complaints)
+  (define (look)
+    (let ((asked sources) (sc #f))
+      (set! complaints before) (set! read-already '()) (set! for-the-end '())
+      (as-asked-before asked (lambda () (set! sc (look-once forms see!)) (eq? before complaints)))
+      sc))
+  (set! second-look? #f) (set! more-to-ask? #f)
+  (let* ((sc (look)) (said complaints) (from origins) (watched watching?))
+    (if (or (eq? before said) (not more-to-ask?)) sc
+        (begin                          ; see `ask-for-all-tests!`
+          (set! second-look? #t) (set! watching? #f)
+          (let ((again (catch look (lambda (c) #f))))
+            (set! second-look? #f) (set! watching? watched)
+            (if (or (not again) (>= (length complaints) (length said)))
+                (begin (set! complaints said) (set! origins (append from origins))))      ; for their places
+            (or again sc))))))
+(define (look-once forms see!)
   (define sc #f)
   (check-size! forms) (begin-work!) (set! all-work 0) (set! work-aside 0)
   (let ((new (expand-program forms (lambda () (set! sc (see!))))))
