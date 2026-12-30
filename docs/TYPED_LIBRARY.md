@@ -3655,8 +3655,9 @@ In Gauche that is not enough. With `(define k n)` in a procedure its compiler ta
 with `(define k (* 2 3))` it knows the 6. So `k` has its value before the definition has run, and if the last call had
 the same number, the two look like one variable. There the checker looks at another variable, one that `typed` itself
 defines at the same place, and that gets its value only when the form has been accepted. As long as that one is
-undefined, the form runs for the first time in this call, and all that it defines is new. If a continuation has come
-back into the call, then it has its value, and `k` is the same `k` as before.
+undefined, the form runs for the first time in this call, and a `k` that has a value already is a new one. If a
+continuation has come back into the call, then the other variable has its value, too, and `k` can be the same `k` as
+before.
 
 And what the first run has made does not vanish when the form runs again. In a procedure that calls itself, the inner
 call checks the same form, defines another `h`, and comes back. Then the outer one goes on with its own `h`. Or
@@ -5516,7 +5517,7 @@ order the files are easiest to read:
 | `macros.scm`, `expand.scm` | 881 | what a macro stands for | [here](#what-a-macro-stands-for) |
 | `shapes.scm`, `table.scm`, `front.scm` | 593 | how each form is written; what standard Scheme has; `check-forms` | 19 |
 | `islands.scm`, `standard.scm`, `marks.sld` | 354 | `typed`; and what the names of standard Scheme mean at a place | [here](#how-typed-is-made), 16 |
-| `known.scm` | 609 | what is remembered of the forms before, `use`, and what is defined again | 16 |
+| `known.scm` | 610 | what is remembered of the forms before, `use`, and what is defined again | 16 |
 | `guards.scm` | 389 | what stands at the door of a form with `(export ...)` | 16 |
 | `imports.scm` | 263 | what a name from an import means, and what others can know of a library | [19](#a-checker-for-files) |
 | `reader.scm`, `files.scm` | 616 | reading a file and its places; finding libraries; the summary | [19](#a-checker-for-files) |

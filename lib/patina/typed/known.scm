@@ -82,7 +82,7 @@
 ;;; can give a procedure another name.  So what a form uses is found by its value: it is the thing
 ;;; that a typed form has defined with this very value.
 (define-record-type thing
-  (make-thing name kind type rule new? late? first? thunk text value relied? door object) thing?
+  (make-thing name kind type rule new? late? thunk text value relied? door object) thing?
   (name thing-name)
   (kind thing-kind)                     ; `value`; `assigned`, a variable that gets other values;
                                         ; `belief`, that is about other code; `type` or `macro`
@@ -93,7 +93,6 @@
                                         ; `read` if its own form can have read its text at a call;
                                         ; (constant name . text) if that form gives it a constant
   (late? thing-late?)                   ; does its form do something before it defines this?
-  (first? thing-first?)                 ; is it a new variable for sure?  See `first-run?`
   (thunk thing-thunk set-thing-thunk!)  ; says what the value is now; or #f, if a macro has defined
                                         ; this, and so nobody can say it
   (text thing-text)                     ; the form that defines or uses it
@@ -118,7 +117,7 @@
 (define (held-now h)                    ; (value . x), or #f if the value is gone
   (if (vector? h) (cons (vector-ref h 0) (vector-ref h 1)) (held h)))
 (define (copy-of k value door)
-  (make-thing (thing-name k) (thing-kind k) (thing-type k) (thing-rule k) (thing-new? k) (thing-late? k) #f #f
+  (make-thing (thing-name k) (thing-kind k) (thing-type k) (thing-rule k) (thing-new? k) (thing-late? k) #f
               (thing-text k) value (thing-relied? k) door (thing-object k)))
 (define (keep-for-use! k)               ; if it has a value; and if not yet, then `remember!` does this
   (define d (thing-door k))
@@ -225,7 +224,7 @@
   (define (relied-on? x)                ; in a body these are other variables
     (and (not exports)
          (any? (lambda (k) (and (eq? x (thing-name k)) (thing-relied? k) (not (eq? text (thing-text k))))) known)))
-  (no-rule-runs!) (set! used-inside inside) (set! first-run? (runs-first? own)) (set! libraries home) (set! runs-in-a-body? (and exports #t))
+  (no-rule-runs!) (set! used-inside inside) (set! libraries home) (set! runs-in-a-body? (and exports #t))
   (set! called-by-others? relied-on?) (set! kept-elsewhere kept-in-a-form)
   (parameterize ((current-output-port (current-error-port)))
     (let ((fine?
@@ -254,6 +253,7 @@
                       (set! replaced (filter standard-until-now?
                                              (map thing-name (filter (lambda (k) (not (belief? k)))
                                                                      things))))
+                      (set! new-here (if (runs-first? own) things '()))
                       (for-each may-be-defined! things)
                       (for-each (lambda (r) (may-be-used! (append uses things) standard r text))
                                 running)))))
@@ -276,7 +276,7 @@
                (set! records-of-earlier-runs (append those records-of-earlier-runs))
                (if (pair? those) (let-go!)))
              (set! known (append uses things
-                                 (map (lambda (x) (make-thing x 'assigned 'any #f #f #f #f #f text '() #f #f #f))
+                                 (map (lambda (x) (make-thing x 'assigned 'any #f #f #f #f text '() #f #f #f))
                                       (once-each-item
                                        (map thing-name (filter (lambda (k) (and (eq? text (thing-text k)) (assigned? k)))
                                                                known))))
@@ -312,8 +312,7 @@
            (and (if (pair? e) (eq? 'quote (car e)) (and i ((kind? 'value) i) (not (symbol? e))))
                 (cons 'constant (cons (spelled x) text)))))
        (define (thing kind type rule new? late? relied? object)
-         (make-thing (spelled x) kind type rule new? late? (and first-run? (not (eq? 'belief kind))) thunk text
-                     '() relied? #f object))
+         (make-thing (spelled x) kind type rule new? late? thunk text '() relied? #f object))
        (define (new kind type relied?) (thing kind type #f #f #f relied? #f))
        (case (car e)
          ((macro) (new 'macro #f #f))
@@ -501,7 +500,7 @@
           (define x (list now))
           now)))
 (define (has-a-value? k new)
-  (let ((now (if (thing-first? new) '() (values-now (thing-thunk new)))))
+  (let ((now (if (has-it-early? new) '() (values-now (thing-thunk new)))))
     (if (null? now)
         ;; nobody can see what a macro has defined
         (and (not (thing-thunk new)) (pair? kept-in-a-form) (not (eq? 'macro (thing-kind new))))
@@ -591,14 +590,18 @@
 ;; Is k the variable that this form defines as new?  In Gauche a variable of a body can hold its value before
 ;; the definition has run: with (define k n) it is only another name for n, and with (define k (* 2 3)) it is 6
 ;; from the start.  So there it can look like the k of another procedure, or like that of the last call.  But
-;; when its form runs for the first time in this body, it is new.  Whoever has used a k that had a value has
-;; used another one, or this one before its definition, and then it gets no other value.
+;; when its form runs for the first time in this body, it is new.  Once the form runs, that is no answer any more:
+;; then it can have been used, and if a continuation gives n another value, k has that at once.
 (define (is-variable-of? k new)
   (and (same-variable? k (thing-name new) (thing-thunk new))
-       (not (and (thing-first? new) (thing-thunk new) (thing-thunk k) (not (null? (thing-value k)))))))
-(define first-run? #f)                  ; does this form run for the first time in a body?  Only in Gauche
+       (not (and (has-it-early? new) (thing-thunk k) (not (null? (thing-value k)))))))
+(define new-here '())                   ; what this form defines, if it runs for the first time in a body
+(define (has-it-early? new)
+  (and (memq new new-here)
+       (let ((now (values-now (thing-thunk new)))) (and (pair? now) (not (memv (car now) seems-empty))))))
 ;; own: a thunk for a variable that `typed` itself defines there, or #f.  It has a list when the form has been
 ;; accepted.  Before that nobody can say what it is at the top of a program, and in a body it is undefined.
+;; Only Gauche is asked.
 (define (runs-first? own)
   (let ((now (values-now own))) (and (pair? now) (not (pair? (car now))))))
 ;; The form with this text uses the thing k as x.  From now on x has to stay what it is.  It can be
@@ -609,7 +612,7 @@
       ;; if there is a guard, then this form has what is behind it, and sees no new one
       (let ((guard? (and (thing-door k) (memq (thing-new? k) '(#t read)))))
         (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (and (not guard?) (thing-new? k))
-                          #f #f thunk text (and (memq x used-inside) 'inside) #t (and guard? '(#f)) #f)))))
+                          #f thunk text (and (memq x used-inside) 'inside) #t (and guard? '(#f)) #f)))))
 (define used-inside '())                ; of the names in (use x ...), those of variables of a body
 
 ;;; (export x ...).  Guards are made when the form is checked, so that what has none is refused before
@@ -687,7 +690,6 @@
                                          (complain (list (code (show t)) "cannot pass the border:") why)))))))
                (list (make-thing x (thing-kind k) (thing-type k) (thing-rule k) (thing-new? k)
                                  (and first-that-runs #t)  ; the names come after all that runs
-                                 first-run?
                                  (thing-thunk k) (thing-text k) '() #f
                                  (list (lambda (names v) (set! now names) (pass g v '() x)))
                                  (thing-object k))))))))

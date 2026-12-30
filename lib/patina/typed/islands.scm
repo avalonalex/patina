@@ -52,7 +52,7 @@
        (begin (with-behind used form) ... (with-behind used before)
               (define-values () (known-now . all)) last)
        (begin (with-behind used form) ... before (known-now . all) last)))))
-;; (own typed:run) is a thunk for the variable typed:run.  Only Gauche needs it, see `first-run?` in known.scm.
+;; (own typed:run) is a thunk for the variable typed:run.  Only Gauche needs it, see `runs-first?` in known.scm.
 (define-syntax own
   (syntax-rules () ((_ x) (cond-expand (gauche (lambda () x)) (else #f)))))
 (define-syntax checked                  ; what `remember!` needs, or an error

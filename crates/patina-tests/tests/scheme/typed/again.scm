@@ -50,6 +50,55 @@
 
 (test-begin "typed-again")
 
+;; A form has not come to its end, but has defined c-71, and then a continuation gives that another value.  Another
+;; c-71 had the same value, and who uses this one could take it for that.  (Comes first, see below.)  #1553
+(test-equal "a form that has not come to its end"
+  '("typed: this program is refused, and was not run"
+    "in ((: g-71 (-> Integer)) (define (g-71) (vector-ref (vector 1 2 ...) ...)))"
+    "   a typed form that has not come to its end defines c-71 in another way, and this one would rely on what it was"
+    "   if that one was stopped by an error, take another name here")
+  (run '(begin
+          (define back-71 #f) (define times-71 0) (define keep-71 #f)
+          (define (ask-71) (call-with-current-continuation (lambda (c) (set! back-71 c) 2)))
+          (define (q-71) (typed (: c-71 Natural) (define c-71 2)) c-71)
+          (q-71)
+          (define (p-71)
+            (define (go)
+              (if (= times-71 0)
+                  (let ()
+                    (typed (use c-71) (: g-71 (-> Integer)) (define (g-71) (vector-ref (vector 1 2 3) (if (< c-71 3) c-71 0))))
+                    (set! keep-71 g-71)))
+              0)
+            (typed (believe ask-71 (-> Integer)) (believe go (-> Integer))
+                   (: c-71 Integer) (define c-71 (ask-71)) (: z-71 Integer) (define z-71 (go)))
+            (set! times-71 (+ times-71 1))
+            (if (= times-71 1) (back-71 -9) (keep-71)))
+          (p-71))))
+
+(test-equal "the same with another name for a variable"
+  '("typed: this program is refused, and was not run"
+    "in ((: g-72 (-> Integer)) (define (g-72) (vector-ref (vector 1 2 ...) ...)))"
+    "   a typed form that has not come to its end defines c-72 in another way, and this one would rely on what it was"
+    "   if that one was stopped by an error, take another name here")
+  (run '(begin
+          (define back-72 #f) (define times-72 0) (define keep-72 #f)
+          (define (q-72) (typed (: c-72 Natural) (define c-72 2)) c-72)
+          (q-72)
+          (define (p-72)
+            (define m-72 (call-with-current-continuation (lambda (c) (set! back-72 c) 2)))
+            (define y (if keep-72 (keep-72) 0))
+            (define (go)
+              (if (= times-72 0)
+                  (let ()
+                    (typed (use c-72) (: g-72 (-> Integer)) (define (g-72) (vector-ref (vector 1 2 3) (if (< c-72 3) c-72 0))))
+                    (set! keep-72 g-72)))
+              0)
+            (typed (believe m-72 Integer) (believe go (-> Integer))
+                   (: c-72 Integer) (define c-72 m-72) (: z-72 Integer) (define z-72 (go)))
+            (set! times-72 (+ times-72 1))
+            (if (= times-72 1) (back-72 -9) (keep-72)))
+          (p-72))))
+
 ;; A continuation that untyped code has kept comes back into the first form, and c has another value.
 ;; `below` was made for the old one.  (Once typed code keeps one, `c` cannot be used at all: this comes first.)
 (test-equal "the variable has another value now"
@@ -1358,6 +1407,16 @@
         (set! times (+ times 1))
         (if (= times 1) (back 5) (g-69)))
       (p-69)))
+  ;; one that is used before its definition is undefined, and that looks like the Void of another one
+  (test-equal "undefined is no value" "typed: this program is refused, and was not run"
+    (car (run '(begin
+                 (define (p-73) (typed (: k-73 Void) (define k-73 (if #f #f))) 1)
+                 (p-73)
+                 (define (q-73 n)
+                   (typed (use k-73) (: g-73 (-> Void)) (define (g-73) k-73))
+                   (typed (believe n Integer) (: k-73 Integer) (define k-73 (+ n 1)))
+                   (g-73))
+                 (q-73 5)))))
   ;; and one at the top of the program is one variable, whoever defines it
   (fine (: k-70 Integer) (define k-70 5))
   (fine (use k-70) (: g-70 (-> Integer)) (define (g-70) k-70))
