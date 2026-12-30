@@ -42,6 +42,8 @@
     (rename inexact exact->inexact) (rename exact inexact->exact)
     ;; ── Booleans ────────────────────────────────────────────────────────
     not boolean?
+    ;; ── Equivalence ─────────────────────────────────────────────────────
+    eq? eqv? equal?
     ;; ── Pairs and lists ─────────────────────────────────────────────────
     pair? cons car cdr
     set-car! set-cdr!

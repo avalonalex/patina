@@ -15,10 +15,10 @@
 ;; The rows under "SRFI 128 itself" hold Patina's local edits of it, which
 ;; `lib/srfi/128.sld` lists: equal lists that were smaller than each other, the
 ;; hash of a complex number with an infinite part, the error of a comparator
-;; without a hash function (#1290), every record being the same key (#1206), and
-;; `eq?` tables that lost a key when it was changed (#1321). What chibi or
-;; Gauche answers otherwise has a row of its own, so that all three still check
-;; the rest.
+;; without a hash function (#1290), every record being the same key (#1206),
+;; `eq?` tables that lost a key when it was changed (#1321), and equal lists with
+;; two hashes (#1322). What chibi or Gauche answers otherwise has a row of its
+;; own, so that all three still check the rest.
 
 (import (scheme base) (scheme complex) (scheme eval) (scheme lazy)
         (srfi 128) (prefix (scheme comparator) sc:)
@@ -174,6 +174,58 @@
        (list 1 1 1/2 (make-rectangular 1 2))
        (list 1.0 (make-rectangular 1 0.0) 0.5 (make-rectangular 1.0 2.0))))
 
+;; #1322. The default comparator compares the elements of a list or a vector
+;; with itself, so `(1)` and `(1.0)` are the same key, and so are two lists that
+;; hold equal sets. The hash went by `equal?`, which says no to both. The answer
+;; is the pairs that =? takes for equal and that have two hashes.
+(test-equal "lists and vectors that =? takes for equal have the same hash" '()
+  (let loop ((pairs (list (cons (list 1) (list 1.0))
+                          (cons (vector 1/2 'a) (vector 0.5 'a))
+                          (cons (cons 'a 2) (cons 'a 2.0))
+                          (cons (list "a" (vector 1 (list 2)))
+                                (list "a" (vector 1.0 (list 2.0))))
+                          (cons (list (make-rectangular 1 2))
+                                (list (make-rectangular 1.0 2.0)))
+                          (cons (list (set default-comparator 1 2 3))
+                                (list (set default-comparator 3 2 1)))
+                          (cons (vector (ilist 1 2)) (vector (ilist 1.0 2)))))
+             (wrong '()))
+    (cond ((null? pairs) wrong)
+          ((and (=? default-comparator (caar pairs) (cdar pairs))
+                (not (= (default-hash (caar pairs)) (default-hash (cdar pairs)))))
+           (loop (cdr pairs) (cons (car pairs) wrong)))
+          (else (loop (cdr pairs) wrong)))))
+(test-equal "a table finds a list of numbers by their values" '(list vector pair)
+  (let ((table (make-hash-table default-comparator)))
+    (hash-table-set! table (list 1 2) 'list)
+    (hash-table-set! table (vector 1/2) 'vector)
+    (hash-table-set! table (cons 'a 2) 'pair)
+    (map (lambda (key) (hash-table-ref/default table key 'lost))
+         (list (list 1.0 2.0) (vector 0.5) (cons 'a 2.0)))))
+(test-equal "a table finds a list by an equal set in it" 'found
+  (let ((table (make-hash-table default-comparator)))
+    (hash-table-set! table (list (set default-comparator 1 2 3)) 'found)
+    (hash-table-ref/default table (list (set default-comparator 3 2 1)) 'lost)))
+
+;; The next three hold the walk over the elements: it has a limit, and what it
+;; has seen by then tells ordinary lists apart.
+(cond-expand (gauche (test-skip 1)) (else))     ; Gauche 0.9.15 does not end here
+(test-assert "a circular list has a hash under the equal? comparator"
+  (let ((circle (list 1 2 3)))
+    (set-cdr! (cddr circle) circle)
+    (exact-integer? (comparator-hash equal-comparator circle))))
+(test-equal "lists of ten that differ only at the end have different hashes" 10
+  (set-size
+   (apply set default-comparator
+          (map (lambda (last) (default-hash (list 0 0 0 0 0 0 0 0 0 last)))
+               '(1 2 3 4 5 6 7 8 9 10)))))
+(test-equal "the order and the shape of a list count in its hash" 9
+  (set-size
+   (apply set default-comparator
+          (map default-hash
+               (list '() '(1 2) '(2 1) '((1) 2) '(1 (2)) '((1 2)) '(1 . 2)
+                     (vector 1 2) (vector '(1 2)))))))
+
 ;; #1290. The procedure that stands in for the missing one took two arguments,
 ;; so the error was about their number. SRFI 69 calls a hash function with two,
 ;; of which the second is a bound.
@@ -322,6 +374,20 @@
         (let ((table (make-hash-table default-comparator)))
           (hash-table-set! table (make-version 2 "old") 'found)
           (hash-table-ref/default table (make-version 2 "new") 'lost))))
+
+;; #1322. Such a comparator may come without a hash function. Its objects have
+;; no hash, but a list with one in it had one, and still has.
+(define-record-type label (make-label text) label? (text label-text))
+(comparator-register-default!
+ (make-comparator label?
+                  (lambda (a b) (string=? (label-text a) (label-text b)))
+                  #f #f))
+(test-equal "a list has a hash if a comparator without one takes its element"
+  '(#t found)
+  (let ((table (make-hash-table default-comparator))
+        (a (list (make-label "a") 1)) (b (list (make-label "a") 1)))
+    (hash-table-set! table a 'found)
+    (list (=? default-comparator a b) (hash-table-ref/default table b 'lost))))
 
 ;; #1321. A table that compares by identity has to hash by it too: a key is the
 ;; same object after its contents were changed. The reference implementation has

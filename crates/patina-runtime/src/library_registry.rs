@@ -510,12 +510,12 @@ impl LibraryRegistry {
     }
 
     /// Add a search path at the front, so it is consulted before every
-    /// existing entry (the CLI's `-I`). Duplicate paths are ignored.
+    /// existing entry (the CLI's `-I`). A path that is in the list already,
+    /// as `./lib` is by default, moves to the front (#1358).
     pub fn prepend_search_path(&mut self, path: PathBuf) {
         let path = Self::normalize_search_path(path);
-        if !self.search_paths.contains(&path) {
-            self.search_paths.insert(0, path);
-        }
+        self.search_paths.retain(|p| *p != path);
+        self.search_paths.insert(0, path);
     }
 
     /// Canonicalize where possible; a path that does not exist yet is kept
@@ -847,10 +847,34 @@ mod tests {
         registry.prepend_search_path(PathBuf::from("/nonexistent/b"));
         assert!(registry.search_paths[0].ends_with("b"));
 
-        // Duplicates are ignored rather than moved.
+        // One that is in the list already moves to the front (#1358).
         registry.prepend_search_path(PathBuf::from("/nonexistent/a"));
-        assert_eq!(registry.search_paths.len(), 2);
-        assert!(registry.search_paths[0].ends_with("b"));
+        assert_eq!(
+            registry.search_paths(),
+            [
+                PathBuf::from("/nonexistent/a"),
+                PathBuf::from("/nonexistent/b")
+            ]
+        );
+
+        // Added again, it stays where it is.
+        registry.add_search_path(PathBuf::from("/nonexistent/a"));
+        registry.add_search_path(PathBuf::from("/nonexistent/b"));
+        assert_eq!(registry.search_paths().len(), 2);
+        assert!(registry.search_paths[0].ends_with("a"));
+    }
+
+    /// Paths are compared after `canonicalize`, so a default folder is found
+    /// again however `-I` spells it (#1358).
+    #[test]
+    fn test_prepend_search_path_finds_another_spelling() {
+        let dir = std::env::current_dir().unwrap();
+        let mut registry = LibraryRegistry::new();
+        registry.add_search_path(PathBuf::from("/nonexistent/a"));
+        registry.add_search_path(PathBuf::from("."));
+        registry.prepend_search_path(dir.clone());
+        assert_eq!(registry.search_paths().len(), 2);
+        assert_eq!(registry.search_paths[0], dir.canonicalize().unwrap());
     }
 
     #[test]

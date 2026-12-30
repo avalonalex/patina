@@ -5151,7 +5151,7 @@ Ten of the libraries that Patina ships have a file of types beside them, and fiv
 |---|---|---|---|
 | `(r6rs lists)`, also as `(rnrs lists)` | `find`, `filter`, `partition`, `fold-left` and others | 14 | 5 |
 | `(srfi 33)`, `(srfi 60)` | the bits of a number, in two older ways | 10 | 0 |
-| `(srfi 128)`, also as `(scheme comparator)` | comparing and hashing | 67 | 17 |
+| `(srfi 128)`, also as `(scheme comparator)` | comparing and hashing | 73 | 17 |
 | `(srfi 141)`, also as `(scheme division)` | the many ways to divide whole numbers | 16 | 0 |
 | `(srfi 142)`, `(srfi 151)`, also as `(scheme bitwise)` | the bits of a number | 35 | 8 |
 | `(srfi 143)`, also as `(scheme fixnum)` | small whole numbers | 28 | 1 |

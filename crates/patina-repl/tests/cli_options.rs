@@ -229,6 +229,70 @@ fn prepend_beats_cwd_lib() {
     );
 }
 
+/// A working directory with three folders that each hold a `(dup)` saying
+/// which one it is: `lib` and `.patina/lib`, which are on the search path by
+/// default, in that order, and `other`, which is not. Answers it and a script.
+fn cwd_with_default_folders() -> (TempDir, String) {
+    let cwd = TempDir::new().unwrap();
+    for (folder, value) in [
+        ("lib", "from-lib"),
+        (".patina/lib", "from-deps"),
+        ("other", "from-other"),
+    ] {
+        fs::create_dir_all(cwd.path().join(folder)).unwrap();
+        write_dup_lib(&cwd.path().join(folder), value);
+    }
+    let script = write_dup_script(cwd.path());
+    (cwd, script)
+}
+
+/// `-I` puts a folder first that is on the search path already (#1358).
+#[test]
+fn prepend_moves_a_default_folder_to_the_front() {
+    let (cwd, script) = cwd_with_default_folders();
+    run_both_backends(cwd.path(), &[&script], "from-lib");
+    run_both_backends(cwd.path(), &["-I", ".patina/lib", &script], "from-deps");
+    run_both_backends(cwd.path(), &["-I", "lib", &script], "from-lib");
+
+    // The folders of PATINA_LIBRARY_PATH come before `./lib`, and `-I` before
+    // them.
+    let other = cwd.path().join("other");
+    let envs = [("PATINA_LIBRARY_PATH", other.to_str().unwrap())];
+    for backend in common::BOTH_BACKENDS {
+        for (flags, expected) in [
+            (&[][..], "from-other"),
+            (&["-I", "lib"], "from-lib"),
+            (&["-A", "lib"], "from-other"),
+        ] {
+            let mut args = backend.to_vec();
+            args.extend_from_slice(flags);
+            args.push(&script);
+            let (stdout, stderr, ok) = run_patina_env(cwd.path(), &args, &envs);
+            assert!(ok, "{args:?}: {stderr}");
+            assert_eq!(stdout.trim(), expected, "{args:?}");
+        }
+    }
+}
+
+/// Of several `-I` the first is searched first, whichever of them is a
+/// default and however often one is given (#1358).
+#[test]
+fn prepended_folders_are_searched_in_the_order_given() {
+    let (cwd, script) = cwd_with_default_folders();
+    for (folders, expected) in [
+        (&["lib", "other"][..], "from-lib"),
+        (&["other", "lib"], "from-other"),
+        (&[".patina/lib", "lib"], "from-deps"),
+        (&["lib", "lib"], "from-lib"),
+        (&["other", "other"], "from-other"),
+        (&["other", "lib", "other"], "from-other"),
+    ] {
+        let mut args: Vec<&str> = folders.iter().flat_map(|dir| ["-I", dir]).collect();
+        args.push(&script);
+        run_both_backends(cwd.path(), &args, expected);
+    }
+}
+
 #[test]
 fn patina_library_path_env_resolves() {
     // Resolution must come through the environment variable: the library,
