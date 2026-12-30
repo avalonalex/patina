@@ -65,6 +65,7 @@ pub mod compiled;
 pub mod config;
 pub mod cx;
 mod documents;
+mod entered;
 mod finalize;
 pub mod gc;
 pub mod handles;
@@ -2543,16 +2544,12 @@ impl Heap {
     /// without Rust recursion: the cdr spine of a list is followed in place,
     /// a vector or record is stepped through by index, and only a *nested*
     /// container is pushed on a worklist — so comparing two flat lists
-    /// allocates nothing, and a long one cannot overflow the stack. Once the
-    /// walk has entered more containers than any sane acyclic structure has
-    /// (`RECORD_VISITS_AFTER`), every (a, b) container pair it enters is
-    /// recorded and not entered twice; treating a revisit as equal is the
-    /// coinductive reading every implementation uses. Below that bound the
-    /// acyclic case pays nothing beyond the walk itself.
+    /// needs no worklist, and a long one cannot overflow the stack. A pair of
+    /// containers that the walk is known to have entered before is passed
+    /// over; treating a revisit as equal is the coinductive reading every
+    /// implementation uses. Of a long walk a small part is recorded for that,
+    /// of a short one nothing ([`entered::Entered`]).
     pub fn tagged_values_equal(&self, a: TaggedValue, b: TaggedValue) -> bool {
-        // Under Miri a million steps of a cycle take hours, so it records
-        // from the start of a small one.
-        const RECORD_VISITS_AFTER: usize = if cfg!(miri) { 64 } else { 1 << 20 };
         enum Item {
             Pair(TaggedValue, TaggedValue),
             /// Elements `i..` of two vectors or records, fetched by index so
@@ -2560,15 +2557,7 @@ impl Heap {
             Indexed(TaggedValue, TaggedValue, usize),
         }
         let mut work: Vec<Item> = Vec::new();
-        let mut visited: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
-        let mut entered = 0usize;
-
-        // Enter the container pair (a, b); `false` means "already entered,
-        // assume equal", `true` means "walk it".
-        let mut enter = |a: TaggedValue, b: TaggedValue| -> bool {
-            entered += 1;
-            entered <= RECORD_VISITS_AFTER || visited.insert((a.raw(), b.raw()))
-        };
+        let mut entered = entered::Entered::new();
 
         let mut item = Item::Pair(a, b);
         loop {
@@ -2581,7 +2570,7 @@ impl Heap {
                             break;
                         }
                         if a.is_pair() && b.is_pair() {
-                            if !enter(a, b) {
+                            if entered.again(a, b, work.len()) {
                                 break;
                             }
                             let (ca, cb) = (self.car(a), self.car(b));
@@ -2595,7 +2584,7 @@ impl Heap {
                             a = self.cdr(a);
                             b = self.cdr(b);
                         } else if self.both_indexed(a, b) {
-                            if enter(a, b) {
+                            if !entered.again(a, b, work.len()) {
                                 work.push(Item::Indexed(a, b, 0));
                             }
                             break;

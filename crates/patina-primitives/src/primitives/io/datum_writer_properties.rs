@@ -219,7 +219,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 32, ..config() })]
+    #![proptest_config(config())]
 
     #[test]
     fn shared_and_cyclic_graphs_round_trip(nodes in prop::collection::vec((any::<bool>(), any::<bool>(), any::<u8>(), any::<i32>()), 1..9)) {

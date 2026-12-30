@@ -162,8 +162,7 @@ Scheme text does not encode NaN payloads; signed zero and exactness are checked.
 Writer output also goes through the shared reader comparison.
 
 These properties run in the normal Rust CI lane with seed 366, 256 cases per
-property and a 4096-step shrink limit (1024 symbol cases, and 32 cyclic cases,
-whose runtime `equal?` starts tracking cycles after a million visits). Increase the
+property and a 4096-step shrink limit (1024 symbol cases). Increase the
 ordinary sampling budget with `PROPTEST_CASES`; failures print minimized inputs.
 Keep discovered defects as named regressions and fuzz seeds. #565 is the first:
 `#0=#0#` must not expose an internal label placeholder.

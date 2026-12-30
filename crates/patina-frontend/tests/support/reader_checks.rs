@@ -12,8 +12,8 @@ struct Outcome {
 }
 
 // Compare reader-produced graphs without recursion, and remember cycles from
-// the first visit. The runtime's equal? deliberately defers this bookkeeping
-// until a million visits, too expensive for a fuzz loop over tiny cycles.
+// the first visit: a second opinion beside the runtime's `equal?`, which
+// remembers a small part of a long walk.
 fn equivalent(heap: &Heap, a: TaggedValue, b: TaggedValue) -> bool {
     let mut work = vec![(a, b)];
     let mut seen = HashSet::new();
