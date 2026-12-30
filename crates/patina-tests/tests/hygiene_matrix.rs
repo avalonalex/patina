@@ -2248,11 +2248,17 @@ fn the_trace_says_how_a_relinked_reference_ended() {
                 assert_eq!(trace_field(resolves[linked], "cands"), "0", "{what}");
                 linked
             };
+            // Of the same reference: with its scopes, and its name as the
+            // template wrote it or as relinking respelled it. The rest of the
+            // expansion has these scopes too, such as the `define` of the
+            // definition below the reference.
             let reference = trace_field(resolves[at], "ref");
+            let name = format!("\"{written}");
             let after: Vec<&str> = resolves[at + 1..]
                 .iter()
                 .copied()
                 .filter(|line| trace_field(line, "ref") == reference)
+                .filter(|line| trace_field(line, "name").starts_with(&name))
                 .collect();
             let phase = if backend == "vm" { "compile" } else { "run" };
             match program {
