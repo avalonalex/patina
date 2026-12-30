@@ -17,10 +17,14 @@
      ((lambda (var ...) body ...) val ...))
     ;; Named let (recursive binding)
     ;; (let name ((var val) ...) body ...)
-    ;; Expands to: ((letrec ((name (lambda (var ...) body ...))) name) val ...)
+    ;; What `(letrec ((name (lambda (var ...) body ...))) name)` answers is
+    ;; called with the values. The `letrec` is written out, as its body is a
+    ;; name and needs no `lambda` of its own.
     ((let proc-name ((var val) ...) body ...)
-     ((letrec ((proc-name (lambda (var ...) body ...)))
-        proc-name)
+     (((lambda (proc-name)
+         (set! proc-name (lambda (var ...) body ...))
+         proc-name)
+       #f)
       val ...))))
 
 (define-syntax let*
@@ -32,19 +36,24 @@
         (let* ((name2 val2) ...) body ...))
       val1))))
 
+;; The body of a `letrec` or a `letrec*` is a body of its own: what it defines
+;; is for it alone, and the inits do not see it (R7RS 4.2.2 and 5.3.2, #1464).
+;; The `lambda` around it costs nothing on the VM, which compiles a call of one
+;; in place.
+
 (define-syntax letrec
   (syntax-rules ()
     ((letrec ((var init) ...) body ...)
      (let ((var #f) ...)
        (set! var init) ...
-       body ...))))
+       ((lambda () body ...))))))
 
 (define-syntax letrec*
   (syntax-rules ()
     ((letrec* ((var init) ...) body ...)
      (let ((var #f) ...)
        (set! var init) ...
-       body ...))))
+       ((lambda () body ...))))))
 
 ;; Multiple value binding (R7RS Section 4.2.2)
 
