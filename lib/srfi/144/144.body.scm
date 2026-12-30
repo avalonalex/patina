@@ -148,13 +148,20 @@
     (cond ((or (not (flonum? x))
                (not (exact-integer? n)))
            (error "bad arguments to make-flonum" x n))
-          ((finite? y)
-           (* x y))
-          ;; PATINA LOCAL EDIT: this clause. Such a power takes every x but
-          ;; zero past the flonums, and Patina refuses to compute the exact
-          ;; one below where it would fill the memory (#1393).
+          ;; PATINA LOCAL EDIT: these three clauses, and the test for a
+          ;; positive y in the next. Upstream multiplied by a y of 0.0 too,
+          ;; though x * 2^n need not be 0 then, and lost the sign of a zero
+          ;; (#1535). A power beyond 2200 takes every x but zero past the
+          ;; flonums, and one below -2200 to a zero; Patina refuses to compute
+          ;; the exact ones where they would fill the memory (#1393).
+          ((or (zero? x) (not (finite? x)))
+           x)
           ((> n 2200)
-           (if (zero? x) x (* x y)))
+           (* x +inf.0))
+          ((< n -2200)
+           (* x 0.0))
+          ((and (finite? y) (positive? y))
+           (* x y))
           (else
            (inexact (* (exact x) (expt 2 n)))))))
 
@@ -168,11 +175,27 @@
          (result2 (fl- x result1)))
     (values result1 result2)))
 
+;;; PATINA LOCAL EDIT: flexponent and flinteger-exponent. Upstream took the
+;;; floor of fllog2, which is rounded and so can be on the other side of an
+;;; integer (#1335), and passed 0.0, infinities and NaNs on to exact (#1325).
+;;; C's ilogb answers the largest int for an infinity.
+
 (define (flexponent x)
-  (floor (fllog2 (flabs x))))
+  (cond ((flnan? x) x)
+        ((flzero? x) -inf.0)
+        ((flinfinite? x) +inf.0)
+        (else
+         (call-with-values
+          (lambda () (flnormalized-fraction-exponent x))
+          (lambda (y n)
+            (inexact (- n 1)))))))
 
 (define (flinteger-exponent x)
-  (exact (flexponent x)))
+  (cond ((flnan? x) fl-integer-exponent-nan)
+        ((flzero? x) fl-integer-exponent-zero)
+        ((flinfinite? x) 2147483647)
+        (else
+         (exact (flexponent x)))))
 
 (define (flnormalized-fraction-exponent x)
   (define (return result1 result2)
@@ -387,7 +410,8 @@
                                         6.0 7.0 8.0 9.0 10.0
                                         11.0 12.0 13.0 14.0 15.0))))))
            (lambda (x)
-             (cond ((fl<? (flabs x) 0.5)    ; FIXME
+             (cond ((flzero? x) x)          ; PATINA LOCAL EDIT: for -0.0 (#1535)
+                   ((fl<? (flabs x) 0.5)    ; FIXME
                     (polynomial-at x coefs))
                    (else
                     (fl- (flexp x) 1.0)))))))
@@ -399,7 +423,8 @@
 (define flcbrt
   (flop1 'flcbrt
          (lambda (x)
-           (cond ((flnegative? x)
+           (cond ((flzero? x) x)            ; PATINA LOCAL EDIT: for -0.0 (#1535)
+                 ((flnegative? x)
                   (fl- (flcbrt (fl- x))))
                  (else
                   (flexpt x (fl/ 3.0)))))))
@@ -412,7 +437,10 @@
                  ((or (flinfinite? x) (flinfinite? y)) +inf.0)
                  ((flnan? x) x)
                  ((flnan? y) y)
-                 ((fl>? y x) (flhypot y x))
+                 ;; PATINA LOCAL EDIT: compares the sizes, where upstream
+                 ;; compared the numbers and could divide by the smaller one
+                 ;; (#1535).
+                 ((fl>? (flabs y) (flabs x)) (flhypot y x))
                  (else
                   (let* ((y/x (fl/ y x))
                          (root (flsqrt (fl+ 1.0 (fl* y/x y/x)))))
@@ -593,6 +621,17 @@
 
 ;;; Copyright (C) 2026 Peter McGoron, contributed under the MIT license
 
+;;; PATINA LOCAL EDIT: flremquo and fltruncate-remainder work with the absolute
+;;; values of their arguments and set the signs at the end, as C's remquo and
+;;; fmod do: the remainder's from x, and the quotient's by whether x and y have
+;;; the same. The rest of the code is upstream's, and was right for two
+;;; positive numbers alone (#1335).
+
+(define (with-sign-of x r)
+  (if (= 1 (flsign-bit x))
+      (fl- r)
+      r))
+
 (define (flremquo x y)
   (check-flonum! 'flremquo x)
   (check-flonum! 'flremquo y)
@@ -602,6 +641,19 @@
       ((or (flzero? y) (not (flfinite? x)) (flnan? y))
        ;; Quotient is unspecified.
        (values (fl/ (fl* x y) (fl* x y)) 0))
+      (else
+       (call-with-values
+        (lambda () (positive-remquo ax ay))
+        (lambda (r q)
+          (values (with-sign-of x r)
+                  (if (= (flsign-bit x) (flsign-bit y))
+                      q
+                      (- q)))))))))
+
+(define (positive-remquo x y)
+  (let ((ax x)
+        (ay y))
+    (cond
       ((fl=? ax ay)
        ;; Simple case 1.
        (values (flcopysign 0.0 ax)
@@ -746,11 +798,11 @@
     (cond
       ((or (flzero? y) (not (flfinite? x)) (flnan? y))
        (fl/ (fl* x y) (fl* x y)))
-      ((fl=? ax ay) (flcopysign 0.0 ax))
+      ((fl=? ax ay) (with-sign-of x 0.0))
       ((fl<? ax ay)
        ;; truncate(|x/y|) = 0, so r = x.
-       ax)
-      (else (fltruncate-remainder* x y)))))
+       x)
+      (else (with-sign-of x (fltruncate-remainder* ax ay))))))
 
 (define (fltruncate-remainder* x y)
   ;; See flremquo. This code is much simpler as the rounding rule is
