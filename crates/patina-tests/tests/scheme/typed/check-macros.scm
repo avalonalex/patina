@@ -742,7 +742,7 @@
 
 ;; Each of these means one thing in R7RS and another on one of the systems, and fails there (#1466).
 (test-group "names that the systems read in different ways"
-  ;; what the body of a letrec defines is for the body: Patina, chibi (#1464)
+  ;; what the body of a letrec defines is for the body: chibi, and Patina until #1464
   (refused (define n 1) (define (f) (letrec ((t (+ n 1))) (define n "s") t)) (f))
   (refused (define (f) (letrec ((a 1) (g (lambda () (+ a 1)))) (define a "s") (g))) (f))
   (refused (define (f) (letrec* ((a 1) (g (lambda () (+ a 1)))) (define-values (b a) (values 1 "s")) (g))) (f))
@@ -754,7 +754,7 @@
   (good (define (f) (letrec ((a 1) (g (lambda () (+ a 1)))) (define b 2) (+ b (g)))) (f) 4)
   (good (define (f) (letrec ((a 1) (g (lambda () (+ a 1)))) (let () (define a "s") (+ (string-length a) (g))))) (f) 3)
   (good (define (f) (let ((a 1)) (define b 2) (letrec* ((c a) (d (+ b c))) (define e d) e))) (f) 3)
-  ;; Patina (#1464)
+  ;; Patina until #1464
   (refused (define g 1) (parameterize () (define g "s") g) (+ g 1))
   (refused (define (f) (define g 1) (parameterize () (define g "s") g) (+ g 1)) (f))
   (good (define g 1) (parameterize () (+ g 1)) 2)

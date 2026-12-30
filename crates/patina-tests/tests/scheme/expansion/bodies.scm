@@ -23,10 +23,12 @@
 ;;
 ;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15, Chez 10.4.1) ────────────
 ;;
-;;   patina VM / tree-walker   23 pass; 5 of them passed before
-;;   chibi                     22: DIVERGENCES.tsv has the other
-;;   Gauche                    23
-;;   Chez, by hand             18. It refuses the programs of the other five: a
+;;   patina VM / tree-walker   30 pass; 5 of the first 23 passed before #889,
+;;                             and 1 of the last 7 before #1464 (2 on the
+;;                             tree-walker)
+;;   chibi                     25: DIVERGENCES.tsv has the other five
+;;   Gauche                    30
+;;   Chez, by hand             25. It refuses the programs of the other five: a
 ;;                             definition in a `let-syntax` that is an operand,
 ;;                             a body with no expression, `cond-expand`, and
 ;;                             R7RS's record form
@@ -282,6 +284,46 @@
 
 (test-equal "and an empty splice in the middle does nothing" 5
   (let () (begin) (define x 5) (begin) x))
+
+;; ── The bodies of letrec, letrec* and an empty parameterize (#1464) ─────────
+
+;; Each is a body of its own: what it defines is for it alone. Patina had the
+;; body of a `letrec` in one with the inits, and that of a `parameterize` with
+;; no parameters in the body around it.
+(define outer 1)
+
+(test-equal "an init of a letrec does not see what the body defines" '(2 inner)
+  (letrec ((x (+ outer 1))) (define outer 'inner) (list x outer)))
+(test-equal "a procedure of a letrec sees its variable and not the body's" '(2 inner)
+  (letrec ((a 1) (g (lambda () (+ a 1)))) (define a 'inner) (list (g) a)))
+(test-equal "nor does one of a letrec*" '(2 3 inner 5)
+  (letrec* ((a 1) (b (+ a outer)) (g (lambda () (+ a b))))
+    (define-values (a c) (values 'inner 5))
+    (list b (g) a c)))
+(test-equal "a keyword that the body of a letrec defines is for the body" '(1 keyword)
+  (eval '(letrec ((m (lambda (x) x)) (g (lambda () (m 1))))
+           (define-syntax m (syntax-rules () ((_ x) 'keyword)))
+           (list (g) (m 1)))
+        (environment '(scheme base))))
+
+(define seen-in-parameterize
+  (list (parameterize () (define outer 'inner) outer) outer))
+(parameterize () (define outer 'inner) outer)
+(test-equal "what an empty parameterize defines at the top of a program is for it alone"
+  '((inner 1) 1)
+  (list seen-in-parameterize outer))
+(test-equal "and in a body" '(inner 5)
+  (let ()
+    (define near 5)
+    (define far (parameterize () (define near 'inner) near))
+    (list far near)))
+
+;; A named let and a `do` have no body beside the procedure's: it has the name.
+(test-equal "the body of a named let can define the name again" '(5 (0 1 2) 3)
+  (let ((letrec 'mine) (lambda 'mine))
+    (list (let f ((x 1)) (define f 4) (+ x f))
+          (let f ((x 0)) (if (= x 3) '() (cons x (f (+ x 1)))))
+          (do ((x 0 (+ x 1))) ((= x 3) x)))))
 
 ;; ── A definition that comes too late ────────────────────────────────────────
 

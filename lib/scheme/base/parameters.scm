@@ -52,8 +52,9 @@
 
 (define-syntax parameterize
   (syntax-rules ()
+    ;; A body too, where a definition is local (#1464).
     ((parameterize () body ...)
-     (begin body ...))
+     ((lambda () body ...)))
     ((parameterize ((param value) ...) body ...)
      (let* ((params (list param ...))
             (new-vals (map %parameter-convert params (list value ...)))
