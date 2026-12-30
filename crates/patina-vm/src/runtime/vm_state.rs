@@ -44,7 +44,8 @@ use patina_core::procedure::Procedure;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{
     AssertNoGc, AssertNoGcCount, AtCall, Carrier, CollectKind, GC_CHECK, GcController,
-    GcDeferGuard, GcDriver, GcMode, LinkIdx, LinkTable, LiteralPool, NamespaceView, Stretch, Trace,
+    GcDeferGuard, GcDriver, GcMode, LinkIdx, LinkTable, LiteralPool, NamespaceView, SourceLocation,
+    Stretch, Trace,
 };
 use patina_primitives::PrimitiveRegistry;
 use patina_runtime::HasDiagnostic;
@@ -54,6 +55,7 @@ use rustc_hash::FxHashMap;
 
 use std::cell::RefCell;
 use std::mem::MaybeUninit;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -2848,8 +2850,6 @@ fn take_transfer(
 /// handler is installed, for the loop to return.
 pub(super) fn route_error(state: &mut VmState, e: VmError) -> Result<(), VmError> {
     clear_failed_destination(state);
-    // Attach source location from the current frame's code object if available.
-    let e = attach_source_location(state, e);
 
     // Route catchable errors through exception handlers
     if is_catchable(&e) && state.has_handler() {
@@ -2877,7 +2877,7 @@ pub(super) fn route_error(state: &mut VmState, e: VmError) -> Result<(), VmError
         // if a program is ever found that reaches it.
         return vm_raise_value(state, exception, 0, false);
     }
-    Err(e)
+    Err(attach_source_location(state, e))
 }
 
 /// The harmless value in the destination of the instruction the top frame is
@@ -3175,47 +3175,73 @@ fn collect_at_call(state: &mut VmState, at: AtCall) -> bool {
     collected
 }
 
-/// Attach a source location to an error if it doesn't already have one.
-/// Looks up the current frame's code object and uses the PC to find the
-/// closest source location from the compiled source map.
+/// Attach a source location to an error that nothing handled, if it doesn't
+/// already have one: the innermost place in the program that the machine is at,
+/// from the source map of each frame's code and the frame's pc.
 ///
-/// The innermost frame is not always the one that *has* a source map. The
-/// stubs the runtime builds rather than compiles carry none at all —
-/// `value_wind_stub`, `value_cwv_stub`, `wind_jump_stub`, `invoke_step_stub`,
-/// `abort_handler_stub`, `raise_step_stub` and `force_stub` — and any of them
-/// can be the top frame when an error is raised: the value form's thunks
-/// tail-call out of their own frames, leaving the stub innermost, and a
-/// jump's, a composable invoke's re-entry thunks, an abort's handler, a
-/// raise's handler and a promise's thunk do the same. Read
-/// literally, that costs the error its caret entirely — `(dw (lambda () 1)
-/// (lambda () (error "boom")) (lambda () 2))` printed a bare message where
-/// head-position `dynamic-wind` printed file, line and source line.
+/// Three kinds of frame are passed over, for the call that made them:
 ///
-/// So a source-map-less frame is *skipped*, and the location comes from the
-/// call site that pushed it, which is what the reader wants: the stub is
-/// machinery, not a place in the program. Only an entirely empty map counts as
-/// "not a place" — a compiled frame that merely has no entry at this pc still
-/// stops the search, as it always did, rather than blaming its caller.
+/// - A stub the runtime builds rather than compiles, whose source map is empty.
+///   It can be the top frame when an error is raised, since a thunk that a stub
+///   called tail-calls out of its own frame.
+/// - Code of the libraries Patina comes with ([`bundled_libraries`]), such as
+///   `map` calling the program's procedure or `parameterize` a converter. The
+///   program's call is the reader's; a line of `higher_order.scm` is not (#806).
+///   Where no frame is the program's, as in a bundled library's own body, the
+///   innermost of these is answered after all.
+/// - Nothing else. A frame of the program's with no location at its pc ends the
+///   search, rather than blame its caller (#792).
+///
+/// Walks no further than it must, but that is every frame of a deep recursion
+/// inside a library. So [`route_error`] calls it once a form, for the error that
+/// ends it, and not for one a handler takes, whose location nothing reads.
+#[cold]
 fn attach_source_location(state: &VmState, e: VmError) -> VmError {
     // Don't double-wrap if already has a location.
     if e.source_location().is_some() {
         return e;
     }
+    let bundled = bundled_libraries(state);
+    let in_bundled = |at: &SourceLocation| {
+        (bundled.as_ref()).is_some_and(|dir| Path::new(&*at.source).starts_with(dir))
+    };
+    let mut in_library = None;
+    let mut passed = None;
     for frame in state.execution.frames() {
+        // A recursion's frames are at one call.
+        let here = Some((frame.desc, frame.pc));
+        if here == passed {
+            continue;
+        }
         let Some(code) = CodeRef::of(&state.heap.borrow(), frame.desc) else {
             continue;
         };
-        if code.source_map.is_empty() {
-            continue;
-        }
         // PC was already advanced before dispatch, so use pc-1.
-        let pc = frame.pc.saturating_sub(1);
-        if let Some(loc) = code.source_location(pc) {
-            return e.at(loc.clone());
+        match code.source_location(frame.pc.saturating_sub(1)) {
+            Some(at) if in_bundled(at) => {
+                in_library.get_or_insert_with(|| at.clone());
+            }
+            Some(at) => return e.at(at.clone()),
+            None => {
+                // A stub's map is empty, and a library's names its file.
+                let mut places = code.source_map.iter().filter_map(|(_, at)| at.as_ref());
+                if !code.source_map.is_empty() && !places.next().is_some_and(in_bundled) {
+                    break;
+                }
+            }
         }
-        break;
+        passed = here;
     }
-    e
+    e.at_opt(in_library)
+}
+
+/// The directory of the libraries Patina comes with, told by where this
+/// machine's `(scheme base)` was loaded from. `None` until it has been.
+fn bundled_libraries(state: &VmState) -> Option<PathBuf> {
+    let registry = state.library_registry.as_ref()?.try_borrow().ok()?;
+    let base = registry.get(&["scheme".to_string(), "base".to_string()])?;
+    let dir = base.source.as_deref()?.parent()?.parent()?;
+    Some(dir.to_path_buf())
 }
 
 /// `LoadGlobal`'s read of operand `k` where the linked read found `UNBOUND`
