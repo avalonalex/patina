@@ -2570,7 +2570,7 @@ impl Heap {
                             break;
                         }
                         if a.is_pair() && b.is_pair() {
-                            if entered.again(a, b) {
+                            if entered.again(a, b, work.len()) {
                                 break;
                             }
                             let (ca, cb) = (self.car(a), self.car(b));
@@ -2584,7 +2584,7 @@ impl Heap {
                             a = self.cdr(a);
                             b = self.cdr(b);
                         } else if self.both_indexed(a, b) {
-                            if !entered.again(a, b) {
+                            if !entered.again(a, b, work.len()) {
                                 work.push(Item::Indexed(a, b, 0));
                             }
                             break;
