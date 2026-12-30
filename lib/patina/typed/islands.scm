@@ -56,14 +56,14 @@
   (syntax-rules ()
     ((_ (x ...) #f form ...)
      (look-first '(form ...) (marks-in ((x ...) () form ...)) (meanings-in (form ...))
-                 (list (value-named x x) ...) (values-named value-named form ...) #f))
+                 (list (value-named x x) ...) (names-inside x ...) (values-named value-named form ...) #f))
     ;; here the names of the body mean something else, and perhaps a macro
     ((_ (x ...) (name ...) form ...)
      (look-first '(form ...) (marks-in ((x ...) (name ...) form ...)) (meanings-in (form ...))
-                 (list (value-named x x) ...) (values-named only-named form ...)
+                 (list (value-named x x) ...) (names-inside x ...) (values-named only-named form ...)
                  (list (value-named name name) ...)))))
-(define (look-first text marks names used defined exports)
-  (or (accepted text marks names used defined exports standard-names)
+(define (look-first text marks names used inside defined exports)
+  (or (accepted text marks names used inside defined exports standard-names)
       (error "typed: this program is refused, and was not run")))
 (define-syntax known-now                ; it asks again what the values are, since on some systems
   (syntax-rules ()                      ; a definition makes a new variable

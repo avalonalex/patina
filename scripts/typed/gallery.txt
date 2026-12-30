@@ -832,7 +832,7 @@ in known.scm
 # what-it-did-before
 A procedure without a type line can be another one later, although typed forms have read what it does.
 in known.scm
-- (if (and (thing-new? k) (not (was-read? k)))
+- (if (and (eq? #t (thing-new? k)) (not (was-read? k)))
 -     (and (tagged? (thing-type k) 'fn 'both) (fits-in? new k)
 + (if #t
 +     (and #t
@@ -1717,6 +1717,19 @@ in known.scm
 (typed
   (use all get)
   (get 0))
+
+# a-constant-of-another-form
+A form that runs again defines its constants again, and they are the same.  Those of another form are not.
+in known.scm
+-   (and (pair? c) (eq? (cdr c) (thing-text new)) (pair? (thing-new? new)))
++   (and (pair? c) (pair? (thing-new? new)))
+(import (scheme base) (patina typed))
+(typed
+  (define name "abc")
+  (: size (-> Integer))
+  (define (size) (string-length name)))
+(typed (define name '(1 2)))
+(size)
 
 # one-name-two-variables
 A macro has written the form.  The text that is added comes from whoever uses the macro, and there x is

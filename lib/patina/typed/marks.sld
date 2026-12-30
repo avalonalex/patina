@@ -10,7 +10,7 @@
 ;; No macro of standard Scheme can do that for a long text in a reasonable time.  So each system has its
 ;; own way, and one that is not named here takes two such names for one.
 (define-library (patina typed marks)
-  (export marks-in)
+  (export marks-in names-inside)
   (cond-expand
     (patina
      (import (rename (only (patina internal syntax) %identifier-marks) (%identifier-marks marks-in))))
@@ -57,4 +57,19 @@
             (let ((all (if (endless? (cadr form)) #f (marks (cadr form))))) (list (rename 'quote) (cons same all))))))))
     (else
      (import (scheme base))
-     (begin (define-syntax marks-in (syntax-rules () ((_ text) '(() . text))))))))
+     (begin (define-syntax marks-in (syntax-rules () ((_ text) '(() . text)))))))
+  ;; (names-inside x ...): those that nothing has at the top of this program, so if they have a value, they
+  ;; are variables of a body.  Only in Gauche does the checker need that, see `same-variable?` in known.scm.
+  (cond-expand
+    (gauche
+     (import (only (gauche base) current-module global-variable-bound?))
+     (begin
+       (define (not-at-the-top module names)
+         (cond ((null? names) '())
+               ((global-variable-bound? module (car names)) (not-at-the-top module (cdr names)))
+               (else (cons (car names) (not-at-the-top module (cdr names))))))
+       (define-syntax names-inside
+         (syntax-rules () ((_ x ...) (not-at-the-top (current-module) '(x ...)))))))
+    (else
+     (import (scheme base))
+     (begin (define-syntax names-inside (syntax-rules () ((_ x ...) '())))))))
