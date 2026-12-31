@@ -2,8 +2,10 @@
 
 run_gc_stress_tests.sh (per PR) and run_larceny_gc_stress.sh (nightly) each
 pass only when every run passed, ran under its interval, and collected at
-least its pinned minimum; the per-PR one also requires every test of a
-target to have run, and the nightly one holds each suite's tally to its
+least its pinned minimum; the per-PR one also requires a target to run
+exactly its pinned tests and to collect no more than twice its pinned count,
+so that no row can be lowered or fall behind unseen (#877), and the nightly
+one holds each suite's tally to its
 pinned row, its exit status to its tally, and its process to the lane's
 backend. These run both scripts against a fake `cargo` and a fake `patina`
 that write the collection record PATINA_GC_COUNT_DIR asks for, so each way
@@ -12,8 +14,10 @@ reports no collections (#5) and a changed tally (#201). No compiler,
 interpreter or Larceny checkout is needed.
 """
 
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -22,15 +26,19 @@ import unittest
 SOURCE = Path(__file__).resolve().parents[2]
 PINNED = "fef550c7d3923deb7a5a1ccd5a628e54cf231c75"
 
-# A test binary: one record for the process, then libtest's summary line.
+# A test binary: one record for the process, then libtest's summary line. It
+# collects as often as its row says and runs as many tests (FAKE_ROWS), but in
+# the modes that say otherwise.
 FAKE_CARGO = r'''
-import os, sys
+import json, os, sys
 mode = os.environ.get('FAKE_MODE', 'ok')
 target = sys.argv[sys.argv.index('--test') + 1]
+stressed, without, tests = json.loads(os.environ['FAKE_ROWS'])[target]
 directory = os.environ.get('PATINA_GC_COUNT_DIR')
 stress = os.environ.get('PATINA_GC_STRESS')
 env = 'adaptive' if mode == 'other-mode' or not stress else 'PATINA_GC_STRESS=' + stress
-count = 0 if mode == 'zero' else 1000000
+count = {'zero': 0, 'unstressed': without, 'outgrown': 2 * stressed + 1}.get(mode, stressed)
+tests += {'test-lost': -1, 'test-gained': 1}.get(mode, 0)
 if directory and mode != 'no-record':
     with open(os.path.join(directory, 'gc-count.%d' % os.getpid()), 'w') as f:
         f.write('pid=%d exe=%s-0123abcd env=%s backends=tree-walker,vm collections=%020d\n'
@@ -42,7 +50,7 @@ if mode == 'fail':
 if mode == 'filtered':
     print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out')
 else:
-    print('test result: ok. 99 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out')
+    print('test result: ok. %d passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' % tests)
 '''
 
 # A suite run: the record, then what Larceny's runner prints. A failing
@@ -115,8 +123,13 @@ class Lanes(unittest.TestCase):
         self.baseline = self.root / 'scheme_tests/reports/larceny_gc_stress.tsv'
         self.baseline.parent.mkdir(parents=True)
         self.pin(['alpha', 'beta', 'stream', 'ephemeron'])
+        # The per-PR lane's rows: target -> (stressed, without stress, tests).
+        rows = re.findall(r'^    "(\w+) \d+ (\d+) (\d+) (\d+)"$',
+                          (SOURCE / 'scripts/run_gc_stress_tests.sh').read_text(), re.M)
+        self.rows = {name: tuple(map(int, numbers)) for name, *numbers in rows}
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
-                        PATINA_BIN=str(self.bin / 'patina'), LARCENY_TESTS_DIR=str(self.lib))
+                        PATINA_BIN=str(self.bin / 'patina'), LARCENY_TESTS_DIR=str(self.lib),
+                        FAKE_ROWS=json.dumps(self.rows))
         for name in ('PATINA_GC', 'PATINA_GC_STRESS', 'PATINA_GC_ZEAL', 'PATINA_GC_COUNT_DIR',
                      'LARCENY_GC_STRESS_OUT', 'LARCENY_TEST_TIMEOUT'):
             self.env.pop(name, None)
@@ -142,10 +155,29 @@ class Lanes(unittest.TestCase):
 
     # The per-PR lane.
 
+    def assert_every_target_fails(self, mode, diagnostic):
+        """Each target fails under `mode`, and says `diagnostic` of its row."""
+        result = self.run_script('run_gc_stress_tests.sh', mode=mode)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('OK ', result.stdout)
+        said = {}
+        for line in result.stdout.splitlines():
+            if line.startswith('FAIL '):
+                target = line.split()[1]
+                said[target] = ''
+            elif line.startswith('       '):
+                said[target] += line
+        self.assertEqual(set(said), set(self.rows))
+        for target, problems in said.items():
+            self.assertIn(diagnostic(*self.rows[target]), problems, target)
+
     def test_per_pr_lane_passes_when_every_target_collected(self):
         result = self.run_script('run_gc_stress_tests.sh')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('OK   gc_vm at 13: ok. 99 passed', result.stdout)
+        self.assertEqual(len(self.rows), 18)
+        for target, (stressed, _, tests) in self.rows.items():
+            self.assertRegex(result.stdout, r'(?m)^OK   %s at \d+: ok\. %d passed; .* %d collections '
+                             % (target, tests, stressed))
         self.assertNotIn('FAIL', result.stdout)
 
     def test_per_pr_lane_s_parts_run_every_target_once(self):
@@ -165,10 +197,28 @@ class Lanes(unittest.TestCase):
             self.assertEqual(self.run_script('run_gc_stress_tests.sh', *wrong).returncode, 2)
 
     def test_per_pr_lane_fails_a_run_that_did_not_collect(self):
-        self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='zero'),
-                               'FAIL gc_vm at 13: ok. 99 passed')
-        self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='zero'),
-                               '0 collections, pinned minimum 102063')
+        self.assert_every_target_fails('zero', lambda *row: '0 collections, pinned minimum ')
+
+    def test_per_pr_lane_fails_a_run_that_collected_as_without_stress(self):
+        # So each minimum is above the count that needs no stress: half the
+        # stressed one, or midway where that is not enough.
+        def least(stressed, without, tests):
+            half = stressed // 2
+            return half if half > without else (stressed + without) // 2
+        self.assert_every_target_fails(
+            'unstressed', lambda *row: '%d collections, pinned minimum %d' % (row[1], least(*row)))
+        self.assertTrue(all(least(*row) > row[1] for row in self.rows.values()))
+
+    def test_per_pr_lane_fails_a_run_that_has_outgrown_its_row(self):
+        # A row lowered by more than half, or left behind (#877).
+        self.assert_every_target_fails(
+            'outgrown', lambda stressed, *_: 'more than twice the %d pinned' % stressed)
+
+    def test_per_pr_lane_fails_a_test_count_other_than_the_pinned_one(self):
+        self.assert_every_target_fails(
+            'test-lost', lambda *row: '%d test(s) passed, pinned %d' % (row[2] - 1, row[2]))
+        self.assert_every_target_fails(
+            'test-gained', lambda *row: '%d test(s) passed, pinned %d: raise the pin' % (row[2] + 1, row[2]))
 
     def test_per_pr_lane_fails_a_run_the_variables_did_not_reach(self):
         self.assert_lane_fails(self.run_script('run_gc_stress_tests.sh', mode='no-record'),
@@ -179,7 +229,7 @@ class Lanes(unittest.TestCase):
     def test_per_pr_lane_fails_a_run_that_did_not_run_every_test(self):
         result = self.run_script('run_gc_stress_tests.sh', mode='filtered')
         self.assert_lane_fails(result, '2 test(s) filtered out')
-        self.assertIn('1 test(s) passed, pinned 66', result.stdout)
+        self.assertIn('1 test(s) passed, pinned %d' % self.rows['gc_vm'][2], result.stdout)
 
     def test_per_pr_lane_fails_a_failing_target(self):
         result = self.run_script('run_gc_stress_tests.sh', mode='fail')

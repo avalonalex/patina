@@ -11,8 +11,7 @@ Comprehensive examples showcasing various macro capabilities:
 - **swap!** - Variable swap demonstrating hygiene (prevents variable capture)
 - **dup-first** - Simple list construction with pattern matching
 - **test-and-double** - Conditional expression builder
-
-All examples use only built-in primitives and work in the REPL.
+- **list-twice** - Pattern matching with an ellipsis
 
 ### `macro_debug.scm`
 Demonstrates the debug tracing system for macro expansion:
@@ -23,13 +22,14 @@ Demonstrates the debug tracing system for macro expansion:
 
 ## Usage
 
-Since file execution isn't implemented yet, copy and paste examples into the REPL:
+The examples are expressions whose values the REPL prints. From the repository's
+root, give it a whole file:
 
 ```bash
-cargo run --release
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/macros.scm
 ```
 
-Then paste the examples line by line or section by section.
+or start it with `cargo run --release --bin patina` and paste them in one by one.
 
 ## Debug Tracing
 
@@ -46,36 +46,14 @@ To see how macros expand:
      (if test (begin body ...)))))
 
 (when #t 42)
-;; Output:
-;; [MACRO] Expanding macro 'when': (when #t 42)
-;; [MACRO]   Expanded to: (if #t (begin 42))
+;; Among the lines it prints:
+;; [MACRO] Expanding macro: when
+;; [MACRO] Result: (if #t (begin 42))
 ;; 42
 ```
 
-## Implementation Status
+## How it works
 
-✅ **Working:**
-- Pattern matching with ellipsis (`...`)
-- Template expansion with substitution
-- Hygienic macro expansion (gensym-based)
-- Debug tracing for macro expansion
-- `define-syntax` and `syntax-rules`
-
-⚠️ **Known Limitations:**
-- Nested macro calls may not work correctly due to hygiene renaming macro keywords
-- Limited set of primitives available (no `display`, `newline`, etc. yet)
-- Deep recursion (100+ levels) may overflow stack in debug builds (works in release builds)
-  - TODO: Implement tail call optimization (TCO) to fix this
-
-## Technical Details
-
-The macro system implements:
-1. **Pattern Matching** - R7RS pattern syntax with ellipsis support
-2. **Template Expansion** - Variable substitution and ellipsis expansion
-3. **Hygiene** - Gensym-based identifier renaming to prevent variable capture
-   - Format: `##name#counter`
-   - Special forms excluded from renaming
-   - Pattern variables never renamed
-   - Free identifiers in templates renamed
-
-See `src/macro_system/` for implementation details.
+[docs/MACRO_SYSTEM.md](../../../../../docs/MACRO_SYSTEM.md) describes the macro
+system: how patterns are matched and templates filled, and how scope sets keep
+expansion hygienic.

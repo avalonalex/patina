@@ -126,11 +126,10 @@ fn eval_cond(&self, clauses: &Value, env: &Rc<Environment>) -> Result<Value, Eva
 #### Step 6: Test Against Chibi
 ```bash
 # Test the same expression in both
-chibi-scheme -e "(cond ((> 3 2) 'yes) (else 'no))"
+chibi-scheme -p "(cond ((> 3 2) 'yes) (else 'no))"
 # => yes
 
-cargo run
-# patina> (cond ((> 3 2) 'yes) (else 'no))
+./target/release/patina -p "(cond ((> 3 2) 'yes) (else 'no))"
 # Should output: yes
 ```
 

@@ -9,7 +9,7 @@
 
 ## 1. Context & problem
 
-The register bytecode VM is the default backend and passes 1163/1163 R7RS tests, but it is a *first-generation* machine (~4.2× the tree-walker, far from production Schemes). The dominant costs are on the per-call and per-allocation hot paths, and there is **no memory reclamation at all**. None of the wins below require an architectural rewrite, and each preserves — or improves — readability, in line with Patina's educational goals.
+The register bytecode VM is the default backend and passes 1163/1163 R7RS tests, but it is a *first-generation* machine (~4.2× the tree-walker, far from production Schemes). The dominant costs are on the per-call and per-allocation hot paths, and there is **no memory reclamation at all** (all of this as measured on 2026-06-20; the garbage collector has been on since 2026-08-03, `docs/GC_DESIGN.md`). None of the wins below require an architectural rewrite, and each preserves — or improves — readability, in line with Patina's educational goals.
 
 ### Verified current-state evidence
 
@@ -48,7 +48,7 @@ Executed profile-first (macOS `sample`/`samply` on `fib(34)` and `destruc`) rath
 - **Negative result:** caching the resolved globals `Rc<Environment>` in `CallFrame` at push time is *incorrect* — `state.globals` is swapped live during library loading, so globals must be resolved per instruction (`frame_globals`). It also benchmarked slower. Any retry requires redesigning the library-loading environment swap first (affects P4's inline-cache ambitions). The swap went with #823, and GC stage 4b.9 (#836) resolves a unit's globals once, at load, into its link table; `frame_globals` is gone.
 - The division primitive's qualified name is `library//` (its short name is `/`): anything splitting qualified names must use `split_once('/')`, never `rsplit`.
 
-**Also relevant:** patina is wired into the ecraven r7rs-benchmarks harness (`~/Project/r7rs-benchmarks`, local changes: `bench` script `patina` entry + `src/Patina-postlude.scm`; run `PATINA=<path> ./bench patina all`). This currently serves as the perf baseline in place of P0's Criterion repoint, which remains open.
+**Also relevant:** patina is wired into the ecraven r7rs-benchmarks harness (`~/Project/r7rs-benchmarks`, local changes: `bench` script `patina` entry + `src/Patina-postlude.scm`; run `PATINA=<path> ./bench patina all`). This served as the perf baseline in place of P0's Criterion repoint; since #594 `scripts/benchmarks.py` does.
 
 **Next candidates, profile-ranked:** P2 compile-time `CallPrimitive` wiring + **P3 inline opcodes** (the big remaining win; also takes fib/tak off the layout-sensitive generic call path — see §P7 findings); P7 phase 2 (VM `Call` arm passes the register slice directly to heap-tier handlers, deleting the per-call collect); register-window zeroing (`memset_pattern16` in profile) after P3. `parsing` needs frontend work outside this track.
 

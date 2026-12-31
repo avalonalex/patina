@@ -94,8 +94,8 @@ All these properties are tested in `tests/scheme/data/numeric-operations.scm`'s 
 ## Running the Examples
 
 ```bash
-# Run a specific example
-cargo run < tests/fixtures/examples/complex_fibonacci.scm
+# Run a specific example, in the REPL (-i), which prints each value
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/complex_numbers/complex_fibonacci.scm
 
 # Run the complex-number rows (they are part of the Scheme suite)
 ./target/release/patina crates/patina-tests/tests/scheme/data/numeric-operations.scm

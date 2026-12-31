@@ -257,7 +257,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::super::mutator::{Carrier, Mutator, event};
     use super::InterruptHandle;
@@ -370,6 +370,10 @@ mod tests {
     /// `false`, and none writes the memory the drop freed, which the probes
     /// allocated in its place would show. Run in the debug build and in
     /// release with `gc-check`.
+    ///
+    /// The rounds go on until the thread has posted after a drop, without
+    /// which they show nothing: on a busy machine it can get no turn in all
+    /// of the first ones (#1265).
     #[test]
     fn teardown_is_safe_under_posting() {
         // A carrier's `Rc` allocation: the counts, padded to the carrier's
@@ -380,13 +384,16 @@ mod tests {
         );
         // Miri runs a round in about 0.1 s (245 s for 2,000, 2026-12-06).
         const ROUNDS: usize = if cfg!(miri) { 100 } else { 2_000 };
+        const LIMIT: Duration = Duration::from_secs(60);
         let (send, receive) = mpsc::channel::<(InterruptHandle, Arc<AtomicBool>)>();
         let done = Arc::new(AtomicBool::new(false));
+        // Whether a post has begun after a drop. Relaxed, so that it orders
+        // nothing between the threads that the handles do not.
+        let late = Arc::new(AtomicBool::new(false));
         let poster = {
-            let done = Arc::clone(&done);
+            let (done, late) = (Arc::clone(&done), Arc::clone(&late));
             std::thread::spawn(move || {
                 let mut handles = Vec::new();
-                let mut late = 0usize;
                 while !done.load(Ordering::SeqCst) {
                     while let Ok(next) = receive.try_recv() {
                         handles.push(next);
@@ -398,17 +405,24 @@ mod tests {
                             !(after_drop && posted),
                             "a post begun after teardown reached the carrier"
                         );
-                        late += usize::from(after_drop);
+                        if after_drop {
+                            late.store(true, Ordering::Relaxed);
+                        }
                     }
                     // Keep the recent handles, so a post meets each drop.
                     if handles.len() > 8 {
                         handles.drain(..handles.len() - 8);
                     }
                 }
-                late
             })
         };
-        for _ in 0..ROUNDS {
+        let start = Instant::now();
+        let mut rounds = 0;
+        while rounds < ROUNDS || (!late.load(Ordering::Relaxed) && start.elapsed() < LIMIT) {
+            if rounds >= ROUNDS {
+                std::thread::yield_now();
+            }
+            rounds += 1;
             let carrier = Carrier::new();
             let dropped = Arc::new(AtomicBool::new(false));
             send.send((carrier.interrupt_handle(), Arc::clone(&dropped)))
@@ -431,7 +445,10 @@ mod tests {
             }
         }
         done.store(true, Ordering::SeqCst);
-        let late = poster.join().unwrap();
-        assert!(late > 0, "the poster never posted after a teardown");
+        poster.join().unwrap();
+        assert!(
+            late.load(Ordering::Relaxed),
+            "the poster never posted after a teardown, in {rounds} rounds"
+        );
     }
 }

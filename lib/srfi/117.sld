@@ -1,7 +1,8 @@
 ;; SRFI 117: mutable list queues.
 ;;
 ;; `117/list-queues-impl.scm` is the SRFI's own reference implementation,
-;; with the local edits recorded in `PROVENANCE.md` (John Cowan, MIT).
+;; with the local edits recorded in `PROVENANCE.md` (John Cowan, with code
+;; from chibi-scheme; BSD-3-Clause).
 ;; This library declaration is local too: upstream names the library
 ;; `(srfi-117)`, which is not the name R7RS code imports.
 (define-library (srfi 117)

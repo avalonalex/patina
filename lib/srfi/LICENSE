@@ -1,8 +1,8 @@
 MIT License
 
-The SRFI reference implementations in this directory are provided under
-the MIT License by their respective authors. See individual files for
-specific copyright notices.
+This is the licence of the files in this directory that name the MIT License,
+under the copyright notices in them, and of the ones written for Patina. Other
+files are under other terms: README.md lists each library's.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

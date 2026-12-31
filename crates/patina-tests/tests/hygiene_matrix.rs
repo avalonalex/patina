@@ -2775,9 +2775,12 @@ fn an_introduced_definition_only_templates_reach_survives_a_collection() {
 /// verifier before and after, so `secret`, which only the two templates
 /// reach, is collected around at every poll between the forms and must
 /// still answer 7. 5c's reclaiming of introduced definitions is held to it.
-/// The verifier reads the stale-reference checks, which a debug build has.
+/// The verifier reads the stale-reference checks, which a check build has.
 #[test]
-#[cfg_attr(not(debug_assertions), ignore = "needs a check build")]
+#[cfg_attr(
+    not(any(debug_assertions, feature = "gc-check")),
+    ignore = "needs a check build"
+)]
 fn an_introduced_definition_only_templates_reach_survives_zeal_major() {
     let program = r#"
         (define-syntax def-getter
@@ -3240,7 +3243,7 @@ fn a_definition_run_again_after_a_collection_is_the_binding_its_code_reads() {
             "tree-walker",
             run_owned(&common::tree_walker_interpreter(), &program),
         );
-        if cfg!(debug_assertions) {
+        if cfg!(any(debug_assertions, feature = "gc-check")) {
             let vm = common::vm_interpreter_zeal_major();
             on("vm, zeal-major", run_owned(&vm, &program));
             let tree_walker = common::tree_walker_interpreter_zeal_major();

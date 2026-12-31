@@ -64,12 +64,13 @@ const PINNED: &[(&str, u64)] = &[
     ("lib/srfi/116.sld", 0xf2edca63f4ae1e92),
     ("lib/srfi/116/ilists-base.scm", 0xde2e997658b2dc5b),
     ("lib/srfi/116/ilists-impl.scm", 0x4e6d02f51619b445),
-    // SRFI 117's and 127's own reference implementations (John Cowan, MIT).
+    // SRFI 117's and 127's own reference implementations (John Cowan; MIT, but
+    // 117's file is BSD-3-Clause, by its own notice).
     // 117's is pinned post-edit — PATINA LOCAL EDITs to list-queue-join! and
     // the list-copy shim, marked in place and recorded in PROVENANCE.md.
     // The two `.sld` files are ours, not upstream's (upstream names `(srfi-117)` and
     // `(lseqs)`), and are pinned so an edit to them is deliberate too.
-    ("lib/srfi/117.sld", 0xeac48faa17442ef6),
+    ("lib/srfi/117.sld", 0xc0d1b83d7e01714c),
     ("lib/srfi/117/list-queues-impl.scm", 0xcd8bb53dac83be90),
     ("lib/srfi/127.sld", 0x6171c0c4565c6a0f),
     ("lib/srfi/127/lseqs-impl.scm", 0x13a69d50373b02fe),
@@ -422,5 +423,46 @@ fn pinned_trees_have_no_unpinned_files() {
         "the pinned trees and the PINNED table disagree — a file was added to\n\
          (or removed from) a byte-identical tree without updating this guard\n\
          and the tree's provenance record"
+    );
+}
+
+/// `lib/srfi/README.md`'s table names every library in the directory, and says
+/// of each whether files of it are pinned here (#597: it had named 15 of 46,
+/// and two pinned trees).
+#[test]
+fn the_srfi_readme_lists_every_library_and_whether_it_is_pinned() {
+    let root = repo_root();
+    let srfi = root.join("lib/srfi");
+    let number = |name: &str| -> Option<u32> {
+        let digits = name.split(['.', '/']).next()?;
+        digits.parse().ok()
+    };
+    let pinned: BTreeSet<u32> = PINNED
+        .iter()
+        .filter_map(|(path, _)| number(path.strip_prefix("lib/srfi/")?))
+        .collect();
+    let on_disk: Vec<(u32, bool)> = std::fs::read_dir(&srfi)
+        .expect("lib/srfi")
+        .map(|entry| entry.expect("an entry").file_name())
+        // `41.sld`, and `160`, whose libraries are all in the directory.
+        .filter_map(|name| number(name.to_str()?))
+        .collect::<BTreeSet<u32>>()
+        .into_iter()
+        .map(|n| (n, pinned.contains(&n)))
+        .collect();
+    let readme = std::fs::read_to_string(srfi.join("README.md")).expect("the README");
+    let listed: Vec<(u32, bool)> = readme
+        .lines()
+        .filter_map(|line| {
+            let cells: Vec<&str> = line.strip_prefix('|')?.split('|').map(str::trim).collect();
+            let n = cells[0].parse().ok()?;
+            assert!(matches!(cells[4], "" | "yes"), "{line}");
+            Some((n, cells[4] == "yes"))
+        })
+        .collect();
+    assert_eq!(
+        listed, on_disk,
+        "lib/srfi/README.md's table and the libraries beside it disagree: a row for \
+         each number, in order, with \"yes\" where PINNED has files of it"
     );
 }

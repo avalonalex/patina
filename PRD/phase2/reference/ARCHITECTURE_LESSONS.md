@@ -483,7 +483,7 @@ This order builds foundation first, then adds optimizations incrementally.
 - [rust-gc crate](https://crates.io/crates/gc)
 
 ### Patina Docs
-- [VM_VALUE_ARCHITECTURE.md](./VM_VALUE_ARCHITECTURE.md)
-- [VM_SPECIFICATION.md](./VM_SPECIFICATION.md)
-- [COMPILATION_DESIGN.md](./COMPILATION_DESIGN.md)
-- [TAGGED_POINTERS.md](./TAGGED_POINTERS.md)
+- [VM_VALUE_ARCHITECTURE.md](../archive/VM_VALUE_ARCHITECTURE.md)
+- [VM_SPECIFICATION.md](../archive/VM_SPECIFICATION.md)
+- [COMPILATION_DESIGN.md](../archive/COMPILATION_DESIGN.md)
+- [TAGGED_POINTERS.md](../archive/TAGGED_POINTERS.md)

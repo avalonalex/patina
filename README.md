@@ -2,8 +2,8 @@
 
 **A modular, multi-backend Scheme interpreter designed for experimentation**
 
-[![Rust](https://img.shields.io/badge/rust-1.70%2B-orange)]()
-[![License](https://img.shields.io/badge/license-MIT-blue)]()
+[![Rust](https://img.shields.io/badge/rust-1.97.1-orange)](rust-toolchain.toml)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 ---
 
@@ -91,6 +91,7 @@ host API. The old `patina-pipeline` crate is a tree-walker compatibility facade.
 ```
 patina-gc           →  The garbage collector: spaces, marking, sweeping
 patina-core         →  Values, the heap, environments, CoreExpr, scope sets
+patina-trace-derive →  #[derive(Trace)], for what holds values outside the heap
 patina-frontend     →  Lexer, Parser, Desugarer
 patina-ir           →  CPS transform and visitors over CoreExpr
 patina-macros       →  Hygienic macro expansion (scope sets)
@@ -101,7 +102,8 @@ patina-vm           →  Register-based bytecode VM (default backend)
 patina-tree-walker  →  CPS tree-walking backend (--tree-walker)
 patina-interpreter  →  High-level API
 patina-repl         →  Terminal REPL
-patina-tests        →  Integration tests (~1400 tests)
+patina-tests        →  Integration tests
+patina-compat       →  Runs third-party packages against Patina
 ```
 
 ### Future Goals
@@ -179,6 +181,9 @@ Patina prioritizes clarity over cleverness:
 ---
 
 ## Quick Start
+
+`rust-toolchain.toml` pins the Rust version that Patina is built and tested
+with, and rustup installs it on the first build. No older version is tested.
 
 ```bash
 # Build, then start the REPL (standard input must be a terminal)
@@ -723,6 +728,7 @@ patina/
 ├── crates/
 │   ├── patina-gc/           # The garbage collector
 │   ├── patina-core/         # Values, heap, environments, CoreExpr
+│   ├── patina-trace-derive/ # #[derive(Trace)], for what holds values outside the heap
 │   ├── patina-runtime/      # Backend trait, libraries, internal primitives
 │   ├── patina-primitives/   # Primitive procedures, for both backends
 │   ├── patina-ir/           # CPS transform and visitors
@@ -733,7 +739,8 @@ patina/
 │   ├── patina-tree-walker/  # CPS tree-walking backend
 │   ├── patina-interpreter/  # High-level API
 │   ├── patina-repl/         # Terminal REPL
-│   └── patina-tests/        # Integration tests (~1400 tests)
+│   ├── patina-tests/        # Integration tests
+│   └── patina-compat/       # Runs third-party packages against Patina
 ├── lib/                     # Scheme standard library
 │   └── scheme/              # R7RS .sld libraries and implementations
 ├── docs/                    # User documentation
@@ -771,7 +778,7 @@ that carries the attribution and the full licence text.
 | What | Licence | Attribution and full text |
 |---|---|---|
 | `test-lib/chibi/` — chibi libraries the test lanes supply with `-A`, not shipped (`test`, `string`, `diff`, `optional`, `term ansi`, `filesystem`) | BSD 3-Clause, © Alex Shinn | `test-lib/chibi/PROVENANCE.md` |
-| `lib/srfi/` — SRFI reference implementations and ports, including the `(chibi string)` subset inlined into `(srfi 130)` | MIT, MIT Scheme 1988–1995, Shivers' sort notice, BSD 3-Clause © Alex Shinn | `lib/srfi/PROVENANCE.md` and the per-library `.sld` headers |
+| `lib/srfi/` — SRFI reference implementations and ports, with `lib/nieper/` and `lib/gleckler/`, which `(srfi 146)` brings | MIT, BSD 3-Clause, BSD 2-Clause and others, by library in `lib/srfi/README.md` | `lib/srfi/PROVENANCE.md`, the per-library `.sld` headers and the files' own notices |
 | `compat/vendor/` — 161 snow-fort packages, test corpus only | BSD, MIT, SLIB, ISC, public domain, … | `compat/vendor/LICENSES.md` (terms, evidence, obligations) |
 | `scheme_tests/chibi/r7rs-tests.scm` — the conformance suite | BSD 3-Clause, © Alex Shinn | `scheme_tests/README.md` |
 | `crates/patina-tests/bench_programs/{nboyer,sboyer}.scm` — Boyer benchmarks | Public domain, original headers retained | vendored via [ecraven/r7rs-benchmarks](https://github.com/ecraven/r7rs-benchmarks) |

@@ -18,7 +18,7 @@ Simple examples showing:
 
 **Try it:**
 ```bash
-cargo run < tests/fixtures/examples/closures/01_basic_closure.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/closures/01_basic_closure.scm
 ```
 
 ### 02_stateful_closure.scm
@@ -31,7 +31,7 @@ Shows how closures can maintain and modify private state:
 
 **Try it:**
 ```bash
-cargo run < tests/fixtures/examples/closures/02_stateful_closure.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/closures/02_stateful_closure.scm
 ```
 
 ### 03_higher_order.scm
@@ -44,7 +44,7 @@ Advanced patterns:
 
 **Try it:**
 ```bash
-cargo run < tests/fixtures/examples/closures/03_higher_order.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/closures/03_higher_order.scm
 ```
 
 ### 04_multiple_captures.scm
@@ -57,7 +57,7 @@ Demonstrates:
 
 **Try it:**
 ```bash
-cargo run < tests/fixtures/examples/closures/04_multiple_captures.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/closures/04_multiple_captures.scm
 ```
 
 ### 05_practical_examples.scm
@@ -70,7 +70,7 @@ Practical implementations:
 
 **Try it:**
 ```bash
-cargo run < tests/fixtures/examples/closures/05_practical_examples.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/closures/05_practical_examples.scm
 ```
 
 ### 06_nested_closures.scm
@@ -84,7 +84,7 @@ Advanced topics:
 
 **Try it:**
 ```bash
-cargo run < tests/fixtures/examples/closures/06_nested_closures.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/closures/06_nested_closures.scm
 ```
 
 ## Key Closure Features in Patina
@@ -145,7 +145,7 @@ All examples have been verified against chibi-scheme (the R7RS reference impleme
 
 ```bash
 # Test with Patina
-cargo run < tests/fixtures/examples/closures/01_basic_closure.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/closures/01_basic_closure.scm
 
 # Compare with chibi-scheme
 chibi-scheme < tests/fixtures/examples/closures/01_basic_closure.scm

@@ -1,64 +1,97 @@
-# SRFI Reference Implementations
+# SRFI libraries
 
-This directory contains reference implementations of Scheme Requests
-for Implementation (SRFIs) adapted for use with Patina.
+The Scheme Requests for Implementation (SRFIs) that Patina bundles. Most are
+their authors' reference implementations or other published ones, some with
+local changes; the others are written for Patina.
+[The bundling policy](../../docs/README.md#library-bundling-policy) says which
+libraries belong here.
 
-## License
+**The Patina project does not claim authorship of the third-party code.** It is
+included here for convenience and compatibility. A question about what a SRFI
+means goes to the SRFI process; a bug in a library here, or in how it was
+adapted, goes to Patina's issues.
 
-All SRFI reference implementations are provided under the **MIT License**.
-See the [LICENSE](./LICENSE) file and individual source files for specific
-copyright notices.
+## The libraries
+
+*Licence* is what each library's own source says. Where a file says nothing,
+[PROVENANCE.md](./PROVENANCE.md) or the library's `.sld` file says how its
+licence was established. *Pinned* means that a test holds the third-party files
+to a recorded hash (below).
+
+| SRFI | Name | Code from | Licence | Pinned |
+|------|------|-----------|---------|--------|
+| 1 | List Library | the SRFI (Olin Shivers), adapted | MIT, with Shivers' notice | |
+| 2 | `and-let*` | Patina | MIT | |
+| 4 | Homogeneous numeric vector datatypes | Patina | MIT | |
+| 6 | Basic String Ports | re-exports `(scheme base)` | MIT | |
+| 8 | `receive` | the SRFI (John David Stone) | MIT | |
+| 9 | Defining Record Types | re-exports `(scheme base)` | MIT | |
+| 11 | Syntax for receiving multiple values | re-exports `(scheme base)` | MIT | |
+| 14 | Character-set Library | Patina, since [#372](https://github.com/avalonalex/patina/issues/372) | MIT | |
+| 16 | `case-lambda` | re-exports `(scheme case-lambda)` | MIT | |
+| 23 | Error reporting mechanism | re-exports `(scheme base)` | MIT | |
+| 27 | Sources of Random Bits | the SRFI (Sebastian Egner), Retropikzel's R7RS port | MIT | yes |
+| 33 | Integer Bitwise-operation Library | Patina, over SRFI 142; `copy-bit-field` from chibi-scheme | MIT; BSD 3-Clause | |
+| 39 | Parameter objects | re-exports `(scheme base)` | MIT | |
+| 41 | Streams | the SRFI (Philip L. Bewig), Retropikzel's R7RS port; `stream-match` from chibi-scheme | MIT; BSD 3-Clause | yes |
+| 60 | Integers as Bits | Patina, over SRFI 151 | MIT | |
+| 64 | A Scheme API for test suites | the SRFI (Per Bothner), Retropikzel's R7RS port | MIT | yes |
+| 69 | Basic Hash Tables | the SRFI (Panu Kalliokoski), adapted | MIT | |
+| 98 | Access to environment variables | re-exports `(scheme process-context)` | MIT | |
+| 101 | Purely Functional Random-Access Pairs and Lists | the SRFI (David Van Horn), chibi-scheme's R7RS port | MIT | yes |
+| 111 | Boxes | the SRFI (John Cowan) | MIT | |
+| 113 | Sets and Bags | the SRFI (John Cowan), adapted | MIT | |
+| 115 | Scheme Regular Expressions | the SRFI (Alex Shinn) | BSD 3-Clause; CC0 for `115/boundary.*` | yes |
+| 116 | Immutable List Library | the SRFI (John Cowan, after Olin Shivers' SRFI 1) | MIT, with Shivers' and Cowan's notice | yes |
+| 117 | Queues based on lists | the SRFI (John Cowan, with code from chibi-scheme) | BSD 3-Clause | yes |
+| 124 | Ephemerons | Patina, over the collector | MIT | |
+| 125 | Intermediate hash tables | chibi-scheme's `hash.scm`; the rest Patina, over SRFI 69 | BSD 3-Clause; MIT | yes |
+| 127 | Lazy Sequences | the SRFI (John Cowan) | MIT | yes |
+| 128 | Comparators (reduced), with SRFI 162's sublibrary | the SRFIs (John Cowan) | MIT | yes |
+| 130 | Cursor-based string library | chibi-scheme (Alex Shinn) | BSD 3-Clause | yes |
+| 132 | Sort Libraries | the SRFI (Olin Shivers, John Cowan, William D Clinger) | Shivers' notice; some files public domain | yes |
+| 133 | Vector Library | the SRFI (Taylor Campbell, John Cowan), adapted | public domain, or else MIT | |
+| 134 | Immutable Deques | the SRFI (Shiro Kawai, Wolfgang Corcoran-Mathe) | MIT | yes |
+| 135 | Immutable Texts | the SRFI (William D Clinger) | MIT | yes |
+| 141 | Integer division | the SRFI (Taylor R. Campbell, William D Clinger) | BSD 2-Clause, and Clinger's notice | yes |
+| 142 | Bitwise Operations (withdrawn) | Patina, over SRFI 151 | MIT | |
+| 143 | Fixnums | chibi-scheme, adapted | BSD 3-Clause | |
+| 144 | Flonums | the SRFI (William D Clinger) | MIT | yes |
+| 145 | Assumptions | the SRFI's first sample | MIT | |
+| 146 | Mappings, with `(srfi 146 hash)` | the SRFI (Marc Nieper-Wißkirchen), with `lib/nieper/` and Arthur A. Gleckler's `lib/gleckler/` | MIT | yes |
+| 151 | Bitwise Operations | chibi-scheme (Alex Shinn), over primitives in Rust | BSD 3-Clause | |
+| 158 | Generators and Accumulators | the SRFI (Shiro Kawai, John Cowan, Thomas Gilray), adapted | MIT | |
+| 159 | Combinator Formatting | the SRFI (Alex Shinn) | BSD 3-Clause | yes |
+| 160 | Homogeneous numeric vector libraries, `(srfi 160 u8)` and so on | the SRFI (John Cowan) | MIT | yes |
+| 165 | The Environment Monad | the SRFI (Marc Nieper-Wißkirchen) | MIT | yes |
+| 188 | Splicing binding constructs for syntactic keywords | Patina | MIT | |
+| 231 | Intervals and Generalized Arrays | chibi-scheme (Alex Shinn) | BSD 3-Clause | yes |
+
+[LICENSE](./LICENSE) is the text of the MIT License. The text of BSD 3-Clause,
+and of what other notices ask to travel with the code, is in
+[PROVENANCE.md](./PROVENANCE.md#licences) and in the files themselves.
 
 ## Provenance
 
-Most implementations are the authors' reference implementations, adapted
-for Patina. Two trees meet a stricter, machine-checked standard —
-byte-identical to a pinned upstream, enforced by
-`crates/patina-tests/tests/bundled_provenance.rs`: `(srfi 27)` (recorded in
-[PROVENANCE.md](./PROVENANCE.md)) and `(srfi 132)` (recorded in its own
-`132.sld` header). The rest are adaptations; their known deviations are
-listed below, and reconciling each one to the byte-identical-or-marked
-standard was Track L's completed L4. The
-[archived completion record](../../PRD/ARCHIVE/TRACK_L_LEFTOVERS.md) preserves
-the track's standing rules; new work belongs in GitHub issues.
+The files of a pinned library match its upstream byte for byte, but for edits
+marked `;; PATINA LOCAL EDIT:` where they are made and recorded in
+[PROVENANCE.md](./PROVENANCE.md) or in the library's `.sld` file. Its `.sld`
+file may be Patina's own. `crates/patina-tests/tests/bundled_provenance.rs`
+holds each file to its hash, so that no change goes unrecorded, and holds the
+table above to the libraries that are here and to its own list.
 
-**The Patina project does not claim authorship of these implementations.**
-They are included here for convenience and compatibility. Bug reports
-related to SRFI semantics should be directed to the upstream SRFI
-process; bugs related to Patina-specific adaptation should be reported
-to the Patina project.
+The adapted libraries are not compared with anything. What is known to differ
+from upstream in them:
 
-## Included SRFIs
-
-| SRFI | Name | Source | Authors |
-|------|------|--------|---------|
-| 1 | List Library | [srfi-1](https://srfi.schemers.org/srfi-1/) | Olin Shivers |
-| 8 | receive | [srfi-8](https://srfi.schemers.org/srfi-8/) | John David Stone |
-| 27 | Sources of Random Bits | snow-fort `srfi-27` — Retropikzel's R7RS port of the reference implementation; see [PROVENANCE.md](./PROVENANCE.md) | Sebastian Egner |
-| 33 | Integer Bitwise-operation Library | chibi-scheme's `(srfi 33)` | Olin Shivers (spec) |
-| 60 | Integers as Bits | Patina shim over SRFI 151 (`60.sld`, `60/`) | Aubrey Jaffer (spec) |
-| 69 | Basic Hash Tables | [srfi-69](https://srfi.schemers.org/srfi-69/) | Panu Kalliokoski |
-| 111 | Boxes | [srfi-111](https://srfi.schemers.org/srfi-111/) | John Cowan |
-| 113 | Sets and Bags | [srfi-113](https://srfi.schemers.org/srfi-113/) | John Cowan |
-| 128 | Comparators (reduced) | [srfi-128](https://srfi.schemers.org/srfi-128/) | John Cowan |
-| 162 | Comparators (sublibrary) | [srfi-162](https://srfi.schemers.org/srfi-162/) — exported from `(srfi 128)`, which is where SRFI 162 asks implementers to put it | John Cowan |
-| 132 | Sort Libraries | [srfi-132](https://srfi.schemers.org/srfi-132/), pinned commit in `132.sld` | Olin Shivers, John Cowan |
-| 133 | Vector Library | [srfi-133](https://srfi.schemers.org/srfi-133/) | Taylor Campbell (SRFI 43), John Cowan (SRFI 133) |
-| 143 | Fixnums | chibi-scheme's implementation | John Cowan (spec) |
-| 151 | Bitwise Operations | chibi-scheme's implementation | John Cowan (spec) |
-| 158 | Generators and Accumulators | [srfi-158](https://srfi.schemers.org/srfi-158/) | Shiro Kawai, John Cowan, Thomas Gilray |
-
-## Modifications from Upstream
-
-- Library names use `(srfi N)` form for R7RS compatibility
-- Minor path adjustments for Patina's library loading conventions
-- SRFI 1: Added R7RS shim for `check-arg`, `let-optionals`, `:optional`; imports `(srfi 8)` for `receive`; `patina-patches.scm` replaces the reference's `%cdrs`/`%cars+cdrs`/`%cars+cdrs+` (their `call/cc` abort optimization interacts poorly with VM library loading)
-- SRFI 113: Imports R5RS aliases from `(scheme r5rs)` instead of manual shim
-- SRFI 128: Uses Patina's native `equal-hash` and `identity-hash` Rust primitives via `(patina internal predicates)`; seven local edits, which `128.sld` lists
-- SRFI 133: Removed form-feed characters (now supported by lexer, but kept removed for cleanliness)
-- SRFI 158: carries an inline simplified `any` at the top of `srfi-158-impl.scm`
-- SRFI 33/60/132/143/151: carry the bug fixes from the 2026-08-10 post-merge
-  audit (`PRD/ARCHIVE/AUDIT_2026_08_10_PRD.md`, group A) — wrong answers found by the
-  upstream reference suites, fixed with regression tests
-- This list is best-effort for the adapted ports; only the byte-identical
-  trees above are machine-verified against upstream
+- SRFI 1: shims for `check-arg`, `let-optionals` and `:optional`; `(srfi 8)`
+  imported for `receive`; `list-copy` is `(scheme base)`'s; and
+  `patina-patches.scm` replaces the reference's `%cdrs`, `%cars+cdrs` and
+  `%cars+cdrs+`, whose use of `call/cc` to stop early did not go well with
+  loading a library on the VM
+- SRFI 113: imports its R5RS names from `(scheme r5rs)`; its `.sld` file lists
+  the changes of [#326](https://github.com/avalonalex/patina/issues/326)
+- SRFI 133: without the form feeds
+- SRFI 158: a simplified `any` of its own, at the top of `srfi-158-impl.scm`
+- SRFI 33, 60, 143 and 151: wrong answers that the SRFIs' own test suites found
+  on 2026-08-10, corrected, with tests
+  ([the audit](../../PRD/ARCHIVE/AUDIT_2026_08_10_PRD.md), group A)

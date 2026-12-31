@@ -13,7 +13,7 @@ its own record. One home per tree.
 | `(srfi 64)` | 0.2.1 | `64.sld`, `64.scm` | snow-fort `http://snow-fort.org/s/iki.fi/retropikzel/srfi/64/0.2.1/srfi-64-0.2.1.tgz`, Retropikzel's R7RS packaging of the SRFI 64 reference implementation (Per Bothner, MIT) | `f3ec28b4ce2b6f2fe432d81ac9afbf96c0359cbc6e0f2f3b935793994329f887` |
 | `(srfi 41)` | 0.1.0 | `41.sld`, `41.scm` | snow-fort, Retropikzel's R7RS port of Philip Bewig's stream reference implementation (MIT) | `c6bbc9b5d856f1ebdb3d9ce75d9542cc32050b13b82eb3e53fd9a8b96b67fdc2` |
 | `(srfi 116)` | 1.5 | `116/ilists-base.scm`, `116/ilists-impl.scm` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-116/srfi-116.tgz` (John Cowan, MIT) | tarball sha256 `9b97c816dd6151b8297e8b6d0ee65fa8daf12123d018e2f46cdce87d0c0fe283` |
-| `(srfi 117)` | 1.5 | `117/list-queues-impl.scm` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-117/srfi-117.tgz` (John Cowan, MIT) | tarball sha256 `ffc8349567a8169eb53e818dd15f73b0485c3db9aca79e432d7e6781db2b8e46` |
+| `(srfi 117)` | 1.5 | `117/list-queues-impl.scm` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-117/srfi-117.tgz` (John Cowan, with code from chibi-scheme; the file says BSD-3-Clause, © Alex Shinn, see § Licences) | tarball sha256 `ffc8349567a8169eb53e818dd15f73b0485c3db9aca79e432d7e6781db2b8e46` |
 | `(srfi 127)` | — | `127/lseqs-impl.scm` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-127/srfi-127.tgz` (John Cowan, MIT) | tarball sha256 `edff4ba12bcc5d4e11d48189a2db4bdbb86b8f424f3bdadbb0350eee095e3828` |
 | `(srfi 134)` | — | `134/ideque-stream-impl.scm` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-134/srfi-134.tgz` (Shiro Kawai and Wolfgang Corcoran-Mathe, MIT) | tarball sha256 `424f71e3ae9681e20c1c18a19985bd3a98f1c6bf7b34983ed8c611ebc0026c6b` |
 | `(srfi 144)` | — | `144.sld`, `144/144.constants.scm`, `144/144.body0.scm`, `144/144.r6rs.scm`, `144/144.body.scm`, `144/144.special.scm` | the SRFI's own reference implementation, `https://srfi.schemers.org/srfi-144/srfi-144.tgz` (William D Clinger, MIT) | tarball sha256 `cb37d320088588aaf6a96c3c25addf6bec0db56a2ea10a907d8e43e16c950be1` |
@@ -109,7 +109,7 @@ them), so it is recorded as triage family 29 rather than rewritten here.
 rest of the library is correct" — `ievery` is the standing proof of that,
 having been green in both suites while doing nothing at all.
 
-**`(srfi 117)` and `(srfi 127)` are the SRFIs' own reference**`(srfi 117)` and `(srfi 127)` are the SRFIs' own reference
+**`(srfi 117)` and `(srfi 127)` are the SRFIs' own reference
 implementations, and chibi's copies were tried first and rejected.** Both of
 chibi's pass Larceny's suites and chibi's own, and both are wrong in ways
 neither suite reaches — found by review, each reproduced before acting:
@@ -881,6 +881,18 @@ distribution's own `LICENSES/BSD-3-Clause.txt` leaves as placeholders:
 CC0-1.0 and so carries no condition at all. The BSD-3-Clause text is the one
 already reproduced below for `(srfi 125)`; it is the standard three-clause
 text, identical in both distributions, so it is not repeated a second time.
+
+`(srfi 117)`'s `list-queues-impl.scm` opens with "SPDX-FileCopyrightText: 2017
+Alex Shinn" and "SPDX-License-Identifier: BSD-3-Clause", because John Cowan
+took parts of it from chibi-scheme, as a comment under that notice says. This
+file called it MIT, after the SRFI's document, until #597. The BSD-3-Clause
+text it needs is the one reproduced below for `(srfi 125)`.
+
+`(srfi 143)`'s `fixnum.scm` said nothing of where it came from. It is treated
+as an adaptation of chibi-scheme's file of that name (Alex Shinn, BSD-3-Clause,
+the text below): 27 of its 46 lines of code are that file's, in its order
+(#597). What describes Patina's fixnums, and the carry operators over it, is
+Patina's own.
 
 `(srfi 4)` needs nothing here: it is Patina-authored (§ above), so there is no
 third-party text in it to carry. The audit that led to that decision is worth
