@@ -4166,14 +4166,15 @@ Now the other one is refused, the one that keeps the continuation, and before it
 gone. When all ten were closed, the author looked for ways around these repairs too, and found two in an hour. **A
 repair is new code. So it is the first thing to attack.**
 
-An eighth one, in the night after that, had the same three parts. The one with the repairs of the seventh found seven
-ways in, two of them only in Gauche and one only in chibi, and a typed form that got slower with each run. The one with
-the places where forms meet found one, and it was a single word. `(trust g (-> Any Integer))` says what `g` is, and that
-was even true. But the checker took the word for it, and did not note that this form *needs* `g`. So somebody could
-define `g` again. The third one, with the rules inside of one form, found no way in, for the third time, with 24,000
-programs from generators. But there was a small right program for which the checker never came to an end.
+An eighth one, in the night after that, had the same three parts. The one with the repairs of the seventh found six ways
+in, one of them only in Gauche and one only in chibi, and a typed form that got slower with each run. The one with the
+places where forms meet found one, and it was a single word. `(trust g (-> Any Integer))` says what `g` is, and that was
+even true. But the checker took the word for it, and did not note that this form *needs* `g`. So somebody could define
+`g` again. The third one, with the rules inside of one form, found no way in, for the third time, with 24,000 programs
+from generators. But there was a small right program for which the checker never came to an end. And looking for ways
+around these repairs brought one more, again only in Gauche.
 
-Here is one of the seven. Nothing in it is false or unchecked. A typed form keeps a continuation, and then defines a
+Here is one of the six. Nothing in it is false or unchecked. A typed form keeps a continuation, and then defines a
 test `ok?`. A second form defines a better `ok?`, and that is allowed, since by its type it is as good as the first. A
 third form reads what this new test does, and relies on it. Then somebody calls the continuation, and it brings the
 *first* `ok?` back. When the second form was checked, the checker had asked whether the old one would still do. The
