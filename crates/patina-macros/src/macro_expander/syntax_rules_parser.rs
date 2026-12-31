@@ -107,12 +107,6 @@ pub fn parse_syntax_rules<'gc>(
         Vec::new()
     };
 
-    if rules.is_empty() {
-        return Err(SyntaxRulesParseError(
-            "syntax-rules must have at least one rule".to_string(),
-        ));
-    }
-
     Ok(ParsedSyntaxRules {
         custom_ellipsis,
         literals,
@@ -252,12 +246,13 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_error_no_rules() {
+    fn test_parse_no_rules() {
         with_cx(|cx| {
-            // (syntax-rules ()) - missing rules
+            // (syntax-rules ()) - a macro that refuses every use (#1286)
             let sr = cx.intern_symbol("syntax-rules");
             let form = cx.list_from_iter([sr, Value::NULL]);
-            assert!(parse_syntax_rules(form, cx).is_err());
+            let parsed = parse_syntax_rules(form, cx).expect("no rules are allowed");
+            assert!(parsed.rules.is_empty());
         });
     }
 

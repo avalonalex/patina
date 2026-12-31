@@ -4049,7 +4049,8 @@ impl<'a> Desugarer<'a> {
     /// Parse macro rules
     ///
     /// Each rule is a list `(pattern template)`. Returns the
-    /// pattern/template pairs. `name` is for error
+    /// pattern/template pairs. There may be none (`<syntax rule>*`, R7RS
+    /// 7.1.3): a macro without rules refuses every use (#1286). `name` is for error
     /// messages — a rule-shape error in a library with fifty macros is
     /// undiagnosable without it, and this message is the most frequent row
     /// in the compat harness's parse-error histogram.
@@ -4059,12 +4060,6 @@ impl<'a> Desugarer<'a> {
         name: &str,
         cx: &mut FormCx<'_, 'gc>,
     ) -> Result<Vec<(Value<'gc>, Value<'gc>)>> {
-        if rules_tvs.is_empty() {
-            return Err(DesugarError::InvalidSyntax(format!(
-                "syntax-rules must have at least one rule, in macro {name}"
-            )));
-        }
-
         let mut rules = Vec::new();
         for &rule_tv in rules_tvs {
             let rule_list = utils::list_to_vec_tagged(rule_tv, cx)?;

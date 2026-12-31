@@ -1522,6 +1522,25 @@ fn test_a_library_body_importing_only_scheme_r5rs_has_core_syntax() {
     );
 }
 
+/// The report's list for `(scheme r5rs)` has `quasiquote`, and neither
+/// `unquote` nor `unquote-splicing`, which R5RS has as parts of its syntax.
+/// Patina exports them too, so that a template in an R5RS library means what
+/// it means in R5RS. chibi 0.12 and Gauche 0.9.15 follow the list, and
+/// `` `(1 ,x) `` is data there. A template looks its words up by their binding
+/// since #778.
+#[test]
+fn a_library_body_importing_only_scheme_r5rs_has_the_words_of_a_template() {
+    common::assert_program_eval_to(
+        "(define-library (t r5rs-template)
+           (export f)
+           (import (scheme r5rs))
+           (begin (define (f x) `(1 ,x ,@(list x x)))))
+         (import (t r5rs-template))
+         (f 2)",
+        "(1 2 2 2)",
+    );
+}
+
 // =============================================================================
 // Library files cut short (#329)
 // =============================================================================

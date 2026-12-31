@@ -123,9 +123,10 @@ An unquotation takes any number of operands, which is R6RS 11.17's reading
 rather than R7RS 7.1.4's — a deliberate extension, recorded in the module and
 in `expansion/quasiquote-templates.scm`.
 
-The derivation interns plain symbols for nested
-`quasiquote`/`unquote`/`unquote-splicing` markers (not raw identifiers with
-scope marks).
+The derivation recognises `quasiquote`, `unquote` and `unquote-splicing` in a
+template by what each is bound to there (#778), under whatever name it was
+imported. A nested one that stays data is written as the plain symbol of its
+name in `(scheme base)`, not as an identifier with scope marks.
 
 ---
 

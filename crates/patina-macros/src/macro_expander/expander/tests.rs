@@ -375,27 +375,41 @@ fn test_error_inconsistent_repetition() {
     });
 }
 
+/// `(a b) ... ... ...` with `a` under three ellipses in the pattern and `b`
+/// under one: three loops, one in the other, with nothing grouped. The groups
+/// differ in length and one is empty (#1388).
 #[test]
-fn test_error_triple_ellipsis_not_supported() {
+fn test_triple_ellipsis_flattens_every_level() {
     with_cx(|cx| {
         let expander = make_test_expander();
-        let x = PVRef::new(3, 0);
+        let a = PVRef::new(3, 0);
+        let b = PVRef::new(1, 1);
 
         let template = Template::List(vec![Template::Ellipsis {
-            subtemplate: Box::new(Template::Var(x)),
+            subtemplate: Box::new(Template::List(vec![Template::Var(a), Template::Var(b)])),
             level: 1,
             nesting: 3,
-            vars: vec![x],
+            vars: vec![b, a],
         }]);
 
-        let env = MatchEnv::new(1);
+        // a: ((1 2) () (3)) ((4)), b: 10 20
+        let mut env = MatchEnv::new(2);
+        let leaves = |values: &[i64]| -> Vec<_> {
+            values
+                .iter()
+                .map(|&n| MatchValue::Leaf(fixnum(n)))
+                .collect()
+        };
+        let group1 = [&[1, 2][..], &[], &[3]]
+            .map(|values| MatchValue::branch(leaves(values), env.branches_mut()));
+        let group2 = [MatchValue::branch(leaves(&[4]), env.branches_mut())];
+        let outer1 = MatchValue::branch(group1.to_vec(), env.branches_mut());
+        let outer2 = MatchValue::branch(group2.to_vec(), env.branches_mut());
+        env.insert_branch(a, vec![outer1, outer2]);
+        env.insert_branch(b, leaves(&[10, 20]));
 
-        let result = expander.expand(cx, &template, &env);
-        assert!(result.is_err());
-        assert!(
-            matches!(result.unwrap_err(), ExpandError::InvalidTemplate { .. }),
-            "Expected InvalidTemplate error for triple ellipsis"
-        );
+        let result = expander.expand(cx, &template, &env).unwrap();
+        assert_eq!(cx.format(result), "((1 10) (2 10) (3 10) (4 20))");
     });
 }
 
@@ -415,10 +429,9 @@ fn test_error_double_ellipsis_level_zero() {
         let env = MatchEnv::new(1);
 
         let result = expander.expand(cx, &template, &env);
-        assert!(result.is_err());
         assert!(
-            matches!(result.unwrap_err(), ExpandError::InvalidTemplate { .. }),
-            "Expected InvalidTemplate error for level-0 double ellipsis"
+            matches!(result, Err(ExpandError::UndefinedVariable { .. })),
+            "level 0 is no ellipsis, and no variable has a branch there"
         );
     });
 }

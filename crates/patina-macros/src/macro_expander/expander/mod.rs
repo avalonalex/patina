@@ -218,25 +218,14 @@ impl<'gc> Expander<'gc> {
                     indices,
                     vars,
                     level: *level,
+                    nesting: *nesting,
                     inside_quote,
                 };
-                self.expand_ellipsis(cx, &ctx, *nesting)
+                let mut repeated = Vec::new();
+                self.expand_ellipsis(cx, &ctx, &mut repeated)?;
+                Ok(cx.list_from_iter(repeated))
             }
         }
-    }
-
-    /// Convert a Scheme list to a Vec
-    pub(super) fn list_to_vec_tagged(
-        &self,
-        cx: &Cx<'gc>,
-        tv: Value<'gc>,
-    ) -> Result<Vec<Value<'gc>>, ExpandError> {
-        // `Heap::list_to_vec` refuses a circular list as well as an improper
-        // one, where a plain walk followed a circular one forever (#459).
-        cx.list_to_vec(tv)
-            .ok_or_else(|| ExpandError::InvalidTemplate {
-                message: "Expected proper list".to_string(),
-            })
     }
 }
 

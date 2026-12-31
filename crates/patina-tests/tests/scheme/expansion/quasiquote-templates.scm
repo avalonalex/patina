@@ -140,6 +140,88 @@
 (test-equal "a local apply is the local procedure" '(local)
   (let ((apply (lambda (f xs) 'local))) `(,(apply + '(1 2)))))
 
+;; ── After a dot stands a template like any other ───────────────────────────
+;;
+;; #1364. R7RS 7.1.4: `(<qq template or splice D>+ . <qq template D>)`. So
+;; `. ,x` is an unquotation at every level, and `` . `t `` a quasiquotation. An
+;; `unquote` was seen there at the outermost level only, and a `quasiquote`
+;; never. chibi 0.12 and Chez 10.4.1 answer every row as written; Gauche 0.9.15
+;; refuses the two with a `quasiquote` after the dot while it compiles them, so
+;; it does not select their clause.
+(test-equal "an unquote after a dot in a nested template" '(1 `(2 . ,(3 2)))
+  `(1 `(2 . ,(3 ,(+ 1 1)))))
+(test-equal "and one after a dot in that" '(1 `(2 . ,(3 . 2)))
+  `(1 `(2 . ,(3 . ,(+ 1 1)))))
+(test-equal "an unquote after a dot in a nested vector template" '`#(1 (a . ,(b 2)))
+  ``#(1 (a . ,(b ,(+ 1 1)))))
+(test-equal "three templates deep" '(1 `(2 `(3 . ,(4 . ,(5 1 2)))))
+  `(1 `(2 `(3 . ,(4 . ,(5 ,@(list 1 2)))))))
+(cond-expand
+  (gauche)
+  (else
+   (test-equal "a quasiquote after a dot" '(1 . `(2 . ,(3 5)))
+     (let ((x 5)) `(1 . `(2 . ,(3 ,x)))))
+   (test-equal "a quasiquote after a dot, with an unquote in its list" '(1 . `(2 ,(3 . 2)))
+     `(1 . `(2 ,(3 . ,(+ 1 1)))))))
+;; A vector has no dot, so in one the word is an element. chibi reads a vector
+;; as the list of its elements here, and the register carries it.
+(test-equal "the word quasiquote before the last element of a vector" #(1 quasiquote 2)
+  `#(1 quasiquote ,(+ 1 1)))
+
+;; ── The three words are recognised by their binding ─────────────────────────
+;;
+;; #778. `unquote`, `unquote-splicing` and a nested `quasiquote` are what they
+;; are bound to where the template stands, like every other keyword. They were
+;; recognised by their spelling: a local binding was ignored, and an import
+;; under another name was data. chibi 0.12 and Gauche 0.9.15 answer every row
+;; as written.
+(test-equal "a local unquote makes the comma data" '(1 (unquote (+ 1 1)))
+  (let ((unquote -)) `(1 ,(+ 1 1))))
+(test-equal "a local unquote-splicing makes the splice data"
+  '(1 (unquote-splicing (list 2 3)) 4)
+  (let ((unquote-splicing -)) `(1 ,@(list 2 3) 4)))
+(test-equal "a local unquote after a dot" '(1 unquote (+ 1 1))
+  (let ((unquote -)) `(1 . ,(+ 1 1))))
+(test-equal "a local unquote in a vector template" '#(1 (unquote (+ 1 1)))
+  (let ((unquote -)) `#(1 ,(+ 1 1))))
+(test-equal "a local unquote in a nested template" '(1 `(2 ,(3 ,(+ 1 1))))
+  (let ((unquote -)) `(1 `(2 ,(3 ,(+ 1 1))))))
+(test-equal "a parameter called unquote" '(1 (unquote unquote))
+  ((lambda (unquote) `(1 ,unquote)) 3))
+(test-equal "an internal definition of unquote" '(1 (unquote unquote))
+  (let () (define unquote 3) `(1 ,unquote)))
+(define-syntax binds-unquote
+  (syntax-rules () ((_) (let ((unquote -)) `(1 ,(+ 1 1))))))
+(test-equal "a macro's template that binds unquote around its own quasiquote"
+  '(1 (unquote (+ 1 1)))
+  (binds-unquote))
+;; Neither side's binding is the other's.
+(define-syntax quasi-template (syntax-rules () ((_ e) `(a ,e))))
+(test-equal "a macro's unquote is not the use site's" '(a 5)
+  (let ((unquote -)) (quasi-template 5)))
+(define-syntax with-unquote-bound
+  (syntax-rules () ((_ body) (let ((unquote -)) body))))
+(test-equal "a program's unquote is not the macro's" '(1 2)
+  (with-unquote-bound `(1 ,(+ 1 1))))
+
+;; What an import set makes of the names. Through `eval`, since a program's own
+;; import set is the whole file's. What is written for a renamed word that stays
+;; data is the word itself on Patina and chibi, and its new name on Gauche, so
+;; no row has one.
+(test-equal "unquote and unquote-splicing under other names" '(1 2 3 4 (unquote (+ 2 3)))
+  (eval '`(1 (uq (+ 1 1)) (uqs (list 3 4)) ,(+ 2 3))
+        (environment '(rename (scheme base) (unquote uq) (unquote-splicing uqs)))))
+(test-equal "a renamed unquote after a dot" '(1 . 2)
+  (eval '`(1 . (uq (+ 1 1))) (environment '(rename (scheme base) (unquote uq)))))
+(test-equal "a nested quasiquote under another name" '(1 `(a ,2))
+  (eval '(qq (1 (qq (a (unquote (unquote (+ 1 1)))))))
+        (environment '(rename (scheme base) (quasiquote qq)))))
+(test-equal "all three with a prefix" '(1 2 3 4)
+  (eval '(s:quasiquote (1 (s:unquote (s:+ 1 1)) (s:unquote-splicing (s:list 3 4))))
+        (environment '(prefix (scheme base) s:))))
+(test-equal "an unquote that is not imported" '(1 (unquote (+ 1 1)))
+  (eval '`(1 ,(+ 1 1)) (environment '(except (scheme base) unquote))))
+
 ;; ── Errors ─────────────────────────────────────────────────────────────────
 
 ;; `unquote` and `unquote-splicing` outside a template are refused while the

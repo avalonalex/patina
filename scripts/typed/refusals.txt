@@ -128,13 +128,13 @@ expand.scm: a clause of case begins with a list of data
 expand.scm: the systems do not agree what #2
     test
 expand.scm: a parameterize without parameters is no body in Patina: writ
-    test
+    careful
 expand.scm: a macro makes a variable
     systems
 expand.scm: may have no value yet when
     systems
 expand.scm: the body defines a
-    test
+    systems
 expand.scm: else needs something to do, and it comes last
     test
 expand.scm: after => comes one procedure
@@ -146,9 +146,9 @@ expand.scm: the systems do not agree what #3
 expand.scm: the systems do not agree what #4
     systems
 expand.scm: the systems do not agree what such a word does as an element
-    test
+    systems
 expand.scm: if one template is in another one, the systems do not agree
-    test
+    systems
 expand.scm: is not right: it takes one expression
     form
 expand.scm: if a macro makes one template in another one, the systems do
@@ -441,8 +441,6 @@ look.scm: I cannot see that
     gallery vectors-can-be-shared
 macros.scm: the rules of a macro look like this:
     test
-macros.scm: Patina wants at least one rule in a macro
-    test
 macros.scm: here
     systems
 macros.scm: here #2
@@ -458,7 +456,7 @@ macros.scm: dots after the literal
 macros.scm: is for other dots here than in the pattern
     test
 macros.scm: so many dots after
-    test
+    systems
 macros.scm: nothing says how often to repeat
     test
 macros.scm: a name stands twice in this pattern

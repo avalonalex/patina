@@ -9,7 +9,7 @@ use crate::macro_expander::utils::collect_template_vars_at_level;
 use crate::macro_expander::{Identifier, Template};
 use patina_core::source_document::ExpansionChain;
 use patina_core::{Cx, Value};
-use patina_runtime::{PVRef, ScopeSet};
+use patina_runtime::ScopeSet;
 
 impl<'gc> Compiler<'gc> {
     /// Compile a template at the given ellipsis level
@@ -223,79 +223,38 @@ impl<'gc> Compiler<'gc> {
         if is_pair {
             let (items, tail) = self.collect_list_items(cx, form)?;
 
-            // An ellipsis escape written inside a quote: `'(... template)`.
-            //
-            // This is the only thing a `(quote datum)` template needs looked
-            // at specially. The datum itself is compiled like any other list,
-            // so its symbols are renamed and the evaluator strips them back
-            // to symbols — which is also why the check is confined to
-            // quasiquote depth zero: within a quasiquote, `(quote b)` is two
-            // symbols of data and an `unquote` inside it is still evaluated,
-            // `` `(a '(b ,x)) `` being `(a (quote (b <x>)))`.
-            if self.quasiquote_depth == 0
-                && items.len() == 2
-                && self
-                    .extract_symbol_name(cx, items[0])
-                    .map(|s| s.as_ref() == "quote")
-                    .unwrap_or(false)
-                && tail.is_none()
-            {
-                // Check for ellipsis escape inside quote: '(... template)
-                let is_inner_pair = items[1].is_pair();
-                if is_inner_pair {
-                    let inner_result = self.collect_list_items(cx, items[1]);
-                    if let Ok((inner_items, None)) = &inner_result
-                        && inner_items.len() == 2
-                        && self.is_ellipsis(cx, inner_items[0])
-                    {
-                        // Ellipsis escape inside quote
-                        let inner_template =
-                            self.compile_quote_template_escaped(cx, inner_items[1], level)?;
-
-                        let head = self.compile_template(cx, items[0], level)?;
-                        return Ok(Template::List(vec![head, inner_template]));
-                    }
-                }
-
-                // No escape: fall through, and compile the whole form as the
-                // list it is.
-                //
-                // A shortcut used to sit here, emitting the datum verbatim
-                // when it held no pattern variable of *this* macro. That is
-                // wrong for a macro that writes a macro — the inner
-                // `syntax-rules`'s variable is not the outer's — and the
-                // ordinary path keeps what the shortcut was written for,
-                // since `quote` at the head is a reference like any other and
-                // resolves where the macro was defined (Larceny family 33).
-                // Triage family 13 has the repro and the reasoning.
-            }
-
             // Check for ellipsis escape: (... template)
             if items.len() == 2 && self.is_ellipsis(cx, items[0]) {
                 // Ellipsis escape - compile inner template with ellipsis disabled
                 return self.compile_with_escaped_ellipsis(cx, items[1], level);
             }
 
-            // Track quasiquote nesting for the quote check above. The old
-            // depth is saved and put back rather than re-derived by negating
-            // a delta, and the result is bound before it is put back, so no
-            // path out of the arms can leave the depth raised.
-            let saved_depth = self.quasiquote_depth;
-            self.quasiquote_depth = self.quasiquote_depth_inside(cx, &items, tail);
-            let compiled = if let Some(tail_value) = tail {
+            if let Some(tail_value) = tail {
                 // Dotted list template
                 self.compile_dotted_template(cx, &items, tail_value, level)
             } else {
                 // Regular list template
                 self.compile_list_template(cx, &items, level)
-            };
-            self.quasiquote_depth = saved_depth;
-            compiled
+            }
         } else if form.is_null() {
             Ok(Template::List(vec![]))
         } else if form.is_vector() {
             // Vector
             let elements = cx.vector_elements(form).to_vec();
+            // `#(... (x ...))`: a vector of what the escaped list has. R7RS
+            // writes the escape as a list only; chibi and Gauche read a
+            // vector like the list of its elements (#1388).
+            if elements.len() == 2 && self.is_ellipsis(cx, elements[0]) {
+                let mut escaped = self.compile_with_escaped_ellipsis(cx, elements[1], level)?;
+                let Template::List(templates) = &mut escaped else {
+                    return Err(MacroError::InvalidSyntax(
+                        "a vector template that escapes the ellipsis takes a list, as in \
+                         #(... (template ...))"
+                            .to_string(),
+                    ));
+                };
+                return Ok(Template::Vector(std::mem::take(templates)));
+            }
             // Vector templates carry ellipses just like list ones -- `#(x ...)`
             // is valid -- so this shares the ellipsis-aware item compiler.
             let templates = self.compile_template_items(cx, &elements, level)?;
@@ -306,31 +265,7 @@ impl<'gc> Compiler<'gc> {
         }
     }
 
-    /// The quasiquote depth the elements of a list with these items stand
-    /// at: one deeper under a `quasiquote` head, one shallower under
-    /// `unquote` or `unquote-splicing` (never below zero), otherwise the
-    /// depth this list stands at.
-    ///
-    /// The head name is read as a borrow, so a two-element list that is
-    /// neither costs no allocation.
-    fn quasiquote_depth_inside(
-        &self,
-        cx: &Cx<'gc>,
-        items: &[Value<'gc>],
-        tail: Option<Value<'gc>>,
-    ) -> u32 {
-        let depth = self.quasiquote_depth;
-        if items.len() != 2 || tail.is_some() {
-            return depth;
-        }
-        match cx.get_symbol_or_identifier_name(items[0]) {
-            Some("quasiquote") => depth + 1,
-            Some("unquote") | Some("unquote-splicing") => depth.saturating_sub(1),
-            _ => depth,
-        }
-    }
-
-    /// Compile a list template, detecting ellipsis and double ellipsis
+    /// Compile a list template, detecting ellipses
     pub(super) fn compile_list_template(
         &mut self,
         cx: &mut Cx<'gc>,
@@ -364,7 +299,7 @@ impl<'gc> Compiler<'gc> {
         })
     }
 
-    /// Compile a sequence of template items, handling ellipsis and double ellipsis
+    /// Compile a sequence of template items, handling ellipses
     pub(super) fn compile_template_items(
         &mut self,
         cx: &mut Cx<'gc>,
@@ -390,7 +325,8 @@ impl<'gc> Compiler<'gc> {
         Ok(templates)
     }
 
-    /// Compile an ellipsis template (item ... or item ... ...)
+    /// Compile an ellipsis template: an item with one ellipsis after it, or
+    /// more (`item ... ...`).
     ///
     /// Returns the compiled template and the number of ellipses consumed.
     pub(super) fn compile_ellipsis_template(
@@ -400,63 +336,46 @@ impl<'gc> Compiler<'gc> {
         rest: &[Value<'gc>],
         level: usize,
     ) -> Result<(Template, usize), MacroError> {
-        // Count consecutive ellipses for double ellipsis support (SRFI-149)
         let nesting = self.count_consecutive_ellipses(cx, rest);
 
         // Compile the base template at deepest level
-        let subtemplate = self.compile_template(cx, item, level + nesting as usize)?;
+        let subtemplate = self.compile_template(cx, item, level + nesting)?;
 
-        // Collect variables that should iterate
+        // Collect variables that should iterate, by level
         let vars = collect_template_vars_at_level(&subtemplate, level + 1);
 
-        if vars.is_empty() {
+        let Some(deepest) = vars.last() else {
             return Err(MacroError::InvalidSyntax(
                 "Ellipsis in template contains no pattern variables".to_string(),
             ));
-        }
-
-        // Verify variables are at appropriate levels for nesting
-        self.verify_ellipsis_nesting(&vars, level, nesting as usize)?;
-
-        let template = Template::Ellipsis {
-            subtemplate: Box::new(subtemplate),
-            level: (level + 1) as u8,
-            nesting,
-            vars,
         };
-
-        Ok((template, nesting as usize))
-    }
-
-    /// Count consecutive ellipses starting from the beginning of items
-    pub(super) fn count_consecutive_ellipses(&self, cx: &Cx<'gc>, items: &[Value<'gc>]) -> u8 {
-        let mut count = 0u8;
-        for item in items {
-            if self.is_ellipsis(cx, *item) {
-                count += 1;
-            } else {
-                break;
-            }
-        }
-        count
-    }
-
-    /// Verify that template variables are at valid levels for ellipsis nesting
-    pub(super) fn verify_ellipsis_nesting(
-        &self,
-        vars: &[PVRef],
-        base_level: usize,
-        _nesting: usize,
-    ) -> Result<(), MacroError> {
-        let has_valid_var = vars.iter().any(|pv| pv.level() > base_level);
-
-        if !has_valid_var {
+        // Each ellipsis needs a variable that says how often it repeats, one
+        // that is under as many in the pattern. Without the check, the last
+        // ones of `(a ... ...)` repeated the whole list (#1388).
+        if deepest.level() < level + nesting {
             return Err(MacroError::InvalidSyntax(format!(
-                "Invalid ellipsis nesting: no variables above level {} to drive iteration",
-                base_level
+                "a template has {nesting} ellipses after {}, more than any pattern variable \
+                 in it has in the pattern",
+                cx.format(item)
             )));
         }
 
-        Ok(())
+        let template = Template::Ellipsis {
+            subtemplate: Box::new(subtemplate),
+            // Neither is more than the deepest variable's level, a `u8`.
+            level: (level + 1) as u8,
+            nesting: nesting as u8,
+            vars,
+        };
+
+        Ok((template, nesting))
+    }
+
+    /// Count consecutive ellipses starting from the beginning of items
+    pub(super) fn count_consecutive_ellipses(&self, cx: &Cx<'gc>, items: &[Value<'gc>]) -> usize {
+        items
+            .iter()
+            .take_while(|item| self.is_ellipsis(cx, **item))
+            .count()
     }
 }

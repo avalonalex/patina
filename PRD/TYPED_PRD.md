@@ -485,13 +485,13 @@ the system asked for its expansion.
 finds on the way. The prototype found eight. Four are about macros:
 [#1285](https://github.com/avalonalex/patina/issues/1285), [#1286](https://github.com/avalonalex/patina/issues/1286),
 [#1295](https://github.com/avalonalex/patina/issues/1295) and [#1296](https://github.com/avalonalex/patina/issues/1296).
-The second is still there, the others are repaired. Two were about numbers:
+All four are repaired. Two were about numbers:
 [#1289](https://github.com/avalonalex/patina/issues/1289) and
 [#1297](https://github.com/avalonalex/patina/issues/1297). And two were in bundled libraries:
 [#1290](https://github.com/avalonalex/patina/issues/1290) and [#1291](https://github.com/avalonalex/patina/issues/1291).
 T1 has found three more so far: `-I` does not always come first
 ([#1358](https://github.com/avalonalex/patina/issues/1358), repaired since); in a template that is in another one, Patina does not
-evaluate what follows a dot and a comma ([#1364](https://github.com/avalonalex/patina/issues/1364)); and `1+0i` stays
+evaluate what follows a dot and a comma ([#1364](https://github.com/avalonalex/patina/issues/1364), repaired since); and `1+0i` stays
 complex when it is read, so that `real?` and `<` do not agree about it
 ([#1365](https://github.com/avalonalex/patina/issues/1365), repaired since). T2 has found three: `(scheme r5rs)` does not export
 `eq?`, `eqv?` and `equal?` ([#1375](https://github.com/avalonalex/patina/issues/1375)); a macro in a body can lose the

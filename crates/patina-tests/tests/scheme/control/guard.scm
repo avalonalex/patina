@@ -403,4 +403,21 @@
           (else 'other))
     (error "msg" 1 2 3)))
 
+;; The variable is bound around the clauses, so a clause that says its name
+;; means the variable, also where it is `else` or `=>` (#1465). A clause read
+;; before the variable is bound takes them for the words of `cond`.
+(test-equal "a variable called else is no else clause" 'outer
+  (guard (e (#t 'outer))
+    (guard (else (else 'inner)) (raise #f))))
+(test-equal "and holds the condition" '(1 (#t))
+  (list (guard (else (else (if else 1 2))) (raise #t))
+        (guard (else (else => list)) (raise #t))))
+(test-equal "a variable called =>" '(2 (seen 1))
+  (list (guard (=> (#f 1) (#t => 2)) (raise 1))
+        (guard (=> ((eqv? => 1) (list 'seen =>))) (raise 1))))
+;; What is raised again is what was raised, whatever became of the variable.
+(test-equal "a clause that assigns the variable and declines" 'boom
+  (guard (e (#t e))
+    (guard (e ((begin (set! e 'changed) #f) 'never)) (raise 'boom))))
+
 (test-end)
