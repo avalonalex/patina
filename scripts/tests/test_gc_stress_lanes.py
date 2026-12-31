@@ -28,12 +28,15 @@ PINNED = "fef550c7d3923deb7a5a1ccd5a628e54cf231c75"
 
 # A test binary: one record for the process, then libtest's summary line. It
 # collects as often as its row says and runs as many tests (FAKE_ROWS), but in
-# the modes that say otherwise.
+# the modes that say otherwise. A row of the suite's is found by the part that
+# the script asks the driver for.
 FAKE_CARGO = r'''
 import json, os, sys
 mode = os.environ.get('FAKE_MODE', 'ok')
 target = sys.argv[sys.argv.index('--test') + 1]
-stressed, without, tests = json.loads(os.environ['FAKE_ROWS'])[target]
+files = os.environ.get('PATINA_SCHEME_SUITE')
+row = target + ':' + files if files else target
+stressed, without, tests = json.loads(os.environ['FAKE_ROWS'])[row]
 directory = os.environ.get('PATINA_GC_COUNT_DIR')
 stress = os.environ.get('PATINA_GC_STRESS')
 env = 'adaptive' if mode == 'other-mode' or not stress else 'PATINA_GC_STRESS=' + stress
@@ -123,15 +126,16 @@ class Lanes(unittest.TestCase):
         self.baseline = self.root / 'scheme_tests/reports/larceny_gc_stress.tsv'
         self.baseline.parent.mkdir(parents=True)
         self.pin(['alpha', 'beta', 'stream', 'ephemeron'])
-        # The per-PR lane's rows: target -> (stressed, without stress, tests).
-        rows = re.findall(r'^    "(\w+) \d+ (\d+) (\d+) (\d+)"$',
+        # The per-PR lane's rows: target, or target:part -> (stressed, without
+        # stress, tests).
+        rows = re.findall(r'^    "([\w:]+) \d+ (\d+) (\d+) (\d+)"$',
                           (SOURCE / 'scripts/run_gc_stress_tests.sh').read_text(), re.M)
         self.rows = {name: tuple(map(int, numbers)) for name, *numbers in rows}
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
                         PATINA_BIN=str(self.bin / 'patina'), LARCENY_TESTS_DIR=str(self.lib),
                         FAKE_ROWS=json.dumps(self.rows))
         for name in ('PATINA_GC', 'PATINA_GC_STRESS', 'PATINA_GC_ZEAL', 'PATINA_GC_COUNT_DIR',
-                     'LARCENY_GC_STRESS_OUT', 'LARCENY_TEST_TIMEOUT'):
+                     'PATINA_SCHEME_SUITE', 'LARCENY_GC_STRESS_OUT', 'LARCENY_TEST_TIMEOUT'):
             self.env.pop(name, None)
 
     def command(self, name, body):
@@ -174,26 +178,32 @@ class Lanes(unittest.TestCase):
     def test_per_pr_lane_passes_when_every_target_collected(self):
         result = self.run_script('run_gc_stress_tests.sh')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(len(self.rows), 18)
+        self.assertEqual(len(self.rows), 19)
         for target, (stressed, _, tests) in self.rows.items():
             self.assertRegex(result.stdout, r'(?m)^OK   %s at \d+: ok\. %d passed; .* %d collections '
                              % (target, tests, stressed))
         self.assertNotIn('FAIL', result.stdout)
 
     def test_per_pr_lane_s_parts_run_every_target_once(self):
-        # CI runs the two parts in jobs of their own (#1359).
+        # CI runs the three parts in jobs of their own (#1359, #1584).
         def ran(*args):
             result = self.run_script('run_gc_stress_tests.sh', *args)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return [line.split()[1] for line in result.stdout.splitlines() if line.startswith('OK ')]
-        suite, targets = ran('--part', 'suite'), ran('--part', 'targets')
-        self.assertEqual(suite, ['scheme_suite'])
-        self.assertEqual(targets + suite, ran())
+        targets, rest, typed = (ran('--part', part) for part in ('targets', 'suite-rest', 'suite-typed'))
+        self.assertEqual(rest, ['scheme_suite:rest'])
+        self.assertEqual(typed, ['scheme_suite:typed'])
+        self.assertEqual(targets + rest + typed, ran())
         self.assertEqual(len(set(targets)), 17)
         workflow = (SOURCE / '.github/workflows/ci.yml').read_text()
-        self.assertIn('part: [targets, suite]', workflow)
+        self.assertIn('part: [targets, suite-typed, suite-rest]', workflow)
         self.assertIn('run_gc_stress_tests.sh --part ${{ matrix.part }}', workflow)
-        for wrong in (['--part'], ['--part', 'most']):
+        # The variable is the driver's, which has the same two names for the parts.
+        driver = (SOURCE / 'crates/patina-tests/tests/scheme_suite.rs').read_text()
+        self.assertIn('std::env::var("PATINA_SCHEME_SUITE")', driver)
+        for part in ('typed', 'rest'):
+            self.assertIn('"%s" =>' % part, driver)
+        for wrong in (['--part'], ['--part', 'suite'], ['--part', 'most']):
             self.assertEqual(self.run_script('run_gc_stress_tests.sh', *wrong).returncode, 2)
 
     def test_per_pr_lane_fails_a_run_that_did_not_collect(self):

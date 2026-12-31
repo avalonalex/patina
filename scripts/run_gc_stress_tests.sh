@@ -66,10 +66,15 @@
 # names the workspace (`--workspace`), as that command does, so the features
 # resolve the same and nothing recompiles.
 #
-# Usage: scripts/run_gc_stress_tests.sh [--part suite|targets] [extra cargo test arguments]
-# --part runs scheme_suite.rs alone, or every target but it: CI gives each
-# part a job, since the suite takes about as long as the rest and the two in
-# turn reached the job's limit on a slow runner (#1359). Without it, all run.
+# scheme_suite.rs has two rows, `scheme_suite:typed` for the typed library's
+# files and `scheme_suite:rest` for the others: what follows the colon is what
+# PATINA_SCHEME_SUITE tells the driver to run. To measure one without stress,
+# set that variable too.
+#
+# Usage: scripts/run_gc_stress_tests.sh [--part targets|suite-typed|suite-rest] [extra cargo test arguments]
+# --part runs one of the suite's rows, or every target but the suite: CI gives
+# each part a job. In turn they reached the job's limit on a slow runner
+# (#1359), and so did the suite's two halves (#1584). Without it, all run.
 # (The arguments are a build's, such as `--release --features patina-tests/gc-check`; a test
 # filter fails the tally)
 set -euo pipefail
@@ -80,14 +85,14 @@ part=all
 if [ "${1:-}" = --part ]; then
     part="${2:-}"
     case "$part" in
-        suite|targets) shift 2 ;;
-        *) echo "error: --part takes suite or targets, not '$part'" >&2; exit 2 ;;
+        targets|suite-typed|suite-rest) shift 2 ;;
+        *) echo "error: --part takes targets, suite-typed or suite-rest, not '$part'" >&2; exit 2 ;;
     esac
 fi
 
-# This lane sets the one GC variable it means; one left exported in the
-# shell would change what it measures.
-unset PATINA_GC PATINA_GC_STRESS PATINA_GC_ZEAL PATINA_GC_COUNT_DIR
+# This lane sets the one GC variable it means, and the suite's part; one left
+# exported in the shell would change what it measures.
+unset PATINA_GC PATINA_GC_STRESS PATINA_GC_ZEAL PATINA_GC_COUNT_DIR PATINA_SCHEME_SUITE
 # Descriptor pressure posts a collection once min(128, soft RLIMIT_NOFILE / 4)
 # file ports opened since the last one are still open (#607), so the soft
 # limit decides when those collections come. Pin the threshold at 128, as
@@ -102,8 +107,8 @@ if [ "$nofile" != unlimited ] && [ "$nofile" -lt 512 ]; then
 fi
 
 # target, interval, collections at that interval, collections without
-# stress, tests. All measured 2026-12-30 (#877); what moved each count before
-# that is in this file's history. No run checks the count without stress,
+# stress, tests. All measured 2026-12-30 (#877, #1584); what moved each count
+# before that is in this file's history. No run checks the count without stress,
 # which decides the minimum of gc_tree_walker, gc_vm and raise_site_matrix.
 TARGETS=(
     "callability 3 5063 0 13"
@@ -123,7 +128,8 @@ TARGETS=(
     "raise_site_matrix 3 168060 117312 7"
     "rooted_loading 3 2031 22 9"
     "vm_callprimitive 13 31790 3 27"
-    "scheme_suite 32749 120235 14045 12"
+    "scheme_suite:rest 32749 45488 3684 13"
+    "scheme_suite:typed 32749 78977 10361 13"
 )
 
 # The least that a run may report, from a row's two counts (the header).
@@ -142,17 +148,21 @@ trap 'rm -rf "$OUT"' EXIT
 fail=0
 lane_start=$SECONDS
 for entry in "${TARGETS[@]}"; do
-    read -r target interval stressed without tests <<< "$entry"
+    read -r row interval stressed without tests <<< "$entry"
     minimum=$(minimum_of "$stressed" "$without")
-    case "$part:$target" in
-        suite:scheme_suite|all:*) ;;
-        suite:*|targets:scheme_suite) continue ;;
-    esac
-    run="$OUT/$target"
+    target=${row%%:*}
+    files=
+    its_part=targets
+    if [ "$row" != "$target" ]; then
+        files=${row#*:}
+        its_part=suite-$files
+    fi
+    [ "$part" = all ] || [ "$part" = "$its_part" ] || continue
+    run="$OUT/$row"
     mkdir -p "$run/count"
     start=$SECONDS
     rc=0
-    PATINA_GC_STRESS=$interval PATINA_GC_COUNT_DIR="$run/count" \
+    PATINA_GC_STRESS=$interval PATINA_GC_COUNT_DIR="$run/count" PATINA_SCHEME_SUITE=$files \
         cargo test --workspace --test "$target" "$@" > "$run/output.txt" 2>&1 || rc=$?
     took=$((SECONDS - start))
     problems=()
@@ -200,7 +210,7 @@ for entry in "${TARGETS[@]}"; do
         problems+=("$collections collections, more than twice the $stressed pinned: measure its row in $0 again")
     fi
 
-    line="$target at $interval: ${result#test result: }, $collections collections (minimum $minimum), ${took}s"
+    line="$row at $interval: ${result#test result: }, $collections collections (minimum $minimum), ${took}s"
     if [ ${#problems[@]} -eq 0 ]; then
         echo "OK   $line"
     else
