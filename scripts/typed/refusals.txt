@@ -127,8 +127,6 @@ expand.scm: a clause of case begins with a list of data
     test
 expand.scm: the systems do not agree what #2
     test
-expand.scm: a parameterize without parameters is no body in Patina: writ
-    careful
 expand.scm: a macro makes a variable
     systems
 expand.scm: may have no value yet when
