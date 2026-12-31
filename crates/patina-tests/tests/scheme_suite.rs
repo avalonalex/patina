@@ -73,6 +73,7 @@ mod common;
 use common::{files_under, repo_root};
 use patina_interpreter::Interpreter;
 use patina_runtime::Backend;
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -343,13 +344,15 @@ fn run_on<B: Backend>(
     })
 }
 
-/// Run `program` on both backends. What the two runs must have in common is
-/// [`backends_ran_the_same_rows`]'s to say; this only runs them.
+/// Run `program` on both backends, one after the other, for the driver's own
+/// probes; [`run_files`] runs the suite's files. What the two runs must have in
+/// common is [`backends_ran_the_same_rows`]'s to say; this only runs them.
 ///
-/// Returns rather than panics so that one file which fails to *run at all* —
-/// a resource limit, an error escaping to the top level — costs its own row and
-/// not every file after it. `every_scheme_file_passes_on_both_backends` collects
-/// these for the same reason it collects assertion failures.
+/// Returns rather than panics, as [`run_on`] does, so that one program which
+/// fails to *run at all* — a resource limit, an error escaping to the top level —
+/// costs its own row and not every file after it.
+/// `every_scheme_file_passes_on_both_backends` collects these for the same
+/// reason it collects assertion failures.
 ///
 /// **An abort is the exception, and it is not one a `Result` can carry.** A
 /// stack overflow or a SIGSEGV takes the test process down: no `Err` is built,
@@ -491,46 +494,101 @@ fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
-/// Run `check` on every file of [`SUITE`], and return what it finds wrong, in
-/// the table's order.
+/// Whether `part` of the suite has the file `name`: `typed`, the typed library's
+/// files, or `rest`, every other one. The empty name is the whole suite's.
 ///
-/// Up to four files run at once, each on a thread with interpreters of its
-/// own. One after the other they took 460 s of the Test Suite job on ubuntu and
+/// The GC stress lane runs the two in jobs of their own (#1584), since a slow
+/// runner took all of the lane's 25 minutes for both. The typed files are two
+/// thirds of the work, and the proof library's most of the rest.
+fn has(part: &str, name: &str) -> bool {
+    let typed = name.starts_with("typed/");
+    match part {
+        "" => true,
+        "typed" => typed,
+        "rest" => !typed,
+        _ => panic!("PATINA_SCHEME_SUITE is `typed` or `rest`, not `{part}`"),
+    }
+}
+
+/// The rows of [`SUITE`] that this run is for: all of them, unless
+/// `PATINA_SCHEME_SUITE` names a part.
+fn files_to_run() -> Vec<(&'static str, i64)> {
+    let part = std::env::var("PATINA_SCHEME_SUITE").unwrap_or_default();
+    let files = SUITE.iter().copied();
+    files.filter(|(name, _)| has(&part, name)).collect()
+}
+
+/// The two parts of the suite have every file between them, and none twice.
+#[test]
+fn each_file_is_in_one_part_of_the_suite() {
+    for (name, _) in SUITE {
+        assert!(has("typed", name) != has("rest", name), "[{name}]");
+    }
+    for part in ["typed", "rest"] {
+        assert!(SUITE.iter().any(|(name, _)| has(part, name)), "{part}");
+    }
+}
+
+/// What a file's run on one backend came to: its counts, or what stopped it.
+type Ran = Result<Counts, String>;
+
+/// Run the file `name` on one backend. A panic costs this run alone, as a file
+/// that fails to run does; the answer names the file, which the panic's message
+/// does not.
+fn run_file(name: &str, on_the_vm: bool) -> Ran {
+    let label = format!("{name} ({})", if on_the_vm { "vm" } else { "tree-walker" });
+    let run = || {
+        let text = read(&scheme_dir().join(name))?;
+        if on_the_vm {
+            run_on(&common::vm_interpreter(), &label, &text)
+        } else {
+            run_on(&common::tree_walker_interpreter(), &label, &text)
+        }
+    };
+    catch_unwind(AssertUnwindSafe(run))
+        .unwrap_or_else(|_| Err(format!("[{label}] panicked; its message is above")))
+}
+
+/// Run every file of `files`, and return for each what its run on the
+/// tree-walker came to, unless the VM alone runs it, and its run on the VM.
+///
+/// Up to four runs go at once, each on a thread with an interpreter of its own.
+/// One file after the other they took 460 s of the Test Suite job on ubuntu and
 /// 1005 s of the GC stress job, whose limit is 25 minutes (#1359), and CI's
 /// machines have three or four cores.
 ///
-/// A file that panics costs its own row, as one that fails to run does. The
-/// row names it, which the panic's message does not.
-fn in_every_file(check: impl Fn(&str, i64) -> Vec<String> + Sync) -> Vec<String> {
+/// A file's two backends are two runs, since one file can be most of what there
+/// is to wait for: with both on one thread, `typed/again.scm` took 372 s of the
+/// 479 s of the suite under stress, most of it on the tree-walker (#1584).
+fn run_files(files: &[(&str, i64)]) -> Vec<(Option<Ran>, Ran)> {
+    let runs: Vec<(&str, bool)> = files
+        .iter()
+        .flat_map(|(name, _)| [(*name, false), (*name, true)])
+        .filter(|(name, on_the_vm)| *on_the_vm || !on_the_vm_alone(name))
+        .collect();
     let next = AtomicUsize::new(0);
     let work = || {
-        let mut found = Vec::new();
-        loop {
-            let row = next.fetch_add(1, Ordering::Relaxed);
-            let Some((name, floor)) = SUITE.get(row) else {
-                return found;
-            };
-            let problems = catch_unwind(AssertUnwindSafe(|| check(name, *floor)))
-                .unwrap_or_else(|_| vec![format!("[{name}] panicked; its message is above")]);
-            found.push((row, problems));
+        let mut done = Vec::new();
+        while let Some(run) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            done.push((*run, run_file(run.0, run.1)));
         }
+        done
     };
     let workers = thread::available_parallelism().map_or(1, |n| n.get().min(4));
-    let mut found: Vec<(usize, Vec<String>)> = thread::scope(|scope| {
+    let mut done: HashMap<(&str, bool), Ran> = thread::scope(|scope| {
         let workers: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
         workers
             .into_iter()
-            .flat_map(|worker| {
-                worker
-                    .join()
-                    .expect("a worker catches what a file panics with")
-            })
+            .flat_map(|worker| worker.join().expect("a worker catches a run's panic"))
             .collect()
     });
-    found.sort_by_key(|(row, _)| *row);
-    found
-        .into_iter()
-        .flat_map(|(_, problems)| problems)
+    files
+        .iter()
+        .map(|(name, _)| {
+            let tw = done.remove(&(*name, false));
+            let vm = done.remove(&(*name, true));
+            (tw, vm.expect("the VM runs every file"))
+        })
         .collect()
 }
 
@@ -539,7 +597,12 @@ fn every_scheme_file_passes_on_both_backends() {
     // Collected, not asserted for each file: a panic on the first would hide
     // every later one, and the point of a suite is to learn what *all* of it
     // says in one run. Same reason `cargo test` needs `--no-fail-fast`.
-    let problems = in_every_file(problems_of);
+    let files = files_to_run();
+    let problems: Vec<String> = files
+        .iter()
+        .zip(run_files(&files))
+        .flat_map(|((name, floor), (tw, vm))| problems_of(name, *floor, tw, vm))
+        .collect();
     assert!(problems.is_empty(), "\n{}", problems.join("\n\n"));
 }
 
@@ -567,23 +630,19 @@ fn on_the_vm_alone(name: &str) -> bool {
 }
 
 /// What is wrong with one file, which has to run at least `floor` assertions
-/// on each backend.
-fn problems_of(name: &str, floor: i64) -> Vec<String> {
+/// on each backend: `tw` is what its run on the tree-walker came to, unless the
+/// VM alone ran it, and `vm` its run on the VM.
+fn problems_of(name: &str, floor: i64, tw: Option<Ran>, vm: Ran) -> Vec<String> {
+    let alone = tw.is_none();
+    let (tw, vm) = match (tw.unwrap_or_else(|| vm.clone()), vm) {
+        (Ok(tw), Ok(vm)) => (tw, vm),
+        (tw, vm) => {
+            let mut stopped: Vec<String> = [tw.err(), vm.err()].into_iter().flatten().collect();
+            stopped.dedup();
+            return stopped;
+        }
+    };
     let mut problems: Vec<String> = Vec::new();
-    let text = match read(&scheme_dir().join(name)) {
-        Ok(text) => text,
-        Err(problem) => return vec![problem],
-    };
-    let alone = on_the_vm_alone(name);
-    let ran = if alone {
-        run_on(&common::vm_interpreter(), &format!("{name} (vm)"), &text).map(|vm| (vm.clone(), vm))
-    } else {
-        run_on_both_backends(name, &text)
-    };
-    let (tw, vm) = match ran {
-        Ok(counts) => counts,
-        Err(problem) => return vec![problem],
-    };
     // SRFI 64 names its log after the *suite*, not the path, and writes it
     // to the cwd — so the repro below says `<basename>.log`, not
     // `control/<name>.log`, which would not exist.
@@ -647,8 +706,10 @@ fn problems_of(name: &str, floor: i64) -> Vec<String> {
             ));
         }
     }
-    if !alone && let Err(problem) = backends_ran_the_same_rows(name, &text, &tw, &vm) {
-        problems.push(problem);
+    if !alone {
+        let compared = read(&scheme_dir().join(name))
+            .and_then(|text| backends_ran_the_same_rows(name, &text, &tw, &vm));
+        problems.extend(compared.err());
     }
     problems
 }
@@ -680,7 +741,7 @@ fn the_files_find_the_primitives_that_call_from_rust() {
 /// SRFI 64 log file is written into the crate root.
 #[test]
 fn every_file_carries_its_own_imports() {
-    for (name, _) in SUITE {
+    for (name, _) in files_to_run() {
         let text = read(&scheme_dir().join(name)).unwrap_or_else(|e| panic!("[{name}] {e}"));
         let cut = text.find("(test-begin").unwrap_or_else(|| {
             panic!("[{name}] has no `(test-begin` — every file is an SRFI 64 program")
