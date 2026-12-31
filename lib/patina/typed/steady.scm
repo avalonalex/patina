@@ -546,11 +546,19 @@
                              (k (with-objects places ((if yes? cadr cddr) m)))))))))))))
 (define (shape-known? t)                ; then the test comes to an end in it.  A number can be any number
   (and (all-there? t) (not (any? (lambda (m) (memq m '(nat int))) (parts (plain t))))))
-(define (all-there? t)
-  (let ((t (plain t)))
-    (case (tag t)
-      ((use any var) #f) ((or) (every? all-there? (cdr t)))
-      ((pair) (and (all-there? (third t)) (all-there? (second t)))) (else #t))))
+(define (all-there? t)                  ; and a record that can have one of its own kind in it can go on for ever
+  (define found '())                    ; the records of which this is known
+  (define (there? t around)             ; around: the kinds of records in which this is
+    (let ((t (plain t)))
+      (case (tag t)
+        ((use any var) #f) ((or) (every? (lambda (t) (there? t around)) (cdr t)))
+        ((pair) (and (there? (third t) around) (there? (second t) around)))
+        ((rec) (or (member t found)
+                   (and (not (memv (second t) around))
+                        (every? (lambda (f) (there? f (cons (second t) around))) (field-types t))
+                        (begin (set! found (cons t found)) #t))))
+        (else #t))))
+  (there? t '()))
 
 ;;; A call: what its type says, and that this is the answer for these arguments.
 (define (rule-for s)
