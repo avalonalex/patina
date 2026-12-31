@@ -164,7 +164,7 @@ pub enum Template {
     Ellipsis {                   // t ... or t ... ...
         subtemplate: Box<Template>,
         level: u8,               // Ellipsis level
-        nesting: u8,             // 1 = single, 2 = double
+        nesting: u8,             // How many follow: 1 for `t ...`
         vars: Vec<PVRef>,        // Variables driving iteration
     },
 }
@@ -175,7 +175,7 @@ pub enum Template {
 ```rust
 pub struct PVRef {
     level: u8,   // Ellipsis nesting depth (0 = not in ellipsis)
-    index: u8,   // Variable index within pattern
+    index: u16,  // Variable index within pattern
 }
 ```
 
@@ -738,9 +738,9 @@ such name.
 `expansion/relinked-names.scm` is the scoreboard of these shapes, scored by
 Gauche through the oracle lane and by chibi by hand.
 
-**Open, and unchanged by that PR**, in an issue: the markers of a
-quasiquote are recognised by the name their template
-wrote and not by their binding (#778). Three more are repaired: that a binder
+**Open after that PR, and repaired since:** that the markers of a
+quasiquote were recognised by the name their template
+wrote and not by their binding (#778); that a binder
 a use passes in captured the template's own reference to that name at top level
 (#888), with #1447; that a top-level `define-syntax` of a name that was *not*
 relinked was bound by name (#890, #269's remaining half), with #1448; and that a
@@ -824,8 +824,9 @@ out of its quote and use it as code, and a list that begins with the name
 under a `quote` or a `quasiquote` until #1394, which left a template
 with two spellings for one identifier, and each of those shapes went wrong
 where the library binds the name (`expansion/relinked-names.scm`, "A name
-inside a quote that a template writes"). The one form given special
-treatment is an ellipsis escape written inside a quote, `'(... ⟨template⟩)`.
+inside a quote that a template writes"). An ellipsis escape written inside a
+quote, `'(... ⟨template⟩)`, is compiled like any other: it had a walker of its
+own until #1388, which refused a dotted list.
 
 There used to be a shortcut — a datum holding no pattern variable *of the
 macro being compiled* was emitted verbatim, hygiene and all skipped — and it
@@ -1013,28 +1014,22 @@ what a pattern variable holds as having come from the input, node by node
 **2. Ellipsis Iteration**
 
 ```rust
-fn expand_single_ellipsis(&self, subtemplate: &Template, vars: &[PVRef], ...) {
-    let count = get_iteration_count(first_var);
-
+// `t ... ...` is one loop inside another whose results are not grouped, for
+// any number of ellipses (#1388).
+fn expand_level(&self, ctx, level, indices, out) {
+    let count = self.repetitions(ctx, level, indices);  // an error if the
+                                                        // variables disagree
     for i in 0..count:
-        new_indices[level] = i;
-        expand_impl(subtemplate, env, &new_indices)
+        indices[level] = i;
+        if level is the innermost: out.push(expand_impl(subtemplate, env, indices))
+        else: self.expand_level(ctx, level + 1, indices, out)
 }
 ```
 
-**3. Double Ellipsis (SRFI-149)**
-
-```rust
-fn expand_double_ellipsis(&self, ...) {
-    // Pattern: ((a b ...) ...)
-    // Template: (b ... ...)
-    // Result: flattened list of all b values
-
-    for outer_idx in 0..outer_count:
-        for inner_idx in 0..inner_count:
-            expand and collect
-}
-```
+The variables that have an ellipsis at a level in the *pattern* say how often it
+repeats, and have to agree. One that has fewer is the same in each repetition,
+as in Gauche. A template with more ellipses than each of its variables has is
+refused when the macro is defined (`compile_ellipsis_template`).
 
 ---
 
@@ -1091,6 +1086,9 @@ fn compile_with_escaped_ellipsis(&mut self, form: &Value, level: usize) {
     result
 }
 ```
+
+A whole vector `#(... (x ...))` is read as the list of its elements would be, as
+chibi and Gauche do; R7RS writes the escape as a list only.
 
 ---
 

@@ -119,6 +119,9 @@
     ;; other way to reach `define` — srfi-78's reference implementation in
     ;; the vendored corpus is exactly that shape. Inventory matches chibi's
     ;; (scheme r5rs).
+    ;; `unquote` and `unquote-splicing` are not in the report's list; without
+    ;; them `,x` would be data in a library that imports only this one (#778).
     begin define define-syntax if lambda quote quasiquote set!
+    unquote unquote-splicing
     let-syntax letrec-syntax syntax-rules else => ... _
     ))

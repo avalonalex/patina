@@ -849,6 +849,45 @@ fn test_null_environment_admits_only_r5rs_syntax() {
          (eval '(begin 1 2) (null-environment 5))",
         "2",
     );
+    // `unquote` and `unquote-splicing` are bindings that `quasiquote` asks for
+    // (#778), so the environment needs them beside it. R5RS has them as parts
+    // of its syntax and lists neither.
+    assert_program_eval_to(
+        "(import (scheme base) (scheme eval) (scheme r5rs))
+         (eval '(let ((x 2)) `(1 ,x ,@'(3))) (null-environment 5))",
+        "(1 2 3)",
+    );
+}
+
+/// `unquote`, `unquote-splicing` and a nested `quasiquote` are recognised by
+/// what they are bound to (#778). `expansion/quasiquote-templates.scm` has the
+/// shapes a suite file can hold; these define one at top level, and use a
+/// library that does not import them. chibi 0.12 and Gauche 0.9.15 answer the
+/// same data.
+#[test]
+fn the_words_of_a_template_are_bindings() {
+    assert_program_eval_to(
+        "(import (scheme base))
+         (define unquote 5)
+         (equal? `(1 ,(+ 1 1)) '(1 (unquote (+ 1 1))))",
+        "#t",
+    );
+    // One defined as a macro is that macro in code, and data in a template.
+    assert_program_eval_to(
+        "(import (scheme base))
+         (define-syntax unquote (syntax-rules () ((_ x) (list 'mine x))))
+         (list ,1 (equal? `(1 ,2) '(1 (unquote 2))))",
+        "((mine 1) #t)",
+    );
+    assert_program_eval_to(
+        "(define-library (t no-unquote)
+           (export f)
+           (import (only (scheme base) define quasiquote unquote-splicing list))
+           (begin (define (f x) `(1 ,x ,@(list x)))))
+         (import (scheme base) (t no-unquote))
+         (equal? (f 2) '(1 (unquote x) 2))",
+        "#t",
+    );
 }
 
 // ============================================================================

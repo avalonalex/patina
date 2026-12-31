@@ -52,7 +52,7 @@ pub struct PVRef {
 
     /// Unique index for this variable within the pattern
     /// Used for array indexing in MatchEnv
-    index: u8,
+    index: u16,
 }
 
 impl PVRef {
@@ -60,8 +60,8 @@ impl PVRef {
     ///
     /// # Arguments
     /// - `level`: Ellipsis nesting depth (0-255)
-    /// - `index`: Variable index within pattern (0-255)
-    pub fn new(level: u8, index: u8) -> Self {
+    /// - `index`: Variable index within pattern (0-65535)
+    pub fn new(level: u8, index: u16) -> Self {
         Self { level, index }
     }
 
@@ -73,25 +73,6 @@ impl PVRef {
     /// Get the variable index
     pub fn index(&self) -> usize {
         self.index as usize
-    }
-
-    /// Pack PVREF (Pattern Variable Reference) into a u16 for compact storage
-    ///
-    /// Layout: [level:8][index:8]
-    ///
-    /// This matches Gauche's approach of packing PVREF into a single word
-    /// (macro.c:138-139), though Gauche uses more bits since they pack into
-    /// a pointer-sized word.
-    pub fn pack(self) -> u16 {
-        ((self.level as u16) << 8) | (self.index as u16)
-    }
-
-    /// Unpack PVREF (Pattern Variable Reference) from a u16
-    pub fn unpack(packed: u16) -> Self {
-        Self {
-            level: (packed >> 8) as u8,
-            index: (packed & 0xFF) as u8,
-        }
     }
 }
 
@@ -412,15 +393,6 @@ mod tests {
         let pvref = PVRef::new(2, 5);
         assert_eq!(pvref.level(), 2);
         assert_eq!(pvref.index(), 5);
-    }
-
-    #[test]
-    fn test_pvref_pack_unpack() {
-        // Test PVREF (Pattern Variable Reference) packing/unpacking
-        let pvref = PVRef::new(3, 42);
-        let packed = pvref.pack();
-        let unpacked = PVRef::unpack(packed);
-        assert_eq!(pvref, unpacked);
     }
 
     #[test]

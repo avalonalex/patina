@@ -33,7 +33,7 @@ pub fn print_bindings(
         // Fallback: print all bindings at levels 0 and 1
         for level in 0..=1 {
             for i in 0..num_pvars {
-                let pv = PVRef::new(level, i as u8);
+                let pv = PVRef::new(level, i as u16);
                 if let Some(value) = env.get_raw(pv) {
                     println!(
                         "[MACRO]       var#{}@L{} = {}",

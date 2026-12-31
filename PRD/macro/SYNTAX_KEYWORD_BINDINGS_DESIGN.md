@@ -260,14 +260,18 @@ is specified, not merely conventional, and Patina contradicted it.
 
 ### 2.6 What stays name-based, on purpose
 
-`unquote`, `unquote-splicing` and nested `quasiquote` **inside a template** stay recognized by name
-— three sites: the desugarer's depth tracking, `patina-vm/src/compiler/quasiquote_expand.rs`, and
-`patina-tree-walker/src/eval/cps_eval/quasiquote.rs`. So does `else` inside `cond-expand`. R7RS
-specifies these structurally, as parts of an enclosing form rather than as references that a use
-site resolves. Making them binding-sensitive would be a different and probably wrong change.
+`else` inside `cond-expand`. R7RS specifies it structurally, as a part of an enclosing form rather
+than as a reference that a use site resolves.
 
-The consequence is a knowingly incomplete corner: under `(prefix (scheme base) s:)` a template's
-`,x` keeps working where chibi and Gauche would want `s:unquote`. Nobody has written that program.
+**Changed 2026-12-31.** This section kept `unquote`, `unquote-splicing` and a nested `quasiquote`
+**inside a template** by name too, for the same reason, and named the corner it left: under
+`(prefix (scheme base) s:)` a template's `,x` worked where chibi and Gauche want `s:unquote`. The
+owner decided on 2026-12-27 that they follow the binding, as in chibi, Gauche and Chez
+([#778](https://github.com/avalonalex/patina/issues/778), decision 13 of
+[`SYNTAX_CASE_DESIGN.md`](SYNTAX_CASE_DESIGN.md#decisions-for-the-owner)). There is one site left
+that asks, `Derivation::marker` in `patina-frontend/src/desugarer/quasiquote.rs`. So an environment
+that has `quasiquote` needs the other two beside it: `null-environment` and `(scheme r5rs)` have
+them since, though the reports list neither.
 
 ## 3. A correction to the earlier costing
 

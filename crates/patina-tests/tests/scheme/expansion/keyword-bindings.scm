@@ -513,8 +513,8 @@
 ;; written form's would. GC stage 4c moves where the reader records a location
 ;; and makes the abbreviation's head a written identifier (4c.6, #792); these
 ;; rows pin the answers that move must keep (#787). The VM, the tree-walker,
-;; chibi 0.12 and Gauche 0.9.15 agree on both, measured 2026-10-24. A rebound
-;; `unquote` is a different matter, recognised by its spelling today (#778).
+;; chibi 0.12 and Gauche 0.9.15 agree on both, measured 2026-10-24. The same of
+;; `unquote` is in `quasiquote-templates.scm` (#778).
 
 (test-equal "a rebound quote takes the abbreviation" -5
   (let ((quote -)) '5))

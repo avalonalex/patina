@@ -8,7 +8,6 @@ use super::Compiler;
 use crate::error::MacroError;
 use patina_core::{Cx, SpineEnd, Value};
 use patina_runtime::PVRef;
-use std::rc::Rc;
 
 impl<'gc> Compiler<'gc> {
     /// Add a pattern variable and assign it a PVREF
@@ -31,19 +30,15 @@ impl<'gc> Compiler<'gc> {
             )));
         }
 
-        if level > 255 {
-            return Err(MacroError::InvalidSyntax(
-                "Ellipsis nesting too deep (max 255 levels)".to_string(),
-            ));
-        }
+        let Ok(index) = u16::try_from(self.pvar_count) else {
+            return Err(MacroError::InvalidSyntax(format!(
+                "Too many pattern variables (max {})",
+                usize::from(u16::MAX) + 1
+            )));
+        };
 
-        if self.pvar_count >= 255 {
-            return Err(MacroError::InvalidSyntax(
-                "Too many pattern variables (max 255)".to_string(),
-            ));
-        }
-
-        let pvref = PVRef::new(level as u8, self.pvar_count as u8);
+        // A level is one that `compile_ellipsis_pattern` let through.
+        let pvref = PVRef::new(level as u8, index);
         self.pvars.insert(key, pvref);
         self.pvar_count += 1;
 
@@ -62,13 +57,6 @@ impl<'gc> Compiler<'gc> {
     /// enough.
     pub(super) fn is_literal_key(&self, key: &IdentifierKey) -> bool {
         self.literal_keys.contains(key)
-    }
-
-    /// The PVREF this identifier is bound to, if it is one of this rule's
-    /// pattern variables.
-    pub(super) fn lookup_pvar(&self, cx: &Cx<'gc>, form: Value<'gc>) -> Option<PVRef> {
-        let key = self.identifier_key(cx, form)?;
-        self.pvars.get(&key).copied()
     }
 
     /// Whether the default `...` names something other than the ellipsis here.
@@ -172,18 +160,6 @@ impl<'gc> Compiler<'gc> {
                 }
                 is_ellipsis_match
             }
-        }
-    }
-
-    /// Extract symbol name from any identifier type
-    ///
-    /// Returns Some(name) for Symbol or Identifier.
-    /// Returns None for other value types.
-    pub(super) fn extract_symbol_name(&self, cx: &Cx<'gc>, form: Value<'gc>) -> Option<Rc<str>> {
-        if let Some(s) = cx.get_symbol_name(form) {
-            Some(Rc::from(s))
-        } else {
-            cx.get_identifier_data_any(form).map(|(name, _)| name)
         }
     }
 

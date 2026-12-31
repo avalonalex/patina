@@ -175,32 +175,35 @@ fn validate_pattern_node(pattern: &Pattern) -> Result<(), ValidationError> {
                 validate_pattern_structure(p)?;
             }
 
-            // Check for multiple ellipses at same level (not allowed)
-            let ellipsis_count = patterns.iter().filter(|p| p.is_ellipsis()).count();
-            if ellipsis_count > 1 {
-                return Err(ValidationError::InvalidPattern {
-                    message: "Multiple ellipses in same list pattern not supported".to_string(),
-                });
-            }
-
-            Ok(())
+            one_ellipsis_at_most(patterns, "list")
         }
         Pattern::Vector(patterns) => {
             for p in patterns {
                 validate_pattern_structure(p)?;
             }
-            Ok(())
+            one_ellipsis_at_most(patterns, "vector")
         }
         Pattern::DottedList { patterns, tail } => {
             for p in patterns {
                 validate_pattern_structure(p)?;
             }
             validate_pattern_structure(tail)?;
-            Ok(())
+            one_ellipsis_at_most(patterns, "list")
         }
         Pattern::Ellipsis { subpattern, .. } => validate_pattern_structure(subpattern),
         Pattern::Var(_) | Pattern::Wildcard | Pattern::Literal(_) => Ok(()),
     }
+}
+
+/// Refuse a second ellipsis in one list or vector pattern: nothing says how
+/// the elements are to be divided between the two (R7RS 7.1.5 has one).
+fn one_ellipsis_at_most(patterns: &[Pattern], kind: &str) -> Result<(), ValidationError> {
+    if patterns.iter().filter(|p| p.is_ellipsis()).count() > 1 {
+        return Err(ValidationError::InvalidPattern {
+            message: format!("Multiple ellipses in same {kind} pattern not supported"),
+        });
+    }
+    Ok(())
 }
 
 /// Validate template structure for common errors
@@ -241,11 +244,6 @@ fn validate_template_node(template: &Template) -> Result<(), ValidationError> {
             if *nesting == 0 {
                 return Err(ValidationError::InvalidTemplate {
                     message: "Ellipsis nesting level cannot be 0".to_string(),
-                });
-            }
-            if *nesting > 2 {
-                return Err(ValidationError::InvalidTemplate {
-                    message: format!("Ellipsis nesting level {} not supported (max 2)", nesting),
                 });
             }
 
@@ -376,22 +374,42 @@ mod tests {
     }
 
     #[test]
-    fn test_triple_ellipsis_rejected() {
-        // Template with triple ellipsis should be rejected
+    fn test_triple_ellipsis_accepted() {
+        // As many as the pattern has (#1388). That there are no more is the
+        // compiler's to check (`compile_ellipsis_template`).
         let x = PVRef::new(3, 0);
 
         let template = Template::List(vec![Template::Ellipsis {
             subtemplate: Box::new(Template::Var(x)),
             level: 1,
-            nesting: 3, // Triple!
+            nesting: 3,
             vars: vec![x],
         }]);
 
-        let result = validate_template_structure(&template);
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            ValidationError::InvalidTemplate { .. }
-        ));
+        assert!(validate_template_structure(&template).is_ok());
+    }
+
+    #[test]
+    fn test_one_ellipsis_in_each_kind_of_pattern() {
+        let ellipsis = |index| Pattern::Ellipsis {
+            subpattern: Box::new(Pattern::Var(PVRef::new(1, index))),
+            level: 1,
+            num_following: 0,
+            vars: vec![PVRef::new(1, index)],
+        };
+        let kinds: [fn(Vec<Pattern>) -> Pattern; 3] =
+            [Pattern::List, Pattern::Vector, |patterns| {
+                Pattern::DottedList {
+                    patterns,
+                    tail: Box::new(Pattern::Wildcard),
+                }
+            }];
+        for kind in kinds {
+            assert!(validate_pattern_structure(&kind(vec![ellipsis(0)])).is_ok());
+            assert!(matches!(
+                validate_pattern_structure(&kind(vec![ellipsis(0), ellipsis(1)])),
+                Err(ValidationError::InvalidPattern { .. })
+            ));
+        }
     }
 }

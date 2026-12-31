@@ -18,8 +18,8 @@
 //! before either backend lowers anything, is what makes them agree by
 //! construction rather than by keeping two files in step.
 
-use super::{DesugarError, Desugarer, FormCx, Result};
-use patina_core::{Cx, Lit, QuasiConstructor, QuasiTemplate, Value};
+use super::{DesugarError, Desugarer, FormCx, Result, SyntaxRef};
+use patina_core::{CoreForm, Cx, Lit, QuasiConstructor, QuasiTemplate, Value};
 use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -127,14 +127,38 @@ impl Derivation<'_> {
         derived
     }
 
-    /// The marker `tv` is, if it is one: by its name as data, which for a
-    /// relinked identifier is the one its template wrote
-    /// (`Desugarer::identifier_datum`).
-    fn marker<'gc>(&self, tv: Value<'gc>, cx: &Cx<'gc>) -> Option<&'static str> {
-        let datum = self.desugarer.identifier_datum(tv, cx).unwrap_or(tv);
-        ["quasiquote", "unquote", "unquote-splicing"]
-            .into_iter()
-            .find(|marker| cx.is_named(datum, marker))
+    /// The marker `tv` is, if it is one: by what it is bound to where the
+    /// template stands, as the outermost `quasiquote` is, and not by how it
+    /// is spelled (#778). So `,x` is data under a local `unquote`, and an
+    /// `unquote` imported under another name is one.
+    fn marker<'gc>(&self, tv: Value<'gc>, cx: &FormCx<'_, 'gc>) -> Option<Marker> {
+        let (name, scopes) = self.desugarer.identifier_of(tv, cx)?;
+        match self.desugarer.resolve_syntax(&name, &scopes, cx)? {
+            SyntaxRef::CoreSyntax(CoreForm::Quasiquote) => Some(Marker::Quasiquote),
+            SyntaxRef::CoreSyntax(CoreForm::Unquote) => Some(Marker::Unquote),
+            SyntaxRef::CoreSyntax(CoreForm::UnquoteSplicing) => Some(Marker::UnquoteSplicing),
+            _ => None,
+        }
+    }
+
+    /// Whether `rest`, a list's elements from some place on, is a form that
+    /// was written after a dot: `(1 . ,x)` and `(1 unquote x)` are one datum.
+    /// It is a template of its own, at the list's depth, as R7RS 7.1.4 has it
+    /// (`(<qq template or splice D>+ . <qq template D>)`, #1364).
+    ///
+    /// Only with one operand: `(1 unquote x y)` is a list of four, as in Chez.
+    /// The grammar has no splice after a dot. At the outermost level it is
+    /// data, as in chibi and Chez. Further in it counts as a level, as in
+    /// chibi and Gauche.
+    fn is_dotted_form<'gc>(&self, rest: Value<'gc>, depth: i32, cx: &FormCx<'_, 'gc>) -> bool {
+        let (head, operands) = cx.get_pair(rest);
+        cx.try_pair(operands)
+            .is_some_and(|(_, more)| more.is_null())
+            && match self.marker(head, cx) {
+                Some(Marker::Quasiquote | Marker::Unquote) => true,
+                Some(Marker::UnquoteSplicing) => depth > 0,
+                None => false,
+            }
     }
 
     /// Derive a pair: a nested template, an unquotation, or a list.
@@ -147,7 +171,7 @@ impl Derivation<'_> {
         let (car, cdr) = cx.get_pair(template);
 
         match self.marker(car, cx) {
-            Some("quasiquote") => {
+            Some(Marker::Quasiquote) => {
                 // Nested quasiquote: increment depth. One operand, like the
                 // outermost one: the rest used to be dropped, so that
                 // `(quasiquote 2 3)` came back as `(quasiquote 2)`.
@@ -156,16 +180,16 @@ impl Derivation<'_> {
                 })?;
                 let derived = self.template(inner, depth + 1, cx)?;
                 // Reconstruct (quasiquote <derived>) using a plain symbol
-                // (car may be an identifier with scope marks; we need a bare
-                // symbol)
-                let qq_sym = cx.intern_symbol("quasiquote");
+                // (car may be an identifier with scope marks, or an import
+                // under another name; we need the bare symbol)
+                let qq_sym = cx.intern_symbol(Marker::Quasiquote.name());
                 Ok(list_of(vec![
                     QuasiTemplate::Datum(cx.literals.add(qq_sym)),
                     derived,
                 ]))
             }
 
-            Some("unquote") if depth == 0 => {
+            Some(Marker::Unquote) if depth == 0 => {
                 // A template that *is* an unquote, rather than one holding an
                 // element that is. R6RS's multi-operand form is a splice and a
                 // splice belongs in a list or vector template, so there is
@@ -186,7 +210,7 @@ impl Derivation<'_> {
                 self.unquoted(inner, cx)
             }
 
-            Some("unquote-splicing") if depth == 0 => {
+            Some(Marker::UnquoteSplicing) if depth == 0 => {
                 // Splicing where there is no list to splice into. R6RS
                 // confines a splice to a list or vector template and Gauche
                 // raises here; Patina inserts the value, which is what it has
@@ -208,11 +232,11 @@ impl Derivation<'_> {
             // shallower, as the list template it is. Rebuilding a fixed two
             // elements dropped every operand after the first, which is what
             // made ``(foo ,,@q) lose its splice.
-            Some(keyword) => self.rebuild_unquotation(cdr, depth, keyword, cx),
+            Some(marker) => self.rebuild_unquotation(cdr, depth, marker, cx),
 
             // Regular pair: derive car and cdr, handling unquote-splicing in
             // list context
-            None => self.pair_template(template, depth, cx),
+            None => self.pair_template(template, depth, DottedForm::MayFollow, cx),
         }
     }
 
@@ -253,9 +277,10 @@ impl Derivation<'_> {
         &self,
         operands: Value<'gc>,
         depth: i32,
-        keyword: &str,
+        marker: Marker,
         cx: &mut FormCx<'_, 'gc>,
     ) -> Result<QuasiTemplate> {
+        let keyword = marker.name();
         // Checked here as well as in element position, so that whether a
         // form is well-formed does not depend on how deeply it is nested:
         // `(unquote . x)` was refused at depth 0 and quietly rebuilt at depth
@@ -265,7 +290,8 @@ impl Derivation<'_> {
                 "{keyword}: operands must be a proper, finite list"
             )));
         }
-        let derived_operands = self.pair_template(operands, depth - 1, cx)?;
+        let derived_operands =
+            self.pair_template(operands, depth - 1, DottedForm::MayFollow, cx)?;
         let sym = cx.intern_symbol(keyword);
         let head = list_of(vec![QuasiTemplate::Datum(cx.literals.add(sym))]);
         Ok(QuasiTemplate::Build(
@@ -275,11 +301,13 @@ impl Derivation<'_> {
     }
 
     /// Derive a pair/list template, handling unquote-splicing in list
-    /// elements.
+    /// elements. `dotted` says whether its last elements can be a form that
+    /// was written after a dot.
     fn pair_template<'gc>(
         &self,
         template: Value<'gc>,
         depth: i32,
+        dotted: DottedForm,
         cx: &mut FormCx<'_, 'gc>,
     ) -> Result<QuasiTemplate> {
         // Collect segments: each segment is either a list of normal elements
@@ -321,16 +349,10 @@ impl Derivation<'_> {
 
             let (car, cdr) = cx.get_pair(current);
 
-            // Check for tail unquote: current IS (unquote expr) — from dotted
-            // pair after splice
-            if depth == 0 && self.marker(car, cx) == Some("unquote") {
-                let operand = cx.try_pair(cdr);
-                if let Some((uq_expr, rest)) = operand
-                    && rest.is_null()
-                {
-                    tail = Some(self.unquoted(uq_expr, cx)?);
-                    break;
-                }
+            // The rest is `. ,x` or `` . `t ``: a template, and the tail.
+            if dotted == DottedForm::MayFollow && self.is_dotted_form(current, depth, cx) {
+                tail = Some(self.template(current, depth, cx)?);
+                break;
             }
 
             // An element that is itself `(unquote …)` or `(unquote-splicing …)`.
@@ -349,12 +371,14 @@ impl Derivation<'_> {
             // measured at +40% when it was routed through segments.
             if depth == 0 && car.is_pair() {
                 let (inner_car, inner_cdr) = cx.get_pair(car);
-                if let Some(keyword @ ("unquote" | "unquote-splicing")) = self.marker(inner_car, cx)
+                if let Some(marker @ (Marker::Unquote | Marker::UnquoteSplicing)) =
+                    self.marker(inner_car, cx)
                 {
-                    let splicing = keyword == "unquote-splicing";
+                    let splicing = marker == Marker::UnquoteSplicing;
                     let operands = operand_list(inner_cdr, cx).ok_or_else(|| {
                         invalid(&format!(
-                            "{keyword}: operands must be a proper, finite list"
+                            "{}: operands must be a proper, finite list",
+                            marker.name()
                         ))
                     })?;
                     for operand in operands {
@@ -371,23 +395,6 @@ impl Derivation<'_> {
                     }
                     current = cdr;
                     continue;
-                }
-            }
-
-            // Check for dotted-pair unquote: (a b . ,x)
-            if depth == 0 && cdr.is_pair() {
-                let (cdr_car, cdr_cdr) = cx.get_pair(cdr);
-
-                let is_unquote = self.marker(cdr_car, cx) == Some("unquote");
-                let operand = cx.try_pair(cdr_cdr);
-                if is_unquote
-                    && let Some((unquote_expr, rest)) = operand
-                    && rest.is_null()
-                {
-                    // This is (... car . ,expr)
-                    current_elems.push(self.template(car, depth, cx)?);
-                    tail = Some(self.unquoted(unquote_expr, cx)?);
-                    break;
                 }
             }
 
@@ -430,7 +437,8 @@ impl Derivation<'_> {
         let list_template = if list.is_null() {
             QuasiTemplate::Datum(Lit::NULL)
         } else {
-            self.pair_template(list, depth, cx)?
+            // A vector has no dot: `#(1 unquote x)` is three elements.
+            self.pair_template(list, depth, DottedForm::CannotFollow, cx)?
         };
 
         // (list->vector <list>)
@@ -450,6 +458,34 @@ impl Derivation<'_> {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/// A keyword that a template's own level depends on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Marker {
+    Quasiquote,
+    Unquote,
+    UnquoteSplicing,
+}
+
+impl Marker {
+    /// Its name in `(scheme base)`, which is what a form that stays data is
+    /// written with, under whatever name the program imported it.
+    fn name(self) -> &'static str {
+        match self {
+            Marker::Quasiquote => "quasiquote",
+            Marker::Unquote => "unquote",
+            Marker::UnquoteSplicing => "unquote-splicing",
+        }
+    }
+}
+
+/// Whether the elements given to `pair_template` can end in a form written
+/// after a dot: a list's can, a vector's cannot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DottedForm {
+    MayFollow,
+    CannotFollow,
+}
 
 enum Segment {
     List(Vec<QuasiTemplate>),

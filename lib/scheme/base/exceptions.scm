@@ -84,28 +84,30 @@
          (%guard-aux reraise clause1 clause2 ...)))))
 
 ;; What a guard's handler does with a condition: jump out through `guard-k`,
-;; and evaluate the clauses there. A guard whose last clause is `else`, or
+;; and evaluate the clauses there. `guard`'s variable is bound around the use of
+;; this macro already, so that the clauses are read inside its scope: where the
+;; variable is `else` or `=>`, a clause that says so means the variable (#1465).
+;;
+;; A guard whose last clause is `else`, or
 ;; tests `#t`, never raises again. It needs no way back in and captures
 ;; nothing, so the depth of the stack costs it nothing, and it catches however
 ;; deep that is (#1346).
 (define-syntax %guard-caught
   (syntax-rules (else =>)
-    ((%guard-caught guard-k condition var clause ... (else result1 result2 ...))
+    ((%guard-caught guard-k condition clause ... (else result1 result2 ...))
      (guard-k
       (lambda ()
-        (let ((var condition))
-          (%guard-aux #f clause ... (else result1 result2 ...))))))
-    ((%guard-caught guard-k condition var clause ... (#t => result))
-     (%guard-caught guard-k condition var clause ... (else (result #t))))
-    ((%guard-caught guard-k condition var clause ... (#t result1 result2 ...))
-     (%guard-caught guard-k condition var clause ... (else result1 result2 ...)))
-    ((%guard-caught guard-k condition var clause ...)
+        (%guard-aux #f clause ... (else result1 result2 ...)))))
+    ((%guard-caught guard-k condition clause ... (#t => result))
+     (%guard-caught guard-k condition clause ... (else (result #t))))
+    ((%guard-caught guard-k condition clause ... (#t result1 result2 ...))
+     (%guard-caught guard-k condition clause ... (else result1 result2 ...)))
+    ((%guard-caught guard-k condition clause ...)
      (%guard-with-way-back
       guard-k
       condition
       (lambda (reraise)
-        (let ((var condition))
-          (%guard-aux (reraise) clause ...)))))))
+        (%guard-aux (reraise) clause ...))))))
 
 ;; For the other guards. `clauses` takes what to do where none matches: go
 ;; back in through `handler-k` and raise the condition again from there.
@@ -149,7 +151,12 @@
        (lambda (guard-k)
          (with-exception-handler
           (lambda (condition)
-            (%guard-caught guard-k condition var clause ...))
+            ;; Bound out here, and not where the clauses are evaluated: see
+            ;; `%guard-caught`. The condition keeps a name of its own, since a
+            ;; clause may assign `var` and what is raised again is what was
+            ;; raised.
+            (let ((var condition))
+              (%guard-caught guard-k condition clause ...)))
           (lambda ()
             ;; The body may return any number of values, so they travel out
             ;; packed in a list and are unpacked by the outer application.

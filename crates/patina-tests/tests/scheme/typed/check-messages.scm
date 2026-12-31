@@ -555,9 +555,9 @@
   (says ("in `(1 ,(+ 1 1))"
          "   the systems do not agree what unquote does in a template when it means something else here")
     (let ((unquote list)) `(1 ,(+ 1 1))))
-  (says ("in `(1 `(2 unquote (3 ,(+ 1 1))))"
-         "   if one template is in another one, the systems do not agree what ` , and ,@ mean after a dot")
-    `(1 `(2 . ,(3 ,(+ 1 1)))))
+  (says ("in `(1 `(2 unquote-splicing (3 ,(+ 1 1))))"
+         "   if one template is in another one, the systems do not agree what ` and ,@ mean after a dot")
+    `(1 `(2 . ,@(3 ,(+ 1 1)))))
   (says ("in `(1 (unquote 2 3))"
          "   (unquote 2 3) is not right: it takes one expression")
     (quasiquote (1 (unquote 2 3))))
