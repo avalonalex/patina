@@ -5214,7 +5214,9 @@ in (define x)
 ```
 
 After `(again)`, `x` would be a text again, and `how-many` would ask for its length as a list. A procedure may take the
-place of an old one here if both have the same type.
+place of an old one here if both have the same type. That is enough for all who rely on nothing but the type. If a later
+form relies on what the new one *does*, because it is a test that a type asks for, or has no type line, then that form
+is refused, with `a continuation can come back to a form that has defined ok? in another way`.
 
 ### A whole program
 
