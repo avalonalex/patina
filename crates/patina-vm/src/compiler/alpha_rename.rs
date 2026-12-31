@@ -279,7 +279,9 @@ fn top_level_define_bindings(exprs: &[CoreExpr]) -> Vec<Binding> {
 ///
 /// R7RS calls such a definition an error, and chibi refuses one, but Gauche
 /// and the tree-walker accept it and bind it as a top-level definition at
-/// its scopes. Collected through `Begin` alone, an introduced one found no
+/// its scopes. At the top level of a program, that is: in a body and in a
+/// library the desugarer refuses it (#885), so none of source reaches this pass
+/// inside a `Lambda`. Collected through `Begin` alone, an introduced one found no
 /// binding here, was defined by its bare spelling, and every expansion of
 /// one macro shared that global (#884): two `(when #t (def-pair …))` gave
 /// `(b b)` on the VM where the tree-walker and Gauche give `(a b)`.

@@ -342,17 +342,27 @@ impl<'a> Desugarer<'a> {
         Ok(expr)
     }
 
+    /// The name that `(define . args)` or `(define-syntax . args)` defines, and
+    /// the scopes it is written with, if there is a name.
+    pub(super) fn defined_name<'gc>(
+        &self,
+        args: Value<'gc>,
+        cx: &FormCx<'_, 'gc>,
+    ) -> Option<(Rc<str>, ScopeSet)> {
+        let target = args.is_pair().then(|| cx.car(args))?;
+        // `(define (name . formals) ...)`.
+        let name = if target.is_pair() {
+            cx.car(target)
+        } else {
+            target
+        };
+        self.identifier_of(name, cx)
+    }
+
     /// Bind the name that `(define . args)` defines, as a variable of the body.
     /// A definition with no name in it is refused as it is desugared.
     fn bind_defined_name<'gc>(&self, args: Value<'gc>, cx: &mut FormCx<'_, 'gc>) {
-        let target = args.is_pair().then(|| cx.car(args));
-        // `(define (name . formals) ...)`.
-        let target = match target {
-            Some(target) if target.is_pair() => Some(cx.car(target)),
-            target => target,
-        };
-        let Some((name, as_written)) = target.and_then(|target| self.identifier_of(target, cx))
-        else {
+        let Some((name, as_written)) = self.defined_name(args, cx) else {
             return;
         };
         let current_scopes = match &self.splicing {

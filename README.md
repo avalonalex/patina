@@ -419,10 +419,9 @@ refusal is a Scheme condition a program's `guard` can catch where `eval` or
 `load` meets it, or a host's resumable primitive's `Step::Eval`; from a
 primitive's call of `ApplyContext::eval_expr` the message arrives wrapped in
 the primitive's error. Each form is refused where the machine would compile it,
-so what comes before that is not covered: `eval`'s check of a definition
-through an immutable specifier answers an error of its own, and expands the
-form in the frame first, where a `define-syntax` inside a `begin` passes
-the check and leaves its transformer bound (#855); and a `load` of a file
+so what comes before that is not covered: a definition or an `import` through an
+immutable specifier, which `eval` and `load` refuse first, answers an error of
+its own, on both backends; and a `load` of a file
 with no forms answers without a refusal. The tree-walker evaluates in such a
 frame by name.
 

@@ -565,9 +565,9 @@ a procedure that an earlier form defined.
   today.
 
 **`eval` and `load`** work like a program. If the environment is immutable, the
-expander refuses a definition itself. Today `load` accepts it, and for `eval` a
-separate check expands the form a first time to look for definitions, and
-installs the macros it meets ([#855]).
+expander refuses a definition itself, before it binds anything. Today's does so
+too, since [#855], but in an expansion of its own, whose result is dropped: the
+form is expanded twice.
 
 ### Levels
 
@@ -1079,7 +1079,8 @@ its definitions. And on 2026-12-29 the lookup rule itself, [#1447], with [#771],
 came the order in [A body](#a-body), which has taken the place of the look-ahead,
 with [#889], [#1515] and what was left of [#1389]. On 2026-12-31 followed the words
 of a quasiquote's template, [#778], `syntax-rules` without rules, [#1286], and most
-of the engine's [repairs](#repairs-of-the-pattern-and-template-engine), [#1388].
+of the engine's [repairs](#repairs-of-the-pattern-and-template-engine), [#1388]; and
+the two about where a definition may stand, [#855], for `load` too, and [#885].
 
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
@@ -1088,7 +1089,6 @@ of the engine's [repairs](#repairs-of-the-pattern-and-template-engine), [#1388].
   does not bind;
 - `_` and a chosen ellipsis are recognised by their spelling, and so is `...` in
   a library that does not import it;
-- `load` into an immutable environment accepts definitions;
 - a name that a form read as a variable becomes a keyword, and the program gets
   the macro object;
 - what one macro expands into at top level reads a name before its own
@@ -1265,10 +1265,12 @@ Chez, Racket, Guile and Gauche refuse them, and Patina and chibi take the last
 one. In a library only Chez and Racket refuse them, and the sample code of SRFI
 116, which is in `lib/`, defines two names twice.
 
-**8. Immutable environments.** *Decided 2026-12-27: as proposed.* This is option
-(a) of the issue, for `load` too. Today `eval` refuses a bare definition and
-accepts a `define-syntax` inside `begin`, and `load` accepts everything. In
-chibi nothing is defined afterwards. Gauche and Guile accept all of it.
+**8. Immutable environments.** *Decided 2026-12-27: as proposed. Built
+2026-12-31.* This is option (a) of the issue, for `load` too. Before, `eval`
+refused a bare definition and accepted a `define-syntax` inside `begin`, and
+`load` accepted everything. In chibi nothing is defined afterwards. Gauche and
+Guile accept all of it. An `import` is refused there as well, since it binds
+names. Only a host's specifier or `(patina internal syntax)` could have one.
 
 **9. A library's own procedures.** *Decided 2026-12-27: as proposed.* The error
 says to put the procedures into a library of their own. The draft leaves the
@@ -1294,9 +1296,10 @@ fewer instructions, and it takes 0.9% fewer for the libraries and 7% fewer for
 such a loop. The VM takes 0.3% fewer for the libraries, and the same as before
 on the standard set.
 
-**12. Definitions in expressions.** *Decided 2026-12-27: as proposed.* The
+**12. Definitions in expressions.** *Decided 2026-12-27: as proposed. Built
+2026-12-31.* The
 Procedural Fascicle calls them a violation, and chibi, Guile, Chez and Racket
-refuse them everywhere. In a procedure's body only Patina accepts them,
+refuse them everywhere. In a procedure's body only Patina accepted them,
 elsewhere Gauche too. No library of `lib`, `test-lib` or the compat corpus has
 one. At the top level of a program the fix of [#884] kept them, and
 `examples/demo.scm` uses one. To refuse them there as well would change that
@@ -1326,7 +1329,7 @@ second kind of lookup for these frames alone.
 
 `syntax-rules` programs that chibi, Gauche, Chez and Racket agree on keep their
 meaning or get the right one. All of the following comes with stage 1 at the
-latest, but for the last four rows: three come with the engine's repairs, and
+latest, but for the last three rows: two come with the engine's repairs, and
 syntax errors with stage 3. What is cheap comes earlier, in [today's
 expander](#issues-that-this-closes): what the rows say of [#887], [#1285] and
 [#1295] is so since 2026-12-26, and since 2026-12-29 what they say of [#771],
@@ -1355,10 +1358,8 @@ macro of that name, or that ends with a `define-syntax`.
 | An ellipsis chosen by the program, where a macro writes a macro and another identifier has the same spelling | taken for the ellipsis, mostly an error | told apart |
 | A literal, where only one of the two names is bound and as a global | matches | does not ([decision 4](#decisions-for-the-owner)) |
 | `else`, `=>`, `...` or `_` in a library that does not import it, and `_` also where something shadows it | taken as the keyword | an ordinary name, as in Chez. So two `_` in one pattern under a variable `_` are a syntax error |
-| A definition in an expression of a body or a library ([#885]) | accepted | a syntax error |
 | A body whose last form is a `define-syntax` | the value of the expression before it | unspecified, as in chibi and Gauche |
 | Two definitions of one name in a procedure's body, one keyword twice in `let-syntax` | the last one | a syntax error |
-| `eval` or `load` of a definition in an immutable environment ([#855]) | `eval` accepts a `define-syntax` inside `begin` and a `define` inside an expression, `load` every definition | refused, as in chibi |
 | Extra ellipses | as in chibi and Gauche | as in Chez and Racket ([decision 5](#decisions-for-the-owner)) |
 | An ellipsis at the start of a list, a rule that does not begin with an identifier | accepted | a syntax error |
 | Syntax errors | text only | also the form and its parts. The wording may change, and the message of a `syntax-error` has to be a string |

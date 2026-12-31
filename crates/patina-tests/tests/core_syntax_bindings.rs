@@ -549,6 +549,134 @@ fn a_definition_by_a_macro_defined_below_its_use_is_refused() {
 }
 
 // ============================================================================
+// Where a definition may stand
+// ============================================================================
+//
+// `expansion/bodies.scm` has the shapes that chibi and Gauche refuse too.
+
+/// A definition may not stand in an expression of a body (#885): it belongs
+/// where a form of the body stands. Until 2026-12-31 the two backends took it,
+/// and differed: the VM bound a macro's own by its bare name, as a global that
+/// every use of the macro shared. chibi and Chez refuse each of these. Gauche
+/// refuses them in a procedure's body.
+#[test]
+fn a_definition_in_an_expression_of_a_body_is_refused() {
+    for expression in [
+        "(if #t (define x 1))",
+        "(if #t 1 (begin 2 (define x 1)))",
+        "(when #t (define x 1) (+ x 1))",
+        "(cond (#t (define x 1)))",
+        "(do ((i 0 (+ i 1))) ((= i 1)) (define x 1))",
+        "(and #t (define x 1))",
+        "(list (begin (define x 1) x))",
+        "((begin (define x car) x) '(1))",
+        "(apply + (begin (define x '(1)) x))",
+        "(set! y (define x 1))",
+        "`(1 ,(begin (define x 1) x))",
+        "(define z (begin (define x 1) x))",
+        "(when #t (define (x) 1))",
+        "(when #t (define-values (x) 1))",
+        "(when #t (define-record-type point (make-point x) point?))",
+        "(when #t (define-syntax x (syntax-rules () ((_) 1))))",
+        "(when #t (cond-expand (r7rs (define x 1))))",
+        "(when #t (define-x))",
+    ] {
+        for body in [
+            format!("(define (f y) {expression} 2)"),
+            format!("(define f (lambda (y) 1 {expression}))"),
+            format!("(let ((y 1)) {expression} 2)"),
+            format!("(define (f) (define y 1) (begin (begin {expression})) 2)"),
+            format!("(let-syntax () (define y 1) {expression} 2)"),
+        ] {
+            assert_program_eval_error_at(
+                &format!(
+                    "(import (scheme base))
+                     (define-syntax define-x (syntax-rules () ((_) (begin (define x 1) x))))
+                     {body}"
+                ),
+                ErrorClass::BeforeRun,
+                ErrorClass::BeforeRun,
+                "in an expression: a definition belongs at top level or in a body",
+            );
+        }
+    }
+}
+
+/// Nor in one of a library, at its top level or in a procedure of it. A form that
+/// splices has its parts where it stands, and is none. chibi answers so. Gauche
+/// takes a definition in an expression at a library's top level.
+#[test]
+fn a_definition_in_an_expression_of_a_library_is_refused() {
+    let program = |body: &str| {
+        format!(
+            "(define-library (t defines)
+               (export x)
+               (import (scheme base) (scheme lazy) (srfi 188))
+               (begin {body}))
+             (import (scheme base) (t defines))
+             x"
+        )
+    };
+    for body in [
+        "(if #t (define x 1))",
+        "(when #t (define-values (x) 1))",
+        "(begin (when #t (define-syntax x (syntax-rules () ((_) 1)))))",
+        "(define x (begin (define y 1) y))",
+        "(define (x) (when #t (define y 1) y))",
+        "(define x (delay (begin (define y 1) y)))",
+        "(splicing-let-syntax () (when #t (define x 1)))",
+    ] {
+        assert_program_eval_error_at(
+            &program(body),
+            // The library is loaded as the program runs.
+            ErrorClass::AtRuntime,
+            ErrorClass::AtRuntime,
+            "in an expression: a definition belongs at top level or in a body",
+        );
+    }
+    for body in [
+        "(begin (begin (define x 1)))",
+        "(cond-expand (r7rs (define x 1)) (else))",
+        "(splicing-let-syntax ((is (syntax-rules () ((_ n v) (define n v))))) (is x 1))",
+        "(define x (if #t (let () (define y 1) y)))",
+        "(define x (if #t (let-syntax () (define y 1) y)))",
+    ] {
+        assert_program_eval_to(&program(body), "1");
+    }
+}
+
+/// At the top level of a program it is a definition of the program, as Gauche has
+/// it (`PRD/macro/SYNTAX_CASE_DESIGN.md`, decision 12). chibi and Chez refuse it.
+/// What `eval` and `load` evaluate is at top level.
+#[test]
+fn a_definition_in_an_expression_at_top_level_is_the_programs() {
+    for (program, expected) in [
+        ("(if #t (define x 1)) (+ x 1)", "2"),
+        ("(when #t (define-values (x y) (values 1 2))) (+ x y)", "3"),
+        ("(define y (begin (define x 1) x)) (+ x y)", "2"),
+        (
+            "(cond (#t (define-syntax x (syntax-rules () ((_) 2))))) (x)",
+            "2",
+        ),
+        ("(begin (when #t (define x 1)) (+ x 1))", "2"),
+        (
+            "(import (srfi 188))
+             (splicing-let-syntax () (when #t (define x 1))) (+ x 1)",
+            "2",
+        ),
+        (
+            "(import (scheme eval) (scheme repl))
+             (define (f) (eval '(when #t (define x 1)) (interaction-environment)))
+             (f)
+             (+ x 1)",
+            "2",
+        ),
+    ] {
+        assert_program_eval_to(&format!("(import (scheme base)) {program}"), expected);
+    }
+}
+
+// ============================================================================
 // Auxiliary syntax
 // ============================================================================
 

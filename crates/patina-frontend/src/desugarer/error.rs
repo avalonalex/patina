@@ -42,6 +42,10 @@ pub enum DesugarError {
     /// [`MAX_FORM_DEPTH`]: patina_core::walk::MAX_FORM_DEPTH
     NestedTooDeeply(String),
 
+    /// A definition or an import in an immutable environment: what cannot be
+    /// done there (#855).
+    ImmutableEnvironment(String),
+
     /// Generic error with message
     Other(String),
 
@@ -112,6 +116,7 @@ impl DesugarError {
             DesugarError::DuplicateParameter { .. } => ErrorKind::Syntax,
             DesugarError::InvalidFormals(_) => ErrorKind::Syntax,
             DesugarError::NestedTooDeeply(_) => ErrorKind::Syntax,
+            DesugarError::ImmutableEnvironment(_) => ErrorKind::Syntax,
             DesugarError::Other(_) => ErrorKind::Internal,
             DesugarError::WithLocation { error, .. }
             | DesugarError::WithDiagnostic { error, .. } => error.to_error_kind(),
@@ -165,6 +170,9 @@ impl fmt::Display for DesugarError {
                 patina_core::walk::MAX_FORM_DEPTH,
                 form
             ),
+            DesugarError::ImmutableEnvironment(what) => {
+                write!(f, "{what}: the environment is immutable")
+            }
             DesugarError::Other(msg) => write!(f, "{}", msg),
             DesugarError::WithLocation { error, .. }
             | DesugarError::WithDiagnostic { error, .. } => write!(f, "{}", error),

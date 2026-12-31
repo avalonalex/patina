@@ -961,7 +961,7 @@ impl VmBackend {
         let source = declarations.source.as_deref();
         let desugarer = Desugarer::with_env(lib_env.clone())
             .with_fs(self.state.borrow().fs().clone())
-            .with_include_base_of(source);
+            .for_library(source);
         let shared_heap = self.heap.clone();
 
         {

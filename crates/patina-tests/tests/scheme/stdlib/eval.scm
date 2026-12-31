@@ -259,6 +259,29 @@
   (eval '(defs (x) 5)
         (environment '(rename (scheme base) (define-values defs)))))
 
+;; A keyword is a binding of the environment too, and a definition in an
+;; expression is one (#855). Nor may the check leave behind what it refused, so a
+;; second `eval` asks for it.
+(cond-expand (patina) (else (test-skip 1)))
+(test-equal "no form defines anything in an immutable environment"
+  '((refused unbound) (refused unbound) (refused unbound) (refused unbound) (evaluated unbound))
+  (let ((attempt (lambda (form env otherwise)
+                   (call-with-current-continuation
+                    (lambda (k)
+                      (with-exception-handler
+                       (lambda (e) (k otherwise))
+                       (lambda () (eval form env) 'evaluated)))))))
+    (map (lambda (form use)
+           (let* ((env (environment '(scheme base)))
+                  (first (attempt form env 'refused)))
+             (list first (attempt use env 'unbound))))
+         '((define-syntax k (syntax-rules () ((_) 1)))
+           (begin (define-syntax k (syntax-rules () ((_) 1))))
+           (if #t (define-syntax k (syntax-rules () ((_) 1))))
+           (if #t (define k list))
+           (let () (define-syntax k (syntax-rules () ((_) 1))) (k)))
+         '((k) (k) (k) (k) (k)))))
+
 (test-equal "eval permits local definitions in a returned procedure" 9
   ((eval '(lambda (x) (define y (+ x 2)) y)
          (environment '(scheme base))) 7))

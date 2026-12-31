@@ -719,9 +719,10 @@ impl Heap {
     /// kind
     /// ([`Environment::frame_kind`](crate::environment::Environment::frame_kind)),
     /// which a program's `guard` can catch, where the tree-walker evaluates
-    /// in the frame by name (#853). What `eval` refuses before the machine
-    /// compiles, a definition through an immutable specifier, answers its
-    /// own error, and a `load` of a file with no forms compiles nothing.
+    /// in the frame by name (#853). What `eval` and `load` refuse before the
+    /// machine compiles, a definition or an `import` through an immutable
+    /// specifier, answers its own error (#855), and a `load` of a file with no
+    /// forms compiles nothing.
     /// Every specifier the workspace makes holds a namespace.
     ///
     /// The environment is a host payload (#992): an entry in the host

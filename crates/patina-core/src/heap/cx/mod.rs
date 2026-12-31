@@ -623,8 +623,8 @@ impl<'gc> Cx<'gc> {
     }
 
     /// A literal pool on this context's heap ([`LiteralPool::new`]), for a
-    /// form a primitive desugars, as `eval` does to check an immutable
-    /// environment's.
+    /// form a primitive desugars, as `eval` and `load` do to check one for an
+    /// immutable environment.
     #[inline]
     pub fn literal_pool(&self) -> crate::LiteralPool {
         crate::LiteralPool::new(self.heap())

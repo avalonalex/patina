@@ -798,7 +798,9 @@ position inside a procedure body (in a `when`, an `if` branch, an operand)
 is bound by its bare spelling, as a global every expansion shares, a
 relinked spelling like any other, where the tree-walker binds it at its
 scopes and chibi and Gauche refuse the program (#885; the same shape at
-top level is #884's, bound at its scopes on both backends since). A
+top level is #884's, bound at its scopes on both backends since). *Closed
+2026-12-31: a definition in an expression of a body or a library is a
+syntax error.* A
 top-level `define-syntax` of an identifier that was *not* relinked is
 still bound by name, ignoring its scopes: #269's remaining half
 (`PRD/macro/SYNTAX_CASE_DESIGN.md`, V4), measured again that day. Two uses

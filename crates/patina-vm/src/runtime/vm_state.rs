@@ -1977,7 +1977,7 @@ fn vm_evaluate_parsed_library(
     let source = declarations.source.as_deref();
     let desugarer = Desugarer::with_env(lib_env.clone())
         .with_fs(state.fs.clone())
-        .with_include_base_of(source);
+        .for_library(source);
     let shared_heap = state.heap.clone();
 
     let mut run = |state: &mut VmState| -> Result<(), LibraryError> {
@@ -2189,13 +2189,12 @@ pub(super) fn vm_eval_expr(
 /// tree-walker evaluates in such a frame by name.
 ///
 /// What runs before this is the caller's, and the check does not cover it.
-/// For an immutable specifier, `eval`'s check for a definition expands the
-/// datum in `env` on either backend before the machine is handed it
-/// (`primitive_eval` in patina-primitives), and refuses a definition with
-/// an error of its own; a `define-syntax` inside a `begin` passes that check
-/// and leaves its transformer bound in `env`, a frame included, before this
-/// refuses the form (#855). A `load` of a file with no forms hands the machine
-/// nothing to compile, and answers without a refusal.
+/// For an immutable specifier, `eval` and `load` expand the datum in `env` on
+/// either backend before the machine is handed it, and refuse one that defines
+/// or imports something there with an error of their own, which leaves nothing
+/// bound (`refuse_definitions` in patina-primitives, #855). A `load` of a file
+/// with no forms hands the machine nothing to compile, and answers without a
+/// refusal.
 ///
 /// # State contract
 ///
