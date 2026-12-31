@@ -81,6 +81,10 @@
 
 ;;;; The tactics
 
+;; What a tactic writes itself means the constant, whatever variables the goal has (#1603).
+(define (the-constant name)
+  (if (and (pair? goals) (assq name (goal-context (goal)))) (root-name name) (full-name name)))
+
 ;; Go on with a goal of this type, in which x is known too.  When that one is proved,
 ;; finish makes a proof of g from its proof as a function of x.
 (define (goal-with! g x type finish)
@@ -100,7 +104,7 @@
   (for-each intro! (if (null? names) '(_) names)))
 (define-tactic (skip) #t)
 (define-tactic (trace_state) (show-goals))
-(define-tactic (sorry) (run-tactic '(exact sorry)))
+(define-tactic (sorry) (run-tactic (list 'exact (the-constant 'sorry))))
 
 (define (elab-now x expected)
   (let* ((g (goal)) (outer goals)
@@ -183,7 +187,7 @@
         (use-first)
         (proof-error "no hypothesis fits" (show-goal g)))))
 
-(define-tactic (rfl) (run-tactic '(exact Eq.refl)))
+(define-tactic (rfl) (run-tactic (list 'exact (the-constant 'Eq.refl))))
 
 (define (constructors-of-goal)
   (let* ((type (whnf-r (goal-type (goal)))) (head (term-head type))
@@ -194,18 +198,18 @@
 (define-tactic (constructor)
   (let loop ((cs (constructors-of-goal)))
     (cond ((null? cs) (proof-error "no constructor fits"))
-          ((save (lambda () (apply-to-goal! (elab-now (list '@ (car cs)) #f)) #t)) #t)
+          ((save (lambda () (apply-to-goal! (elab-now (list '@ (the-constant (car cs))) #f)) #t)) #t)
           (else (loop (cdr cs))))))
 (define (one-of-two choose)
   (let ((cs (constructors-of-goal)))
     (if (not (= 2 (length cs)))
         (proof-error "not a type with two constructors" (show-goal (goal))))
-    (run-tactic (list 'apply (choose cs)))))
+    (run-tactic (list 'apply (the-constant (choose cs))))))
 (define-tactic (left) (one-of-two car))
 (define-tactic (right) (one-of-two cadr))
-(define-tactic (exists x) (run-tactic (list 'refine (list 'Exists.intro x '_))))
-(define-tactic (exfalso) (run-tactic '(apply False.elim)))
-(define-tactic (symm) (run-tactic '(apply Eq.symm)))
+(define-tactic (exists x) (run-tactic (list 'refine (list (the-constant 'Exists.intro) x '_))))
+(define-tactic (exfalso) (run-tactic (list 'apply (the-constant 'False.elim))))
+(define-tactic (symm) (run-tactic (list 'apply (the-constant 'Eq.symm))))
 (define-tactic (show x)
   (let* ((g (goal)) (t (elab-now x #f)))
     (if (not (unify t (goal-type g))) (proof-error "not the same goal" x))
@@ -324,7 +328,7 @@
 (define-tactic (contradiction)
   (let ((hyps (map cdr (goal-context (goal)))))
     (define (absurd? proof)
-      (save (lambda () (run-tactic (list 'exact (list 'False.elim proof))))))
+      (save (lambda () (run-tactic (list 'exact (list (the-constant 'False.elim) proof))))))
     (if (not (any (lambda (h)
                     (and (local? h)
                          (let ((type (whnf-r (fvar-type h))))
@@ -356,7 +360,7 @@
   (let* ((back (turned x)) (y (meant (or back x))) (eqs (equations-of y)))
     (if (not eqs)
         (rewrite-with! y back)
-        (if (not (any (lambda (e) (save (lambda () (rewrite-with! e back) #t))) eqs))
+        (if (not (any (lambda (e) (save (lambda () (rewrite-with! (the-constant e) back) #t))) eqs))
             (proof-error "no equation of" (or back x) "applies to" (show-goal (goal)))))))
 (define (rewrite-with! x back?)
   (let* ((g (goal)) (h (elab-now x #f)))

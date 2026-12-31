@@ -1418,9 +1418,12 @@ renaming; in Lean the renaming is written for you. Patina, like Racket, uses set
 those, so what a macro refers to is always [at the top level](https://arxiv.org/abs/2001.10490), and less is enough.
 This library has `notation!`, which makes `or` stand for the constant `Or`, and needs a little hygiene too: what a
 notation stands for is looked up among the constants and never among the variables, and no declaration may take the name
-of a notation, nor a notation the name of a constant. The words of the language, such as `fun`, are no names at all.
-And if a variable is called `False`, then `_root_.False` is still the constant, in Lean and here, and a goal that has
-both shows it that way. Either way the matter is closed before the kernel: there, variables are numbers.
+of a notation, nor a notation the name of a constant. That holds for names that the library makes as well, such as
+`T.rec` for a type `T`. The words of the language, such as `fun`, are no names at all. And if a variable is called
+`False`, then `_root_.False` is still the constant, in Lean and here, and a goal that has both shows it that way. What
+a tactic writes itself, as `rfl` writes `Eq.refl`, is always the constant. `print` and `print axioms` read a name as a
+proof does, so `(print axioms +)` answers for `Nat.add`. Either way the matter is closed before the kernel: there,
+variables are numbers.
 
 In this library a statement is quoted. `(theorem …)` is a `syntax-rules` macro that hands over its text as a list, so
 the names in it are the proof language's own and have nothing to do with Scheme's bindings.
@@ -2190,8 +2193,8 @@ as usual or for division, which need a detour.
 
 | Library | Lines of code | What is in it | Must it be right? |
 |---|---|---|---|
-| `(patina proof)` | 430 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
-| `(patina proof elab)` | 930 | holes, unification, implicit arguments, `match`; printing | no |
+| `(patina proof)` | 440 | the commands, and a prelude: the connectives, equality, numbers, lists | no |
+| `(patina proof elab)` | 940 | holes, unification, implicit arguments, `match`; printing | no |
 | `(patina proof tactic)` | 400 | goals, the tactics, `define-tactic` | no |
 | `(patina proof kernel)` | 1,050 | levels, terms, typing, equality, inductive types, records, quotients, the axiom report | **yes** |
 | `(patina proof file)` | 290 | writing declarations to a file, and checking such a file | for the second check, yes |
@@ -2264,7 +2267,7 @@ of forty characters describes a term without end.
 
 ## 19. What it asks of Patina
 
-**Nothing but a library.** It is 3,920 lines of portable Scheme, and nothing in it needed a change to the runtime, the
+**Nothing but a library.** It is 3,930 lines of portable Scheme, and nothing in it needed a change to the runtime, the
 compiler or the collector. Outside `lib/patina/proof/` it has:
 
 | | Where |

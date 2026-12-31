@@ -77,6 +77,9 @@
           (else (loop (cdr bs)
                       (cons (cons (list (caar bs)) (cons (cadar bs) (caddr (car bs)))) acc))))))
 
+;; How to write a constant, so that it is this one that is meant: anywhere, and where no variable has its name.
+(define (root-name name) (symbol-append '_root_. name))
+(define (full-name name) (if (or (taken? name) (rooted name)) (root-name name) name))
 ;; hidden: names that mean a variable where this will be read.  Lean, too, writes _root_.x for the
 ;; constant x there.
 (define (show-term t . hidden)
@@ -84,8 +87,8 @@
   (define (constant name)
     (let ((n (notation-for name)))
       (cond ((and n (not (hidden? n))) n)
-            ((or (hidden? name) (taken? name)) (symbol-append '_root_. name))
-            (else name))))
+            ((hidden? name) (root-name name))
+            (else (full-name name)))))
   (let show ((t (resolve t)) (scope '()))
     (define (binders pred t)
       (let loop ((t t) (scope scope) (bs '()))

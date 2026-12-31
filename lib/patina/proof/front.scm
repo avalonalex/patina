@@ -15,7 +15,7 @@
   (syntax-rules (axioms)
     ((_ axioms x) (answer (command print-axioms 'x)))
     ((_ x) (answer (command print-declaration 'x)))))
-(define-syntax axioms (syntax-rules () ((_ x) (axioms-used env 'x))))
+(define-syntax axioms (syntax-rules () ((_ x) (axioms-of 'x))))
 (define-syntax show-proof
   (syntax-rules () ((_ x ...) (answer (command show-example 'example '(x ...))))))
 (define (show-example . args) (parameterize ((trace-proofs #t)) (apply declare! args)))
@@ -96,6 +96,9 @@
       (let ((h (parts (car x) 1 'more))) (values (free-name (car h)) (cdr h) (cdr x)))
       (values (free-name (car x)) '() (cdr x))))
 (define (wrap what bs t) (if (null? bs) t (list what bs t)))
+;; A name that nobody wrote, like T.rec, has to be as free as one that somebody did.
+(define (made-name name suffix)
+  (free-name (string->symbol (string-append (symbol->string name) suffix))))
 
 (define (declare! kind x)
   (start!)
@@ -168,6 +171,7 @@
                                       holder)))
                     (cdr rest)))
            (self (mk-const name (map level-param params))))
+      (made-name name ".rec")
       (add-inductive! env name params n type
                       (map (lambda (c) (cons (car c) (instantiate (cdr c) self))) cs))
       name)))
@@ -231,7 +235,8 @@
                       (close-levels! full-type v)
                       (resolve v)))
              (full-type (resolve full-type)) (params (parameters-of full-type value))
-             (equations (map (lambda (i) (equation-name name i)) (count-to (length clauses)))))
+             (equations (map (lambda (i) (made-name name (string-append ".eq_" (number->string i))))
+                             (count-to (length clauses)))))
         (for-each (lambda (e) (if (environment-ref env e) (proof-error "already declared" e)))
                   equations)
         ;; Before anything is declared: is this the function that the clauses describe?
@@ -365,8 +370,6 @@
       (if (pi? t)
           (open (instantiate (binder-body t) (fresh-fvar (binder-name t) (binder-type t))))
           (let ((sides (cdr (term-args t)))) (def-eq? env (car sides) (cadr sides)))))))
-(define (equation-name name i)
-  (string->symbol (string-append (symbol->string name) ".eq_" (number->string i))))
 (define (count-to n) (let loop ((n n) (l '())) (if (= n 0) l (loop (- n 1) (cons n l)))))
 ;; (cons h t) or (List.cons h t) in a clause: (@ List.cons _ h t), with a hole for each parameter.
 ;; A clause names all fields, the implicit ones as well.
@@ -403,11 +406,15 @@
 ;;; Looking
 
 (define (say x) (show-datum x #t) (newline))
+;; A question about a name is about the constant that it means in a proof.
+(define (asked x) (or (declaration-meant env x) (proof-error "unknown name" x)))
+(define (show-name d) (show-datum (full-name (declaration-name d)) #t))
 (define (check-term x)
   (start!)
-  (if (and (symbol? x) (environment-ref env x))
-      (begin (show-datum x #t) (display " : ") (say (show-term (declaration-type (environment-ref env x)))))
-      (check-elaborated x)))
+  (let ((d (declaration-meant env x)))
+    (if d
+        (begin (show-name d) (display " : ") (say (show-term (declaration-type d))))
+        (check-elaborated x))))
 ;; The front end may have a level wrong, so the kernel is asked as well.
 (define (elaborate-and-ask x)
   (let ((t (elaborate x '() #f))) (infer env t) t))
@@ -430,22 +437,21 @@
                                 (abstract (normalize (instantiate (binder-body t) x)) x)
                                 (binder-info t))))
             (else t)))))
+(define (axioms-of x) (axioms-used env (declaration-name (asked x))))
 ;; As Lean words it.
-(define (print-axioms name)
-  (if (not (environment-ref env name)) (proof-error "unknown name" name))
-  (let ((as (axioms-used env name)))
-    (display "'") (show-datum name #t)
+(define (print-axioms x)
+  (let ((as (axioms-of x)))
+    (display "'") (show-name (asked x))
     (if (null? as)
         (begin (display "' does not depend on any axioms") (newline))
-        (begin (display "' depends on axioms: ") (say as)))))
+        (begin (display "' depends on axioms: ") (say (map full-name as))))))
 (define (reduce-term x)
   (start!)
   (say (show-term (normalize (elaborate-and-ask x)))))
-(define (print-declaration name)
+(define (print-declaration x)
   (start!)
-  (let ((d (environment-ref env name)))
-    (if (not d) (proof-error "unknown name" name))
-    (display (declaration-kind d)) (display " ") (show-datum name #t) (display " : ")
+  (let ((d (asked x)))
+    (display (declaration-kind d)) (display " ") (show-name d) (display " : ")
     (say (show-term (declaration-type d)))
     (if (declaration-value d)
         (begin (display "  := ") (say (show-term (declaration-value d)))))))

@@ -220,7 +220,7 @@
   (define-lemma wrong (-> (a : Natural) (b : Natural) (p : Void where (= (* a b) (+ a b)))) by times))
 (notation! '+ 'Nat.add)
 
-;; (_root_.x is the constant x, unless somebody tells the kernel of a constant with this very name.)
+;; (_root_.x is the constant x.  But the kernel can be told of one with this very name.)
 (let* ((env (proof-environment)) (mul (k:environment-ref env 'Nat.mul)))
   (k:add-definition! env '_root_.Nat.add '() (k:declaration-type mul) (k:declaration-value mul)))
 (says "a constant with a name that one takes for that of another"
@@ -235,14 +235,16 @@
 (gives "a theorem for each level of types" 5
   (define-lemma level (-> (n : Natural) (p : Void where (= (+ 0 n) n))) by with_level) (level 5) 5)
 
-;; The library itself declares the name f.eq_1, for what the definition of f says about 0.
-(notation! 'f.eq_1 'all_equal)
+;; The commands declare nothing with the name of a notation, but a program can tell the kernel.
 (def (f (n : Nat)) Nat (match n (zero 0) ((succ k) (f k))))
+(notation! 'f_zero 'all_equal)
+(let* ((env (proof-environment)) (equation (k:environment-ref env 'f.eq_1)))
+  (k:add-theorem! env 'f_zero '() (k:declaration-type equation) (k:declaration-value equation)))
 (says "a notation with the name of a theorem"
   ("equal: in (define-lemma equal (-> (a : Natural) (b : Natural) (p : Void ...)) ...)"
-   "   the theorem f.eq_1 has to prove (forall ((a : Nat) (b : Nat)) (= a b))"
-   "   type mismatch f.eq_1 has type (= (f 0) 0) but is expected to have type (forall ((a b : Nat)) (= a b))")
-  (define-lemma equal (-> (a : Natural) (b : Natural) (p : Void where (= a b))) by f.eq_1))
+   "   the theorem f_zero has to prove (forall ((a : Nat) (b : Nat)) (= a b))"
+   "   type mismatch f_zero has type (= (f 0) 0) but is expected to have type (forall ((a b : Nat)) (= a b))")
+  (define-lemma equal (-> (a : Natural) (b : Natural) (p : Void where (= a b))) by f_zero))
 
 (define-syntax no-lemma                 ; the line after "in (define-lemma ...)"
   (syntax-rules ()
