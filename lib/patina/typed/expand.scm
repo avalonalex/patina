@@ -120,9 +120,16 @@
   (define (known-as x env)              ; (name meaning ...) of what defines it where the macro stands, or one of `reserved`
     (or (any? (lambda (f) (assq x (frame-names f))) env)
         (if (alias? x) (known-as (alias-name x) (alias-env x)) (assq x reserved))))
+  (define (imported-there? x env)       ; by the library of the macro, from one that has been checked
+    (let ((f (last env)))
+      (and (not (eq? f program-frame)) (not (standard-name? x))
+           (let ((m ((frame-outside f) x))) (not (or (eq? m x) (memq m unchecked)))))))
   (let* ((x (first b)) (k (known-as (alias-name x) (alias-env x))))
     (parameterize ((place (second b)) (uses (third b)))
       (cond ((memq k reserved) (complain (cdr k)))
+            ((and (not k) (imported-there? (alias-name x) (alias-env x)))
+             (complain (list "a macro of a library believes something of" (code x) "here, and that comes from a library"
+                             "that has been checked: what it is, is known")))
             ((and k (not (memq (second k) believed-behind)) (not (memq (second k) believed-in-libraries)))
              (complain (list (code x) "is defined twice") "a macro believes something of it, and this program defines it"))))))
 (define (mixed-up? xs)                  ; are two of these names written alike, but not the same?
@@ -743,6 +750,10 @@
     (cond ((and (eq? a b) (memq (spelled x) names-behind))
            (wrong (list "a macro looks for" (code p) "here.  That comes from another typed form, and where it"
                         "has a guard, a definition gets what is behind it: then the macro does not find it")))
+          ((and (eq? a b) (not (eq? p x)) (memq (spelled x) two-in-one) (not (memq (spelled x) one-outside)))
+           (wrong (list "a macro has written this form, and" (code x) "stands for two variables in it, so a macro"
+                        "that looks for one of them may not find the other")
+                  "give one of them another name"))
           ((and (memq a nothing-there) (eq? b (without-number a))
                 (not (assq b (frame-names program-frame))))
            ;; `in` for example, in (for x in l), if neither the library nor this program defines it

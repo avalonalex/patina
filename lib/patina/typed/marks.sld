@@ -79,17 +79,23 @@
      (import (scheme base))
      (begin (define-syntax names-inside (syntax-rules () ((_ x ...) '()))))))
   ;; (own x) is a thunk for the variable x, which stands where the form does and is defined there later.  At the top
-  ;; that is an error until then, and in a body it is not.  chibi makes no difference, but a macro can look.
+  ;; that is an error until then, and in a body it is not.  chibi makes no difference, but a macro can look.  And
+  ;; there it is a vector of the arguments that come with this body, see `was-it?` in known.scm.
   (cond-expand
     (chibi
-     (import (only (chibi) sc-macro-transformer) (only (chibi ast) env-lambda env-parent))
+     (import (only (chibi) sc-macro-transformer strip-syntactic-closures)
+             (only (chibi ast) env-lambda env-parent lambda-params))
      (begin
+       (define (names-of l)
+         (cond ((pair? l) (cons (strip-syntactic-closures (car l)) (names-of (cdr l))))
+               ((null? l) '()) (else (names-of (list l)))))
        (define-syntax own
          (sc-macro-transformer
           (lambda (form env)
             (let next ((e env))
               (cond ((not e) '(lambda () '(at-the-top)))
-                    ((env-lambda e) '(lambda () 'in-a-body))
+                    ((env-lambda e)
+                     => (lambda (l) (list 'lambda '() (list 'quote (list->vector (names-of (lambda-params l)))))))
                     (else (next (env-parent e))))))))))
     (else
      (import (scheme base))

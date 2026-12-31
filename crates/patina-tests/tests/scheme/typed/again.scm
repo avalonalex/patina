@@ -1345,6 +1345,27 @@
       (p-61 1))))
 
 ;; In Gauche a variable of a body can have its value before its definition runs.  It is a new one all the same.
+;; The outer run of a form is still running when the inner one is over.  That was forgotten.
+(test-group "a form that runs in itself"
+  (fine (: num-93 (-> Integer Integer)) (define (num-93 n) n) (: str-93 (-> Integer String)) (define (str-93 n) "s"))
+  (test-equal "and the outer one will define it" "typed: this program is refused, and was not run"
+    (car (run '(begin
+                 (define (p-93 g-93 go-93)
+                   (define (peek-93) (typed (believe f-93 (-> Integer Integer)) (: h-93 (-> Integer)) (define (h-93) (+ 1 (f-93 1)))) h-93)
+                   (typed (use g-93) (believe peek-93 (-> Any)) (believe go-93 (-> (-> Any) Any))
+                          (define went-93 (go-93 peek-93)) (define f-93 g-93))
+                   (if (procedure? went-93) (went-93) 0))
+                 (p-93 str-93 (lambda (peek) (p-93 num-93 (lambda (peek) 0)) (peek)))))))
+  (gives 5                              ; and what the inner one has defined can be used while the outer one runs
+    (begin
+      (define (deep-94 n-94)
+        (define (inner-94) (if (= n-94 0) 0 (deep-94 (- n-94 1))))
+        (typed (believe inner-94 (-> Integer)) (: r-94 Integer) (define r-94 (inner-94))
+               (: late-94 (-> Integer)) (define (late-94) r-94))
+        (typed (use late-94) (: up-94 (-> Integer)) (define (up-94) (+ 1 (late-94))))
+        (up-94))
+      (deep-94 4))))
+
 (test-group "variables of two bodies with one name and one value"                     ; #1553
   (gives (5 5 5 5 6)
     (begin
@@ -1402,6 +1423,34 @@
                    (typed (believe n Integer) (: k-73 Integer) (define k-73 (+ n 1)))
                    (g-73))
                  (q-73 5)))))
+  ;; in Gauche a constant was there before its definition
+  (fine (: k-95 Integer) (define k-95 5))
+  (says-in ("in (use k-95)" "   I see no typed form that has defined this k-95"
+            "   if it is not typed, say what to expect of it: (believe k-95 ...)")
+    (begin
+      (define (p-95)
+        (define (q-95) (typed (use k-95) (: h-95 (-> Integer)) (define (h-95) (+ k-95 1))) h-95)
+        (typed (believe q-95 (-> (-> Integer))) (: r-95 (-> Integer)) (define r-95 (q-95)))
+        (typed (: k-95 (U Integer String)) (define k-95 5) (: put-95 (-> Void)) (define (put-95) (set! k-95 "s")))
+        (typed (use put-95 r-95) (put-95) (r-95)))
+      (p-95)))
+  (says-in ("in (define k-96)" "   code that was checked before relies on what this was: (: k-96 Integer) and it is never assigned"
+            "   give the new one another name")
+    (begin
+      (define (p-96)
+        (typed (believe k-96 Integer) (: h-96 (-> Integer)) (define (h-96) (+ k-96 1)))
+        (typed (: k-96 String) (define k-96 "s"))
+        (h-96))
+      (p-96)))
+  (says-in ("in (define k-97)"
+            "   code that was checked before relies on what this was: (: k-97 (-> Integer Integer)) and it is never assigned"
+            "   give the new one another name")
+    (begin
+      (define (p-97)
+        (typed (believe k-97 (-> Integer Integer)) (: h-97 (-> Integer)) (define (h-97) (+ (k-97 1) 1)))
+        (typed (: k-97 (-> Integer String)) (define (k-97 n) "s"))
+        (h-97))
+      (p-97)))
   ;; and one at the top of the program is one variable, whoever defines it
   (fine (: k-70 Integer) (define k-70 5))
   (fine (use k-70) (: g-70 (-> Integer)) (define (g-70) k-70))
@@ -1556,6 +1605,22 @@
   (gives 2 (typed (use n-88) (define-syntax n? (syntax-rules (n-88) ((_ n-88) 1) ((_ x) "a")))
                   (define m-88 (+ 1 (n? n-88))) m-88)))
 
+;; A macro from outside has written the form, and the name for which another one looks is two variables.
+(test-group "a macro looks for a name that is two variables"
+  (gives #t (begin (define-syntax m-98
+                     (syntax-rules ()
+                       ((_ g e) (typed (define-syntax is-98 (syntax-rules (n) ((_ n) 1) ((_ x) "a")))
+                                       (: g (-> Integer)) (define (g) (+ 1 (is-98 e))))))) #t))
+  (says-in ("g-98: in (is-98 n)"
+            "   a macro has written this form, and n stands for two variables in it, so a macro that looks for one of them may not find the other"
+            "   give one of them another name")
+    (let ((n 1)) (m-98 g-98 n) (g-98)))
+  (gives 2 (begin (define-syntax m-99          ; and here both are the one of the macro
+                    (syntax-rules ()
+                      ((_ g e) (typed (define-syntax is-99 (syntax-rules (n) ((_ n) 1) ((_ x) "a")))
+                                      (: g (-> Integer)) (define (g) (let ((other e)) (+ 1 (is-99 n))))))))
+                  (m-99 g-99 ((lambda (n) n) 1)) (g-99))))
+
 (test-group "a type rule leaves the checker, and answers later"                                 ; #1578
   (test-equal "something else was checked"
     '("typed: this program is refused, and was not run" "h-89: in (f-89 1)"
@@ -1615,7 +1680,17 @@
                 (define r (if (procedure? n) (n 0) (call/cc (lambda (k) (p-91 k (list 1 2))))))
                 (typed (: x-91 String) (define x-91 "abc"))
                 (h-91))
-              (p-91 0 (list 1)))))))
+              (p-91 0 (list 1)))))
+    (test-equal "also if it is a number"
+      '("typed: this program is refused, and was not run" "in (define x-91)"
+        "   this body defines it already, and it can do that only once" "   give one of them another name")
+      (run '(begin
+              (define (p-91 n v-91)
+                (typed (believe v-91 Integer) (: x-91 Integer) (define x-91 v-91) (: h-91 (-> Integer)) (define (h-91) (+ 1 x-91)))
+                (define r (if (procedure? n) (n 0) (call/cc (lambda (k) (p-91 k 2)))))
+                (typed (: x-91 String) (define x-91 "abc"))
+                (h-91))
+              (p-91 0 1))))))
   ;; in chibi an argument is there before the definition that hides it
   (gives (2 1 2 1)
     (begin

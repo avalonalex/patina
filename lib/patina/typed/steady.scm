@@ -31,7 +31,6 @@
   (assigned home-assigned))             ; the names that it assigns
 (define home-now #f)
 (define sources '())                    ; ((id . source) ...): those that a type has asked for
-(define rules-of-sources '())           ; ((rule . source) ...): how others know them
 (define asked-in-types '())             ; the names in the conditions of this program, see expand.scm
 (define (note-asked! x) (if (not (memq x asked-in-types)) (set! asked-in-types (cons x asked-in-types))))
 
@@ -92,7 +91,7 @@
                           (eq? s (source-of (car (item-names i)) (source-home s)))))
                  s)))
         sources))
-(define (source-of-rule rule) (cond ((and rule (assq rule rules-of-sources)) => cdr) (else #f)))
+(define (source-of-rule rule) (and (source? rule) rule))        ; for others the source stands where a rule does
 (define (ask-for! s)
   (if (not (source-asked? s))
       (begin (set-source-asked?! s #t) (set-source-id! s (fresh (source-name s)))
@@ -100,11 +99,7 @@
 (define (asked! l) (set! sources l) (set-meaning-of! (and (pair? l) answer-means)))
 ;; What stands alone does not see what others have asked for.
 (define (with-nothing-asked thunk)
-  (let ((before sources) (rules rules-of-sources))
-    (dynamic-wind
-     (lambda () (asked! '()) (set! rules-of-sources '()))
-     thunk
-     (lambda () (asked! before) (set! rules-of-sources rules)))))
+  (let ((before sources)) (dynamic-wind (lambda () (asked! '())) thunk (lambda () (asked! before)))))
 ;; A form that is refused has asked for nothing.
 (define (as-asked-before before thunk)  ; before: `sources` then.  thunk: was it accepted?
   (let ((fine? (thunk)))
@@ -566,10 +561,6 @@
           (let ((answer (apply yes-to (source-id s) (map result-object rs))))
             (make-result (result-type r) (conj (result-then r) answer) (conj (result-else r) (opposite answer))
                          (result-after r) (result-object r)))))))
-(define (rule-of-source s type)         ; one for each source, so that it can be found again
-  (set-source-type! s type)
-  (or (any? (lambda (l) (and (eq? s (cdr l)) (car l))) rules-of-sources)
-      (let ((rule (rule-for s))) (set! rules-of-sources (cons (cons rule s) rules-of-sources)) rule)))
 (define (rule-if-asked x d rule)        ; for a call of x: d is its definition, or it has this rule
   (let ((s (if d (source-of-item (definition-item d)) (source-of-rule rule))))
     ;; a rule says that this is the answer of the test with this number, and only what is asked for has one
@@ -578,7 +569,8 @@
         (if d (definition-rule d) rule))))
 (define (rule-for-others x type)        ; so that the types of other programs can ask for it
   (let ((s (and (tagged? type 'fn 'both) (not (assigned-in-home? x home-now)) (source-of x home-now))))
-    (and s (rule-of-source s type))))
+    (if s (set-source-type! s type))
+    s))
 (define (tests-for t)                   ; those that the types of this program ask for, and what these
   (define asked                         ; call, about one value like that
     (fold (lambda (x l)
