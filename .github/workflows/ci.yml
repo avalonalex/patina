@@ -116,9 +116,9 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
-        # The suite files' driver takes about as long as the other seventeen
-        # targets (#1359).
-        part: [targets, suite]
+        # The suite files' driver takes longer than the other seventeen targets
+        # (#1359), so its files are two parts (#1584).
+        part: [targets, suite-typed, suite-rest]
 
     steps:
     - uses: actions/checkout@v4
@@ -137,9 +137,10 @@ jobs:
     # panic. Each target must pass and report at least its pinned number of
     # collections. The limit stops a target that a collector regression makes
     # crawl, and the targets that finished are in the log above the one that
-    # did not. One job ran both parts until 2026-12-26, when a slow ubuntu
+    # did not. One job ran every part until 2026-12-26, when a slow ubuntu
     # runner reached 25 minutes in the suite with every finished target
-    # passing, as another had reached 15 two days before (#1359).
+    # passing, as another had reached 15 two days before (#1359); and one ran
+    # the whole suite until 2026-12-31, when it reached them again (#1584).
     - name: GC stress lane (debug, ${{ matrix.part }})
       timeout-minutes: 25
       run: ./scripts/run_gc_stress_tests.sh --part ${{ matrix.part }}
