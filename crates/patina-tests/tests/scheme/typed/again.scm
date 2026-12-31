@@ -1345,7 +1345,7 @@
       (p-61 1))))
 
 ;; In Gauche a variable of a body can have its value before its definition runs.  It is a new one all the same.
-;; The outer run of a form is still running when the inner one is over.  That was forgotten.
+;; The outer run of a form is still running when the inner one is over.  That was forgotten (#1587).
 (test-group "a form that runs in itself"
   (fine (: num-93 (-> Integer Integer)) (define (num-93 n) n) (: str-93 (-> Integer String)) (define (str-93 n) "s"))
   (test-equal "and the outer one will define it" "typed: this program is refused, and was not run"
@@ -1423,7 +1423,7 @@
                    (typed (believe n Integer) (: k-73 Integer) (define k-73 (+ n 1)))
                    (g-73))
                  (q-73 5)))))
-  ;; in Gauche a constant was there before its definition
+  ;; in Gauche a constant was there before its definition (#1590)
   (fine (: k-95 Integer) (define k-95 5))
   (says-in ("in (use k-95)" "   I see no typed form that has defined this k-95"
             "   if it is not typed, say what to expect of it: (believe k-95 ...)")
@@ -1605,7 +1605,7 @@
   (gives 2 (typed (use n-88) (define-syntax n? (syntax-rules (n-88) ((_ n-88) 1) ((_ x) "a")))
                   (define m-88 (+ 1 (n? n-88))) m-88)))
 
-;; A macro from outside has written the form, and the name for which another one looks is two variables.
+;; A macro from outside has written the form, and the name for which another one looks is two variables (#1589).
 (test-group "a macro looks for a name that is two variables"
   (gives #t (begin (define-syntax m-98
                      (syntax-rules ()
@@ -1620,6 +1620,20 @@
                       ((_ g e) (typed (define-syntax is-99 (syntax-rules (n) ((_ n) 1) ((_ x) "a")))
                                       (: g (-> Integer)) (define (g) (let ((other e)) (+ 1 (is-99 n))))))))
                   (m-99 g-99 ((lambda (n) n) 1)) (g-99))))
+
+;; A trust says what something is, and not where it comes from.  So a form that trusts a name relies on it, too (#1593).
+(test-group "a trust about a name from outside"
+  (fine (: g-100 (-> Any Integer)) (define (g-100 x) 1))
+  (says ("f-100: in (trust g-100 (-> Any Integer))" "   I do not know g-100"
+         "   to use what another typed form defines, begin this one with (use g-100)")
+    (: f-100 (-> Integer)) (define (f-100) ((trust g-100 (-> Any Integer)) "a")))
+  (says ("in (trust nothing-100 Integer)" "   I do not know nothing-100 - it is no variable here"
+         "   if it comes from a library, say what it takes and gives: (believe nothing-100 (-> ...))")
+    (+ 1 (trust nothing-100 Integer)))
+  (fine (use g-100) (: f-100 (-> Integer)) (define (f-100) ((trust g-100 (-> Any Natural)) "a")))
+  (says ("in (define g-100)" "   code that was checked before relies on what this was: (: g-100 (-> Any Integer)) and it is never assigned"
+         "   give the new one another name")
+    (: g-100 (-> Integer Integer)) (define (g-100 n) (+ n 1))))
 
 (test-group "a type rule leaves the checker, and answers later"                                 ; #1578
   (test-equal "something else was checked"
@@ -1681,7 +1695,7 @@
                 (typed (: x-91 String) (define x-91 "abc"))
                 (h-91))
               (p-91 0 (list 1)))))
-    (test-equal "also if it is a number"
+    (test-equal "also if it is a number"                                                       ; #1588
       '("typed: this program is refused, and was not run" "in (define x-91)"
         "   this body defines it already, and it can do that only once" "   give one of them another name")
       (run '(begin

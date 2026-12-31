@@ -64,7 +64,7 @@
     (let ((once (cdr (run form)))) (list once (cdr (run form))))))
 
 ;; Something was defined again, and that was as good as before.  But then a form relies on more than a type, and a
-;; continuation can still bring the old one back.
+;; continuation can still bring the old one back (#1586).
 (define (once-more? x answer)
   (if (equal? (car answer) "typed: this program is refused, and was not run")
       (says? (string-append "a continuation can come back to a form that has defined " x

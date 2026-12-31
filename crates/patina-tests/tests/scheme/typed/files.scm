@@ -2252,7 +2252,8 @@
      "   it is not so if (= c 4) and (= x 4)"
      "main.scm: refused, 1 complaint; 1 procedure with a type line"))
 
-;; A macro of a library believes something of a procedure that this library keeps to itself (#1576).
+;; A macro of a library believes something of a procedure that this library keeps to itself (#1576), or that it has
+;; from another one (#1591).
 (test-group "a macro of a library believes something"
   (accepted "the file of types believes it too" ("main.scm")
      (("lib.sld" "(define-library (lib) (export with-help) (import (scheme base) (patina typed))"

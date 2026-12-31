@@ -132,8 +132,5 @@
   (define (the-first) (vector-ref (vector 1) counted)))
 (test-equal "before it is assigned" 1 (the-first))
 (from-outside "a belief about a variable with another name" (count!) (the-first))
-;; What `cut` takes is not known without `(use cut)`.
-(typed (: cut (-> Integer Integer)) (define (cut n) (quotient n 2)))
-(from-outside "a trust about a procedure of another form" (typed ((trust cut (-> Any Integer)) "a")))
 
 (test-end)
