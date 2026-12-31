@@ -6139,7 +6139,9 @@ scope. The stress lane is the real safety net.
    neither a test binary nor the CLI (which leaves through `process::exit`)
    has a hook at its end. Each lane requires a record from every run, under
    its interval, with at least the run's pinned minimum, half the
-   deterministic count measured when it was pinned; the nightly lane also
+   deterministic count measured when it was pinned; the per-PR lane also
+   refuses more than twice that count, and any number of tests but the pinned
+   one, so that a row cannot fall behind its target (#877), and the nightly lane
    requires its job's backend. The positive controls
    (docs/TEST_ORGANIZATION.md, "GC lanes"): with the variable kept from the
    process, every target passes its tests and fails the lane on its record;

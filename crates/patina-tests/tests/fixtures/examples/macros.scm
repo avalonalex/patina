@@ -2,8 +2,8 @@
 ;; =====================
 ;; This file demonstrates various capabilities of the Patina macro system.
 ;;
-;; NOTE: These examples are designed to work with the current set of
-;; primitives. Use `cargo run --release` and paste these examples into the REPL.
+;; To see the value of each expression, start the REPL with
+;; `cargo run --release --bin patina` and paste these examples into it.
 
 ;; Example 1: Simple Conditional - 'when' macro
 ;; ---------------------------------------------
@@ -101,9 +101,10 @@ temp  ;; => 999 (unchanged! hygiene prevented capture)
 ;; -----------------------------------------
 ;; A macro that demonstrates ellipsis pattern matching
 
-(define-syntax make-list
+(define-syntax list-twice
   (syntax-rules ()
-    ((make-list elem ...)
-     (cons elem (cons ... '())))))
+    ((list-twice elem ...)
+     (list elem ... elem ...))))
 
-;; Note: This requires proper ellipsis expansion support
+(list-twice 1 2 3)
+;; => (1 2 3 1 2 3)

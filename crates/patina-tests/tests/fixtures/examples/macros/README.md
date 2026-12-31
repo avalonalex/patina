@@ -18,7 +18,7 @@ This directory contains test cases for R7RS macro implementation, extracted from
 - `when` - Execute body if test is true
 - `unless` - Execute body if test is false
 
-**Expected output when working:**
+**Expected output:**
 ```
 Test 1: when with single expression
   Success!
@@ -48,7 +48,7 @@ Test 3: when return value
 4. **Temp variable** - Macro's `temp` doesn't capture user's `temp`
 5. **Recursive** - Complex letrec-syntax example
 
-**Expected output when working:**
+**Expected output:**
 ```
 === Hygiene Test Suite ===
 
@@ -67,28 +67,11 @@ chibi-scheme 01_basic_when_unless.scm
 chibi-scheme 02_hygiene_tests.scm
 ```
 
-**With patina (once macros are implemented):**
+**With patina** (from the repository's root):
 ```bash
-cargo run --release < 01_basic_when_unless.scm
-cargo run --release < 02_hygiene_tests.scm
+cargo run --release --bin patina -- crates/patina-tests/tests/fixtures/examples/macros/01_basic_when_unless.scm
+cargo run --release --bin patina -- crates/patina-tests/tests/fixtures/examples/macros/02_hygiene_tests.scm
 ```
-
-## Implementation Phases
-
-These tests are designed to be used incrementally:
-
-**Phase 1: Pattern Matching**
-- Can parse macro definitions
-- Can match patterns against input
-- Not yet: expansion or hygiene
-
-**Phase 2: Basic Expansion**
-- `01_basic_when_unless.scm` should work
-- May fail hygiene tests
-
-**Phase 3: Hygiene**
-- `02_hygiene_tests.scm` should pass
-- All tests pass
 
 ## Key R7RS Requirements
 
@@ -101,6 +84,5 @@ From R7RS Section 4.3:
 
 ## Related Documentation
 
-- **Spec analysis:** `~/Project/patina/internal/MACRO_R7RS_ANALYSIS.md`
-- **Implementation plan:** `~/Project/patina/PRD/ARCHIVE/phase1_completed/MACRO_SYSTEM_RESEARCH.md`
-- **R7RS spec:** `~/Project/patina/spec/r7rs-small-spec/expr.tex` (lines 1443-1850)
+- [The macro system](../../../../../../docs/MACRO_SYSTEM.md)
+- R7RS section 4.3, `spec/r7rs-small-spec/expr.tex` where that copy is present

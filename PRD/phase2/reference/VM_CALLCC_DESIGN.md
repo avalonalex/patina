@@ -291,7 +291,7 @@ continuation which *replaces* the stack). This is the core semantic distinction.
 This is a superset of plain `call/cc` and subsumes exception handling, `dynamic-wind`,
 generators, and future async/await — all via a single prompt-tag mechanism.
 
-See also: [VM_DECISIONS.md §4](./VM_DECISIONS.md)
+See also: [VM_DECISIONS.md §4](../archive/VM_DECISIONS.md)
 
 ### Three Core ISA Instructions
 

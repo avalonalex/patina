@@ -298,7 +298,7 @@ gosh -e '(let-values (((a b) (values 1 2))) (+ a b))'
 gosh /path/to/test.scm
 
 # Compare with Patina output
-diff <(gosh -e '(expression)') <(cargo run --release -e '(expression)')
+diff <(gosh -e '(write (expression))' -e '(newline)' -e '(exit)') <(./target/release/patina -p '(expression)')
 
 # Interactive REPL
 gosh

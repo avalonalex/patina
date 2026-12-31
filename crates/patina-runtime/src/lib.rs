@@ -3,7 +3,7 @@
 //! This crate provides runtime services and re-exports core types from `patina-core`:
 //!
 //! **From patina-core (re-exported for convenience):**
-//! - `TaggedValue`: Compact NaN-boxed value representation
+//! - `TaggedValue`: a Scheme value, in a tagged 8-byte word
 //! - `Heap`, `SharedHeap`: the heap of Scheme objects
 //! - `Environment`: Lexical environment for variable bindings
 //! - `Procedure` and `Arity`: Procedure representation

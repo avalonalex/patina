@@ -58,26 +58,28 @@ Test harness utilities and helper functions.
 
 ## Running Examples
 
+From the repository's root. `-i` starts the REPL, which prints each value.
+
 ### Run a single example:
 ```bash
-cargo run < tests/fixtures/examples/arithmetic/basic.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/arithmetic/basic.scm
 ```
 
 ### Run complex number examples:
 ```bash
 # Complex Fibonacci with imaginary seeds
-cargo run < tests/fixtures/examples/complex_numbers/complex_fibonacci.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/complex_numbers/complex_fibonacci.scm
 
 # Julia set iteration
-cargo run < tests/fixtures/examples/complex_numbers/complex_fractals.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/complex_numbers/complex_fractals.scm
 
 # Roots of unity
-cargo run < tests/fixtures/examples/complex_numbers/complex_roots.scm
+cargo run --release --bin patina -- -i < crates/patina-tests/tests/fixtures/examples/complex_numbers/complex_roots.scm
 ```
 
 ### Run all integration tests:
 ```bash
-cargo test --test integration
+cargo test --package patina-tests
 ```
 
 ## Example Highlights

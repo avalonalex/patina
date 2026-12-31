@@ -1,7 +1,7 @@
 //! Patina Core - Foundation types for Patina Scheme interpreter
 //!
 //! This crate provides the foundational data types shared across all Patina components:
-//! - `TaggedValue`: Compact NaN-boxed value representation (8 bytes)
+//! - `TaggedValue`: a Scheme value, in a tagged 8-byte word
 //! - `Heap`: the heap's objects, in the collector's blocks, and its tables
 //! - `Environment`: Lexical environment for variable bindings
 //! - `CoreExpr`: Core intermediate representation for evaluation

@@ -11,23 +11,31 @@
 # a GC bug has needed: an ephemeron holding a continuation (#130), an escape
 # from a primitive, a continuation re-entered after a collection.
 #
-# Each target must pass, and must report at least the number of collections
-# pinned for it below: a lane that passes without collecting has tested
-# nothing, and four have (#5, #164, #200, #201). The count is the record
+# Each target must pass, and must collect about as often as when it was
+# measured: a lane that passes without collecting has tested nothing, and
+# four have (#5, #164, #200, #201). The count is the record
 # PATINA_GC_COUNT_DIR asks for (crates/patina-core/src/heap/gc.rs), one per
-# process, which must also say the process ran under this interval. A
-# minimum is half the count measured at its interval when it was pinned, or,
-# where a target's zeal halves keep its count without stress above that,
-# midway between its counts without stress and at its interval (the counts
-# are deterministic), so every one is above what the target makes without
-# stress, and a run the variable did not reach fails here even if the record
-# went missing some other way. Lower a minimum only with a measurement.
+# process, which must also say the process ran under this interval. A row
+# below holds two measured counts, at its interval and without stress (they
+# are deterministic, and the same on macOS and Linux). The least a run may
+# report is half the first, or, where a target's zeal halves keep its count
+# without stress above that, midway between the two. So the minimum is always
+# above what the target makes without stress, and a run the variable did not
+# reach fails here even if the record went missing some other way. The most
+# is twice the first: a run that makes more has outgrown its row, whose
+# minimum would then let most of the collections go. Without that, a row
+# lowered by mistake passed (#877).
 #
-# Each target must also run all its tests: none filtered out, and at least
-# the number pinned below, which is how many it has. A run cut short or
-# filtered still passes and can still collect, and a GC lane passed that way
-# once, with the chibi suite run two assertions deep (#201). Raise a pin when
-# a target gains tests; lower one only with the tests it lost.
+# Each target must also run all its tests: none filtered out, and exactly the
+# number pinned below. A run cut short or filtered still passes and can still
+# collect, and a GC lane passed that way once, with the chibi suite run two
+# assertions deep (#201). It was "at least" until #877, and five pins had
+# fallen behind by one or two tests each. So a target that gains or loses a
+# test needs its row changed in the same pull request.
+#
+# To measure a row again, run the lane, whose line for the target has the
+# count at its interval; and for the one without stress run the target with
+# PATINA_GC_COUNT_DIR=<an empty directory> alone, and read the file it writes.
 #
 # library_loading and macro_definition_env do nearly all their work inside
 # library loads, which deferred collection for as long as a library's
@@ -93,47 +101,40 @@ if [ "$nofile" != unlimited ] && [ "$nofile" -lt 512 ]; then
     }
 fi
 
-# target, interval, minimum collections, tests. In the trailing comment, the
-# count at that interval and, in parentheses, the count without stress. All
-# of them were measured 2026-12-24 for 5e.4 (#1057), which moved stress from
-# counting allocations to counting polls and so moved every one; what the
-# pins were before, and which change moved each, is in this file's history.
-# 5e.10 (#1057) took two tests from host_environments, with the adapter and
-# the entries they tested. #887 gave hygiene_matrix a test and
-# macro_definition_env six, and #1394 gave the second one more; both were
-# measured again (2026-12-26). #1410 gave ephemerons four, and #1422
-# vm_callprimitive two, measured 2026-12-27. #981 gave escape_from_primitive
-# five and took one from gc_vm; both were measured again (2026-12-28).
-# scheme_suite was measured again that day, with the type checker's files as
-# #1311 left them and on the VM alone under stress.
-# #1066 gave escape_from_primitive four, measured 2026-12-29, and #1503
-# three, measured the same day, and scheme_suite one that collects nothing.
-# #1517 has seven of its tests ask the tree-walker too (the same day).
-# #1447 gave macro_definition_env one, measured that day too.
-# #640 gave ephemerons one and has another ask the tree-walker too, measured
-# 2026-12-30.
-# A minimum is half its count, but gc_tree_walker's, gc_vm's and
-# raise_site_matrix's, which are midway between their two.
+# target, interval, collections at that interval, collections without
+# stress, tests. All measured 2026-12-30 (#877); what moved each count before
+# that is in this file's history. No run checks the count without stress,
+# which decides the minimum of gc_tree_walker, gc_vm and raise_site_matrix.
 TARGETS=(
-    "callability 3 1866 13"                   # 3733 (0)
-    "control_flow_matrix 3 4792 3"            # 9584 (0)
-    "cps_features 3 4266 3"                   # 8532 (2)
-    "ephemerons 3 14987 39"                   # 29975 (494)
-    "escape_from_primitive 3 30792 39"        # 61584 (106)
-    "finished_forms_release_code 3 4211 12"   # 8423 (15)
-    "gc_tree_walker 101 251861 49"            # 283986 (219736)
-    "gc_vm 13 102063 66"                      # 124319 (79808)
-    "host_environments 101 59855 34"          # 119711 (762)
-    "hygiene_matrix 3 16037 34"               # 32075 (2197)
-    "interpreter_api 3 2298 28"               # 4596 (8)
-    "library_loading 3 100 9"                 # 201 (0): see the header
-    "macro_definition_env 3 20654 70"         # 41308 (68): see the header
-    "owned_handles 101 59419 9"               # 118838 (14)
-    "raise_site_matrix 3 135495 7"            # 159549 (111441)
-    "rooted_loading 3 645 9"                  # 1291 (22)
-    "vm_callprimitive 13 12462 25"            # 24925 (3)
-    "scheme_suite 32749 43597 12"             # 87195 (12226)
+    "callability 3 5063 0 13"
+    "control_flow_matrix 3 14092 0 3"
+    "cps_features 3 9125 2 3"
+    "ephemerons 3 29975 494 39"
+    "escape_from_primitive 3 63655 106 39"
+    "finished_forms_release_code 3 8812 15 12"
+    "gc_tree_walker 101 313342 246927 51"
+    "gc_vm 13 124732 80182 66"
+    "host_environments 101 120003 992 34"
+    "hygiene_matrix 3 51666 3442 36"
+    "interpreter_api 3 6647 8 30"
+    "library_loading 3 285 0 9"
+    "macro_definition_env 3 42695 65 71"
+    "owned_handles 101 118852 14 9"
+    "raise_site_matrix 3 168060 117312 7"
+    "rooted_loading 3 2031 22 9"
+    "vm_callprimitive 13 31790 3 27"
+    "scheme_suite 32749 120235 14045 12"
 )
+
+# The least that a run may report, from a row's two counts (the header).
+minimum_of() {
+    local stressed=$1 without=$2
+    if [ $((stressed / 2)) -gt "$without" ]; then
+        echo $((stressed / 2))
+    else
+        echo $(((stressed + without) / 2))
+    fi
+}
 
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
@@ -141,7 +142,8 @@ trap 'rm -rf "$OUT"' EXIT
 fail=0
 lane_start=$SECONDS
 for entry in "${TARGETS[@]}"; do
-    read -r target interval minimum tests <<< "$entry"
+    read -r target interval stressed without tests <<< "$entry"
+    minimum=$(minimum_of "$stressed" "$without")
     case "$part:$target" in
         suite:scheme_suite|all:*) ;;
         suite:*|targets:scheme_suite) continue ;;
@@ -169,6 +171,8 @@ for entry in "${TARGETS[@]}"; do
         fi
         if [ "${passed:-0}" -lt "$tests" ]; then
             problems+=("${passed:-no} test(s) passed, pinned $tests")
+        elif [ "$passed" -gt "$tests" ]; then
+            problems+=("$passed test(s) passed, pinned $tests: raise the pin in $0")
         fi
     fi
 
@@ -192,6 +196,8 @@ for entry in "${TARGETS[@]}"; do
     fi
     if [ "$collections" -lt "$minimum" ]; then
         problems+=("$collections collections, pinned minimum $minimum")
+    elif [ "$collections" -gt $((2 * stressed)) ]; then
+        problems+=("$collections collections, more than twice the $stressed pinned: measure its row in $0 again")
     fi
 
     line="$target at $interval: ${result#test result: }, $collections collections (minimum $minimum), ${took}s"

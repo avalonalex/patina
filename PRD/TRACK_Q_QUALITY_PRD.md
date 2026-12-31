@@ -51,7 +51,7 @@ backend is the one CI exercises least. §1.2 is what that gap was already hiding
 | A primitive is **registered and exported with a body that always errors.** | `with_exception_handler` returns `InternalError("with-exception-handler: not yet implemented - requires CPS integration")` — `patina-primitives/src/primitives/exceptions.rs:285-287` — yet is registered at `:369-375` and exported as `("with-exception-handler", Arity::Exact(2))` in `patina-runtime/src/stdlib/internal_errors.rs:35`. Both backends special-case the name at the call site, so the stub is reachable only as a first-class value — see §1.2. |
 | Two god objects. | `patina-core/src/heap/mod.rs` — 2,878 lines, **155 `pub fn`** (plus 51 in `heap/numeric.rs`, 2,090 lines): a ~200-method surface on the type every crate depends on. `patina-vm/src/runtime/vm_state.rs` — 3,381 lines, 56 functions. |
 | **Property and fuzz testing was absent at the original measurement.** | Hygiene now has H1/H2 gates and H3's manual lane ([completed Track H plan](ARCHIVE/completed_planning/TRACK_H_HYGIENE_ASSURANCE_PRD.md)); the reader/writer portion of Q3 is covered by [#366](https://github.com/avalonalex/patina/issues/366), with ordinary Rust properties and a documented libFuzzer smoke command. Numeric promotion properties remain open. |
-| **No perf regression gate.** After ~15 PRs of Track P work, nothing in CI would catch a regression. | The scoreboard is a manual sweep against a Chibi checkout outside the repo (`~/Project/r7rs-benchmarks`); `crates/patina-tests/benches/` is Criterion-only and not run in CI. |
+| **No perf regression gate.** After ~15 PRs of Track P work, nothing in CI would catch a regression. | As measured 2026-08-09: the scoreboard is a manual sweep against a Chibi checkout outside the repo (`~/Project/r7rs-benchmarks`; since #594, `scripts/benchmarks.py`); `crates/patina-tests/benches/` is Criterion-only and not run in CI. |
 | Status numbers are duplicated and have drifted. | `PRD/MILESTONES.md:5` headlines geomean **0.93×**; `PRD/TRACK_P_PERFORMANCE_PRD.md` §1.11 records **0.79×**. `PRD/SNOW_AND_PERF_ROADMAP.md:51-54`'s own housekeeping list of stale links is itself still stale. `PRD/README.md` — the directory's index — still reports **1159/1159**, calls Phase 2 "Next / Planning" (the VM shipped and is the default backend), lists `phase2/VM_BACKEND_DESIGN.md` as "(to be created)", and does not mention Tracks P, L, or Q at all. 221 markdown files / 3.7 MB under `PRD/` vs 16 under `docs/`. |
 | Generated artifacts are version-controlled, so every test run dirties the tree. | `scheme_tests/reports/{compatibility,compatibility_tree_walker}.md` and `results*.txt` — currently modified in the working tree with timestamp-and-timing churn only. |
 
@@ -227,7 +227,7 @@ binding discipline, not an open dependency.
   single-threaded, no observed miscompile. Revisit only if Q3's fuzzing or a
   Miri run produces evidence — noted in §6 as a watch item, not a work item.
 - **Full API-surface redesign of `Heap`.** Q4 is bounded to reducing visibility
-  and grouping facets; it does not change the NaN-boxed representation or the
+  and grouping facets; it does not change the tagged-word representation or the
   `Copy` invariant.
 
 ---

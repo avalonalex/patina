@@ -883,7 +883,7 @@ lazy_static! {
 
 ### Patina Docs
 - [ARCHITECTURE_LESSONS.md](./ARCHITECTURE_LESSONS.md) - String handling comparison
-- [VM_VALUE_ARCHITECTURE.md](./VM_VALUE_ARCHITECTURE.md) - VM value representation
+- [VM_VALUE_ARCHITECTURE.md](../archive/VM_VALUE_ARCHITECTURE.md) - VM value representation
 
 ### External
 - [R7RS §6.7 Strings](https://small.r7rs.org/attachment/r7rs.pdf) - Specification
