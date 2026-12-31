@@ -116,7 +116,7 @@ expand.scm: there is nothing in this, and so no value
 expand.scm: (wrong (map (lambda (x) (if (string? x) x (code x))) (cdr e)
     test
 expand.scm: definitions and type lines stand at the start of a body, or
-    systems
+    test
 expand.scm: belongs into another form
     test
 expand.scm: belongs to the beginning of a file
