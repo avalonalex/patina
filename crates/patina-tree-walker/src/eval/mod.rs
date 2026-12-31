@@ -858,7 +858,7 @@ impl Evaluator {
         let source = declarations.source.as_deref();
         let desugarer = patina_frontend::Desugarer::with_env(lib_env.clone())
             .with_fs(self.fs.clone())
-            .with_include_base_of(source);
+            .for_library(source);
         let shared_heap = self.heap.clone();
         loop {
             // The form's expansion is a stretch with no safe point in it

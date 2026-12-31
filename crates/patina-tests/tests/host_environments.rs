@@ -1426,6 +1426,10 @@ fn three_raw_frames<B: Backend>(
 /// VM's refusal shortened to the kind it names.
 fn refusal_named(answer: String) -> String {
     const REFUSAL: &str = "the VM evaluates only in a namespace, and was given a ";
+    const IMMUTABLE: &str = ": the environment is immutable";
+    if answer.starts_with("error: ") && answer.ends_with(IMMUTABLE) {
+        return "refused: immutable".to_string();
+    }
     match answer.split_once(REFUSAL) {
         Some((before, kind)) if before.starts_with("error: ") => {
             format!("refused: {}", kind.split(':').next().unwrap_or(kind))
@@ -1634,7 +1638,9 @@ fn frame_refusal(kind: &str) -> String {
 /// [`three_raw_frames`]' frames, immutable and mutable, answers the error naming the frame's
 /// kind. The VM asks the kind before its compile expands the datum or binds
 /// an import, so an `import` refused binds nothing, nor a `define` or a
-/// `load`, neither in the frame nor in the global namespace. The error is
+/// `load`, neither in the frame nor in the global namespace. Through an
+/// immutable specifier `eval` refuses the `import` before either machine has it,
+/// as it does a definition (#855). The VM's error is
 /// one a program catches: `guarded`'s `guard` answers `caught`, and the
 /// message it reads names the frame's kind, whole.
 /// After each refusal the next form evaluates. A specifier over a
@@ -1658,7 +1664,12 @@ fn a_specifier_over_a_raw_frame_is_refused_by_the_vm() {
     for mutable in [false, true] {
         for kind in ["frame", "frame", "frame of temporaries"] {
             let refused = format!("refused: {kind}");
-            expected.extend([&refused, "42", &refused, "42"].map(String::from));
+            let import = if mutable {
+                &refused
+            } else {
+                "refused: immutable"
+            };
+            expected.extend([&refused, "42", import, "42"].map(String::from));
             expected
                 .extend(["frame binds iota: false", "global binds iota: false"].map(String::from));
             expected.push(format!("message: {}", frame_refusal(kind)));
@@ -1692,18 +1703,14 @@ fn a_specifier_over_a_raw_frame_is_refused_by_the_vm() {
     let mut expected = Vec::new();
     for mutable in [false, true] {
         for kind in ["frame", "frame", "frame of temporaries"] {
-            expected.extend(
-                [
-                    "7",
-                    "42",
-                    "#<unspecified>",
-                    "42",
-                    "frame binds iota: true",
-                    "global binds iota: false",
-                    "message: 3",
-                ]
-                .map(String::from),
-            );
+            let import = if mutable {
+                "#<unspecified>"
+            } else {
+                "refused: immutable"
+            };
+            expected.extend(["7", "42", import, "42"].map(String::from));
+            expected.push(format!("frame binds iota: {mutable}"));
+            expected.extend(["global binds iota: false", "message: 3"].map(String::from));
             let in_frame = kind == "frame";
             if mutable {
                 expected.extend([
@@ -1725,7 +1732,10 @@ fn a_specifier_over_a_raw_frame_is_refused_by_the_vm() {
         }
     }
     assert_eq!(
-        specifiers_over_raw_frames(tree_walker_interpreter()),
+        specifiers_over_raw_frames(tree_walker_interpreter())
+            .into_iter()
+            .map(refusal_named)
+            .collect::<Vec<_>>(),
         expected,
         "tree-walker"
     );

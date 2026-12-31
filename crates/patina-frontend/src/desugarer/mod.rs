@@ -530,6 +530,22 @@ struct SplicingContext {
 type ImportHandler<'a> =
     dyn for<'gc> Fn(&crate::ImportSet, &Rc<Environment>, &mut Cx<'gc>) -> Result<()> + 'a;
 
+/// Where the forms that a desugarer sees may define something.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Definitions {
+    /// At the top level of a program: also in an expression, as in
+    /// `(if x (define y 1))`, where it makes the definition that it would make
+    /// outside of it (#884). Gauche allows this too.
+    Anywhere,
+    /// In a body and at the top level of a library: only where a form of it
+    /// stands, or a part of one that splices. So R7RS has it (5.1), and chibi
+    /// and Chez refuse any other, at the top level of a program too (#885).
+    AsForms,
+    /// In an immutable environment: nowhere, but in the bodies within a form
+    /// (#855).
+    Nowhere,
+}
+
 /// What turns parsed forms into `CoreExpr`: expanding macros, resolving
 /// identifiers against scope sets, and compiling `define-syntax`.
 ///
@@ -588,6 +604,7 @@ pub struct Desugarer<'a> {
     splicing: Option<Rc<SplicingContext>>,
     /// Splicing forms behave as ordinary local syntax in operand positions.
     definition_context: Cell<bool>,
+    definitions: Definitions,
     /// Imports are declarations only at top level, including spliced forms.
     /// A lambda body is a definition context but is not an import context.
     top_level: Cell<bool>,
@@ -615,6 +632,7 @@ impl<'a> Desugarer<'a> {
             form: Rc::default(),
             splicing: None,
             definition_context: Cell::new(true),
+            definitions: Definitions::Anywhere,
             top_level: Cell::new(true),
             import_handler: None,
         }
@@ -640,6 +658,7 @@ impl<'a> Desugarer<'a> {
             form: Rc::default(),
             splicing: None,
             definition_context: Cell::new(true),
+            definitions: Definitions::Anywhere,
             top_level: Cell::new(true),
             import_handler: None,
         }
@@ -660,14 +679,25 @@ impl<'a> Desugarer<'a> {
         self
     }
 
-    /// [`Self::with_include_base`] for a library's source path, when there is
-    /// one — the shape every library loader has in hand. One helper so the
-    /// three loaders (VM backend, VM runtime, tree-walker) cannot drift.
-    pub fn with_include_base_of(self, source: Option<&std::path::Path>) -> Self {
+    /// The desugarer for the forms of a library: a definition is refused in an
+    /// expression ([`Definitions::AsForms`]), and a relative `include` resolves
+    /// beside `source`, the file that the library is in, if it is in one. One
+    /// helper so the three loaders (VM backend, VM runtime, tree-walker) cannot
+    /// drift.
+    pub fn for_library(mut self, source: Option<&std::path::Path>) -> Self {
+        self.definitions = Definitions::AsForms;
         match source.and_then(|p| p.parent()) {
             Some(dir) if !dir.as_os_str().is_empty() => self.with_include_base(dir.to_path_buf()),
             _ => self,
         }
+    }
+
+    /// The desugarer for a form in an immutable environment, which refuses every
+    /// definition there, of a variable and of a keyword, and every `import`,
+    /// before it binds anything ([`Definitions::Nowhere`]).
+    pub fn for_immutable_environment(mut self) -> Self {
+        self.definitions = Definitions::Nowhere;
+        self
     }
 
     /// Create a new desugarer with environment and specific scope set
@@ -686,6 +716,7 @@ impl<'a> Desugarer<'a> {
             form: Rc::default(),
             splicing: None,
             definition_context: Cell::new(true),
+            definitions: Definitions::Anywhere,
             top_level: Cell::new(true),
             import_handler: None,
         }
@@ -721,6 +752,7 @@ impl<'a> Desugarer<'a> {
             form: self.form.clone(),
             splicing: self.splicing.clone(),
             definition_context: Cell::new(self.definition_context.get()),
+            definitions: self.definitions,
             top_level: Cell::new(self.top_level.get()),
             import_handler: self.import_handler,
         };
@@ -862,6 +894,7 @@ impl<'a> Desugarer<'a> {
             form: self.form.clone(),
             splicing: None,
             definition_context: Cell::new(true),
+            definitions: Definitions::AsForms,
             top_level: Cell::new(false),
             import_handler: self.import_handler,
         }
@@ -1112,6 +1145,7 @@ impl<'a> Desugarer<'a> {
             form: self.form.clone(),
             splicing: self.splicing.clone(),
             definition_context: Cell::new(self.definition_context.get()),
+            definitions: self.definitions,
             top_level: Cell::new(self.top_level.get()),
             import_handler: self.import_handler,
         }
@@ -2183,6 +2217,7 @@ impl<'a> Desugarer<'a> {
             form: self.form.clone(),
             splicing: self.splicing.clone(),
             definition_context: Cell::new(self.definition_context.get()),
+            definitions: self.definitions,
             top_level: Cell::new(self.top_level.get()),
             import_handler: Some(&handler),
         };
@@ -2536,8 +2571,14 @@ impl<'a> Desugarer<'a> {
             CoreForm::Lambda => self.desugar_lambda_tagged(cdr, cx),
             CoreForm::If => self.desugar_if_tagged(cdr, cx),
             CoreForm::Set => self.desugar_set_tagged(cdr, cx),
-            CoreForm::Define => self.desugar_define_tagged(cdr, cx),
-            CoreForm::DefineSyntax => self.desugar_define_syntax_tagged(cdr, cx),
+            CoreForm::Define => {
+                self.may_define_here(cdr, cx)?;
+                self.desugar_define_tagged(cdr, cx)
+            }
+            CoreForm::DefineSyntax => {
+                self.may_define_here(cdr, cx)?;
+                self.desugar_define_syntax_tagged(cdr, cx)
+            }
             CoreForm::LetSyntax => self.desugar_let_syntax_tagged(cdr, cx),
             CoreForm::LetrecSyntax => self.desugar_letrec_syntax_tagged(cdr, cx),
             CoreForm::SplicingLetSyntax => {
@@ -2580,6 +2621,33 @@ impl<'a> Desugarer<'a> {
                 )))
             }
         }
+    }
+
+    /// Refuse the definition `(define . args)` or `(define-syntax . args)` if it
+    /// may not stand where it does ([`Definitions`]). Those of a body do not come
+    /// here but where they stand in an expression: `desugar_body` has read the
+    /// others.
+    fn may_define_here<'gc>(&self, args: Value<'gc>, cx: &FormCx<'_, 'gc>) -> Result<()> {
+        let refused = match self.definitions {
+            Definitions::Anywhere => false,
+            Definitions::AsForms => !self.definition_context.get(),
+            Definitions::Nowhere => true,
+        };
+        if !refused {
+            return Ok(());
+        }
+        let what = match self.defined_name(args, cx) {
+            Some((name, _)) => format!("`{name}`"),
+            None => "anything".to_string(),
+        };
+        Err(if self.definitions == Definitions::Nowhere {
+            DesugarError::ImmutableEnvironment(format!("cannot define {what}"))
+        } else {
+            DesugarError::InvalidSyntax(format!(
+                "cannot define {what} in an expression: a definition belongs at top level or in \
+                 a body, such as that of `(let () ...)`"
+            ))
+        })
     }
 
     /// Desugar lambda
@@ -3036,6 +3104,9 @@ impl<'a> Desugarer<'a> {
                 "import is only allowed at top level".into(),
             ));
         }
+        if self.definitions == Definitions::Nowhere {
+            return Err(DesugarError::ImmutableEnvironment("cannot import".into()));
+        }
         let import_sets = utils::list_to_vec_tagged(self.quoted_datum(args, cx), cx)?;
 
         if import_sets.is_empty() {
@@ -3470,6 +3541,9 @@ impl<'a> Desugarer<'a> {
         body_desugarer
             .top_level
             .set(splicing && self.top_level.get());
+        if !splicing {
+            body_desugarer.definitions = Definitions::AsForms;
+        }
         body_desugarer.splicing = if splicing {
             let mut context =
                 self.splicing

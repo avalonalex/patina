@@ -23,12 +23,12 @@
 ;;
 ;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15, Chez 10.4.1) ────────────
 ;;
-;;   patina VM / tree-walker   33 pass; 5 of the first 23 passed before #889,
+;;   patina VM / tree-walker   35 pass; 5 of the first 23 passed before #889,
 ;;                             and 1 of the next 7 before #1464 (2 on the
-;;                             tree-walker); the last 3, on the tree-walker
-;;                             alone, since #1539
-;;   chibi                     28: DIVERGENCES.tsv has the other five
-;;   Gauche                    33
+;;                             tree-walker); the next 3, on the tree-walker
+;;                             alone, since #1539; the last but one since #885
+;;   chibi                     30: DIVERGENCES.tsv has the other five
+;;   Gauche                    34, and one is skipped
 ;;   Chez, by hand             25 of the first 30. It refuses the programs of the other five: a
 ;;                             definition in a `let-syntax` that is an operand,
 ;;                             a body with no expression, `cond-expand`, and
@@ -403,5 +403,38 @@
   (list ((lambda (hidden) (define-early early later) (list (eq? 'outer early) hidden (later))) 'param)
         (list ((lambda (hidden) (put-early early) hidden) 'param) hidden)
         ((lambda hidden (define-early early later) (list (eq? 'outer early) hidden (later))) 'param)))
+
+;; ── A definition in an expression (#885) ───────────────────────────────────
+
+;; It is neither at top level nor a form of a body, so R7RS has no place for it
+;; (5.1). In the body of a procedure Patina took it until 2026-12-31. The VM bound
+;; the one of the first form by its bare name, one global for all uses. chibi and
+;; Chez refuse each, and so does Gauche, asked by hand: no handler sees its error.
+;; At the top level of a program Patina and Gauche take one, and a library's is in
+;; `core_syntax_bindings.rs`.
+(cond-expand (gauche (test-skip 1)) (else))
+(test-equal "a definition in an expression of a procedure is refused"
+  '(refused refused refused refused refused refused)
+  (map (lambda (form)
+         (call-with-current-continuation
+          (lambda (k)
+            (with-exception-handler
+             (lambda (e) (k 'refused))
+             (lambda () (eval form (environment '(scheme base))))))))
+       '((let ()
+           (define-syntax def-in
+             (syntax-rules () ((_ v) (begin (define hid v) hid))))
+           (define (f v) (when #t (def-in v)))
+           (f 1))
+         (let () (define (f) (if #t (define x 1)) 2) (f))
+         ((lambda () (list (begin (define x 1) x))))
+         ((lambda (z) (set! z (define x 1)) 2) 1)
+         ((lambda () (define z (begin (define x 1) x)) z))
+         ((lambda () (cond (#t (define-values (x) 1) x)))))))
+(test-equal "a definition in a body within one is not"
+  '(1 2 3)
+  (list (if #t (let () (define x 1) x))
+        (if #t (begin (let-syntax () (define x 2) x)))
+        ((lambda () (begin (begin (define x 3))) x))))
 
 (test-end "bodies")

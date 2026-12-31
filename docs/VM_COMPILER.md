@@ -167,7 +167,9 @@ lambda (`for_each_top_level_define`): through `begin`, as a body's are, and
 also where a definition stands in an expression position — inside `when`, an
 `if` branch, an operand, or a definition's or assignment's value. R7RS calls
 such a definition an error and chibi refuses it, but Gauche and the
-tree-walker bind it at top level at its scopes. Collected through `begin`
+tree-walker bind it at top level at its scopes. (The desugarer lets one
+through only at the top level of a program: in a body and in a library it is a
+syntax error, #885.) Collected through `begin`
 alone, it found no binding here and was defined by its bare spelling, one
 global shared by every expansion of the macro (#884).
 

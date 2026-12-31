@@ -240,3 +240,47 @@ fn test_load_performs_an_import_in_the_file() {
     );
     assert_program_eval_to(&code, "#\\A");
 }
+
+// =============================================================================
+// (scheme load) — an immutable environment
+// =============================================================================
+
+/// `load` defines nothing in an immutable environment, neither a variable nor a
+/// keyword, as `eval` does not (R7RS 6.12, #855). It refuses such a form where it
+/// comes to it: the forms above it have run. chibi 0.12 answers so too.
+#[test]
+fn test_load_defines_nothing_in_an_immutable_environment() {
+    let dir = tempfile::tempdir().expect("a directory");
+    for (forms, use_of_it, expected) in [
+        ("(define here 1)", "here", "(refused unbound)"),
+        (
+            "(define-syntax here (syntax-rules () ((_) 1)))",
+            "(here)",
+            "(refused unbound)",
+        ),
+        (
+            "(begin 1 (define-values (there here) (values 1 2)))",
+            "here",
+            "(refused unbound)",
+        ),
+        ("(when #t (define here 1))", "here", "(refused unbound)"),
+        // A body's definitions are no definitions of the environment.
+        ("(let () (define here 1) here)", "here", "(loaded unbound)"),
+        // The form above it raises first.
+        ("(raise 'ran) (define here 1)", "here", "(ran unbound)"),
+    ] {
+        let path = dir.path().join("file.scm");
+        std::fs::write(&path, forms).expect("the file to load");
+        let program = format!(
+            "(import (scheme base) (scheme eval) (scheme load))
+             (define env (environment '(scheme base)))
+             (define loaded
+               (guard (e ((symbol? e) e) (#t 'refused))
+                 (load {path:?} env)
+                 'loaded))
+             (list loaded
+                   (guard (e (#t 'unbound)) (eval '{use_of_it} env) 'bound))"
+        );
+        assert_program_eval_to(&program, expected);
+    }
+}

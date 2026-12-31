@@ -453,6 +453,17 @@ A body that ends with a definition has an unspecified value, and one with no for
 at all is an error. An expression can stand above a definition. R7RS does not
 allow that, chibi takes it, and Chez does not.
 
+**A definition in an expression** (`Desugarer::may_define_here`). `(when #t
+(define x 1))` in a body is a syntax error since #885, and so is a definition in
+an operand, on a right side or in a branch: a definition stands where a form of
+the body does, or a part of one that splices. A library is held to the same at
+its top level. chibi and Chez say so too. At the top level of a program such a
+definition is one of the program, as in Gauche. That is Patina's choice
+(`PRD/macro/SYNTAX_CASE_DESIGN.md`, decision 12), and it holds for what `eval` and
+`load` evaluate. In an immutable environment they refuse every definition there
+is, of a variable and of a keyword, wherever it stands, but for those in a body
+within the form (#855).
+
 **The scope of a body.** The parameters of a procedure and what its body defines
 are bound at one scope, the form's. A name that a macro has written has the
 scopes of the template and not those of the place it stands in. So the form's
@@ -574,9 +585,9 @@ nine parameters spelled `x`, so a lower bound would build an index on every
 call of it.
 
 Since #427, neither backend exposes an introduced variable through its bare
-spelling; on the VM, one a macro introduces in an expression position at top
-level, inside `when` or an `if` branch, only since #884. The VM's former bare-name alias let unrelated expansions reach a
-binding their scopes rejected; the tree-walker's name-visible view let plain
+spelling; on the VM, one a macro introduces in an expression at the top level of a
+program, inside `when` or an `if` branch, only since #884. The VM's former
+bare-name alias let unrelated expansions reach a binding their scopes rejected; the tree-walker's name-visible view let plain
 source and bare library exports reach it. Both views are gone. Caller-supplied
 definition names stay public, and source-written parameters and internal
 definitions retain the name visibility their source references need.
@@ -709,13 +720,9 @@ such name.
   answers, where chibi's top-level `define-syntax` lands on the library's
   keyword, and until that PR Patina's bound the alias's slot by name, so in
   both a generated macro expanded the newest definition. Nothing is bound
-  by name under a relinked spelling, but for one shape on the VM, older
-  than that PR (#885): a definition a template places in an expression
-  position inside a procedure body (in a `when`, an `if` branch, an
-  operand) is bound by its bare spelling, as a global every expansion
-  shares, a relinked spelling like any other, where the tree-walker binds
-  it at its scopes and chibi and Gauche refuse the program. A debug
-  assertion and the scope trace's `RELINK` records hold the rest.
+  by name under a relinked spelling: a debug assertion and the scope trace's
+  `RELINK` records hold it. (Until #885 the VM bound a definition so that a
+  template placed in an expression of a procedure's body. It is refused now.)
 - **Settling.** A reference that stands above a definition which its own
   expansion produces at top level is answered by the table, since nothing
   selects it yet, and so is emitted as a link to the library's binding.

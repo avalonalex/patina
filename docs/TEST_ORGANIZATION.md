@@ -3231,6 +3231,20 @@ holds the walk to growing its stack at a definition: 3,000 procedures, each the
 only form of the next, ended the process in a version that grew it at
 expressions only.
 
+**Where a definition may stand (#855, #885).** In a body and in a library, not
+in an expression; in an immutable environment, nowhere. `expansion/bodies.scm`
+has six procedures with one in an expression, which chibi refuses as well, and
+Gauche and Chez by hand, beside places that only look like one. What the oracles
+do not agree about is in Rust: in `core_syntax_bindings.rs`,
+`a_definition_in_an_expression_of_a_body_is_refused`,
+`a_definition_in_an_expression_of_a_library_is_refused` and
+`a_definition_in_an_expression_at_top_level_is_the_programs`, which is Gauche's
+answer and not chibi's or Chez's. For immutable environments `stdlib/eval.scm`
+has a row on five forms and on what is bound after them, and `scheme_load.rs`
+the same for `load`, `test_load_defines_nothing_in_an_immutable_environment`.
+`host_environments.rs` has a host's specifiers, through which an `import` is
+refused too.
+
 **Every stress run must have collected (#626).** A lane that passes
 without collecting has tested nothing, and four have (#5, #164, #200, #201):
 the variable that sets the mode did not reach the process, or the program

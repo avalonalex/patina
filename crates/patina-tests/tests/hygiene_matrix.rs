@@ -297,7 +297,7 @@ fn program(shape: &Shape) -> String {
         // its inside-direction hygiene coverage entirely, two of 28 cells
         // measuring a definition-context defect instead. `(let () …)` supplies
         // the definition context without binding anything, so the axis moves
-        // one thing again. The definition-context defect keeps its own test.
+        // one thing again. The definition context has a test of its own.
         Site::Inside if shape.binder == Binder::DoVar => {
             binder_expr(shape.binder, &format!("(let () {macro_def} {body})"))
         }
@@ -1427,22 +1427,27 @@ fn family_36_is_closed() {
     assert!(faces.is_empty(), "rows still pinned to a defect: {faces:?}");
 }
 
-/// The two `do` rows are not a hygiene defect and should not be fixed as one.
+/// What the two `do` rows of the inside direction do not ask, since it is no
+/// matter of hygiene (`program`).
 ///
 /// R7RS §5.3.2 admits definitions in a `⟨body⟩`; a `do` result clause is a
-/// sequence of expressions, not a body. chibi and Racket both reject it and
-/// Patina runs it. Separated from the hygiene rows because a reader scanning
-/// this file for "what is wrong with our macros" should not count it.
+/// sequence of expressions, not a body. chibi and Racket reject it, and Patina
+/// does since #885. More such places are in `core_syntax_bindings.rs`.
 #[test]
 fn a_do_result_clause_is_not_a_definition_context() {
     let code = "(define X 'global)\n\
                 (define r (do ((X 5 X)) (#t (define-syntax m (syntax-rules () ((m) X))) (m))))\n\
                 (list r X)";
-    // Pinned as accepted, which is the defect. When Patina starts rejecting
-    // this, both of these turn red and the two `do` rows in MATRIX get
-    // `vm`/`tw` set to ERROR.
-    assert_eq!(eval_program_vm(code), "(5 global)");
-    assert_eq!(eval_program_tree_walker(code), "(5 global)");
+    for (backend, result) in [
+        ("vm", try_eval_program_vm(code)),
+        ("tree-walker", try_eval_program_tree_walker(code)),
+    ] {
+        let error = result.expect_err("a definition in a result clause");
+        assert!(
+            error.contains("cannot define `m` in an expression"),
+            "{backend}: {error}"
+        );
+    }
 }
 
 /// #427's top-level policy also applies to library exports: an introduced

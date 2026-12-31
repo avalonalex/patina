@@ -14,9 +14,7 @@ use crate::registry::{
     library_name_value,
 };
 use patina_core::port::out_of_descriptors;
-use patina_core::{
-    CollectKind, CoreExpr, CoreExprKind, Cx, NamespaceView, Value, core_syntax::CoreForm,
-};
+use patina_core::{CollectKind, Cx, NamespaceView, Value};
 use patina_frontend::library_parser::ImportSet;
 use patina_frontend::{Desugarer, LibraryDefinition};
 use patina_runtime::Arity;
@@ -172,38 +170,39 @@ fn environment_loaded<'gc>(
     environment_next(cx, spec, rest)
 }
 
-/// Reject core definitions before desugaring: define-syntax installs its
-/// transformer during expansion. Follow the binding so aliases cannot bypass
-/// the immutable-environment check, and a procedure named define still works.
-fn is_definition<'gc>(cx: &Cx<'gc>, form: Value<'gc>, env: &Environment) -> bool {
-    if !form.is_pair() {
-        return false;
+/// Refuse `form`, which `who`, `eval` or `load`, was given to evaluate in the
+/// immutable environment `env`, if it would define or import anything there
+/// (R7RS 6.12, #855).
+///
+/// Whether it would takes an expansion to know: a macro can make a definition,
+/// and a keyword can have another name. This one refuses a definition before it
+/// binds anything, a `define-syntax` too. What it comes to is dropped, and the
+/// machine expands the form again. In a mutable environment expansion is the
+/// machine's alone: an import earlier in a spliced form can provide syntax that
+/// its later forms need (#435), and a transformer would be installed twice.
+fn refuse_definitions<'gc>(
+    cx: &mut Cx<'gc>,
+    form: Value<'gc>,
+    env: &Rc<Environment>,
+    who: &str,
+) -> Result<(), EvalError> {
+    let desugarer = Desugarer::with_env(Rc::clone(env))
+        .with_fs(cx.instance().fs())
+        .for_immutable_environment();
+    // Its literals are never read: they are dropped with the tree.
+    let literals = cx.literal_pool();
+    match desugarer.desugar_tagged(form, cx, &literals) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(EvalError::InvalidSyntax(format!("{who}: {e}"))
+            .with_diagnostic(e.diagnostic())
+            .at_opt(e.source_location().cloned())),
     }
-    let binding = cx
-        .get_symbol_or_identifier_name(cx.car(form))
-        .and_then(|name| cx.lookup(env, name));
-    let core = binding.and_then(|value| cx.get_core_syntax(value));
-    matches!(core, Some(CoreForm::Define | CoreForm::DefineSyntax))
-}
-
-/// Macros such as define-values can expand to a sequence of definitions.
-/// Only inspect the outer body; definitions local to a lambda remain legal.
-fn has_top_level_definition(expr: &CoreExpr) -> bool {
-    let mut work = vec![expr];
-    while let Some(expr) = work.pop() {
-        match &expr.kind {
-            CoreExprKind::Define { .. } => return true,
-            CoreExprKind::Begin(body) => work.extend(body),
-            _ => {}
-        }
-    }
-    false
 }
 
 /// (eval expr-or-def environment-specifier) → values
 ///
-/// Evaluates an expression in the specified environment.
-/// If expr-or-def is a definition, the environment must be mutable.
+/// Evaluates an expression in the specified environment. One that defines
+/// something there needs a mutable environment.
 ///
 /// The machine evaluates it ([`Step::Eval`]), as its own code rather than on
 /// a run of its own from Rust, so a continuation captured in it carries the
@@ -228,33 +227,8 @@ fn primitive_eval<'gc>(
         )));
     };
 
-    // Check if this is a definition
-    if is_definition(cx, args[0], &env) && !mutable {
-        return Err(EvalError::InvalidSyntax(
-            "eval: cannot define in immutable environment".to_string(),
-        ));
-    }
-
-    // Only immutable environments need a preliminary definition check. In
-    // the mutable case expansion belongs to the machine: an import earlier
-    // in a spliced form can provide syntax needed to expand its later forms
-    // (#435), and expanding twice can also install a transformer twice.
     if !mutable {
-        let desugarer = Desugarer::with_env(env.clone()).with_fs(cx.instance().fs());
-        // Its literals are never read: the tree is only searched for a
-        // definition, and dropped with the pool.
-        let literals = cx.literal_pool();
-        let core_expr = desugarer
-            .desugar_tagged(args[0], cx, &literals)
-            .map_err(|e| {
-                EvalError::InvalidSyntax(format!("eval: failed to desugar expression: {e}"))
-                    .with_diagnostic(e.diagnostic())
-            })?;
-        if has_top_level_definition(&core_expr) {
-            return Err(EvalError::InvalidSyntax(
-                "eval: cannot define in immutable environment".to_string(),
-            ));
-        }
+        refuse_definitions(cx, args[0], &env, "eval")?;
     }
 
     Ok(Step::Eval {
@@ -931,9 +905,12 @@ fn load_next<'gc>(cx: &mut Cx<'gc>, state: Value<'gc>) -> Result<Step<'gc>, Eval
     let env_spec = cx.vector_ref(state, load_state::ENV);
     if let Some((expr, rest)) = cx.try_pair(forms) {
         cx.vector_set(state, load_state::FORMS, rest);
-        let (env, _) = cx
+        let (env, mutable) = cx
             .get_environment_specifier(env_spec)
             .ok_or_else(|| EvalError::InternalError("load: lost its environment".into()))?;
+        if !mutable {
+            refuse_definitions(cx, expr, &env, "load")?;
+        }
         return Ok(Step::Eval { expr, env, state });
     }
     if let Some(message) = cx.get_string_contents(error) {
