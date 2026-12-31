@@ -760,6 +760,10 @@
            (reserve! b (list "a macro has looked for" (code b) "before, as a name that means nothing:"
                              "give this one another name"))
            #t)
+          ((and (not (eq? a b)) (alias? p) (eq? p x))
+           (wrong (list "a macro that comes from a macro looks for" (code p) "here, and this is another" (code x)
+                        "that Gauche takes for it")
+                  "give one of them another name"))
           ((and (not (eq? a b)) (eq? (spelled p) (spelled x))
                 (not (eq? program-frame (last (macro-env m)))))
            (wrong (list "a macro looks for the" (code p) "of its library here, and this is another"

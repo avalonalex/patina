@@ -83,6 +83,8 @@ expand.scm: is defined twice
     systems
 expand.scm: (complain (cdr k))
     gallery a-macro-believes-something-of-a-used-variable
+expand.scm: a macro that comes from a macro looks for
+    systems
 expand.scm: a macro of a library believes something of
     gallery a-macro-believes-something-of-what-its-library-imports
 expand.scm: is defined twice #2

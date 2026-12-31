@@ -841,6 +841,17 @@
         (defm k)
         (+ 1 (k))
         6)
+  ;; a macro that makes a macro: in Gauche the a that g gets fits the literal (#1594)
+  (refused (define-syntax m (syntax-rules () ((_ g) (begin (define-syntax is (syntax-rules (a) ((_ a) "a") ((_ x) x)))
+                                                           (define (g a) (is a))))))
+           (: g (-> Integer Integer)) (m g) (+ 1 (g 1)))
+  (good (define-syntax m (syntax-rules () ((_ g) (begin (define-syntax is (syntax-rules (a) ((_ a) "a") ((_ x) x)))
+                                                        (define (g b) (is b))))))
+        (: g (-> Integer Integer)) (m g) (+ 1 (g 1))
+        2)
+  (good (define-syntax is (syntax-rules (a) ((_ a) "a") ((_ x) x)))
+        (: g (-> Integer Integer)) (define (g a) (is a)) (+ 1 (g 1))
+        2)
   ;; a macro that makes a macro: Gauche takes the nearer one of two variables that have one name
   (refused (define-syntax w
              (syntax-rules ()
