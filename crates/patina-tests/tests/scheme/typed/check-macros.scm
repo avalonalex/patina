@@ -742,7 +742,7 @@
 
 ;; Each of these means one thing in R7RS and another on one of the systems, and fails there (#1466).
 (test-group "names that the systems read in different ways"
-  ;; what the body of a letrec defines is for the body: chibi, and Patina until #1464
+  ;; what the body of a letrec defines is for the body, and in chibi for the variables, too
   (refused (define n 1) (define (f) (letrec ((t (+ n 1))) (define n "s") t)) (f))
   (refused (define (f) (letrec ((a 1) (g (lambda () (+ a 1)))) (define a "s") (g))) (f))
   (refused (define (f) (letrec* ((a 1) (g (lambda () (+ a 1)))) (define-values (b a) (values 1 "s")) (g))) (f))
@@ -754,9 +754,19 @@
   (good (define (f) (letrec ((a 1) (g (lambda () (+ a 1)))) (define b 2) (+ b (g)))) (f) 4)
   (good (define (f) (letrec ((a 1) (g (lambda () (+ a 1)))) (let () (define a "s") (+ (string-length a) (g))))) (f) 3)
   (good (define (f) (let ((a 1)) (define b 2) (letrec* ((c a) (d (+ b c))) (define e d) e))) (f) 3)
-  ;; Patina until #1464
-  (refused (define g 1) (parameterize () (define g "s") g) (+ g 1))
-  (refused (define (f) (define g 1) (parameterize () (define g "s") g) (+ g 1)) (f))
+  ;; what the body of a parameterize defines is for the body, with parameters and without (#1464, #1596)
+  (good (define g 1) (parameterize () (define g "s") g) (+ g 1) 2)
+  (good (define (f) (define g 1) (parameterize () (define g "s") g) (+ g 1)) (f) 2)
+  (good (define g 1) (+ (string-length (parameterize () (define-values (g h) (values "s" 2)) g)) g) 2)
+  (good (define (g) 1) (parameterize () (define-syntax g (syntax-rules () ((_) "s"))) (g)) (+ (g) 1) 2)
+  (good (define g 1) (parameterize () (define g 2) (parameterize () (define g "s") g) (+ g 1)) 3)
+  (good (define g 1) (define (f) (parameterize () (define (h) g) (define g "s") (h))) (+ (string-length (f)) g) 2)
+  (good (define-syntax m (syntax-rules () ((_ e) (parameterize () (define g "s") (+ (string-length g) e)))))
+        (define g 1)
+        (m g)
+        2)
+  (bad (define g 1) (parameterize () (define g "s") (+ g 1)))
+  (bad (define g "s") (parameterize () (define g 1) g) (+ g 1))
   (good (define g 1) (parameterize () (+ g 1)) 2)
   (good (define g 1) (define p (make-parameter 1)) (parameterize ((p 2)) (define g "s") g) (+ g 1) 2)
   ;; a macro at the top of a program that a template calls k is nobody else's (in Patina since #1448)

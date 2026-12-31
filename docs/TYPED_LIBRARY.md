@@ -5836,7 +5836,7 @@ all the others that Patina has. (The larger numbers are rounded.)
 
 | what | how many | |
 |---|---|---|
-| programs that are accepted, and give the right value | 1,100 | `(good form ... value)` |
+| programs that are accepted, and give the right value | 1,150 | `(good form ... value)` |
 | programs that are refused, and fail when they run | 700 | `(bad form ...)` |
 | the same, but they would run for ever, or only some systems notice the mistake, or it is in the types | 590 | `(refused form ...)` |
 | programs that are refused although they run | 110 | `(strict form ... value)`: what one would like to have, and what is wrong without failing |
@@ -5858,7 +5858,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 184 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 305 | the same |
+| places that say no, each with its reason | 304 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 

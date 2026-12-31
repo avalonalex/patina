@@ -288,7 +288,9 @@ More right programs with tests of their own ([#1452](https://github.com/avalonal
 and forms that run again ([#1461](https://github.com/avalonalex/patina/issues/1461),
 [#1553](https://github.com/avalonalex/patina/issues/1553)) 9,395,
 and the repairs of the sixth round of attacks ([#1314](https://github.com/avalonalex/patina/issues/1314)) 9,462,
-and those of the seventh 9,511. With those of the eighth there are 9,593.
+and those of the seventh 9,511. With those of the eighth it had 9,593. Since a `parameterize` without parameters has a
+body of its own in Patina, the checker needs a rule less ([#1596](https://github.com/avalonalex/patina/issues/1596)):
+9,590.
 
 <a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),

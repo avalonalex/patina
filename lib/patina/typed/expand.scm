@@ -266,11 +266,8 @@
                     (expand-body (cdr l) env)))))
     (list 'parameterize
           (lambda (l env)
-            (let* ((new (map-in-order (lambda (b) (each b env)) (first l))) (f (make-frame '() '() 0 #f))
-                   (body (expand-body-in f (cdr l) env)))
-              (if (and (null? new) (pair? (frame-names f))) ; Patina then defines it for what is around
-                  (wrong "a parameterize without parameters is no body in Patina: write (let () ...)"))
-              (cons new body))))
+            (let ((new (map-in-order (lambda (b) (each b env)) (first l))))
+              (cons new (expand-body (cdr l) env)))))
     (list 'ann (lambda (l env) (list (expand (first l) env) (as-type (second l) env))))
     (list 'trust (lambda (l env)
                    (believed!) (list (expand (first l) env) (as-type (second l) env)))))))
@@ -325,8 +322,8 @@
 ;; ((x e) ...) form ...   Those are definitions at the start of a body.  If it is no letrec*, then
 ;; nobody knows which e comes first.
 ;;
-;; In Patina and chibi the variables and what the body defines are in one body.  So if the body defines
-;; n, then this is the n that the expressions before it see, and in Scheme it is not.
+;; In chibi the variables and what the body defines are in one body.  So if the body defines n, then
+;; this is the n that the expressions before it see, and in Scheme it is not.
 (define (expand-letrec l env together?)
   (define (procedure? e)                ; with a type around it or not
     (memq (car (if (and (eq? 'ann (car e)) (pair? (second e))) (second e) e)) '(lambda case-lambda)))
@@ -346,7 +343,7 @@
                                       (if (or (any? (lambda (y) (eq? x (spelled y))) (map first bs))
                                               (written-in? x (map second bs)) (written-in? x es))
                                           (wrong (list "the body defines a" (code x) "and there is one before it, too:"
-                                                       "Patina and chibi take them for one"
+                                                       "chibi takes them for one"
                                                        "put what comes after the variables into (let () ...)")))))
                                   (frame-names f))
                         body)))))
