@@ -404,7 +404,7 @@
         (complain (list "a typed form that has not come to its end defines" (code (list-ref r 4)) "after a call, and this"
                         "continuation can come back there: then" (code (list-ref r 4)) "gets another value")
                   "let this form run before that one begins"
-                  "if that one was stopped by an error, start again: I cannot see that it is over"))))
+                  "perhaps that one is over, and I cannot see it: an error has stopped it, or a macro in it defines something"))))
 (define (own-continuation? k) (not (eq? 'elsewhere (car k))))
 (define (from-a-call? k)
   (and (eq? 'value (thing-kind k)) (thing-late? k) (not (thing-new? k)) (thing-name k)))

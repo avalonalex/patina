@@ -5156,9 +5156,10 @@ know that, so the checker says it to the program that imports both.
 **At a prompt, or in a program** with several `typed` forms, the checker remembers whether one of them keeps a
 continuation, and is careful with all that come later. What about one that is not finished yet? It can call a procedure
 that has a `typed` form in it, and that one keeps a `k`. When the outer form was checked, nobody knew. Now it is too
-late to be careful with it, but not to refuse the inner one, which has not run yet. For the checker, a form that an
-error has stopped is not finished either. So after such an error at a prompt it can refuse a form that keeps a `k`,
-and then one has to start again. And if a form stands in a procedure, then a `call/cc` in it stands in a procedure
+late to be careful with it, but not to refuse the inner one, which has not run yet. The checker cannot always see that
+a form is finished: not if an error has stopped it, and not if a macro in it defines something after a call. So it can
+refuse a form that keeps a `k` although no other one is running. Then that form has to come first, or, after an error
+at a prompt, one starts again. And if a form stands in a procedure, then a `call/cc` in it stands in a procedure
 too, also if the form has none of its own: somebody can call the procedure again.
 
 A form that is finished can come back too. Everything that it has defined after its first call is then defined once
@@ -5406,7 +5407,7 @@ chapters 12, 13 and 15 in `check-own-tests.scm`, `check-computed.scm` and `check
 |---|---|---|
 | `x is assigned somewhere, so a test does not tell what it is later` | between the test and the use somebody may write into `x` | `(let ((y x)) ...)`, and test `y` |
 | `a continuation can come back and give x another value`, or `a continuation can come back to a place before this` | the program keeps the `k` of a `call/cc`, and when it calls it, all that comes after runs once more ([above](#if-a-continuation-is-kept)) | a type line, and `(let ((y x)) ...)` as above. Or do not keep `k`: only call it, inside of the `call/cc` |
-| `a typed form that has not come to its end defines x after a call, ...` | that form has called something in which this one stands, or that evaluates it. When it was checked, nobody could know that anything can come back there. So this one, which keeps the continuation, may not run now | let this form run before that one begins. If an error has stopped that one, start again |
+| `a typed form that has not come to its end defines x after a call, ...` | that form has called something in which this one stands, or that evaluates it. When it was checked, nobody could know that anything can come back there. So this one, which keeps the continuation, may not run now | let this form run before that one begins. If that one is over and the checker cannot see it, because an error has stopped it, start again |
 | `a continuation can come back to the form that has defined this before` | an earlier form is run again from the middle when somebody calls that continuation. Then this name has the old value once more ([above](#if-a-continuation-is-kept)) | another name |
 | `a continuation can leave this form for ever` | the same in a file. There a system goes on with the next form that it has not read, and never finishes this one | `(let () ...)` around all that belongs together |
 | `this can call a continuation that goes back to a place outside of this library` | the library may never be loaded to its end, and then nobody gets what it exports | call it in a procedure that is exported, and not while the library is loaded |
