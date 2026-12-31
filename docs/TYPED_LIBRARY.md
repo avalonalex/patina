@@ -4032,7 +4032,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 168 of them. Each entry weakens the checker in one
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 176 of them. Each entry weakens the checker in one
 place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
 weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
@@ -4152,14 +4152,15 @@ a form that was still running. All of them needed three or four things at once t
 closed, and this is again a reason to expect more, and not less.
 
 So there was a seventh one on the same day. One reader got nothing but the repairs of the sixth, one the places where
-forms meet once more, and one the rules inside of a single form. The first two found ten ways in, and half of them were
-in the repairs, which were a few hours old. Here is one. If a form is running, and what it calls keeps a continuation,
-then somebody can come back into it, and it was checked without knowing that. So it was refused at its end, after it
-had run. That looked right, and it had a test. But a form that ends with a macro that defines something has no end that
-the checker can see. And while it was still running, it could already give away what it had defined. Now the other one
-is refused, the one that keeps the continuation, and before it runs. The question about the end is gone. When all ten
-were closed, the author looked for ways around these repairs too, and found two in an hour. **A repair is new code. So
-it is the first thing to attack.**
+forms meet once more, and one the rules inside of a single form. The first two found ten ways in, and half of them
+were in the repairs, which were a few hours old. The third one found none, with about 170,000 programs and questions
+from generators, as in the round before. Here is one of the ten. If a form is running, and what it calls keeps a
+continuation, then somebody can come back into it, and it was checked without knowing that. So it was refused at its
+end, after it had run. That looked right, and it had a test. But a form that ends with a macro that defines something
+has no end that the checker can see. And while it was still running, it could already give away what it had defined.
+Now the other one is refused, the one that keeps the continuation, and before it runs. The question about the end is
+gone. When all ten were closed, the author looked for ways around these repairs too, and found two in an hour. **A
+repair is new code. So it is the first thing to attack.**
 
 What they did can be learned.
 
@@ -4519,8 +4520,8 @@ These places were found by running many thousand calls on all of them:
 
 | where | what | what it does |
 |---|---|---|
-| Gauche | `(log +nan.0)`, and `acos` and `asin` of a complex number that has `+nan.0` or `+inf.0` in it | an error |
-| Gauche | `(expt 2 (/ 1 (expt 10 400)))` | an error, "exponent too big" |
+| Gauche | `(log +nan.0)` and `(log 2 +nan.0)`, and `acos` and `asin` of a complex number that has `+nan.0` or `+inf.0` in it | an error |
+| Gauche | `(expt 2 (/ 1 (expt 10 9)))`, and fractions with a larger denominator | an error, such as "exponent too big" |
 | Patina and Gauche | `(expt 2 (expt 2 32))`, and all larger exponents | an error: the result is too long. In Gauche it is one from 2³¹ on |
 | chibi and Gauche | `(expt 0 (expt 2 62))`, `(expt 2 (expt 2 62))`, and all larger exponents | a flonum in chibi, even for 0, 1/2 and -1, where the type says `Integer` or `Rational`. In Gauche an error for all but 1 and -1; for 0 it is one from 2⁶¹ on. Patina is right about 0, 1 and -1 |
 | Gauche | `(quotient (expt 2 70) 0)`, and the others that divide a large number by zero | 0 on Apple's processors. On Intel's it is stopped, and nobody can catch that. The other systems raise an error |
@@ -4533,7 +4534,7 @@ These places were found by running many thousand calls on all of them:
 | Gauche | a name was a macro in one `typed` form, and a later one defines it as a procedure | the later form still sees the macro. The other systems stop with an error of their own |
 | chibi | `floor-remainder` of numbers near 2 to the power of 62 | can be negative: `(floor-remainder -4611686018427387904 536870911)`. `modulo` is right |
 | chibi | `(let loop ((loop 1)) loop)` | the loop and not 1. The other systems take the variable |
-| chibi | `(- 1/2 +i)`, `(atan +i)`, `(expt +i 0)` | chibi itself crashes |
+| chibi | `(- 1/2 +i)`, `(atan +i)`, `(expt +i 0)`: a fraction minus a complex number, `atan` of one whose real part is an exact 0, and any complex number to the power of 0 | chibi itself crashes |
 | chibi | a continuation goes back into a `string-map` that has finished | an error: "port is closed" |
 | chibi | the procedure of a `vector-map` writes into the vector that is just being read | it still sees the old elements. In the other systems it sees the new ones |
 | Gauche | the procedure of a `string-map` writes into the string that is just being read | here it is Gauche that still sees the old ones |
@@ -4888,7 +4889,6 @@ the arguments are in it, the call goes well. For these it is not. The checker ac
 | a number that has no exact one | `(exact +inf.0)` | `exact`, `inexact->exact`, `numerator`, `denominator` |
 | `+nan.0` | `(log +nan.0)` | `log`, in Gauche |
 | a number that is below zero | `(rationalize 1 -1)` | `rationalize`, in chibi |
-| a number that belongs to no character | `(integer->char 55296)` | `integer->char` |
 | bytes that are no text | `(utf8->string (bytevector 255))` | `utf8->string` |
 | what a port is for, and whether it is open | `(read-char (open-output-string))` | all that take a port |
 | code | `(eval '(car 5) env)` | `eval`, `environment` |
@@ -5819,7 +5819,7 @@ all the others that Patina has. (The larger numbers are rounded.)
 | a few small files, and all that the checker says about them | 220 | [chapter 19](#a-checker-for-files). The files are in the test, not on the disk |
 | whole programs, each of them also with several mistakes, one at a time | 30 | `(program "name" (form ...) value change ...)` |
 | the examples of the report on Scheme | 295 | 22 are refused, and there it says why |
-| known holes | 21 | [chapter 17](#the-promise-exactly). If one is closed, its test fails |
+| known holes | 22 | [chapter 17](#the-promise-exactly). If one is closed, its test fails |
 | the exercises | all | with their answers: [`exercises.scm`](../crates/patina-tests/tests/scheme/typed/exercises.scm), and for chapter 3 [`forty-lines.scm`](../crates/patina-tests/tests/scheme/typed/forty-lines.scm) |
 | pairs of types, held against a world of 60 values | 3,600 | [chapter 17](#every-rule-asked-about-everything) |
 | calls of the standard procedures | 42,600 | the same |
@@ -5831,8 +5831,8 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 144 right uses and 97 wrong ones |
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
-| weakened checkers | 168 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 296 | the same |
+| weakened checkers | 176 | [chapter 17](#a-program-for-every-rule) |
+| places that say no, each with its reason | 301 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 
