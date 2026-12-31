@@ -1179,6 +1179,7 @@ SESSIONS = """;;; For a program as typed forms.  In a library, or a program that
   (begin
 (define going? #t)
 (define here #f)
+(define waiting '())
 (define (say . l) (parameterize ((current-output-port (current-error-port)))
                     (newline) (for-each display l) (newline)))
 (define (go form k)                     ; k gets the message, or #f if all went well
@@ -1196,7 +1197,14 @@ SESSIONS = """;;; For a program as typed forms.  In a library, or a program that
 (define (run-session environment steps) ; a step is (form f), (again f) or (call f)
   (set! here environment)
   (set! going? #t)
-  (for-each (lambda (step) ((case (car step) ((form) form) ((again) again) (else call)) (cadr step))) steps)
+  ;; As in a file: if a continuation comes back, then it goes on with the first step that has not begun.
+  (set! waiting steps)
+  (let next ()
+    (if (pair? waiting)
+        (let ((step (car waiting)))
+          (set! waiting (cdr waiting))
+          ((case (car step) ((form) form) ((again) again) (else call)) (cadr step))
+          (next))))
   (say "@end"))))
 """
 EVENT = re.compile(r'^@(\d+) (.*)$', re.M)
