@@ -286,7 +286,8 @@ Names that a form with `(export ...)` keeps to itself ([#1439](https://github.co
 and two tests that no type asks for are two ([#1548](https://github.com/avalonalex/patina/issues/1548)) since 9,075.
 More right programs with tests of their own ([#1452](https://github.com/avalonalex/patina/issues/1452)) made it 9,300,
 and forms that run again ([#1461](https://github.com/avalonalex/patina/issues/1461),
-[#1553](https://github.com/avalonalex/patina/issues/1553)) 9,395.
+[#1553](https://github.com/avalonalex/patina/issues/1553)) 9,395,
+and the repairs of the sixth round of attacks ([#1314](https://github.com/avalonalex/patina/issues/1314)) 9,462.
 
 <a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),
@@ -363,8 +364,10 @@ changed at random, by the thousand. Every rule asked about every value of a smal
 in. And days of attacks by somebody who wants to win. All of this exists for the prototype; the stage makes tools of it
 that others can run, and begins again when the parts are in their places. They are in
 [`scripts/typed/`](../scripts/typed/) now. Five rounds of attacks found about thirty
-ways past the checker, and all are repaired. The last one, a continuation that goes back into a definition, came after
-the stage, with [#1490](https://github.com/avalonalex/patina/issues/1490). What untyped code does with a continuation
+ways past the checker, and all are repaired. One more, a continuation that goes back into a definition, came after
+the stage, with [#1490](https://github.com/avalonalex/patina/issues/1490). A sixth round, on 2026-12-30, found eight,
+all where forms meet each other or untyped code ([#1559](https://github.com/avalonalex/patina/issues/1559) to
+[#1563](https://github.com/avalonalex/patina/issues/1563)), and they are repaired too. What untyped code does with a continuation
 stays a gap that [chapter 17](../docs/TYPED_LIBRARY.md#the-promise-exactly) names. Each round still found something, so
 nobody should say that there are no more.
 

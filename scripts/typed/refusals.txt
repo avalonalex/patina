@@ -383,6 +383,10 @@ known.scm: a typed form defines a
     gallery a-variable-that-a-macro-defines
 known.scm: a typed form gives this variable other values, so it does no
     gallery believed-and-assigned-elsewhere
+known.scm: and this could be that one:
+    gallery a-belief-about-what-a-macro-made
+known.scm: while this form ran, a typed form was checked that keeps a c
+    gallery it-was-running-when-another-one-kept-a-continuation
 known.scm: a typed form that has not come to its end defines
     gallery while-it-still-runs
 known.scm: (complain lines)

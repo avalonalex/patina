@@ -35,6 +35,10 @@
   (f (list (list 1))))
 (gap "trust" () (string-length (trust 5 String)))
 ;; What a procedure takes is looked at only if it stands in the trust itself.
+(gap "a trust says what a Procedure takes" ()
+  (: f (-> Integer Integer)) (define (f n) (+ n 1))
+  (: go (-> Procedure Any)) (define (go p) ((trust p (-> Any Integer)) "a"))
+  (go f))
 (gap "a trust lets a procedure in a list take more" ()
   (: l (Listof (-> Integer Integer)))
   (define l (list (lambda (n) (if (integer? n) n (car n)))))

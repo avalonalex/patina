@@ -428,8 +428,9 @@
   (define sums (all-sums f))
   (define (possible-with? e sc)
     (fold (lambda (b sc) (assume (list 'is (car b) (list 'num (cdr b))) sc)) sc e))
+  (define tries 40)                     ; it is only a hint
   (let next ((sc (assume (opposite f) sc)) (cases 5))
-    (and sc
+    (and sc (> tries 0)
          (let* ((facts (related (append (map second (filter (lambda (f) (eq? 'ge (car f)))
                                                             (list (opposite f))))
                                         (filter (lambda (s) (any? (lambda (u) (shares? s u)) sums))
@@ -439,7 +440,8 @@
            (if (pair? cs)
                (any? (lambda (g) (next (assume g (without-choice (car cs) sc)) (- cases 1)))
                      (cdr (car cs)))
-               (let* ((a (solve facts proof-steps)) (e (and (eq? 'yes (car a)) (example a))))
+               (let* ((a (begin (set! tries (- tries 1)) (solve facts proof-steps)))
+                      (e (and (eq? 'yes (car a)) (example a))))
                  (and e (possible-with? e sc)
                       (fold (lambda (o e*)
                               (if (assoc o e*) e* (append e* (list (or (assoc o e) (cons o 0))))))
