@@ -1660,6 +1660,30 @@ mod tests {
         assert_eq!(boxes(&code), 1);
     }
 
+    /// A name that a body defines twice is one variable, with one box. It had
+    /// a box in its box, and a read above its definitions gave the program
+    /// the inner one (#1580).
+    #[test]
+    fn a_name_that_a_body_defines_twice_has_one_box() {
+        let early = || define("a", var("x"));
+        let x = |n| define("x", lit(n));
+        let once = compile_lambda(&[], vec![early(), x(1), var("a")]);
+        let twice = compile_lambda(&[], vec![early(), x(1), x(2), var("a")]);
+        assert_eq!(boxes(&once), 2);
+        assert_eq!(boxes(&twice), 2, "{:?}", twice[0].instructions);
+        assert_eq!(twice[0].num_regs, once[0].num_regs);
+        // In a `begin`, too.
+        let more = begin(vec![x(2), begin(vec![x(3)])]);
+        let code = compile_lambda(&[], vec![early(), x(1), more, var("a")]);
+        assert_eq!(boxes(&code), 2, "{:?}", code[0].instructions);
+        // A procedure is no exception, nor is a `let`'s body.
+        let f = |n| define("f", lambda(&[], vec![lit(n)]));
+        let body = vec![f(1), f(2), call("f", vec![])];
+        assert_eq!(boxes(&compile_lambda(&[], body.clone())), 1);
+        let inner = let_(vec![("p", lit(1))], body);
+        assert_eq!(boxes(&compile_lambda(&[], vec![inner])), 1);
+    }
+
     /// One source gives one code, the boxes of a procedure's variables in
     /// one order (#1398).
     #[test]

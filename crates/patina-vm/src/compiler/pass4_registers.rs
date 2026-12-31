@@ -276,6 +276,12 @@ impl RegAlloc {
         }
         let assigned = vars.iter().chain(defines).filter(|n| boxed.contains(*n));
         bindings.boxed = assigned.filter_map(|name| self.lookup(name)).collect();
+        // A second box would hold the first, which a program could then read.
+        debug_assert!(
+            bindings.boxed.iter().collect::<HashSet<_>>().len() == bindings.boxed.len(),
+            "a register is boxed twice: {:?}",
+            bindings.boxed
+        );
         Ok(bindings)
     }
 }

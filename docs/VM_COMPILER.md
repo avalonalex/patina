@@ -311,7 +311,8 @@ pub struct ClosedLet {
   back to what it was. A register that holds a variable is therefore written
   once, where the variable is bound
 - An internal define is a local; `Define` inside a body is converted to
-  `WriteLocalCell`, or `SetLocal` (§7.4)
+  `WriteLocalCell`, or `SetLocal` (§7.4). A body that defines a name twice has
+  one local of it, with one box (#1580)
 
 ### 7.3 `let` in place (#1410)
 
