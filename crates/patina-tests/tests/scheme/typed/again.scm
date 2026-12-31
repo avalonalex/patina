@@ -1506,7 +1506,18 @@
       (define (g-86 n) 0)
       (define (p-86 n-86) (typed (believe n-86 Integer) (believe g-86 (-> (i : Natural) (r : Natural where (<= r i))))
                                  (: h-86 (-> Integer)) (define (h-86) (+ n-86 (g-86 1)))) (h-86))
-      (let next ((i 0)) (if (< i 40) (next (+ (p-86 i) 1)) i)))))
+      (let next ((i 0)) (if (< i 40) (next (+ (p-86 i) 1)) i))))
+  (gives 121                            ; if it is another one in each run, then one thing stands for all of them:
+    (begin                              ; else the last calls would take longer and longer, and no end would be in sight
+      (define (g-94 n) 0)
+      (define (p-94 m-94)
+        (typed (believe m-94 (n : Integer where (< 0 n))) (believe g-94 (-> Natural (r : Natural where (< r m-94))))
+               (define v-94 (make-vector m-94 1)) (: h-94 (-> Integer)) (define (h-94) (vector-ref v-94 (g-94 0)))) (h-94))
+      (let next ((i 1)) (if (< i 121) (next (+ i (p-94 i))) i))))
+  (says ("in (define g-94)"
+         "   code that was checked before relies on what this was: (: g-94 (-> Natural (r : Natural where (< r m-94)))) and it is never assigned"
+         "   give the new one another name")
+    (: g-94 (-> Natural Natural)) (define (g-94 n) n)))
 
 ;; The seventh round (#1314).
 (test-group "a macro of the form believes something of a variable that the form defines"        ; #1576

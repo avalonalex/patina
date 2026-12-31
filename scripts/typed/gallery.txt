@@ -2085,8 +2085,8 @@ in known.scm
 # two-types-that-look-the-same
 The m in the type is another variable in each run of p, and what the first run relied on is forgotten.
 in known.scm
-- (and (fits? (thing-type n) (thing-type k)) (fits? (thing-type k) (thing-type n))
-+ (and (equal? (show (thing-type k)) (show (thing-type n)))
+- (catch (lambda () (and (fits? (thing-type n) (thing-type k)) (fits? (thing-type k) (thing-type n))))
++ (catch (lambda () ((looks-like? k) n))
 (import (scheme base) (scheme write) (patina typed))
 (define (g n) 1)
 (define (p m)

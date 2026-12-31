@@ -115,6 +115,7 @@
 ;; the program runs: the macro means what has this name where it stands.  So that may be no variable that is
 ;; defined here, also further down, and none that comes from another form.
 (define believed-by-macros '())         ; ((name place uses) ...)
+(define believed-in-libraries '())      ; the same as `believed-behind`, for all that have been looked at
 (define (not-believed-and-defined! b)
   (define (known-as x env)              ; (name meaning ...) of what defines it where the macro stands, or one of `reserved`
     (or (any? (lambda (f) (assq x (frame-names f))) env)
@@ -122,7 +123,7 @@
   (let* ((x (first b)) (k (known-as (alias-name x) (alias-env x))))
     (parameterize ((place (second b)) (uses (third b)))
       (cond ((memq k reserved) (complain (cdr k)))
-            ((and k (not (memq (second k) believed-behind)))
+            ((and k (not (memq (second k) believed-behind)) (not (memq (second k) believed-in-libraries)))
              (complain (list (code x) "is defined twice") "a macro believes something of it, and this program defines it"))))))
 (define (mixed-up? xs)                  ; are two of these names written alike, but not the same?
   (and (any? alias? xs)
