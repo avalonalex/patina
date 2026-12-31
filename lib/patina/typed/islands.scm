@@ -72,13 +72,27 @@
 ;; code has been checked, and need not be looked at again.  All other forms are what they are.
 (define-syntax with-behind
   (syntax-rules (begin define define-values)
-    ((_ () form) form)
+    ((_ () form) (in-its-turn form))
     ((_ used (begin form ...)) (begin (with-behind used form) ...))
     ((_ used (define (name . formals) . body))
      (define name (from-behind used (lambda formals . body))))
     ((_ used (define name e)) (define name (from-behind used e)))
     ((_ used (define-values formals e)) (define-values formals (from-behind used e)))
     ((_ used form) form)))
+;; In Gauche a variable of a body can have a constant, or what another variable has, before its definition runs.
+;; Then somebody could use it, and it looks like another one that has the same value.
+(cond-expand
+  (gauche
+   (define (later thunk) (thunk))
+   (define-syntax in-its-turn
+     (syntax-rules (begin define define-values lambda)
+       ((_ (begin form ...)) (begin (in-its-turn form) ...))
+       ((_ (define (name . formals) . body)) (define (name . formals) . body))
+       ((_ (define name (lambda . x))) (define name (lambda . x)))
+       ((_ (define name e)) (define name (later (lambda () e))))
+       ((_ (define-values formals e)) (define-values formals (later (lambda () e))))
+       ((_ form) form))))
+  (else (define-syntax in-its-turn (syntax-rules () ((_ form) form)))))
 (define-syntax from-behind
   (syntax-rules ()
     ((_ (x ...) e) (if (guarded? x ...) (let ((x (behind x)) ...) e) e))))

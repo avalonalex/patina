@@ -83,6 +83,10 @@ expand.scm: is defined twice
     systems
 expand.scm: (complain (cdr k))
     gallery a-macro-believes-something-of-a-used-variable
+expand.scm: a macro that comes from a macro looks for
+    systems
+expand.scm: a macro of a library believes something of
+    gallery a-macro-believes-something-of-what-its-library-imports
 expand.scm: is defined twice #2
     gallery a-macro-believes-something-of-this-variable
 expand.scm: is a word of the language, and cannot be defined
@@ -157,6 +161,8 @@ expand.scm: is a macro, and not a type
     twice
 expand.scm: a macro has written this form, and
     gallery a-name-that-is-used-twice
+expand.scm: a macro has written this form, and #2
+    gallery a-literal-with-another-variable
 expand.scm: a macro has the type
     form
 expand.scm: a typed form defines
@@ -391,6 +397,8 @@ known.scm: a typed form gives this variable other values, so it does no
     gallery believed-and-assigned-elsewhere
 known.scm: and this could be that one:
     gallery a-belief-about-what-a-macro-made
+known.scm: a continuation can come back to a form that has defined
+    gallery the-old-test-comes-back
 known.scm: a continuation can come back to the form that has defined th
     gallery a-form-that-is-over-comes-back
 known.scm: this body defines it already, and it can do that only once

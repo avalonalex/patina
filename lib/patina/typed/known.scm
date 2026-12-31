@@ -144,10 +144,10 @@
                (cons (copy-of (cdr h) (list (car h)) (and d (if b (list #f (car b) (car h)) (list #f)))) (next (cdr l)))))
             (else (next (cdr l)))))))
 (define (earlier-with v) (from-earlier-runs (lambda (k value) (same-value? v value))))
-;; The forms that have been accepted and have not come to their end: (text uses names things x), where
-;; uses says how many times it is running, and names are those that mean something of standard Scheme
-;; until the form defines them.  x is a variable that a call gives a value, or #f if there is none or the
-;; form is careful with it, see `may-be-kept!`.  A form that is left by an error stays here.
+;; The forms that have been accepted and have not come to their end: (text names things x over?), once for
+;; each time that it runs.  names are those that mean something of standard Scheme until the form defines
+;; them.  x is a variable that a call gives a value, or #f if there is none or the form is careful with it,
+;; see `may-be-kept!`.  A form that is left by an error stays here, and see `remember!` for over?.
 (define running '())
 (define relied-on '())                  ; the names of standard Scheme that checked code has used
 
@@ -223,6 +223,9 @@
   (define records '())                  ; see `records-of`
   (define from-a-call #f)               ; a variable that a call gives a value, see `may-be-kept!`
   (define asked-before sources)
+  (define (asked-now? k)                ; by a type of this form, as the first one
+    (let ((s (source-of-rule (thing-rule k))))
+      (and s (let next ((l sources)) (and (pair? l) (not (eq? l asked-before)) (or (eq? s (cdar l)) (next (cdr l))))))))
   (define (relied-on? x)                ; in a body these are other variables
     (and (not exports)
          (any? (lambda (k) (and (eq? x (thing-name k)) (thing-relied? k) (not (eq? text (thing-text k))))) known)))
@@ -263,14 +266,15 @@
                       (set! new-here (if (runs-first? own) things '()))
                       (for-each may-be-kept! (filter own-continuation? kept))
                       (for-each may-be-defined! things)
-                      (for-each (lambda (r) (may-be-used! (append uses things) standard r text))
-                                running)))))
+                      (if (pair? come-back)
+                          (stays-good! (append uses (filter belief? things) (filter asked-now? known)) standard))
+                      (may-be-used! (append uses things) standard text)))))
             text)))
       (set! libraries '()) (set! two-in-one '()) (set! one-outside '())
       (set! runs-in-a-body? #f) (set! called-by-others? (lambda (x) #f))
       (set! kept-elsewhere '()) (set! in-a-procedure-itself? #f)
       (and (as-asked-before asked-before (lambda () fine?))
-           (let ((old (assq text running)))
+           (begin
              (for-each (lambda (new)
                          (for-each (lambda (k) (if (and (not (belief? new)) (not (belief? k))
                                                         (is-variable-of? k new))
@@ -292,9 +296,7 @@
                                    (filter (lambda (k) (not (eq? text (thing-text k)))) known))))
              (set! relied-on
                    (append (filter (lambda (x) (not (memq x relied-on))) standard) relied-on))
-             (set! running (cons (list text (+ 1 (if old (second old) 0)) replaced things
-                                       (or from-a-call (and old (list-ref old 4))))
-                                 (filter (lambda (r) (not (eq? r old))) running)))
+             (if (pair? things) (set! running (cons (list text replaced things from-a-call #f) running)))
              ;; a continuation that this form keeps can come back into all that are running, and into this one
              (if (any? own-continuation? kept) (for-each (lambda (r) (can-come-back! (car r))) running))
              (if (in-a-procedure? kept) (can-come-back! text))
@@ -389,6 +391,10 @@
 ;; gets here.
 (define (remember! this-run names)      ; this-run: from `accepted`
   (define things (first this-run))
+  ;; The macro sees no definition that another macro writes.  If one is the last thing in the form,
+  ;; then it comes after this, and what it runs can have others checked.  So this form has no end.  But of
+  ;; those that have none, the last run of a form is enough: what macros define has only its name.
+  (define no-end? (any? (lambda (k) (and (thing-late? k) (not (thing-thunk k)))) things))
   (something-new!)
   (if (not (any? thing-door things)) (remember-records! this-run names))
   (for-each (lambda (k)
@@ -398,24 +404,22 @@
                       ((and (belief? k) (thing-thunk k)) (now-has! k (values-now (thing-thunk k))))))
               (if (not (memq k known)) (keep-for-use! k)))      ; it has run again before it came to its end
             things)
-  ;; The macro sees no definition that another macro writes.  If one is the last thing in the form,
-  ;; then it comes after this, and what it runs can have others checked.  So this form has no end.
-  (if (and (pair? things) (not (any? (lambda (k) (and (thing-late? k) (not (thing-thunk k)))) things)))
+  (if (pair? things)
       (set! running
             (append-map (lambda (r)
-                          (cond ((not (eq? (car r) (thing-text (car things)))) (list r))
-                                ((= 1 (second r)) '())
-                                (else (list (cons (car r) (cons (- (second r) 1) (cddr r)))))))
+                          (cond ((eq? things (third r)) (if no-end? (list (append (first-ones r 4) '(#t))) '()))
+                                ((and no-end? (list-ref r 4) (eq? (car r) (thing-text (car things)))) '())
+                                (else (list r))))
                         running))))
 ;; This form keeps a continuation, k is (call/cc . in-a-procedure?), and other forms are running.  They were
 ;; checked before anybody knew that, and k can go back into them, see kept.scm: what a call has given a
 ;; variable is not all that it gets.  So this one has to wait.
 (define (may-be-kept! k)
-  (define r (any? (lambda (r) (and (list-ref r 4) r)) running))
-  (if r
+  (define x (any? fourth running))
+  (if x
       (parameterize ((place (car k)))
-        (complain (list "a typed form that has not come to its end defines" (code (list-ref r 4)) "after a call, and this"
-                        "continuation can come back there: then" (code (list-ref r 4)) "gets another value")
+        (complain (list "a typed form that has not come to its end defines" (code x) "after a call, and this"
+                        "continuation can come back there: then" (code x) "gets another value")
                   "let this form run before that one begins"
                   "perhaps that one is over, and I cannot see it: an error has stopped it, or a macro in it defines something"))))
 (define (own-continuation? k) (not (eq? 'elsewhere (car k))))
@@ -440,6 +444,18 @@
       (call-with-current-continuation
        (lambda (k) (with-exception-handler (lambda (x) (k '())) (lambda () (list (thunk))))))
       '()))
+;; The same for many.  A continuation can be as long as the program is deep, so here is one for all.
+(define (all-now thunks)
+  (define left thunks)
+  (define out '())
+  (define again #f)
+  (define (note! l) (set! out (cons l out)))
+  (define (look!)
+    (if (pair? left)
+        (let ((thunk (car left))) (set! left (cdr left)) (note! (if thunk (list (thunk)) '())) (look!))))
+  (call-with-current-continuation (lambda (k) (set! again k)))
+  (with-exception-handler (lambda (x) (note! '()) (again #f)) look!)
+  (reverse out))
 (define (works? thunk) (equal? '(#t) (values-now thunk)))        ; see standard.scm
 (define (same-value? a b)               ; in Gauche +nan.0 is not even the same as itself
   (or (eqv? a b) (and (real? a) (real? b) (not (= a a)) (not (= b b)))))
@@ -554,15 +570,14 @@
                  (or (was-read? k)
                      (and (null? (thing-value k)) (not (has-a-value? k new))
                           (equal? (show (thing-type k)) (show (thing-type new)))))))))
-;; In a body most systems say of a variable without a value that it holds what (if #f #f) gives, and
-;; chibi has another object for it.
+;; What a variable of a body holds before it has a value: in most systems what (if #f #f) gives, and in chibi
+;; another object.
 (define seems-empty
-  (cons (if #f #f)
-        (let ()
-          (define (get) x)
-          (define now (values-now get))
-          (define x (list now))
-          now)))
+  (let ()
+    (define (get) x)
+    (define now (values-now get))
+    (define x (list now))
+    now))
 (define (has-a-value? k new)
   (let ((now (if (has-it-early? new) '() (values-now (thing-thunk new)))))
     (if (null? now)
@@ -603,12 +618,12 @@
          (complain-about new "this body defines it already, and it can do that only once"
                          "give one of them another name"))))
 ;; Something is there already, although this body runs its definition for the first time.  Is it k, from another
-;; form?  In chibi it can also be an argument with this name, and a number can be in both.
+;; form?  In chibi it can also be an argument with this name, and then a number can be in both.
 (define (was-it? k new)
   (define v (value-of-now new))
   (define (has-it?) (and (pair? (thing-value k)) (same-value? (car (thing-value k)) v)))
   (and (eq? (thing-name k) (thing-name new)) (not (memq (thing-kind k) '(type macro)))
-       (cond-expand (chibi (and (has-it?) (not (simple? v)))) (else (or (assigned? k) (has-it?))))))
+       (if (memq (thing-name new) arguments-here) (and (has-it?) (not (simple? v))) (or (assigned? k) (has-it?)))))
 (define (value-of-now k) (car (values-now (thing-thunk k))))
 ;; To believe something of a variable is to believe that it stays what it is.
 (define (not-assigned-elsewhere! b)
@@ -627,21 +642,59 @@
 (define (standard-until-now? x) (or (standard-here? x) (and empty-at-first? (memq x empty))))
 ;; While one form runs, it can call something that has this one checked.  And this one cannot rely on
 ;; what the first one will change when it goes on.
-(define (may-be-used! uses standard form text)  ; form: from `running`
-  (define (not-while-it-runs! new)
-    (parameterize ((place text))
-      (complain (list "a typed form that has not come to its end defines" (code (thing-name new))
-                      "in another way, and this one would rely on what it was")
-                "if that one was stopped by an error, take another name here")))
-  (if (not (eq? text (car form)))
-      (for-each (lambda (new)
-                  (if (and (not (belief? new))
-                           (or (and (memq (thing-name new) standard) (memq (thing-name new) (third form)))
-                               ;; and also if it is as good, but not there yet: it can need more
-                               (any? (lambda (k) (or (relies-on? k new) (and (thing-late? new) (in-use? k new))))
-                                     uses)))
-                      (not-while-it-runs! new)))
-                (list-ref form 3))))
+(define (may-be-used! uses standard text)
+  (define all (map cons uses (all-now (map thing-thunk uses))))
+  (define news                          ; ((new standard? (k . value) ...) ...): the k have its name
+    (append-map
+     (lambda (r)
+       (define (row new)
+         (define x (thing-name new))
+         (cons new (cons (and (memq x standard) (memq x (second r)))
+                         (filter (lambda (k) (eq? x (thing-name (car k)))) all))))
+       (if (eq? text (first r)) '()
+           (filter (lambda (l) (or (second l) (pair? (cddr l))))
+                   (map row (filter (lambda (k) (not (belief? k))) (third r))))))
+     running))
+  ;; In a deep recursion there are many, and most of them are other variables: they have other values.
+  (define (others? a b) (and (pair? a) (pair? b) (not (same-value? (car a) (car b)))))
+  (for-each
+   (lambda (l now)
+     (define new (car l))
+     (if (or (second l)
+             ;; and also if it is as good, but not there yet: it can need more
+             (any? (lambda (k) (and (not (others? now (cdr k)))
+                                    (or (relies-on? (car k) new) (and (thing-late? new) (in-use? (car k) new)))))
+                   (cddr l)))
+         (parameterize ((place text))
+           (complain (list "a typed form that has not come to its end defines" (code (thing-name new))
+                           "in another way, and this one would rely on what it was")
+                     "if that one was stopped by an error, take another name here"))))
+   news (all-now (map (lambda (l) (thing-thunk (car l))) news))))
+;; A form relies on these things and on these names of standard Scheme, or a type in it asks for the test.  If a
+;; continuation can come back to a form that has defined the same variable before, then that is there again, and
+;; has to be good for this one too.
+(define (stays-good! uses standard)
+  (define those (filter (lambda (k) (and (comes-back? k) (not (belief? k)))) known))
+  (define (another-one? k u)
+    (let ((now (values-now (thing-thunk u))))
+      (not (and (pair? now) (pair? (thing-value k)) (same-value? (car now) (car (thing-value k)))))))
+  (define (worse? u)
+    (any? (lambda (k)
+            (and (not (eq? (thing-text k) (thing-text u))) (same-variable? k (thing-name u) (thing-thunk u))
+                 (another-one? k u) (not (good-for? u k)) (thing-name u)))
+          those))
+  ;; If it still has what its form gave it, then it is a variable of a body: this one has that of the standard.
+  (define (hides-it? k)
+    (let ((now (values-now (thing-thunk k))))
+      (and (memq (thing-name k) standard)
+           (not (and (pair? now) (pair? (thing-value k)) (same-value? (car now) (car (thing-value k)))))
+           (thing-name k))))
+  (let ((x (or (any? worse? uses) (any? hides-it? those))))
+    (if x
+        (parameterize ((place (list 'use x)))
+          (complain (list "a continuation can come back to a form that has defined" (code x) "in another way,"
+                          "and then it is again what it was there")
+                    "give the new one another name")))))
 (define (complain-about new . lines)
   (parameterize ((place (list (if (eq? 'macro (thing-kind new)) 'define-syntax 'define)
                               (thing-name new))))
@@ -675,24 +728,29 @@
              (cond ((and (pair? a) (pair? b)) (same-value? (car a) (car b)))
                    ((pair? b) (and empty-at-first? (not (or (pair? (thing-value k)) (eq? 'inside (thing-value k))))))
                    (else (null? a)))))))
-;; Is k the variable that this form defines as new?  In Gauche a variable of a body can hold its value before
-;; the definition has run: with (define k n) it is only another name for n, and with (define k (* 2 3)) it is 6
-;; from the start.  So there it can look like the k of another procedure, or like that of the last call.  But
-;; when its form runs for the first time in this body, it is new.  Once the form runs, that is no answer any more:
-;; then it can have been used, and if a continuation gives n another value, k has that at once.
+;; Is k the variable that this form defines as new?  In Gauche a procedure of a body can be there before its
+;; definition has run, and if it needs nothing of the body, then it is the same one in each call.  So there it can
+;; look like the k of another call.  But when its form runs for the first time in this body, it is new, and if it
+;; is empty, then it is no k that has a value.  Once the form runs, that is no answer any more.  And of what a
+;; macro defines nobody can see whether it is empty.
 (define (is-variable-of? k new)
   (and (same-variable? k (thing-name new) (thing-thunk new))
-       (not (and (has-it-early? new) (thing-thunk k) (not (null? (thing-value k)))))))
+       (not (and empty-at-first? (memq new new-here) (thing-thunk k) (thing-thunk new)
+                 (if (holds-something? new) (not (or (belief? k) (null? (thing-value k))))
+                     (not-empty? k))))))
 (define new-here '())                   ; what this form defines, if it runs for the first time in a body
+(define arguments-here '())             ; and in chibi the names of the arguments there
 (define (has-it-early? new) (and empty-at-first? (holds-something? new)))
-(define (holds-something? new)
-  (and (memq new new-here)
-       (let ((now (values-now (thing-thunk new)))) (and (pair? now) (not (memv (car now) seems-empty))))))
+(define (holds-something? new) (and (memq new new-here) (not-empty? new)))
+(define (not-empty? k)
+  (let ((now (values-now (thing-thunk k)))) (and (pair? now) (not (memv (car now) seems-empty)))))
 ;; own: a thunk for a variable that `typed` itself defines there, see marks.sld, or #f.  It has a list when the
 ;; form has been accepted.  Before that nobody can say what it is at the top of a program, and in a body it is
 ;; undefined.
 (define (runs-first? own)
-  (let ((now (values-now own))) (and (pair? now) (not (pair? (car now))))))
+  (let ((now (values-now own)))
+    (set! arguments-here (if (and (pair? now) (vector? (car now))) (vector->list (car now)) '()))
+    (and (pair? now) (not (pair? (car now))))))
 ;; The form with this text uses the thing k as x.  From now on x has to stay what it is.  It can be
 ;; another variable than the one that was defined, after an import for example, and later the two can
 ;; have different values.  So it is a thing of its own.  (Types are gone when a program runs.)

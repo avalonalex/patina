@@ -63,6 +63,61 @@
                       (define end 7) (: at-the-end (-> Integer)) (define (at-the-end) 1))))
     (let ((once (cdr (run form)))) (list once (cdr (run form))))))
 
+;; Something was defined again, and that was as good as before.  But then a form relies on more than a type, and a
+;; continuation can still bring the old one back (#1586).
+(define (once-more? x answer)
+  (if (equal? (car answer) "typed: this program is refused, and was not run")
+      (says? (string-append "a continuation can come back to a form that has defined " x
+                            " in another way, and then it is again what it was there")
+             answer)
+      answer))
+(run '(typed (believe go (-> (U Integer String))) (: called-20 Any) (define called-20 (go))
+             (: ok-20? (-> Integer Boolean)) (define (ok-20? n) (< n 10))
+             (: small-20? (-> Integer Boolean)) (define (small-20? n) (< n 10))
+             (: size-20 (-> String Integer)) (define (size-20 s) (string-length s))))
+(test-equal "the new ones are as good" ""
+  (cdr (run '(typed (: ok-20? (-> Integer Boolean)) (define (ok-20? n) (< n 3))
+                    (: small-20? (-> Integer Boolean)) (define (small-20? n) (< n 3))
+                    (: size-20 (-> String Integer)) (define (size-20 s) 1)))))
+(test-equal "what the test does is needed" #t
+  (once-more? "ok-20?"
+    (run '(typed (use ok-20?) (define v-20 (make-vector 3 0))
+                 (: at-20 (-> Natural Integer)) (define (at-20 n) (if (ok-20? n) (vector-ref v-20 n) 0))))))
+(run '(typed (use small-20?) (: fits-20? (-> Integer Boolean)) (define (fits-20? n) (small-20? n))
+             (: pick-20 (-> (n : Integer where (fits-20? n)) Integer)) (define (pick-20 n) n)))
+(test-equal "a type asks for a test, and that one calls it" #t
+  (once-more? "small-20?"
+    (run '(typed (use small-20?) (: fits-20? (-> Integer Boolean)) (define (fits-20? n) (small-20? n))
+                 (: pick-20 (-> (n : Integer where (fits-20? n)) Integer)) (define (pick-20 n) n)))))
+(test-equal "it is only believed, and it is more than it was" #t
+  (once-more? "size-20"
+    (run '(begin (define (size-20 x) 1)
+                 (typed (believe size-20 (-> Any Integer)) (: get-20 (-> Integer)) (define (get-20) (size-20 5)))))))
+(test-equal "only the type is needed" '(2 . "")
+  (run '(begin (typed (: size-20 (-> String Integer)) (define (size-20 s) 2))
+               (typed (use size-20) (: got-20 (-> Integer)) (define (got-20) (size-20 "a")))
+               (got-20))))
+;; A procedure in a body has its own variables, and what a continuation gives them again is nobody else's.
+(test-equal "a name of standard Scheme, in a body" '("s5" . "")
+  (let ((answer (run '(begin (define (p-22)
+                               (define (in-22)
+                                 (typed (: keep-22 Any) (define keep-22 (call/cc (lambda (k) k)))
+                                        (: exact-integer-sqrt (-> Integer String)) (define (exact-integer-sqrt n) "s"))
+                                 (exact-integer-sqrt 1))
+                               (in-22))
+                             (define one-22 (p-22))
+                             (typed (: h-22 (-> Integer)) (define (h-22) (let-values (((a b) (exact-integer-sqrt 17))) (+ a b))))
+                             (string-append one-22 (number->string (h-22)))))))
+    answer))
+;; And a name of standard Scheme.  chibi and Gauche do not take such a one for that of the standard any more.
+(run '(typed (believe go (-> (U Integer String))) (: called-21 Any) (define called-21 (go))
+             (: square (-> Integer String)) (define (square n) "s")))
+(test-equal "a name of standard Scheme" #t
+  (let ((answer (run '(begin (import (only (scheme base) square))
+                             (typed (: h-21 (-> Integer)) (define (h-21) (+ 1 (square 2))))))))
+    (cond-expand ((or chibi gauche) (equal? "typed: this program is refused, and was not run" (car answer)))
+                 (else (once-more? "square" answer)))))
+
 ;; What a procedure gives that keeps a continuation (#1490).
 (test-equal "it is accepted" ""
   (cdr (run '(typed (: back-15 (-> Any Any)) (define back-15 (lambda (v) 0))

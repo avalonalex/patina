@@ -1047,8 +1047,8 @@ in steady.scm
 # while-it-still-runs
 A form that has not come to its end defines something again, and what is checked meanwhile relies on the old one.
 in known.scm
-- (if (not (eq? text (car form)))
-+ (if #f
+- (if (eq? text (first r)) '()
++ (if #t '()
 (import (scheme base) (scheme eval) (scheme repl) (patina typed))
 (define here (interaction-environment))
 (define (hook)
@@ -1913,8 +1913,8 @@ in constants.scm
 # two-tests-without-a-number
 What a test answers can be a fact, with the number of the test in it. Two tests that no type asks for have no number, and are taken for one.
 in steady.scm
-- (let ((s (if d (source-of-item (definition-item d)) (source-of-rule rule))))
-+ (let ((s (cond ((not meaning-of) #f) (d (source-of-item (definition-item d))) (else (source-of-rule rule)))))
+- (if s (and (source-asked? s) (not (first (judge s)))
++ (if s (and (or (not d) (source-asked? s)) (not (first (judge s)))
 (import (scheme base) (scheme write) (patina typed))
 (typed (: small? (-> Integer Boolean)) (define (small? n) (< n 3))
   (: tiny? (-> Integer Boolean)) (define (tiny? n) (< n 1)))
@@ -2045,8 +2045,8 @@ in known.scm
 # one-run-inside-of-another-one
 A form runs twice, one run inside of the other.  The inner one comes to its end, and the outer one still runs.
 in known.scm
-- (else (list (cons (car r) (cons (- (second r) 1) (cddr r)))))))
-+ (else '())))
+- (cond ((eq? things (third r)) (if no-end?
++ (cond ((eq? (car r) (thing-text (car things))) (if no-end?
 (import (scheme base) (scheme write) (patina typed))
 (define back #f) (define old #f)
 (define (call-old) (if old (old) 0))
@@ -2228,3 +2228,130 @@ in forms.scm
  (: pick (-> Boolean Integer))
  (define (pick b) ((trust (if b f (lambda (x) 1)) (-> Any Integer)) "a"))
  (display (pick #t)))
+
+# the-outer-run-is-forgotten
+The form in p runs inside of itself, and what the outer run will define is forgotten. So peek believes something of an f that will be another one.
+in known.scm
+- (cons (list text replaced things from-a-call #f) running)
++ (cons (list text replaced things from-a-call #f) (filter (lambda (r) (not (eq? text (car r)))) running))
+(import (scheme base) (scheme write) (patina typed))
+(define (p g go)
+  (define (peek) (typed (believe f (-> Integer Integer)) (: h (-> Integer)) (define (h) (+ 1 (f 1)))) h)
+  (typed (use g) (believe peek (-> Any)) (believe go (-> (-> Any) Any)) (define went (go peek)) (define f g))
+  (if (procedure? went) (went) 0))
+(typed (: num (-> Integer Integer)) (define (num n) n) (: str (-> Integer String)) (define (str n) "s"))
+(write (p str (lambda (peek) (p num (lambda (peek) 0)) (peek))))
+
+# the-old-test-comes-back
+The second ok? is as good as the first, by its type. But at looks at what it does, and then the continuation brings the first one back.
+in known.scm
+- (any? worse? uses)
++ #f
+(import (scheme base) (scheme write) (patina typed))
+(typed
+  (: back (U #f (-> Any Nothing))) (define back #f)
+  (: again (-> Any)) (define (again) (let ((k back)) (set! back #f) (if k (k 0) 0)))
+  (: start Any) (define start (call/cc (lambda (k) (set! back k) 0)))
+  (: ok? (-> Natural Boolean)) (define (ok? n) (< n 10)))
+(typed (: ok? (-> Natural Boolean)) (define (ok? n) (< n 3)))
+(typed (use ok?) (define v (make-vector 3 0))
+  (: at (-> Natural Integer)) (define (at n) (if (ok? n) (vector-ref v n) 0)))
+(write (at 5))
+(typed (use again) (again))
+(write (at 5))
+
+# the-old-test-of-a-test-comes-back
+The same, but the form asks for fits?, and this calls the one that comes back.
+in known.scm
+- (filter asked-now? known)
++ '()
+(import (scheme base) (scheme write) (patina typed))
+(typed
+  (: back (U #f (-> Any Nothing))) (define back #f)
+  (: again (-> Any)) (define (again) (let ((k back)) (set! back #f) (if k (k 0) 0)))
+  (: start Any) (define start (call/cc (lambda (k) (set! back k) 0)))
+  (: small? (-> Integer Boolean)) (define (small? n) (< n 3)))
+(typed (: small? (-> Integer Boolean)) (define (small? n) (< n 10)))
+(typed (use small?) (: fits? (-> Integer Boolean)) (define (fits? n) (small? n)))
+(typed (use fits?)
+  (: pick (-> (n : Integer where (fits? n)) Integer)) (define (pick n) (if (fits? n) 1 (+ 1 (car '()))))
+  (: five (U #f (n : Integer where (fits? n)))) (define five (if (fits? 5) 5 #f))
+  (: go (-> Integer)) (define (go) (if five (pick five) 0)))
+(write (go))
+(typed (use again) (again))
+(write (go))
+
+# what-was-believed-comes-back
+Untyped code defines size again, and what is believed of that one is right, until the continuation brings the old one back.
+in known.scm
+- (append uses (filter belief? things) (filter
++ (append uses (filter
+(import (scheme base) (scheme write) (patina typed))
+(typed
+  (: back (U #f (-> Any Nothing))) (define back #f)
+  (: again (-> Any)) (define (again) (let ((k back)) (set! back #f) (if k (k 0) 0)))
+  (: start Any) (define start (call/cc (lambda (k) (set! back k) 0)))
+  (: size (-> String Integer)) (define (size s) (string-length s)))
+(define (size x) 1)
+(typed (believe size (-> Any Integer)) (: get (-> Integer)) (define (get) (size 5)))
+(write (get))
+(typed (use again) (again))
+(write (get))
+
+# another-square-comes-back
+Now square is the one of standard Scheme again. But a continuation can come back to the form that has defined another one.
+in known.scm
+- (any? hides-it? those)
++ #f
+(import (scheme base) (scheme write) (patina typed))
+(typed
+  (: back (U #f (-> Any Nothing))) (define back #f)
+  (: again (-> Any)) (define (again) (let ((k back)) (set! back #f) (if k (k 0) 0)))
+  (: start Any) (define start (call/cc (lambda (k) (set! back k) 0)))
+  (: square (-> Integer String)) (define (square n) "s"))
+(import (only (scheme base) square))
+(typed (: h (-> Integer)) (define (h) (+ 1 (square 2))))
+(write (h))
+(typed (use again) (again))
+(write (h))
+
+# a-literal-with-another-variable
+The n for which is looks comes from the template, and the n that it gets from whoever uses m.
+in expand.scm
+- (memq (spelled x) two-in-one) (not (memq (spelled x) one-outside)))
++ #f)
+(import (scheme base) (scheme write) (patina typed))
+(define-syntax m
+  (syntax-rules ()
+    ((_ g e) (typed (define-syntax is (syntax-rules (n) ((_ n) 1) ((_ x) "a")))
+                    (: g (-> Integer)) (define (g) (+ 1 (is e)))))))
+(let ((n 1)) (m g n) (write (g)))
+
+# a-macro-believes-something-of-what-its-library-imports
+The checker knows from the library (ra a) that f gives a number. And a macro of (rb b) says that it gives a string.
+in expand.scm
+- ((and (not k) (imported-there? (alias-name x) (alias-env x)))
++ ((and #f (not k))
+== ra/a.sld
+(define-library (ra a) (import (scheme base) (patina typed notation)) (export f)
+ (begin (: f (-> Integer Integer)) (define (f n) n)))
+== rb/b.sld
+(define-library (rb b) (import (scheme base) (ra a) (patina typed notation)) (export m)
+ (begin
+  (define-syntax m (syntax-rules () ((_ h) (begin (believe f (-> Integer String))
+   (: h (-> Integer)) (define (h) (string-length (f 1)))))))))
+== b.scm
+(import (scheme base) (scheme write) (rb b) (patina typed notation))
+(m h)
+(display (h))
+
+# a-trust-hides-what-the-form-needs
+What the trust says of g is true. But nobody notes that f needs g, and g is defined again.
+in forms.scm
+- (let* ((r (look x sc #f))
++ (let* ((r (if (and (symbol? x) (not (lookup x sc))) (value 'any) (look x sc #f)))
+(import (scheme base) (scheme write) (patina typed))
+(typed (: g (-> Any Integer)) (define (g x) 1))
+(typed (: f (-> Integer)) (define (f) ((trust g (-> Any Integer)) "a")))
+(typed (: g (-> Integer Integer)) (define (g n) (+ n 1)))
+(typed (use f) (write (f)))
