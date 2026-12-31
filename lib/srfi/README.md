@@ -66,6 +66,7 @@ to a recorded hash (below).
 | 165 | The Environment Monad | the SRFI (Marc Nieper-Wißkirchen) | MIT | yes |
 | 188 | Splicing binding constructs for syntactic keywords | Patina | MIT | |
 | 231 | Intervals and Generalized Arrays | chibi-scheme (Alex Shinn) | BSD 3-Clause | yes |
+| 254 | Ephemerons and Guardians: `(srfi 254 ephemerons-and-guardians ephemerons)` alone, so far | Patina, over SRFI 124 | MIT | |
 
 [LICENSE](./LICENSE) is the text of the MIT License. The text of BSD 3-Clause,
 and of what other notices ask to travel with the code, is in

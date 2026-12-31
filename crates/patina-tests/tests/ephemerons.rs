@@ -1,4 +1,4 @@
-//! SRFI 124 ephemerons, across both backends.
+//! SRFI 124 and SRFI 254 ephemerons, across both backends.
 //!
 //! An ephemeron is not a weak pair: its datum is kept alive only while its
 //! *key* is reachable by some other path, so a datum that refers back to its
@@ -374,6 +374,101 @@ fn the_accessors_reject_a_non_ephemeron() {
     ] {
         assert_program_eval_error(&format!("(import (scheme base) (scheme ephemeron)) {expr}"));
     }
+}
+
+// ─── SRFI 254's names (#1028) ────────────────────────────────────────────────
+
+/// SRFI 254's library of ephemerons, by its R7RS name, and `(gc)`.
+const SRFI_254: &str = "(import (scheme base) (patina debug)
+         (srfi 254 ephemerons-and-guardians ephemerons))";
+
+/// The SRFI's own tests of ephemerons, of its `tests.sps`, and its text on
+/// `ephemeron-ref`: the value where the key is the one, by `eq?`, and
+/// otherwise the default, which is `#f` where none is given.
+#[test]
+fn srfi_254s_ref_answers_for_its_own_key_alone() {
+    assert_program_eval_to(
+        &format!(
+            "{SRFI_254}
+             (define k1 (vector #f))
+             (define e1 (make-ephemeron k1 'foo))
+             (list (ephemeron-ref e1 k1) (ephemeron-ref e1 k1 'bar)
+                   (ephemeron-ref e1 (vector #f) 'bar) (ephemeron-ref e1 (vector #f))
+                   (ephemeron-value e1) (eq? (ephemeron-key e1) k1) (ephemeron-broken? e1))"
+        ),
+        "(foo foo bar #f foo #t #f)",
+    );
+}
+
+/// A broken ephemeron has `#f` for its value, and answers `ephemeron-ref`'s
+/// default for every key, `#f` too, which is what its key field now reads. One
+/// that was made with `#f` for a key is not broken, and answers for it.
+#[test]
+fn srfi_254s_broken_ephemeron_answers_the_default() {
+    assert_program_eval_to(
+        &format!(
+            "{SRFI_254}
+             (define e (let ((k (list 'key))) (make-ephemeron k (vector k))))
+             (define f (make-ephemeron #f 'kept))
+             (gc)
+             (list (ephemeron? e) (ephemeron-broken? e) (ephemeron-key e) (ephemeron-value e)
+                   (ephemeron-ref e #f 'gone) (ephemeron-ref e 'key 'gone) (ephemeron-ref e #f)
+                   (ephemeron-broken? f) (ephemeron-ref f #f 'gone))"
+        ),
+        "(#t #t #f #f gone gone #f #f kept)",
+    );
+}
+
+/// `ephemeron-ref` keeps its key alive, so a program that asks with the key
+/// needs no `reference-barrier`: a collection before the call, or at any safe
+/// point, leaves the ephemeron whole though the argument is the only other
+/// path to the key. (That the library has a barrier of its own cannot be seen
+/// here: on both backends no collection runs between its reads.)
+#[test]
+fn srfi_254s_ref_keeps_its_key_alive() {
+    let program = format!(
+        "{SRFI_254}
+         (define (ask)
+           (let* ((k (list 'key)) (e (make-ephemeron k (vector 'value))))
+             (gc)
+             (ephemeron-ref e k 'gone)))
+         (list (ask) (ask))"
+    );
+    assert_program_eval_to(&program, "(#(value) #(value))");
+    assert_eq!(eval_program_vm_zeal(&program), "(#(value) #(value))");
+    assert_eq!(
+        eval_program_tree_walker_zeal(&program),
+        "(#(value) #(value))"
+    );
+}
+
+/// The names that SRFI 124 has too are its bindings, so that a program can
+/// import both, and an ephemeron of one is an ephemeron of the other.
+#[test]
+fn srfi_254_and_srfi_124_share_their_ephemerons() {
+    assert_program_eval_to(
+        "(import (scheme base) (srfi 124) (srfi 254 ephemerons-and-guardians ephemerons))
+         (define k (list 'k))
+         (define e (make-ephemeron k 'v))
+         (reference-barrier k)
+         (list (ephemeron? e) (ephemeron-datum e) (ephemeron-value e) (ephemeron-ref e k))",
+        "(#t v v v)",
+    );
+}
+
+#[test]
+fn srfi_254s_accessors_reject_a_non_ephemeron() {
+    assert_program_eval_to(
+        &format!(
+            "{SRFI_254}
+             (define e (make-ephemeron 1 2))
+             (define-syntax try
+               (syntax-rules () ((_ call ...) (list (guard (x (#t 'refused)) call) ...))))
+             (try (ephemeron-value e) (ephemeron-value 5) (ephemeron-ref 5 5)
+                  (ephemeron-ref '(k . v) 'k 'default) (ephemeron-ref e) (ephemeron-ref e 1 2 3))"
+        ),
+        "(2 refused refused refused refused refused)",
+    );
 }
 
 // ─── `(gc)` collects at its call (#639) ──────────────────────────────────────

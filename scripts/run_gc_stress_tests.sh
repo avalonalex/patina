@@ -109,7 +109,7 @@ TARGETS=(
     "callability 3 5063 0 13"
     "control_flow_matrix 3 14092 0 3"
     "cps_features 3 9125 2 3"
-    "ephemerons 3 29975 494 39"
+    "ephemerons 3 31449 1018 44"
     "escape_from_primitive 3 63655 106 39"
     "finished_forms_release_code 3 8812 15 12"
     "gc_tree_walker 101 313342 246927 51"

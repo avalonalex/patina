@@ -723,6 +723,10 @@ const NO_SUITE: &[(&str, &str)] = &[
         "the SRFI ships implementations but no tests, and chibi's (srfi 124) has none either; Larceny's `ephemeron` suite is the only upstream one and is a lane, not a cargo test. crates/patina-tests/tests/ephemerons.rs pins the behaviour on both backends, forcing collection directly rather than by allocating 100 million pairs",
     ),
     (
+        "srfi 254 ephemerons-and-guardians ephemerons",
+        "over (srfi 124), with one procedure of its own. The SRFI's tests.sps is an R6RS program over guardians that Patina does not have; its three assertions about ephemerons are in crates/patina-tests/tests/ephemerons.rs",
+    ),
+    (
         "srfi 135 kernel8",
         "SRFI 135's text representation, not a library anyone imports: `(srfi 135)` selects it and upstream ships no suite for it separately. `srfi/135/test.sld` exercises it through the whole of `(srfi 135)`, 1071 assertions",
     ),

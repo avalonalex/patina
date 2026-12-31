@@ -88,6 +88,12 @@ to edition members plus selected exceptions.
   every SRFI already ships, or a requirement to implement all of them immediately. Runtime and
   FFI requirements can still defer an eligible library. Record the version of any draft implemented.
 
+**A library that a SRFI names only in R6RS's way**, as `(srfi :254 ephemerons-and-guardians ephemerons)`,
+has the same name here without the colon: `(srfi 254 ephemerons-and-guardians ephemerons)`. R6RS needs the
+colon, since it allows no number as a part of a library's name, and R7RS SRFIs leave it out, as
+`(srfi 146 hash)` does. A SRFI that is bundled in part has the libraries that are whole, and not the
+one that stands for all of it (#1028).
+
 Patina's own public extensions and internal support libraries remain part of Patina. Other
 third-party libraries are obtained separately; see the
 [acquisition workflow](../PRD/future/PACKAGE_MANAGER_DESIGN.md) delivered by
