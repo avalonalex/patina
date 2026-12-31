@@ -40,4 +40,52 @@
   (test-equal "and that is the reason" #t
     (says? "x gets other values, and only the form that defines it sees when" answer)))
 
+;; Now a continuation can come back into each form that calls something, also when the form has come to its end, and
+;; then all that it has defined after that call is there again (#1574).
+(run '(typed (believe go (-> (U Integer String))) (: before (-> Integer)) (define (before) 1)
+             (: called Any) (define called (go)) (define z "abc") (: f (-> Integer Integer)) (define (f n) n)
+             (: count Integer) (define count (begin (go) 1))))
+(define (no-new-one? answer)
+  (if (equal? (car answer) "typed: this program is refused, and was not run")
+      (says? "a continuation can come back to the form that has defined this before, and then it is again what it was there"
+             answer)
+      answer))
+(test-equal "a constant that stands behind it" #t
+  (no-new-one? (run '(typed (define z (list 1 2)) (: g (-> Integer)) (define (g) (length z))))))
+(test-equal "a procedure that takes less" #t
+  (no-new-one? (run '(typed (: f (-> Any Integer)) (define (f x) 1)))))
+(test-equal "a variable that gets a number again" #t
+  (no-new-one? (run '(typed (: count String) (define count "abc")))))
+(test-equal "a procedure that is as good, both ways" "" (cdr (run '(typed (: f (-> Integer Integer)) (define (f n) (+ n 1))))))
+(test-equal "and one that stands before it" "" (cdr (run '(typed (: before (-> String)) (define (before) "a")))))
+(test-equal "the same text once more" '("" "")
+  (let ((form '(typed (believe go (-> (U Integer String))) (: last Any) (define last (go))
+                      (define end 7) (: at-the-end (-> Integer)) (define (at-the-end) 1))))
+    (let ((once (cdr (run form)))) (list once (cdr (run form))))))
+
+;; What a procedure gives that keeps a continuation (#1490).
+(test-equal "it is accepted" ""
+  (cdr (run '(typed (: back-15 (-> Any Any)) (define back-15 (lambda (v) 0))
+                    (: go-15 (-> Any Any)) (define (go-15 v) (back-15 v))
+                    (: ask-15 (-> Any)) (define (ask-15) (call/cc (lambda (k) (set! back-15 (lambda (v) (k v))) 0)))))))
+(test-equal "without a type line" #t
+  (says? "a continuation can come back to a place before this, and then y-15 gets another value: needs a type line, such as (: y-15 ...)"
+         (run '(typed (use ask-15) (define y-15 (ask-15))))))
+(test-equal "with one" ""
+  (cdr (run '(typed (use ask-15) (: z-15 Any) (define z-15 (ask-15)) (define six 6) (define (seven) (+ six 1))))))
+(test-equal "for others it is a variable that gets other values" #t
+  (says? "z-15 gets other values, and only the form that defines it sees when: define a procedure there that gives its value"
+         (run '(typed (use z-15) z-15))))
+;; An error has left the form, and a continuation comes back into it.
+(run '(define back-17 #f))
+(run '(define (put-17! k) (set! back-17 k)))
+(run '(define (fails-17) (car '())))
+(run '(define (left-17)
+        (typed (believe put-17! (-> Any Void)) (believe fails-17 (-> Any))
+               (: x Integer) (define x (call/cc (lambda (k) (put-17! k) 1)))
+               (if (= x 1) (fails-17)))
+        x))
+(test-equal "back into a form that was left" '(2 . "")
+  (run '(let ((first (guard (e (#t 'left)) (left-17)))) (if (eq? first 'left) (back-17 2) first))))
+
 (test-end "typed-kept-in-a-procedure")

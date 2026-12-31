@@ -2252,4 +2252,35 @@
      "   it is not so if (= c 4) and (= x 4)"
      "main.scm: refused, 1 complaint; 1 procedure with a type line"))
 
+;; A macro of a library believes something of a procedure that this library keeps to itself (#1576).
+(test-group "a macro of a library believes something"
+  (accepted "the file of types believes it too" ("main.scm")
+     (("lib.sld" "(define-library (lib) (export with-help) (import (scheme base) (patina typed))"
+       "  (begin (define (helper x) x)"
+       "    (define-syntax with-help (syntax-rules () ((_ g)"
+       "      (typed (believe helper (-> Integer Integer)) (: g (-> Integer)) (define (g) (helper 1))))))))")
+      ("lib.types" "(believe helper (-> Integer Integer))")
+      ("main.scm" "(import (scheme base) (patina typed) (lib))" "(with-help f)"))
+     "lib.sld (lib): accepted"
+     "  nobody has checked this:"
+     "    lib.types:1:1: (believe helper (-> Integer Integer))"
+     "main.scm: accepted; 1 procedure with a type line"
+     "  nobody has checked this:"
+     "    main.scm:2:1: (with-help f)")
+  (refused "the file of types says something else, and that is checked" ("main.scm")
+     (("lib.sld" "(define-library (lib) (export with-help) (import (scheme base) (patina typed))"
+       "  (begin (define (helper x) \"a\")"
+       "    (define-syntax with-help (syntax-rules () ((_ g)"
+       "      (typed (believe helper (-> Integer Integer)) (: g (-> Integer)) (define (g) (helper 1))))))))")
+      ("lib.types" "(: helper (-> Any String))")
+      ("main.scm" "(import (scheme base) (patina typed) (lib))" "(with-help f)"))
+     "lib.sld (lib): accepted; 1 procedure with a type line"
+     "main.scm:2:1: in (with-help f)"
+     "   this stands for (believe helper (-> Integer Integer))"
+     "   helper is defined twice"
+     "   a macro believes something of it, and this program defines it"
+     "main.scm: refused, 1 complaint"
+     "  nobody has checked this:"
+     "    main.scm:2:1: (with-help f)"))
+
 (test-end)

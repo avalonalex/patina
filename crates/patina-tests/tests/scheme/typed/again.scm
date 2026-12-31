@@ -50,8 +50,28 @@
 
 (test-begin "typed-again")
 
+;; One form comes back into another, and the one after it runs a second time, although it has not come to its end.
+;; (It is left by an error, and after this no typed form of this file can keep a continuation, see
+;; kept-while-running.scm.  So this comes first.)  #1490
+(test-equal "back into another form"
+  '("typed: this program is refused, and was not run"
+    "in (define y-16)"
+    "   code that was checked before relies on what this was: (: y-16 (U Integer String)) and it is never assigned"
+    "   give the new one another name")
+  (run '(begin
+          (typed (: back-16 (U #f (-> Integer Nothing))) (define back-16 #f)
+                 (: later-16 (-> Any)) (define later-16 (lambda () 0))
+                 (: x-16 Integer) (define x-16 (call/cc (lambda (k) (set! back-16 k) 1)))
+                 (: get-16 (-> Integer)) (define (get-16) x-16)
+                 (: keep-16 (-> (-> Any) Void)) (define (keep-16 f) (set! later-16 f))
+                 (: go-16 (-> Any)) (define (go-16) (let ((k back-16)) (set! back-16 #f) (if k (k 5) (later-16)))))
+          (typed (use get-16 keep-16 go-16)
+                 (: y-16 (U Integer String)) (define y-16 (if (= (get-16) 1) "tea" 5))
+                 (if (string? y-16) (keep-16 (lambda () (string-length y-16))))
+                 (go-16) (go-16)))))
+
 ;; A form has not come to its end, but has defined c-71, and then a continuation gives that another value.  Another
-;; c-71 had the same value, and who uses this one could take it for that.  (Comes first, see below.)  #1553
+;; c-71 had the same value, and who uses this one could take it for that.  (Comes early, see below.)  #1553
 (test-equal "a form that has not come to its end"
   '("typed: this program is refused, and was not run"
     "in ((: g-71 (-> Integer)) (define (g-71) (vector-ref (vector 1 2 ...) ...)))"
@@ -100,7 +120,7 @@
           (p-72))))
 
 ;; A continuation that untyped code has kept comes back into the first form, and c has another value.
-;; `below` was made for the old one.  (Once typed code keeps one, `c` cannot be used at all: this comes first.)
+;; `below` was made for the old one.  (Once typed code keeps one in a procedure, `c` cannot be used at all: this comes early.)
 (test-equal "the variable has another value now"
   '("typed: this program is refused, and was not run"
     "r-18: in (below-18 7)" "   I cannot see that (< 7 c-18)" "   it is not so if (= c-18 0)")
@@ -387,10 +407,6 @@
   (says ("in (use lost)" "   I see no typed form that has defined this lost"
          "   if it is not typed, say what to expect of it: (believe lost ...)")
     (use lost) (lost 2))
-  ;; a continuation comes back into a form that has been left
-  (gives 2 (typed (: again (U #f (-> Integer Nothing))) (define again #f)
-                  (define x (ann (call/cc (lambda (k) (set! again k) 1)) Integer))
-                  (let ((k again)) (set! again #f) (if k (k 2))) x))
   ;; an error leaves a typed form inside a procedure that another one calls, which goes on
   (gives #t
     (begin
@@ -1193,37 +1209,6 @@
     (believe hook-14 (-> (-> Integer Integer))) (define waited-14 (hook-14))
     (: f-14 (-> Integer Integer)) (define (f-14 x) (+ x w-14)) (define w-14 (waited-14 1))))
 
-(test-group "back into another form"                                          ; #1490
-  ;; One form comes back into another, and the one after it runs a second time, although it has not come to its end.
-  (test-equal "back into another form"
-    '("typed: this program is refused, and was not run"
-      "in (define y-16)"
-      "   code that was checked before relies on what this was: (: y-16 (U Integer String)) and it is never assigned"
-      "   give the new one another name")
-    (run '(begin
-              (typed (: back-16 (U #f (-> Integer Nothing))) (define back-16 #f)
-                     (: later-16 (-> Any)) (define later-16 (lambda () 0))
-                     (: x-16 Integer) (define x-16 (call/cc (lambda (k) (set! back-16 k) 1)))
-                     (: get-16 (-> Integer)) (define (get-16) x-16)
-                     (: keep-16 (-> (-> Any) Void)) (define (keep-16 f) (set! later-16 f))
-                     (: go-16 (-> Any)) (define (go-16) (let ((k back-16)) (set! back-16 #f) (if k (k 5) (later-16)))))
-              (typed (use get-16 keep-16 go-16)
-                     (: y-16 (U Integer String)) (define y-16 (if (= (get-16) 1) "tea" 5))
-                     (if (string? y-16) (keep-16 (lambda () (string-length y-16))))
-                     (go-16) (go-16))))))
-(test-group "a form that keeps a continuation"                                  ; #1490
-  (fine (: back-15 (-> Any Any)) (define back-15 (lambda (v) 0))
-        (: go-15 (-> Any Any)) (define (go-15 v) (back-15 v))
-        (: ask-15 (-> Any)) (define (ask-15) (call/cc (lambda (k) (set! back-15 (lambda (v) (k v))) 0))))
-  (says ("y-15: in (define y-15 (ask-15))"
-         "   a continuation can come back to a place before this, and then y-15 gets another value: needs a type line, such as (: y-15 ...)"
-         "   it is kept by other code that was checked")
-    (use ask-15) (define y-15 (ask-15)))
-  (fine (use ask-15) (: z-15 Any) (define z-15 (ask-15)) (define six 6) (define (seven) (+ six 1)))
-  (says ("in (use z-15)"
-         "   z-15 gets other values, and only the form that defines it sees when: define a procedure there that gives its value")
-    (use z-15) z-15))
-
 ;; The c in a type line of the first form is the c that a later form uses (#1438).
 (test-group "a condition mentions a variable that another form uses, too"
   (fine (define c-17 (string-length "ab"))
@@ -1496,6 +1481,148 @@
          "   give the new one another name")
     (: g-84 (-> Integer Integer)) (define (g-84 n) -1))
   (fine (: g-84 (-> Integer Natural)) (define (g-84 n) 0))              ; good for both
-  (gives 1 (typed (use one-84) (one-84))))
+  (gives 1 (typed (use one-84) (one-84)))
+  ;; the two types look the same, and m-85 is another variable in each run (#1575)
+  (gives #t
+    (begin
+      (define (g-85 n) 1)
+      (define (p-85 m-85)
+        (typed (use m-85) (believe g-85 (-> Natural (r : Natural where (< r m-85))))
+               (define v-85 (make-vector m-85 0)) (: h-85 (-> Integer)) (define (h-85) (vector-ref v-85 (g-85 0))))
+        h-85)
+      (define two-85 (let () (typed (define m-85 (string-length "ab"))) m-85))
+      (define nine-85 (let () (typed (define m-85 (string-length "abcdefghi"))) m-85))
+      (define h1-85 (p-85 two-85))
+      (define h2-85 (p-85 nine-85))
+      (define m-85 nine-85)
+      #t))
+  (says ("in (define g-85)"
+         "   code that was checked before relies on what this was: (: g-85 (-> Natural (r : Natural where (< r m-85)))) and it is never assigned"
+         "   give the new one another name")
+    (use m-85) (: g-85 (-> Natural (r : Natural where (< r m-85)))) (define (g-85 n) (if (< 8 m-85) 8 (g-85 n))))
+  (still (0 0) (typed (use h1-85 h2-85) (list (h1-85) (h2-85))))
+  (gives 40                             ; and if it is the same in each run, then nothing piles up
+    (begin
+      (define (g-86 n) 0)
+      (define (p-86 n-86) (typed (believe n-86 Integer) (believe g-86 (-> (i : Natural) (r : Natural where (<= r i))))
+                                 (: h-86 (-> Integer)) (define (h-86) (+ n-86 (g-86 1)))) (h-86))
+      (let next ((i 0)) (if (< i 40) (next (+ (p-86 i) 1)) i))))
+  (gives 121                            ; if it is another one in each run, then one thing stands for all of them:
+    (begin                              ; else the last calls would take longer and longer, and no end would be in sight
+      (define (g-94 n) 0)
+      (define (p-94 m-94)
+        (typed (believe m-94 (n : Integer where (< 0 n))) (believe g-94 (-> Natural (r : Natural where (< r m-94))))
+               (define v-94 (make-vector m-94 1)) (: h-94 (-> Integer)) (define (h-94) (vector-ref v-94 (g-94 0)))) (h-94))
+      (let next ((i 1)) (if (< i 121) (next (+ i (p-94 i))) i))))
+  (says ("in (define g-94)"
+         "   code that was checked before relies on what this was: (: g-94 (-> Natural (r : Natural where (< r m-94)))) and it is never assigned"
+         "   give the new one another name")
+    (: g-94 (-> Natural Natural)) (define (g-94 n) n)))
+
+;; The seventh round (#1314).
+(test-group "a macro of the form believes something of a variable that the form defines"        ; #1576
+  (says ("in (bel-87 get-87)" "   this stands for (believe n-87 Integer)" "   n-87 is defined twice"
+         "   a macro believes something of it, and this program defines it")
+    (: n-87 Any) (define n-87 1) (: put-87 (-> Any Void)) (define (put-87 x) (set! n-87 x))
+    (define-syntax bel-87
+      (syntax-rules () ((_ get) (begin (believe n-87 Integer) (: get (-> Integer)) (define (get) (+ 1 n-87))))))
+    (bel-87 get-87))
+  (says ("in (bel-87 get-87)" "   this stands for (believe n-87 (-> Integer Integer))" "   n-87 is defined twice"
+         "   a macro believes something of it, and this program defines it")
+    (define-syntax bel-87
+      (syntax-rules () ((_ get) (begin (believe n-87 (-> Integer Integer)) (: get Integer) (define get (n-87 1))))))
+    (bel-87 get-87) (: n-87 (-> Integer Integer)) (define (n-87 x) (+ x 1)))
+  (fine (: m-87 (U Integer String)) (define m-87 1))
+  (says ("in (bel-87 get-87)" "   this stands for (believe m-87 String)"
+         "   m-87 comes from another typed form, by (use ...), and cannot be defined here too")
+    (use m-87)
+    (define-syntax bel-87
+      (syntax-rules () ((_ get) (begin (believe m-87 String) (: get (-> Integer)) (define (get) (string-length m-87))))))
+    (bel-87 get-87))
+  (gives #t (begin (define far-87 5) #t))       ; this one is outside
+  (gives 6 (typed (define-syntax bel-87
+                    (syntax-rules () ((_ get) (begin (believe far-87 Integer) (: get Integer) (define get (+ 1 far-87))))))
+                  (bel-87 get-87) get-87))
+  (gives 7 (typed (define-syntax bel-87         ; and here the n-87 of the form is in the place of an argument
+                    (syntax-rules () ((_ x get) (begin (believe far-87 Integer) (: get Integer) (define get (+ x far-87))))))
+                  (define n-87 2) (bel-87 n-87 got-87) got-87)))
+
+(test-group "a macro looks for a name, and another used one has a guard"                        ; #1577
+  (fine (export f-88) (: f-88 (-> Integer)) (define (f-88) 1))
+  (fine (define n-88 1))
+  (says ("m-88: in (n? n-88)"
+         "   a macro looks for n-88 here.  That comes from another typed form, and where it has a guard, a definition gets what is behind it: then the macro does not find it")
+    (use f-88 n-88) (define-syntax n? (syntax-rules (n-88) ((_ n-88) 1) ((_ x) "a"))) (define m-88 (+ 1 (n? n-88))))
+  (gives 2 (typed (use n-88) (define-syntax n? (syntax-rules (n-88) ((_ n-88) 1) ((_ x) "a")))
+                  (define m-88 (+ 1 (n? n-88))) m-88)))
+
+(test-group "a type rule leaves the checker, and answers later"                                 ; #1578
+  (test-equal "something else was checked"
+    '("typed: this program is refused, and was not run" "h-89: in (f-89 1)"
+      "   the type rule one-89 gives its answer when something else has been checked, or has run")
+    (run '(begin
+            (define out-89 #f) (define answer-89 #f)
+            (define (f-89 x) 1)
+            (type-rule! 'one-89 (lambda (types) (call/cc (lambda (k) (set! answer-89 k) (out-89 0))) '(-> Any Integer)))
+            (typed (: g-89 (-> Integer Integer)) (define (g-89 n) n))
+            (define (check-89)
+              (typed (use g-89) (believe f-89 (-> Any Any) by one-89)
+                     (: h-89 (-> Integer)) (define (h-89) (+ (g-89 1) (f-89 1))))
+              h-89)
+            (define r-89 (call/cc (lambda (k) (set! out-89 k) (check-89))))
+            (typed (: g-89 (-> Integer String)) (define (g-89 n) "a"))
+            (if (not (procedure? r-89)) (answer-89 1)))))
+  (cond-expand
+   (chibi #f)                           ; there g-93 is another one from the moment when the form is compiled
+   (else
+    (test-equal "a form that was running has come to its end"
+      '("typed: this program is refused, and was not run" "h-93: in (f-93 1)"
+        "   the type rule one-93 gives its answer when something else has been checked, or has run")
+      (run '(begin
+              (define out-93 #f) (define answer-93 #f) (define r-93 #f)
+              (define (f-93 x) 1)
+              (type-rule! 'one-93 (lambda (types) (call/cc (lambda (k) (set! answer-93 k) (out-93 0))) '(-> Any Integer)))
+              (typed (: g-93 (-> Integer Integer)) (define (g-93 n) n))
+              (define (check-93)
+                (typed (use g-93) (believe f-93 (-> Any Any) by one-93)
+                       (: h-93 (-> Integer)) (define (h-93) (+ (g-93 1) (f-93 1))))
+                h-93)
+              (define (start-93) (set! r-93 (call/cc (lambda (k) (set! out-93 k) (check-93)))) 0)
+              (typed (believe start-93 (-> Any)) (: s-93 Any) (define s-93 (start-93))
+                     (: g-93 (-> Integer String)) (define (g-93 n) "a"))
+              (if (not (procedure? r-93)) (answer-93 1)))))))
+  (gives 2                              ; nothing was
+    (begin
+      (define out-90 #f) (define answer-90 #f)
+      (define (f-90 x) 1)
+      (type-rule! 'one-90 (lambda (types) (call/cc (lambda (k) (set! answer-90 k) (out-90 0))) '(-> Any Integer)))
+      (define (check-90)
+        (typed (believe f-90 (-> Any Any) by one-90) (: h-90 (-> Integer)) (define (h-90) (+ 1 (f-90 1)))) h-90)
+      (define r-90 (call/cc (lambda (k) (set! out-90 k) (check-90))))
+      (if (procedure? r-90) (r-90) (answer-90 1)))))
+
+(test-group "a body defines a name twice"                                                       ; #1579
+  (cond-expand
+   (gauche #f)                          ; it does not compile that
+   (else
+    (test-equal "and is called in between"
+      '("typed: this program is refused, and was not run" "in (define x-91)"
+        "   this body defines it already, and it can do that only once" "   give one of them another name")
+      (run '(begin
+              (define (p-91 n v-91)
+                (typed (believe v-91 (Listof Integer)) (: x-91 (Listof Integer)) (define x-91 v-91)
+                       (: h-91 (-> Integer)) (define (h-91) (length x-91)))
+                (define r (if (procedure? n) (n 0) (call/cc (lambda (k) (p-91 k (list 1 2))))))
+                (typed (: x-91 String) (define x-91 "abc"))
+                (h-91))
+              (p-91 0 (list 1)))))))
+  ;; in chibi an argument is there before the definition that hides it
+  (gives (2 1 2 1)
+    (begin
+      (define (p-92 x-92) (typed (: y-92 Integer) (define y-92 1))
+                          (typed (use y-92) (: x-92 Integer) (define x-92 (+ y-92 1))) x-92)
+      (define (q-92 x-92) (typed (: x-92 String) (define x-92 "a")
+                                 (: g-92 (-> Integer)) (define (g-92) (string-length x-92))) (g-92))
+      (list (p-92 2) (q-92 2) (p-92 2) (q-92 "a")))))
 
 (test-end "typed-again")

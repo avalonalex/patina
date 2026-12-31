@@ -287,7 +287,8 @@ and two tests that no type asks for are two ([#1548](https://github.com/avalonal
 More right programs with tests of their own ([#1452](https://github.com/avalonalex/patina/issues/1452)) made it 9,300,
 and forms that run again ([#1461](https://github.com/avalonalex/patina/issues/1461),
 [#1553](https://github.com/avalonalex/patina/issues/1553)) 9,395,
-and the repairs of the sixth round of attacks ([#1314](https://github.com/avalonalex/patina/issues/1314)) 9,462.
+and the repairs of the sixth round of attacks ([#1314](https://github.com/avalonalex/patina/issues/1314)) 9,462,
+and those of the seventh 9,511.
 
 <a id="later"></a>
 **Later, each a proposal of its own.** Most of these come from the [other designs](study/typed/README.md#other-designs),
@@ -367,7 +368,10 @@ that others can run, and begins again when the parts are in their places. They a
 ways past the checker, and all are repaired. One more, a continuation that goes back into a definition, came after
 the stage, with [#1490](https://github.com/avalonalex/patina/issues/1490). A sixth round, on 2026-12-30, found eight,
 all where forms meet each other or untyped code ([#1559](https://github.com/avalonalex/patina/issues/1559) to
-[#1563](https://github.com/avalonalex/patina/issues/1563)), and they are repaired too. What untyped code does with a continuation
+[#1563](https://github.com/avalonalex/patina/issues/1563)), and they are repaired too. A seventh one, on the same
+day, found ten more ([#1573](https://github.com/avalonalex/patina/issues/1573) to
+[#1579](https://github.com/avalonalex/patina/issues/1579)), half of them in the repairs of the sixth, and none in the
+rules inside of one form. They are repaired. What untyped code does with a continuation
 stays a gap that [chapter 17](../docs/TYPED_LIBRARY.md#the-promise-exactly) names. Each round still found something, so
 nobody should say that there are no more.
 

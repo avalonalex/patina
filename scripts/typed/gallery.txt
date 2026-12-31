@@ -2002,8 +2002,8 @@ in known.scm
 # it-was-running-when-another-one-kept-a-continuation
 The form that defines x is checked before anybody knows that what it calls keeps a continuation.
 in known.scm
-- (if late (refuse-at-the-end things late (second this-run))))
-+ #t)
+- (for-each may-be-kept! (filter own-continuation? kept))
++ #t
 (import (scheme base) (scheme write) (patina typed))
 (define back #f)
 (define (go)
@@ -2021,8 +2021,8 @@ in known.scm
 # what-it-keeps-to-itself-gets-another-value
 The form exports h only, and h relies on s?, which a continuation defines again after x.
 in known.scm
-- (set! from-a-call (any? from-a-call? things)))
-+ (set! from-a-call (and (not exports) (any? from-a-call? things))))
+- (set! from-a-call (any? from-a-call? (reverse things))))   ; the first one
++ (set! from-a-call (and (not exports) (any? from-a-call? (reverse things)))))
 (import (scheme base) (scheme write) (patina typed))
 (define back #f) (define old #f)
 (define (call-old) (if old (old) 0))
@@ -2043,31 +2043,151 @@ in known.scm
 (write (h))
 
 # one-run-inside-of-another-one
-A form runs twice, one run inside of the other. The inner one is refused, and with it all is said about the outer one.
+A form runs twice, one run inside of the other.  The inner one comes to its end, and the outer one still runs.
 in known.scm
-- (if late (refuse-at-the-end things late (second this-run))))
-+ (if late (begin (set! last-that-keeps 0) (refuse-at-the-end things late (second this-run)))))
+- (else (list (cons (car r) (cons (- (second r) 1) (cddr r)))))))
++ (else '())))
 (import (scheme base) (scheme write) (patina typed))
-(define back #f) (define old #f) (define keep #f)
+(define back #f) (define old #f)
 (define (call-old) (if old (old) 0))
 (define (keeper)
   (typed (: saved (U #f (-> (U Integer String) Nothing))) (define saved #f)
          (: take (-> (U Integer String))) (define (take) (call/cc (lambda (k) (set! saved k) "abc")))
          (: again (-> Void)) (define (again) (let ((k saved)) (set! saved #f) (if k (k 5) (if #f #f)))))
   (set! back again)
-  (set! keep take))
-(define (note! h) (set! old h))
+  (take))
 (define (outer n)
-  (typed (believe go (-> Any (U Integer String))) (believe n Any) (believe note! (-> (-> Integer) Any)) (believe call-old (-> Any))
+  (typed (believe go (-> Any (U Integer String))) (believe n Any) (believe call-old (-> Any))
     (: x (U Integer String)) (define x (go n))
     (: called Any) (define called (call-old))
     (define s? (string? x))
-    (: h (-> Integer)) (define (h) (if s? (string-length x) 0))
-    (: noted Any) (define noted (note! h)))
-  1)
-(define (go n) (if (= n 1) (begin (guard (e (#t 0)) (outer 0)) (set! old #f) (keep)) (begin (keeper) "in")))
-(write (outer 1))
+    (: h (-> Integer)) (define (h) (if s? (string-length x) 0)))
+  h)
+(define (go n) (if (= n 1) (begin (outer 0) (keeper)) "in"))
+(set! old (outer 1))
 (back)
+
+# a-form-that-is-over-comes-back
+A continuation goes back into a form that has come to its end, and that defines x again. Later code has defined another x.
+in known.scm
+- (is-variable-of? k new) (not (good-for? new k))))
++ (is-variable-of? k new) #f))
+(import (scheme base) (scheme write) (patina typed))
+(typed
+  (: back (U #f (-> Any Nothing))) (define back #f)
+  (: again (-> Any)) (define (again) (let ((k back)) (set! back #f) (if k (k 0) 0)))
+  (: t Any) (define t (call/cc (lambda (k) (set! back k) 0)))
+  (define x "abc"))
+(typed (define x (list 1 2)) (: g (-> Integer)) (define (g) (length x)))
+(typed (use again) (again))
+(write (typed (use g) (g)))
+
+# two-types-that-look-the-same
+The m in the type is another variable in each run of p, and what the first run relied on is forgotten.
+in known.scm
+- (catch (lambda () (and (fits? (thing-type n) (thing-type k)) (fits? (thing-type k) (thing-type n))))
++ (catch (lambda () ((looks-like? k) n))
+(import (scheme base) (scheme write) (patina typed))
+(define (g n) 1)
+(define (p m)
+  (typed (use m) (believe g (-> (i : Natural) (r : Natural where (< r m))))
+    (define v (make-vector m 0)) (: h (-> Integer)) (define (h) (vector-ref v (g 0))))
+  h)
+(define two (let () (typed (define m (string-length "ab"))) m))
+(define nine (let () (typed (define m (string-length "abcdefghi"))) m))
+(define h1 (p two))
+(p nine)
+(define m nine)
+(typed (use m) (: g (-> (i : Natural) (r : Natural where (< r m)))) (define (g n) (if (< 8 m) 8 (g n))))
+(typed (use h1) (h1))
+
+# a-macro-believes-something-of-this-variable
+The template says what n is, and the n that stands there is the one of the form, which put! assigns.
+in expand.scm
+- (for-each not-believed-and-defined! believed-by-macros)
++ #t
+(import (scheme base) (scheme write) (patina typed))
+(typed
+  (: n Any) (define n 1)
+  (: put! (-> Any Void)) (define (put! x) (set! n x))
+  (define-syntax bel (syntax-rules () ((_ get) (begin (believe n Integer) (: get (-> Integer)) (define (get) (+ 1 n))))))
+  (bel get)
+  (put! "s") (get))
+
+# a-macro-believes-something-of-a-used-variable
+The n that stands in the template comes from another form, which has said more about it.
+in expand.scm
+- (cond ((memq k reserved) (complain (cdr k)))
++ (cond ((memq k reserved))
+(import (scheme base) (scheme write) (patina typed))
+(typed (: n (U Integer String)) (define n 1))
+(typed (use n)
+  (define-syntax bel
+    (syntax-rules () ((_ g) (begin (believe n String) (: g (-> Integer)) (define (g) (string-length n))))))
+  (bel f))
+(write (f))
+
+# all-are-new-if-one-has-a-guard
+What is used here is defined anew, since f has a guard. Then the n of the program is not the literal n of the macro.
+in known.scm
+- (note-behind! (if (pair? l) (map car found) '()))
++ (note-behind! (map car l))
+(import (scheme base) (scheme write) (patina typed))
+(typed (export f) (: f (-> Integer)) (define (f) 1))
+(typed (define n 1))
+(typed (use f n)
+  (define-syntax n? (syntax-rules (n) ((_ n) 1) ((_ x) "a")))
+  (define m (+ 1 (n? n))))
+
+# a-type-rule-answers-later
+A type rule leaves the checker, another form defines g anew, and then the rule gives its answer.
+in computed.scm
+- (if (not (= news news-before))
++ (if #f
+(import (scheme base) (scheme write) (patina typed))
+(define out #f) (define answer #f) (define h #f)
+(define (f x) 1)
+(type-rule! 'one (lambda (types) (call/cc (lambda (k) (set! answer k) (out 0))) '(-> Any Integer)))
+(typed (: g (-> Integer Integer)) (define (g n) n))
+(define (check)
+  (typed (use g) (believe f (-> Any Any) by one) (: h (-> Integer)) (define (h) (+ (g 1) (f 1))))
+  h)
+(define r (call/cc (lambda (k) (set! out k) (check))))
+(typed (: g (-> Integer String)) (define (g n) "a"))
+(if (not (procedure? r)) (answer 1))
+(r)
+
+# a-type-rule-answers-after-the-end-of-a-form
+A type rule leaves the checker and goes back into a form that is running, and that one defines g anew.
+in known.scm
+- (something-new!)
++ #t
+(import (scheme base) (scheme write) (patina typed))
+(define out #f) (define answer #f)
+(define (f x) 1)
+(type-rule! 'one (lambda (types) (call/cc (lambda (k) (set! answer k) (out 0))) '(-> Any Integer)))
+(typed (: g (-> Integer Integer)) (define (g n) n))
+(define (check)
+  (typed (use g) (believe f (-> Any Any) by one) (: h (-> Integer)) (define (h) (+ (g 1) (f 1))))
+  h)
+(define r #f)
+(define (start) (set! r (call/cc (lambda (k) (set! out k) (check)))) 0)
+(typed (believe start (-> Any)) (: s Any) (define s (start)) (: g (-> Integer String)) (define (g n) "a"))
+(if (not (procedure? r)) (answer 1))
+(r)
+
+# one-body-defines-a-name-twice
+The body calls itself between the two, so the checker takes the second x for one of the inner run.
+in known.scm
+- ((and (not empty-at-first?) (holds-something? new)      ; Gauche says so itself
++ ((and #f
+(import (scheme base) (scheme write) (patina typed))
+(define (p n v)
+  (typed (believe v (Listof Integer)) (: x (Listof Integer)) (define x v) (: h (-> Integer)) (define (h) (length x)))
+  (define r (if (procedure? n) (n 0) (call/cc (lambda (k) (p k (list 1 2))))))
+  (typed (: x String) (define x "abc"))
+  (h))
+(write (p 0 (list 1)))
 
 # the-guard-of-another-variable
 A macro of the form defines an f too, and that is another variable. The guard is made for its type.

@@ -21,7 +21,7 @@
   (set! names-made (max names-made names-of-others))
   (let ((new (own-name x))) (set! names-of-others names-made) new))
 (define (begin-files! home)             ; home: ((library name ...) ...), of standard Scheme
-  (set! libraries home) (set! names-of-others 0) (set! not-known '()) (set! unchecked '())
+  (set! libraries home) (set! believed-in-libraries '()) (set! names-of-others 0) (set! not-known '()) (set! unchecked '())
   (set! loaded '())
   (set! nothing-there '())
   (set! places '()))
@@ -241,9 +241,9 @@
   (define f program-frame)
   (define own                           ; ((name meaning thing) ...)
     (map (lambda (b k)
-           (let ((m (second b)))
-             (list (first b) (if (and (symbol? m) (eq? m (without-number m))) (new-meaning m) m) k
-                   (fourth b))))
+           (let* ((m (second b)) (new (if (and (symbol? m) (eq? m (without-number m))) (new-meaning m) m)))
+             (if (memq m believed-behind) (set! believed-in-libraries (cons new believed-in-libraries)))
+             (list (first b) new k (fourth b))))
          (frame-names f) (things-of sc '() forms)))
   (define (known-thing o)               ; () if others know nothing of it
     (let ((k (third o)))

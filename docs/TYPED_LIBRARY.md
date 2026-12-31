@@ -4032,7 +4032,7 @@ How does one find such mistakes before somebody else does? Programs that are acc
 accepts everything passes them all. Programs that have to be refused are better. The best are pairs of a rule and *a
 program that is refused only because of this rule*.
 
-[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 168 of them. Each entry weakens the checker in one
+[`scripts/typed/gallery.txt`](../scripts/typed/gallery.txt) has 176 of them. Each entry weakens the checker in one
 place, in a way that looks reasonable. Then its program must be refused by the checker as it is, accepted by the
 weakened one, and fail when it runs. These are some, and you know most of the reasons.
 
@@ -4142,7 +4142,7 @@ who had asked only about numbers, conditions and loops found none. Fourteen of t
 one stands in the table below. So the second round found less than the first, and it did find something. Nobody should
 expect that a third one would find nothing.
 
-There were more of them later, whenever the checker had grown. The last one was at the end of 2026
+There were more of them later, whenever the checker had grown. The sixth one was at the end of 2026
 ([#1314](https://github.com/avalonalex/patina/issues/1314)). Three readers had an afternoon, each for one part. The one
 who asked about the tests of a program, with 41,000 programs from a generator, found no way past the checker there, but
 a mistake in Patina's own `expt`, and a hint that nobody had time to wait for. The other two looked at where one form
@@ -4150,6 +4150,17 @@ meets another one, or the world outside, and found eight ways in. A variable was
 name, a form was checked a second time and forgot what the first time had relied on, and a continuation came back into
 a form that was still running. All of them needed three or four things at once that each work well alone. They are
 closed, and this is again a reason to expect more, and not less.
+
+So there was a seventh one on the same day. One reader got nothing but the repairs of the sixth, one the places where
+forms meet once more, and one the rules inside of a single form. The first two found ten ways in, and half of them
+were in the repairs, which were a few hours old. The third one found none, with about 170,000 programs and questions
+from generators, as in the round before. Here is one of the ten. If a form is running, and what it calls keeps a
+continuation, then somebody can come back into it, and it was checked without knowing that. So it was refused at its
+end, after it had run. That looked right, and it had a test. But a form that ends with a macro that defines something
+has no end that the checker can see. And while it was still running, it could already give away what it had defined.
+Now the other one is refused, the one that keeps the continuation, and before it runs. The question about the end is
+gone. When all ten were closed, the author looked for ways around these repairs too, and found two in an hour. **A
+repair is new code. So it is the first thing to attack.**
 
 What they did can be learned.
 
@@ -4490,13 +4501,13 @@ program for most of them, which is accepted and fails:
 | Untyped code calls what no guard protects | what a plain `(typed ...)` defines can be called from outside with anything. So can the maker of its records: `(make-span 10 3)` gives a span that typed code could not make ([chapter 9](#two-fields-that-belong-together)), and then the guard of an exported `width` only asks `span?`. If the maker is exported too, its arguments are looked at |
 | Untyped code gives one vector to typed code twice, as two things, or a record that can be changed | one exported procedure keeps a vector of integers for later, and another one, with the type `(-> (Vectorof Any) Void)`, fills any vector with `'()`. Typed code cannot give the same vector to both ([chapter 7](#7-things-that-change)). The outside can, and no guard finds anything wrong |
 | A procedure gets out where no guard looks | it is thrown with `raise`, lies in a list that goes out as `Any`, or is given to a procedure from outside that `believe` names, or to `eval`. Then the outside can call it with anything. And with how many arguments a procedure from outside may be called, no guard can see |
-| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. A `believe` in a file of types, or in another form, can let a procedure take more than its type line says, and nobody has looked at what it does with that. A `trust` around the procedure itself cannot do that. But it can if the procedure is in a list or a record, say, or if nothing is known of what the value takes because it is an `Any` or a `Procedure`. In the same way it can call a vector of integers a `(Vectorof Any)`, or a parameter, and then somebody puts a text into it. And it can say that `f` calls the procedure that it gets only with integers. Then `f` may get one that takes nothing else, and if `f` keeps it in a variable, somebody can call it later with a text. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
+| `trust` and `believe` are believed | chapter 16; the file checker counts them in its summary. A `believe` in a file of types, or in another form, can let a procedure take more than its type line says, and nobody has looked at what it does with that. A `trust` around the procedure itself cannot do that. But it can if the procedure is in a list or a record, say, or if nothing is known of what the value takes: because it is an `Any` or a `Procedure`, or because it comes from another form and no `(use ...)` says so. In the same way it can call a vector of integers a `(Vectorof Any)`, or a parameter, and then somebody puts a text into it. And it can say that `f` calls the procedure that it gets only with integers. Then `f` may get one that takes nothing else, and if `f` keeps it in a variable, somebody can call it later with a text. With `(believe set-car! ...)`, typed code can change a list, and then what a test has said of it is no longer true. And if such a type has a constant in it, such as `"~a"`, the line also says that it never changes |
 | A program changes a constant, such as a string that stands in it, or one that `symbol->string` has returned | standard Scheme does not allow it, and not every system notices |
 | Untyped code gives a name another value | with `set!`, or by defining it again. What came through `use` keeps its type, and what was checked in a plain `(typed ...)` calls the new one. (A typed form that does this is refused, and what stands in a `(typed (export ...) ...)` cannot be reached from outside) |
 | An import gives a variable the name of a constant | a library has a constant `limit` and a variable `now` that it assigns, and both are 0. A program leaves out the first and imports `now` as `limit`. Then `(use limit)` takes it for the constant. The same can happen if a macro defines a variable and somebody imports it under another name |
 | A library that nobody has checked exports a name of standard Scheme, or of a checked library, too | a `car` of its own, say, and the program imports both. Standard Scheme does not allow such a program. The checker takes the one that it knows, and only says `nobody has checked (shadow)` |
 | `eval` | nobody looks at what it runs |
-| `believe` says something of a variable | the line also says that it never changes. If untyped code assigns it later, that is no longer so |
+| `believe` says something of a variable | the line also says that it never changes. If untyped code assigns it later, that is no longer so. The same goes for one that typed code assigns, if a library has it and it is imported under another name: the checker looks for the name that it has there |
 | Untyped code keeps a continuation | and goes back to a definition of typed code, or to a typed form, that has finished. The variable gets another value then, and so do those that are defined after it. If checked code keeps the `k` itself, the checker knows it, and is careful with all that comes after ([chapter 19](#if-a-continuation-is-kept)). But it cannot see what a procedure from outside does, even one that `believe` names |
 | A macro looks for a word | in `(syntax-rules (stop) ...)`, `stop` fits only what means the same as `stop` where the macro stands. If one thing was imported twice, as `stop` and under another name, then the other name fits too. The checker sees two names, and takes another rule than the one that is used |
 | The types of standard procedures leave something open | `(exact +inf.0)`: a number that is not finite has no exact one. [Chapter 19](#what-the-types-of-standard-scheme-leave-open) has the list |
@@ -4509,8 +4520,8 @@ These places were found by running many thousand calls on all of them:
 
 | where | what | what it does |
 |---|---|---|
-| Gauche | `(log +nan.0)`, and `acos` and `asin` of a complex number that has `+nan.0` or `+inf.0` in it | an error |
-| Gauche | `(expt 2 (/ 1 (expt 10 400)))` | an error, "exponent too big" |
+| Gauche | `(log +nan.0)` and `(log 2 +nan.0)`, and `acos` and `asin` of a complex number that has `+nan.0` or `+inf.0` in it | an error |
+| Gauche | `(expt 2 (/ 1 (expt 10 9)))`, and fractions with a larger denominator | an error, such as "exponent too big" |
 | Patina and Gauche | `(expt 2 (expt 2 32))`, and all larger exponents | an error: the result is too long. In Gauche it is one from 2³¹ on |
 | chibi and Gauche | `(expt 0 (expt 2 62))`, `(expt 2 (expt 2 62))`, and all larger exponents | a flonum in chibi, even for 0, 1/2 and -1, where the type says `Integer` or `Rational`. In Gauche an error for all but 1 and -1; for 0 it is one from 2⁶¹ on. Patina is right about 0, 1 and -1 |
 | Gauche | `(quotient (expt 2 70) 0)`, and the others that divide a large number by zero | 0 on Apple's processors. On Intel's it is stopped, and nobody can catch that. The other systems raise an error |
@@ -4523,7 +4534,7 @@ These places were found by running many thousand calls on all of them:
 | Gauche | a name was a macro in one `typed` form, and a later one defines it as a procedure | the later form still sees the macro. The other systems stop with an error of their own |
 | chibi | `floor-remainder` of numbers near 2 to the power of 62 | can be negative: `(floor-remainder -4611686018427387904 536870911)`. `modulo` is right |
 | chibi | `(let loop ((loop 1)) loop)` | the loop and not 1. The other systems take the variable |
-| chibi | `(- 1/2 +i)`, `(atan +i)`, `(expt +i 0)` | chibi itself crashes |
+| chibi | `(- 1/2 +i)`, `(atan +i)`, `(expt +i 0)`: a fraction minus a complex number, `atan` of one whose real part is an exact 0, and any complex number to the power of 0 | chibi itself crashes |
 | chibi | a continuation goes back into a `string-map` that has finished | an error: "port is closed" |
 | chibi | the procedure of a `vector-map` writes into the vector that is just being read | it still sees the old elements. In the other systems it sees the new ones |
 | Gauche | the procedure of a `string-map` writes into the string that is just being read | here it is Gauche that still sees the old ones |
@@ -4878,7 +4889,6 @@ the arguments are in it, the call goes well. For these it is not. The checker ac
 | a number that has no exact one | `(exact +inf.0)` | `exact`, `inexact->exact`, `numerator`, `denominator` |
 | `+nan.0` | `(log +nan.0)` | `log`, in Gauche |
 | a number that is below zero | `(rationalize 1 -1)` | `rationalize`, in chibi |
-| a number that belongs to no character | `(integer->char 55296)` | `integer->char` |
 | bytes that are no text | `(utf8->string (bytevector 255))` | `utf8->string` |
 | what a port is for, and whether it is open | `(read-char (open-output-string))` | all that take a port |
 | code | `(eval '(car 5) env)` | `eval`, `environment` |
@@ -5155,10 +5165,37 @@ know that, so the checker says it to the program that imports both.
 
 **At a prompt, or in a program** with several `typed` forms, the checker remembers whether one of them keeps a
 continuation, and is careful with all that come later. What about one that is not finished yet? It can call a procedure
-that has a `typed` form in it, and that one keeps a `k`. When the outer form was checked, nobody knew. So it is refused
-at its end, after it has run, and nobody can use what it has defined. That is late, but there is no earlier moment. And
-if a form stands in a procedure, then a `call/cc` in it stands in a procedure too, also if the form has none of its
-own: somebody can call the procedure again.
+that has a `typed` form in it, and that one keeps a `k`. When the outer form was checked, nobody knew. Now it is too
+late to be careful with it, but not to refuse the inner one, which has not run yet. The checker cannot always see that
+a form is finished: not if an error has stopped it, and not if a macro in it defines something after a call. So it can
+refuse a form that keeps a `k` although no other one is running. Then that form has to come first, or, after an error
+at a prompt, one starts again. And if a form stands in a procedure, then a `call/cc` in it stands in a procedure
+too, also if the form has none of its own: somebody can call the procedure again.
+
+A form that is finished can come back too. Everything that it has defined after its first call is then defined once
+more, and that is a trap if somebody has given one of these names to something else since:
+
+```scheme
+(typed
+  (: back (U #f (-> Any Nothing)))
+  (define back #f)
+  (: again (-> Any))
+  (define (again) (let ((k back)) (set! back #f) (if k (k 0) 0)))
+  (: start Any)
+  (define start (call/cc (lambda (k) (set! back k) 0)))
+  (define x "abc"))
+(typed
+  (define x (list 1 2))
+  (: how-many (-> Integer))
+  (define (how-many) (length x)))
+```
+```text
+in (define x)
+   a continuation can come back to the form that has defined this before, and then it is again what it was there: give the new one another name
+```
+
+After `(again)`, `x` would be a text again, and `how-many` would ask for its length as a list. A procedure may take the
+place of an old one here if both have the same type.
 
 ### A whole program
 
@@ -5380,7 +5417,8 @@ chapters 12, 13 and 15 in `check-own-tests.scm`, `check-computed.scm` and `check
 |---|---|---|
 | `x is assigned somewhere, so a test does not tell what it is later` | between the test and the use somebody may write into `x` | `(let ((y x)) ...)`, and test `y` |
 | `a continuation can come back and give x another value`, or `a continuation can come back to a place before this` | the program keeps the `k` of a `call/cc`, and when it calls it, all that comes after runs once more ([above](#if-a-continuation-is-kept)) | a type line, and `(let ((y x)) ...)` as above. Or do not keep `k`: only call it, inside of the `call/cc` |
-| `while this form ran, a typed form was checked that keeps a continuation` | this form called something in which that other form stands, or that evaluates it. Before it was checked, nobody could know that anything can come back here. So this form is refused at its end, and nobody can use what it has defined | let the other form run before this one begins |
+| `a typed form that has not come to its end defines x after a call, ...` | that form has called something in which this one stands, or that evaluates it. When it was checked, nobody could know that anything can come back there. So this one, which keeps the continuation, may not run now | let this form run before that one begins. If that one is over and the checker cannot see it, because an error has stopped it, start again |
+| `a continuation can come back to the form that has defined this before` | an earlier form is run again from the middle when somebody calls that continuation. Then this name has the old value once more ([above](#if-a-continuation-is-kept)) | another name |
 | `a continuation can leave this form for ever` | the same in a file. There a system goes on with the next form that it has not read, and never finishes this one | `(let () ...)` around all that belongs together |
 | `this can call a continuation that goes back to a place outside of this library` | the library may never be loaded to its end, and then nobody gets what it exports | call it in a procedure that is exported, and not while the library is loaded |
 | `each reading can give another value` | the same, for a field that can be changed or an element of a vector | the same |
@@ -5431,6 +5469,7 @@ The first is what the program says, and the second what the macro has made of it
 | `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
 | `a macro has a A of its own in this type, and gets another one` | the template has `(All (A) (-> A t))`, and `A` comes in for `t`. In `syntax-rules` nobody knows that types have letters. So the two would become one | another letter in the macro |
 | `a macro has written this form, and x stands for two variables in it` | the macro has a whole `(typed ...)` in its template, with an `x`, and an `x` from outside comes in too. One of them is defined there, or used, or believed ([how `typed` is made](#how-typed-is-made)) | another name in the macro |
+| `n is defined twice`, and then `a macro believes something of it, and this program defines it` | the template has a `(believe n ...)`, and this `n` is a variable of the same form. The form knows better what it is | a type line for `n`, and no `believe` |
 | `macros make more and more of this, and it does not seem to come to an end` | what the macro makes has a use of the same macro in it, and so on. Or it doubles its argument each time | is there a rule in which it stops? |
 
 **About names, and what comes first:**
@@ -5441,6 +5480,7 @@ The first is what the program says, and the second what the macro has made of it
 | `it is not the one of (scheme base) here: that is not imported, or something hides it` | the name is one of standard Scheme, and in this program it means something else, or nothing | an import, or another name for what hides it |
 | `I see no typed form that has defined this f` | after `(use f)`: nothing that was checked has the value that `f` has here. It was defined without `typed`, or defined again | `typed` around its definition, or `(believe f type)` |
 | `code that was checked before relies on what this was: ...` | an earlier typed form uses this name, and with what you give it now that form would no longer be right | another name. Or, for a procedure, keep to the type that stands there |
+| `this body defines it already, and it can do that only once` | two typed forms in one body define the same name. Standard Scheme does not allow that. Gauche says so, and in the other systems both are one variable | another name for one of the two |
 | `code that was checked before relies on what this did, and not only on its type` | the same, for a procedure without a type line. Its form has read its text | another name. And with a type line it could have been written again |
 | `code that was checked before relies on what this test did: ...` | a type asks for this test or for one that calls it, or an earlier form is right only because of what its yes or its no says | another name for the new one |
 | `counter has the same value now, and it gets others: ...` | after `(use limit)`: `counter` is assigned somewhere, and `limit` could be the same variable under another name | `(believe limit type)`, if it is not. Or a procedure in the other form that gives the value |
@@ -5503,6 +5543,7 @@ The first is what the program says, and the second what the macro has made of it
 | `I do not see that f? always ends, so I do not read what its answer means` | this comes below another complaint. The test may stand in the type, but the checker goes by its name alone ([chapter 12](#12-your-own-tests-in-types)) | let one argument get smaller at each call. Or settle the condition with `assert` or a lemma |
 | `there is no type rule with this name: format-type` | the rule has to be there when the form with `believe` is checked | `(type-rule! 'format-type ...)` before it |
 | `the type rule format-type gives ...`, or `the type rule format-type ends with an error for ...` | what the rule has answered is no type for a procedure, or the rule itself is wrong | call the rule yourself, with the types that stand in the message |
+| `the type rule format-type gives its answer when something else has been checked, or has run` | it has left the checker with a continuation, and came back when the program had gone on. What the checker knew of other names is old by then | a rule that just returns its answer |
 | `the theorem T has to prove ...` | the type of the lemma says something else than the theorem. Below it is what the proof library says | `(statement-of 'type)` shows what a theorem has to prove |
 | `the proof of T has a hole: sorry`, or `the theorem T rests on the axiom A` | somebody believes this, and nobody has proved it | `believe`, if you do too |
 | `this type cannot be a lemma: ...` | the translation knows only natural numbers, `+`, `*` and comparisons | say it with these |
@@ -5778,7 +5819,7 @@ all the others that Patina has. (The larger numbers are rounded.)
 | a few small files, and all that the checker says about them | 220 | [chapter 19](#a-checker-for-files). The files are in the test, not on the disk |
 | whole programs, each of them also with several mistakes, one at a time | 30 | `(program "name" (form ...) value change ...)` |
 | the examples of the report on Scheme | 295 | 22 are refused, and there it says why |
-| known holes | 21 | [chapter 17](#the-promise-exactly). If one is closed, its test fails |
+| known holes | 22 | [chapter 17](#the-promise-exactly). If one is closed, its test fails |
 | the exercises | all | with their answers: [`exercises.scm`](../crates/patina-tests/tests/scheme/typed/exercises.scm), and for chapter 3 [`forty-lines.scm`](../crates/patina-tests/tests/scheme/typed/forty-lines.scm) |
 | pairs of types, held against a world of 60 values | 3,600 | [chapter 17](#every-rule-asked-about-everything) |
 | calls of the standard procedures | 42,600 | the same |
@@ -5790,8 +5831,8 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | libraries of Patina that have types | 10 | [chapter 19](#libraries-that-have-types), with 144 right uses and 97 wrong ones |
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
-| weakened checkers | 168 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 296 | the same |
+| weakened checkers | 176 | [chapter 17](#a-program-for-every-rule) |
+| places that say no, each with its reason | 301 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 
