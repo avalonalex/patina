@@ -21,10 +21,10 @@
    elaborate elaborate-type elaborate-in with-own-blocks set-deferred-runner! finish
    local? elab elab-head eliminate inductive-type-of generalize same-head-unify visible?
    filter-context settle-levels! beta-apply unfold-head without-unfolding
-   close-lam constant-term expand-binders notation! notation-for free-name
+   close-lam constant-term declaration-meant expand-binders notation! notation-for free-name
    clause-for clause-variables pattern-variables check-clauses constructor-named
    split-binders one-binder list-head
    proof-error attempt attempt-freely parts a-variable
    ;; printing
-   show-term show-type show-in)
+   show-term show-type show-in root-name full-name)
   (include "elab.scm" "print.scm"))

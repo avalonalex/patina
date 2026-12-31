@@ -496,6 +496,59 @@
 (accepted (example (forall ((False : Prop)) (-> _root_.False False)) (fun (False h) (_root_.False.elim h))))
 (refused "this name means something else _root_.Rain" (axiom _root_.Rain Prop))
 
+;; Nor does a constant take the name of a notation if nobody wrote it: f.eq_2 for a clause of f, T.rec for
+;; a type T (#1450).
+(accepted (theorem (all_equal (a b : Nat)) (= a b) sorry) (axiom Ghost.eq_1 True))
+(notation! 'made.eq_2 'all_equal)
+(notation! 'Made.rec 'all_equal)
+(refused "this name means something else made.eq_2"
+  (def (made (n : Nat)) Nat (match n (zero 0) ((succ k) (made k)))))
+(refused "this name means something else Made.rec" (inductive Made Type (Made.one Made)))
+(refused "unknown name made" (check made))
+(refused "unknown name Made" (check Made))
+(refused "already declared Ghost.eq_1" (def (Ghost (n : Nat)) Nat (match n (zero 0) ((succ k) (Ghost k)))))
+(refused "(kernel) already declared Nat" (inductive Nat Type (Nat.zero Nat)))
+(accepted (def (made (n : Nat)) Nat (match n (zero 0) ((succ k) k))))     ; no recursion, and so no equations
+
+;; What is asked about a name is asked about the constant that it means in a proof.
+(prints ("'all_equal' depends on axioms: (sorry)\n" (print axioms made.eq_2))
+        ("theorem all_equal : (forall ((a b : Nat)) (= a b))\n  := (fun ((a b : Nat)) sorry)\n" (print made.eq_2))
+        ("all_equal : (forall ((a b : Nat)) (= a b))\n" (check made.eq_2))
+        ("(made.eq_2 1 2) : (= 1 2)\n" (check (made.eq_2 1 2)))
+        ("Eq : (forall ((implicit A : (Sort u))) (-> A A Prop))\n" (check =))
+        ("'Nat.add' does not depend on any axioms\n" (print axioms +))
+        ("'And.symm' does not depend on any axioms\n" (print axioms _root_.And.symm)))
+(test-equal "axioms of a notation" '((sorry) () ()) (list (axioms made.eq_2) (axioms +) (axioms _root_.And.symm)))
+(refused "unknown name Prop" (print Prop) (print axioms Prop))
+(refused "unknown name" (axioms Prop) (axioms nobody))       ; an answer for programs, and an ordinary error
+
+;; The kernel knows nothing of notations, words and `_root_`, so a program can tell it of constants with
+;; such names.  They hide nothing, and each can be named and is shown by that name.  Lean 4.37.1 reads and
+;; shows _root_.Nat.add and _root_._root_.Nat.add in the same way.
+(let ((env (proof-environment)) (false (mk-const 'False '())))
+  (add-definition! env '_root_.Nat.add '() (declaration-type (environment-ref env 'Nat.mul)) (mk-const 'Nat.mul '()))
+  (for-each (lambda (name) (add-axiom! env name '() false)) '(+ Prop fun _root_.lonely))
+  (add-theorem! env 'from+ '() false (mk-const '+ '()))
+  (add-theorem! env 'from_lonely '() false (mk-const '_root_.lonely '())))
+(prints ("8\n" (reduce (_root_.Nat.add 3 5)))
+        ("15\n" (reduce (_root_._root_.Nat.add 3 5)))
+        ("(+ 3 5) : Nat\n" (check (_root_.Nat.add 3 5)))
+        ("(_root_._root_.Nat.add 3 5) : Nat\n" (check (_root_._root_.Nat.add 3 5)))
+        ("definition _root_._root_.Nat.add : (-> Nat Nat Nat)\n  := *\n" (print _root_._root_.Nat.add))
+        ("(+ 1 2) : Nat\n" (check (+ 1 2)))
+        ("Nat.add : (-> Nat Nat Nat)\n" (check +))
+        ("axiom _root_.+ : False\n" (print _root_.+))
+        ("Prop : Type\n" (check Prop))
+        ("_root_.Prop : False\n" (check _root_.Prop))
+        ("theorem from+ : False\n  := _root_.+\n" (print from+))
+        ("'from+' depends on axioms: (_root_.+)\n" (print axioms from+))
+        ("'from_lonely' depends on axioms: (_root_._root_.lonely)\n" (print axioms from_lonely)))
+(refused "unknown name fun" (check fun) (print fun))
+(refused "unknown name _root_.lonely" (check _root_.lonely) (print _root_.lonely))
+(notation! 'again '_root_.Nat.add)      ; stands for Nat.add, and is not shown for the other one
+(prints ("8\n" (reduce (again 3 5))) ("(_root_._root_.Nat.add 3 5) : Nat\n" (check (_root_._root_.Nat.add 3 5))))
+(test-equal "and the axioms by the names that the kernel has" '((+) (_root_.lonely)) (list (axioms from+) (axioms from_lonely)))
+
 ;; Right programs that were refused (#1269).
 (accepted
  (example (forall ((p q : Prop)) (-> (and p q) (or p q))) (fun (p q h) (have (k : p) (And.left h) (Or.inl k))))

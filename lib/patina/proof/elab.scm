@@ -484,22 +484,28 @@
 (define (numeral-name? x) (and (symbol? x) (string->number (symbol->string x)) #t))     ; |1|
 (define (free-name x)
   (if (or (taken? x) (numeral-name? x) (rooted x)) (proof-error "this name means something else" x) (a-name x)))
-;; As in Lean `_root_.x` is the constant x, also where a variable is called x.
+;; As in Lean `_root_.x` is the constant x, also where a variable is called x.  It is always that one:
+;; if the kernel has been told of a constant called `_root_.x`, then `_root_._root_.x` is that.
 (define (rooted x)                                      ; x, if this is _root_.x
   (let ((s (if (symbol? x) (symbol->string x) "")))
     (and (> (string-length s) 7) (string=? (string-copy s 0 7) "_root_.") (string->symbol (string-copy s 7)))))
+(define (without-root x) (or (rooted x) x))
 (define (notation-for constant)
   (let loop ((ns (reverse notations)))
     (cond ((null? ns) #f)
           ;; unless the notation has got another meaning since
-          ((and (eq? (cdar ns) constant) (eq? (assq (caar ns) notations) (car ns))) (caar ns))
+          ((and (eq? (without-root (cdar ns)) constant) (eq? (assq (caar ns) notations) (car ns))) (caar ns))
           (else (loop (cdr ns))))))
 
-(define (constant-term name)
-  (let ((d (environment-ref (current-env) name)))
-    (cond (d (mk-const name (map (lambda (p) (new-level-hole)) (declaration-params d))))
-          ((rooted name) => constant-term)
-          (else #f))))
+(define (constant-term name) (constant-of (environment-ref (current-env) (without-root name))))
+(define (constant-of d)
+  (and d (mk-const (declaration-name d) (map (lambda (p) (new-level-hole)) (declaration-params d)))))
+;; The declaration of the constant that x means where no variable is called x, or #f: the one with this
+;; name, or what it is a notation for.  Who asks about a name has to ask here, or the answer may be
+;; about another constant than the one that a proof means.
+(define (declaration-meant env x)
+  (let* ((n (assq x notations)) (name (if n (cdr n) x)))
+    (and (symbol? name) (not (memq x words)) (environment-ref env (without-root name)))))
 
 (define (sort-hole) (mk-sort (new-level-hole)))
 (define (type-hole context) (new-hole (sort-hole) context))
@@ -617,7 +623,7 @@
           ((eq? x 'Prop) (mk-sort level-zero))
           ((eq? x 'Type) (mk-sort (level-succ level-zero)))
           ((assq x notations) => (lambda (n) (elab-head (expand-notation n x) context)))
-          ((constant-term x))
+          ((constant-of (declaration-meant (current-env) x)))
           (else (proof-error "unknown name" x))))
    (else (elab x context #f))))
 

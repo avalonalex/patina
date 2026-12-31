@@ -289,6 +289,35 @@
 (theorem (root_rw_def (Neg : Nat)) (-> (_root_.Neg False) True) (by (rw _root_.Neg) (intro h) (exact True.intro)))
 (theorem (root_plus (Nat.add a : Nat)) (= (_root_.Nat.add a 0) a) (by (rw _root_.Nat.add)))
 
+;; What a tactic writes itself is the constant, whatever the variables are called (#1603).
+(def (lower (n : Nat)) Nat (match n (zero 0) ((succ k) (lower k))))
+(define-syntax proved
+  (syntax-rules () ((_ form ...) (begin (test-equal (written 'form) "accepted" (outcome form)) ...))))
+(proved
+ (theorem (hides_equation (lower.eq_2 n : Nat)) (= (lower (Nat.succ n)) (lower n)) (by (rw lower)))
+ (theorem (hides_equations (lower.eq_1 lower.eq_2 : Nat)) (= (lower 2) 0) (by (simp only lower)))
+ (theorem (hides_rfl (Eq.refl : Nat)) (= 1 1) (by (rfl)))
+ (theorem (hides_rw_rfl (Eq.refl : Nat)) (= (+ 1 1) 2) (by (rw Nat.add)))
+ (theorem (hides_symm (Eq.symm : Nat) (h : (= 1 2))) (= 2 1) (by (symm) (exact h)))
+ (theorem (hides_exfalso (False.elim : Nat) (h : False)) (= 1 2) (by (exfalso) (exact h)))
+ (theorem (hides_contradiction (False.elim : Nat) (h : False)) (= 1 2) (by (contradiction)))
+ (theorem (hides_exists (Exists.intro : Nat)) (exists (x) (= x 2)) (by (exists 2) (rfl)))
+ (theorem (hides_constructor (And.intro : Nat)) (and True True) (by (constructor) (exact True.intro) (exact True.intro)))
+ (theorem (hides_left (Or.inl : Nat)) (or True False) (by (left) (exact True.intro)))
+ (theorem (hides_right (Or.inr : Nat)) (or False True) (by (right) (exact True.intro)))
+ (theorem (hides_sorry (sorry : Nat)) (= 1 2) (by (sorry))))
+(test-equal "the equation of lower, and not the variable" "unsolved goals ⊢ (= (lower n) 5)"
+  (why (outcome (theorem (t (n : Nat) (lower.eq_2 : (= (lower (Nat.succ n)) 5))) (= (lower (Nat.succ n)) 5) (by (rw lower))))))
+;; A question changes nothing, also in the middle of a proof.
+(define-tactic (asks) (print axioms f_twice) (write (axioms And.left)))
+(test-equal "a tactic asks for axioms" "'f_twice' depends on axioms: (f_twice f)\n()accepted"
+  (let* ((out (open-output-string))
+         (said (outcome (parameterize ((current-output-port out)) (example (-> p q p) (by (intro h) (asks) (intro k) (exact h)))))))
+    (string-append (get-output-string out) said)))
+(test-equal "and a message shows it as the constant" '("  at (exact _root_.Eq.refl)" "  at (exact Eq.refl)")
+  (list (cadr (lines (outcome (theorem (t (Eq.refl : Nat)) (= 1 2) (by (rfl))))))
+        (cadr (lines (outcome (theorem (t (n : Nat)) (= 1 2) (by (rfl))))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Tactics that lie
 ;; ---------------------------------------------------------------------------

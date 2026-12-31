@@ -3271,9 +3271,9 @@ knows only natural numbers, `+`, `*` and comparisons. It refuses everything else
 one that uses a name twice. Most of its care goes into names. If a program has a constant `limit` and the proof
 library has another one, a lemma about `limit` could be proved for the one and used for the other. So a lemma can only
 speak of its own arguments, and `Natural` in it is always that of the numbers. On the other side the notation `+` can
-get another meaning, `(notation! '+ 'Nat.mul)`, and so can the name of a theorem. So the kernel gets no names from
-here. It gets the constant `Nat.add` itself, which nobody can define again, and the theorem itself, and that one is
-asked what it rests on.
+get another meaning, `(notation! '+ 'Nat.mul)`, and a program that talks to the kernel itself can give a theorem the
+name of a notation. So the kernel gets no names from here. It gets the constant `Nat.add` itself, which nobody can
+define again, and the theorem itself, and that one is asked what it rests on.
 
 And a theorem that rests on `sorry`, which is how one leaves a gap in a proof, or on an axiom of your own, does not
 count. There somebody believes something, and the word for that is `believe`. In a [file](#a-checker-for-files) the

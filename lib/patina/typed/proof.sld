@@ -12,7 +12,7 @@
   (export statement-of)
   (begin
     ;; The prover gets no names.  Nobody can declare Nat.add again, but a program can write
-    ;; (notation! '+ 'Nat.mul), or tell the kernel of a constant with the name _root_.Nat.add.
+    ;; (notation! '+ 'Nat.mul), or tell the kernel of a theorem whose name is a notation for another one.
     (define (word x)
       (cond ((assq x '((Nat . Nat) (Nat.succ . Nat.succ) (+ . Nat.add) (* . Nat.mul) (and . And) (or . Or)
                        (not . Not)))
