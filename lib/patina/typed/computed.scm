@@ -19,7 +19,9 @@
 
 (define a-rule-runs? #f)                ; the checker cannot do two things at a time
 (define (no-rule-runs!)
-  (if a-rule-runs? (error "typed: a type rule cannot use the checker, since that waits for its answer")))
+  (if a-rule-runs? (error "typed: a type rule cannot use the checker, since that waits for its answer"))
+  (set! checks (+ checks 1)))
+(define checks 0)                       ; how many have begun
 (define computed-here '())              ; ((variable form rule . env) ...), of this program
 (define (to-compute! x form rule env)   ; from the definer of `believe`
   (if (not (assq rule type-rules))
@@ -140,6 +142,7 @@
   (or (any? integer? (objects-in t)) (asks? t)))
 (define (answer-of rule compute types)
   (define answered? #f)                 ; a rule can keep a continuation, and give another answer later
+  (define this-check checks)            ; or leave the checker, and give its first one later
   (let ((x (call-with-current-continuation
             (lambda (out)
               (with-exception-handler (lambda (x) (out (vector x))) 
@@ -149,6 +152,8 @@
                                 (lambda () (set! a-rule-runs? #f)))))))))
     (if answered? (wrong (list "the type rule" (code rule) "gives a second answer to one question")))
     (set! answered? #t)
+    (if (not (= checks this-check))
+        (wrong (list "the type rule" (code rule) "gives its answer when something else has been checked")))
     (if (vector? x)
         (let ((x (vector-ref x 0)))
           (apply wrong (list "the type rule" (code rule) "ends with an error for" (code types))

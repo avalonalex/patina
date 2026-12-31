@@ -111,6 +111,19 @@
     (set-frame-names! f (cons (list x new forms-seen (and (pair? (uses)) (uses))) (frame-names f)))))
 ;; A file of types can believe something of a procedure that the library itself defines, further down.
 (define believed-here '())
+;; If the name comes from a template, then it is a new one for `define!`.  But nothing is defined by this when
+;; the program runs: the macro means what has this name where it stands.  So that may be no variable that is
+;; defined here, also further down.
+(define believed-by-macros '())         ; ((name place uses) ...)
+(define (not-believed-and-defined! x)
+  (define (defined-as x env)            ; (name meaning ...) of what defines it where the macro stands, or #f
+    (or (any? (lambda (f) (assq x (frame-names f))) env)
+        (and (alias? x) (defined-as (alias-name x) (alias-env x)))))
+  (let ((b (defined-as (alias-name (first x)) (alias-env (first x)))))
+    (if (and b (not (memq (second b) believed-behind)))
+        (parameterize ((place (second x)) (uses (third x)))
+          (complain (list (code (first x)) "is defined twice")
+                    "a macro believes something of it, and this program defines it")))))
 (define (mixed-up? xs)                  ; are two of these names written alike, but not the same?
   (and (any? alias? xs)
        (any? (lambda (x)
@@ -631,6 +644,7 @@
                  (set! reserved (filter (lambda (r) (not (eq? x (car r)))) reserved)))
              (define! x (and (assq (spelled x) standard-procedures) (own-name x)) env)
              (set! believed-behind (cons (just-defined x env) believed-behind))
+             (if (alias? x) (set! believed-by-macros (cons (list x (place) (uses)) believed-by-macros)))
              (if (and (null? (uses)) (null? two-in-one) (alias? (car (place)))) (set! believed-here (cons x believed-here)))
              (lambda ()
                (let ((new (list 'believe (as-variable x env) (as-type (second l) env))))
@@ -746,7 +760,8 @@
   (set! forms-seen 0) (set! names-made names-of-others) (set! macro-steps-of-all 0) (set! origins '())
   (set! reserved '()) (set! hidden '()) (set! only-believed '()) (set! guarded-in-files '())
   (set! private-variables '()) (set! only-standard '())
-  (set! types-behind '()) (set! believed-behind '()) (set! believed-here '()) (set! asked-in-types '()) (set! computed-here '())
+  (set! types-behind '()) (set! believed-behind '()) (set! believed-here '()) (set! believed-by-macros '())
+  (set! asked-in-types '()) (set! computed-here '())
   (set! proved '()) (set! names-behind '()) (set! guards-near? #f)
   (set! called '()) (set! empty '()) (set! assigned '()) (set! first-that-runs #f)
   (set! program-frame (make-frame '() '() 0 #f)) (set-outside! (lambda (x) x))
@@ -765,4 +780,5 @@
                      (set-frame-asked! f (filter symbol? (frame-asked f)))
                      new)))
                forms)))
+    (for-each not-believed-and-defined! believed-by-macros)
     (and (eq? before complaints) new)))

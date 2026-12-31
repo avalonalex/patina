@@ -4,7 +4,8 @@
 ;;
 ;; (gap "what" (untyped form ...) form ...)   the checker sees only the forms after the untyped ones
 ;; (from-outside "what" form ...)             typed forms stand above it, and these are not checked
-(import (scheme base) (scheme write) (scheme eval) (srfi 64) (patina typed) (patina typed check))
+(import (scheme base) (scheme write) (scheme eval) (srfi 64) (patina typed) (patina typed check)
+        (rename (only (islands one) counter count!) (counter counted)))
 
 (define env (environment '(scheme base) '(scheme eval) '(patina typed words)))
 (define (goes-wrong? thunk) (guard (e (#t #t)) (thunk) #f))
@@ -124,5 +125,15 @@
   (define m (+ n 1))
   (once-more!)
   m)
+;; `counter` is assigned in its library, and the checker does not see that this is the same variable.
+(typed
+  (believe counted (n : Integer where (= n 0)))
+  (: the-first (-> Integer))
+  (define (the-first) (vector-ref (vector 1) counted)))
+(test-equal "before it is assigned" 1 (the-first))
+(from-outside "a belief about a variable with another name" (count!) (the-first))
+;; What `cut` takes is not known without `(use cut)`.
+(typed (: cut (-> Integer Integer)) (define (cut n) (quotient n 2)))
+(from-outside "a trust about a procedure of another form" (typed ((trust cut (-> Any Integer)) "a")))
 
 (test-end)

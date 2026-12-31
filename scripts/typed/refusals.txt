@@ -47,6 +47,8 @@ computed.scm: the type rule
     unknown
 computed.scm: the type rule #2
     unknown
+computed.scm: the type rule #3
+    gallery a-type-rule-answers-later
 definitions.scm: has a type line already
     form
 definitions.scm: has a type line and no definition here
@@ -79,6 +81,8 @@ expand.scm: a name that ends in a space and a number is for the checker
     test
 expand.scm: is defined twice
     systems
+expand.scm: is defined twice #2
+    gallery a-macro-believes-something-of-this-variable
 expand.scm: is a word of the language, and cannot be defined
     systems
 expand.scm: outside there is a macro
@@ -385,9 +389,13 @@ known.scm: a typed form gives this variable other values, so it does no
     gallery believed-and-assigned-elsewhere
 known.scm: and this could be that one:
     gallery a-belief-about-what-a-macro-made
-known.scm: while this form ran, a typed form was checked that keeps a c
-    gallery it-was-running-when-another-one-kept-a-continuation
+known.scm: a continuation can come back to the form that has defined th
+    gallery a-form-that-is-over-comes-back
+known.scm: this body defines it already, and it can do that only once
+    gallery one-body-defines-a-name-twice
 known.scm: a typed form that has not come to its end defines
+    gallery it-was-running-when-another-one-kept-a-continuation
+known.scm: a typed form that has not come to its end defines #2
     gallery while-it-still-runs
 known.scm: (complain lines)
     unknown
