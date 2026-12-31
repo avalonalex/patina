@@ -1451,6 +1451,14 @@
         (typed (: k-97 (-> Integer String)) (define (k-97 n) "s"))
         (h-97))
       (p-97)))
+  (says-in ("in (define k-98)" "   code that was checked before relies on what this was: (: k-98 Integer) and it is never assigned"
+            "   or that was another variable with this name: where macros are at work I cannot see that, so give the new one another name")
+    (begin
+      (define (p-98)
+        (typed (believe k-98 Integer) (: h-98 (-> Integer)) (define (h-98) (+ k-98 1)))
+        (typed (define-syntax d (syntax-rules () ((_ n e) (define n e)))) (: k-98 String) (d k-98 "s"))
+        (h-98))
+      (p-98)))
   ;; and one at the top of the program is one variable, whoever defines it
   (fine (: k-70 Integer) (define k-70 5))
   (fine (use k-70) (: g-70 (-> Integer)) (define (g-70) k-70))

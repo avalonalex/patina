@@ -2301,7 +2301,7 @@ in known.scm
 # another-square-comes-back
 Now square is the one of standard Scheme again. But a continuation can come back to the form that has defined another one.
 in known.scm
-- (and (memq (thing-name k) standard) (thing-name k))
+- (any? hides-it? those)
 + #f
 (import (scheme base) (scheme write) (patina typed))
 (typed

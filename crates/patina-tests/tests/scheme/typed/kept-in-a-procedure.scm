@@ -97,6 +97,18 @@
   (run '(begin (typed (: size-20 (-> String Integer)) (define (size-20 s) 2))
                (typed (use size-20) (: got-20 (-> Integer)) (define (got-20) (size-20 "a")))
                (got-20))))
+;; A procedure in a body has its own variables, and what a continuation gives them again is nobody else's.
+(test-equal "a name of standard Scheme, in a body" '("s5" . "")
+  (let ((answer (run '(begin (define (p-22)
+                               (define (in-22)
+                                 (typed (: keep-22 Any) (define keep-22 (call/cc (lambda (k) k)))
+                                        (: exact-integer-sqrt (-> Integer String)) (define (exact-integer-sqrt n) "s"))
+                                 (exact-integer-sqrt 1))
+                               (in-22))
+                             (define one-22 (p-22))
+                             (typed (: h-22 (-> Integer)) (define (h-22) (let-values (((a b) (exact-integer-sqrt 17))) (+ a b))))
+                             (string-append one-22 (number->string (h-22)))))))
+    answer))
 ;; And a name of standard Scheme.  chibi and Gauche do not take such a one for that of the standard any more.
 (run '(typed (believe go (-> (U Integer String))) (: called-21 Any) (define called-21 (go))
              (: square (-> Integer String)) (define (square n) "s")))

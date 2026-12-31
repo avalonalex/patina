@@ -683,7 +683,13 @@
             (and (not (eq? (thing-text k) (thing-text u))) (same-variable? k (thing-name u) (thing-thunk u))
                  (another-one? k u) (not (good-for? u k)) (thing-name u)))
           those))
-  (let ((x (or (any? worse? uses) (any? (lambda (k) (and (memq (thing-name k) standard) (thing-name k))) those))))
+  ;; If it still has what its form gave it, then it is a variable of a body: this one has that of the standard.
+  (define (hides-it? k)
+    (let ((now (values-now (thing-thunk k))))
+      (and (memq (thing-name k) standard)
+           (not (and (pair? now) (pair? (thing-value k)) (same-value? (car now) (car (thing-value k)))))
+           (thing-name k))))
+  (let ((x (or (any? worse? uses) (any? hides-it? those))))
     (if x
         (parameterize ((place (list 'use x)))
           (complain (list "a continuation can come back to a form that has defined" (code x) "in another way,"
@@ -725,10 +731,11 @@
 ;; Is k the variable that this form defines as new?  In Gauche a procedure of a body can be there before its
 ;; definition has run, and if it needs nothing of the body, then it is the same one in each call.  So there it can
 ;; look like the k of another call.  But when its form runs for the first time in this body, it is new, and if it
-;; is empty, then it is no k that has a value.  Once the form runs, that is no answer any more.
+;; is empty, then it is no k that has a value.  Once the form runs, that is no answer any more.  And of what a
+;; macro defines nobody can see whether it is empty.
 (define (is-variable-of? k new)
   (and (same-variable? k (thing-name new) (thing-thunk new))
-       (not (and empty-at-first? (memq new new-here) (thing-thunk k)
+       (not (and empty-at-first? (memq new new-here) (thing-thunk k) (thing-thunk new)
                  (if (holds-something? new) (not (or (belief? k) (null? (thing-value k))))
                      (not-empty? k))))))
 (define new-here '())                   ; what this form defines, if it runs for the first time in a body
