@@ -295,7 +295,9 @@ fn collect_statements(
     }
 }
 
-/// The names a lambda's body defines, through `Begin` at any depth.
+/// The names a lambda's body defines, through `Begin` at any depth, each of
+/// them once: a body that defines a name twice has one variable of it, which
+/// gets one register and one box (#1580).
 ///
 /// Shares `for_each_define` with `alpha_rename`, which renames these same
 /// definitions: the two must agree on which definitions a body has, and when
@@ -303,7 +305,12 @@ fn collect_statements(
 /// local here and allocated as a global there.
 pub(super) fn internal_defines(body: &[CoreExpr]) -> Vec<Symbol> {
     let mut names = Vec::new();
-    for_each_define(body, &mut |name, _| names.push(name.clone()));
+    let mut seen = HashSet::new();
+    for_each_define(body, &mut |name, _| {
+        if seen.insert(name.clone()) {
+            names.push(name.clone());
+        }
+    });
     names
 }
 
