@@ -14,7 +14,7 @@
 ;; both bind when the macro is used, and `imported-names-in-templates.scm` those
 ;; on a definition that comes after a use of a library's own macro.
 ;;
-;; **Twelve of the twenty rows failed before**, on both backends, with the
+;; **Thirteen of the twenty-one rows failed before**, on both backends, with the
 ;; answer that each comment gives. The other eight are controls, and say so:
 ;; what was right and has to stay so.
 ;;
@@ -85,11 +85,15 @@
     (define (made-there-proc) (made-there))
     (define (read-it-there) (read-it))))
 
-;; Has no `if`, and no `vector-length`.
+;; Has no `if`, no `vector-length` and no `apply`.
 (define-library (probe no-if)
   (import (only (scheme base) define-syntax syntax-rules))
-  (export choose size)
+  (export choose size spread make-spread)
   (begin
+    (define-syntax spread (syntax-rules () ((_ f x) (apply f x))))
+    (define-syntax make-spread
+      (syntax-rules ()
+        ((_ name) (define-syntax name (syntax-rules () ((_ f x) (apply f x)))))))
     (define-syntax choose (syntax-rules () ((_ a b c) (if a b c))))
     (define-syntax size (syntax-rules () ((_ v) (vector-length v))))))
 
@@ -187,6 +191,13 @@
   '(unbound 2 unbound)
   (let ((v (vector 1 2)))
     (list (or-unbound (size-without v)) (size v) (or-unbound (size-without v)))))
+
+;; Was `(3 3)`: a call of `apply` has a way of its own through the desugarer.
+(make-spread made-spread)
+
+(test-equal "nor is a call of `apply`"
+  '(unbound unbound)
+  (list (or-unbound (spread + '(1 2))) (or-unbound (made-spread + '(1 2)))))
 
 ;; Was `of-names`.
 (test-equal "nor is it a name that `environment` imports beside the macro"

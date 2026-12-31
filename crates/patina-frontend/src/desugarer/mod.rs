@@ -2880,15 +2880,21 @@ impl<'a> Desugarer<'a> {
     /// `apply` still is it, and anything else of that spelling is not.
     fn head_is_the_apply_primitive(&self, name: &str, scopes: &ScopeSet, cx: &Cx<'_>) -> bool {
         // As `resolve_reference` does: a head written in source stands in the
-        // scopes the desugarer has accumulated, so a local `apply` is seen.
-        let scopes = if scopes.is_empty() {
+        // scopes the desugarer has accumulated, so a local `apply` is seen,
+        // and one that another library's macro wrote is looked up in that
+        // library, which may not bind it (#1598).
+        let own = scopes;
+        let scopes = if own.is_empty() {
             &self.current_scopes
         } else {
-            scopes
+            own
         };
-        let (Some(value), _) =
-            cx.resolve_with_scopes(&self.expansion_env(&self.env, cx), name, scopes)
-        else {
+        let (mut value, selected) =
+            cx.resolve_with_scopes(&self.expansion_env(&self.env, cx), name, scopes);
+        if !selected && let Some(library) = self.written_in(own) {
+            (value, _) = cx.resolve_with_scopes(&library, name, &ScopeSet::new());
+        }
+        let Some(value) = value else {
             return false;
         };
         cx.get_procedure(value).is_some_and(|procedure| {
