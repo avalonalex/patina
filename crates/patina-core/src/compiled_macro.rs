@@ -354,7 +354,7 @@ pub enum Template {
         /// Number of consecutive ... in the template
         ///
         /// - 1 = normal single ellipsis: `x ...`
-        /// - 2 = double ellipsis: `x ... ...` (SRFI-149)
+        /// - 2 = `x ... ...`, one loop inside another (R7RS 4.3.2), and so on
         nesting: u8,
 
         /// Pattern variables used in this subtemplate

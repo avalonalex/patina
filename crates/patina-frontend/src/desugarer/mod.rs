@@ -4050,8 +4050,8 @@ impl<'a> Desugarer<'a> {
     ///
     /// Each rule is a list `(pattern template)`. Returns the
     /// pattern/template pairs. There may be none (`<syntax rule>*`, R7RS
-    /// 7.1.3): a macro without rules refuses every use (#1286). `name` is for error
-    /// messages — a rule-shape error in a library with fifty macros is
+    /// 7.1.3): a macro without rules refuses every use (#1286). `name` is for
+    /// error messages — a rule-shape error in a library with fifty macros is
     /// undiagnosable without it, and this message is the most frequent row
     /// in the compat harness's parse-error histogram.
     fn parse_macro_rules_tagged<'gc>(

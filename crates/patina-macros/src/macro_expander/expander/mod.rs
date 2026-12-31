@@ -7,7 +7,7 @@
 //! Key features:
 //! - Uses PVREF encoding for O(1) variable lookup
 //! - Uses MatchEnv tree navigation for nested ellipsis
-//! - Supports double ellipsis (SRFI-149)
+//! - Any number of ellipses after one subtemplate, `x ... ...` (#1388)
 //! - Proper hygiene through Identifier renaming
 //! - Reads and allocates through the context it is given
 //!
