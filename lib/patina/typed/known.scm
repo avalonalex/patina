@@ -377,6 +377,7 @@
 ;; gets here.
 (define (remember! this-run names)      ; this-run: from `accepted`
   (define things (first this-run))
+  (something-new!)
   (if (not (any? thing-door things)) (remember-records! this-run names))
   (for-each (lambda (k)
               (let ((n (assq (thing-name k) names)))

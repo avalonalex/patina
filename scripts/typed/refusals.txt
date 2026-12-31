@@ -81,6 +81,8 @@ expand.scm: a name that ends in a space and a number is for the checker
     test
 expand.scm: is defined twice
     systems
+expand.scm: (complain (cdr k))
+    gallery a-macro-believes-something-of-a-used-variable
 expand.scm: is defined twice #2
     gallery a-macro-believes-something-of-this-variable
 expand.scm: is a word of the language, and cannot be defined

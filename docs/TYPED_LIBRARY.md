@@ -4142,7 +4142,7 @@ who had asked only about numbers, conditions and loops found none. Fourteen of t
 one stands in the table below. So the second round found less than the first, and it did find something. Nobody should
 expect that a third one would find nothing.
 
-There were more of them later, whenever the checker had grown. The last one was at the end of 2026
+There were more of them later, whenever the checker had grown. The sixth one was at the end of 2026
 ([#1314](https://github.com/avalonalex/patina/issues/1314)). Three readers had an afternoon, each for one part. The one
 who asked about the tests of a program, with 41,000 programs from a generator, found no way past the checker there, but
 a mistake in Patina's own `expt`, and a hint that nobody had time to wait for. The other two looked at where one form
@@ -4150,6 +4150,16 @@ meets another one, or the world outside, and found eight ways in. A variable was
 name, a form was checked a second time and forgot what the first time had relied on, and a continuation came back into
 a form that was still running. All of them needed three or four things at once that each work well alone. They are
 closed, and this is again a reason to expect more, and not less.
+
+So there was a seventh one on the same day. One reader got nothing but the repairs of the sixth, one the places where
+forms meet once more, and one the rules inside of a single form. The first two found ten ways in, and half of them were
+in the repairs, which were a few hours old. Here is one. If a form is running, and what it calls keeps a continuation,
+then somebody can come back into it, and it was checked without knowing that. So it was refused at its end, after it
+had run. That looked right, and it had a test. But a form that ends with a macro that defines something has no end that
+the checker can see. And while it was still running, it could already give away what it had defined. Now the other one
+is refused, the one that keeps the continuation, and before it runs. The question about the end is gone. When all ten
+were closed, the author looked for ways around these repairs too, and found two in an hour. **A repair is new code. So
+it is the first thing to attack.**
 
 What they did can be learned.
 
@@ -5533,7 +5543,7 @@ The first is what the program says, and the second what the macro has made of it
 | `I do not see that f? always ends, so I do not read what its answer means` | this comes below another complaint. The test may stand in the type, but the checker goes by its name alone ([chapter 12](#12-your-own-tests-in-types)) | let one argument get smaller at each call. Or settle the condition with `assert` or a lemma |
 | `there is no type rule with this name: format-type` | the rule has to be there when the form with `believe` is checked | `(type-rule! 'format-type ...)` before it |
 | `the type rule format-type gives ...`, or `the type rule format-type ends with an error for ...` | what the rule has answered is no type for a procedure, or the rule itself is wrong | call the rule yourself, with the types that stand in the message |
-| `the type rule format-type gives its answer when something else has been checked` | it has left the checker with a continuation, and came back when the program had gone on. What the checker knew of other names is old by then | a rule that just returns its answer |
+| `the type rule format-type gives its answer when something else has been checked, or has run` | it has left the checker with a continuation, and came back when the program had gone on. What the checker knew of other names is old by then | a rule that just returns its answer |
 | `the theorem T has to prove ...` | the type of the lemma says something else than the theorem. Below it is what the proof library says | `(statement-of 'type)` shows what a theorem has to prove |
 | `the proof of T has a hole: sorry`, or `the theorem T rests on the axiom A` | somebody believes this, and nobody has proved it | `believe`, if you do too |
 | `this type cannot be a lemma: ...` | the translation knows only natural numbers, `+`, `*` and comparisons | say it with these |

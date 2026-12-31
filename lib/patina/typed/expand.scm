@@ -113,17 +113,17 @@
 (define believed-here '())
 ;; If the name comes from a template, then it is a new one for `define!`.  But nothing is defined by this when
 ;; the program runs: the macro means what has this name where it stands.  So that may be no variable that is
-;; defined here, also further down.
+;; defined here, also further down, and none that comes from another form.
 (define believed-by-macros '())         ; ((name place uses) ...)
-(define (not-believed-and-defined! x)
-  (define (defined-as x env)            ; (name meaning ...) of what defines it where the macro stands, or #f
+(define (not-believed-and-defined! b)
+  (define (known-as x env)              ; (name meaning ...) of what defines it where the macro stands, or one of `reserved`
     (or (any? (lambda (f) (assq x (frame-names f))) env)
-        (and (alias? x) (defined-as (alias-name x) (alias-env x)))))
-  (let ((b (defined-as (alias-name (first x)) (alias-env (first x)))))
-    (if (and b (not (memq (second b) believed-behind)))
-        (parameterize ((place (second x)) (uses (third x)))
-          (complain (list (code (first x)) "is defined twice")
-                    "a macro believes something of it, and this program defines it")))))
+        (if (alias? x) (known-as (alias-name x) (alias-env x)) (assq x reserved))))
+  (let* ((x (first b)) (k (known-as (alias-name x) (alias-env x))))
+    (parameterize ((place (second b)) (uses (third b)))
+      (cond ((memq k reserved) (complain (cdr k)))
+            ((and k (not (memq (second k) believed-behind)))
+             (complain (list (code x) "is defined twice") "a macro believes something of it, and this program defines it"))))))
 (define (mixed-up? xs)                  ; are two of these names written alike, but not the same?
   (and (any? alias? xs)
        (any? (lambda (x)

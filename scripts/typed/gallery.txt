@@ -2114,6 +2114,19 @@ in expand.scm
   (bel get)
   (put! "s") (get))
 
+# a-macro-believes-something-of-a-used-variable
+The n that stands in the template comes from another form, which has said more about it.
+in expand.scm
+- (cond ((memq k reserved) (complain (cdr k)))
++ (cond ((memq k reserved))
+(import (scheme base) (scheme write) (patina typed))
+(typed (: n (U Integer String)) (define n 1))
+(typed (use n)
+  (define-syntax bel
+    (syntax-rules () ((_ g) (begin (believe n String) (: g (-> Integer)) (define (g) (string-length n))))))
+  (bel f))
+(write (f))
+
 # all-are-new-if-one-has-a-guard
 What is used here is defined anew, since f has a guard. Then the n of the program is not the literal n of the macro.
 in known.scm
@@ -2129,7 +2142,7 @@ in known.scm
 # a-type-rule-answers-later
 A type rule leaves the checker, another form defines g anew, and then the rule gives its answer.
 in computed.scm
-- (if (not (= checks this-check))
+- (if (not (= news news-before))
 + (if #f
 (import (scheme base) (scheme write) (patina typed))
 (define out #f) (define answer #f) (define h #f)
@@ -2141,6 +2154,25 @@ in computed.scm
   h)
 (define r (call/cc (lambda (k) (set! out k) (check))))
 (typed (: g (-> Integer String)) (define (g n) "a"))
+(if (not (procedure? r)) (answer 1))
+(r)
+
+# a-type-rule-answers-after-the-end-of-a-form
+A type rule leaves the checker and goes back into a form that is running, and that one defines g anew.
+in known.scm
+- (something-new!)
++ #t
+(import (scheme base) (scheme write) (patina typed))
+(define out #f) (define answer #f)
+(define (f x) 1)
+(type-rule! 'one (lambda (types) (call/cc (lambda (k) (set! answer k) (out 0))) '(-> Any Integer)))
+(typed (: g (-> Integer Integer)) (define (g n) n))
+(define (check)
+  (typed (use g) (believe f (-> Any Any) by one) (: h (-> Integer)) (define (h) (+ (g 1) (f 1))))
+  h)
+(define r #f)
+(define (start) (set! r (call/cc (lambda (k) (set! out k) (check)))) 0)
+(typed (believe start (-> Any)) (: s Any) (define s (start)) (: g (-> Integer String)) (define (g n) "a"))
 (if (not (procedure? r)) (answer 1))
 (r)
 

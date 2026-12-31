@@ -1521,6 +1521,13 @@
     (define-syntax bel-87
       (syntax-rules () ((_ get) (begin (believe n-87 (-> Integer Integer)) (: get Integer) (define get (n-87 1))))))
     (bel-87 get-87) (: n-87 (-> Integer Integer)) (define (n-87 x) (+ x 1)))
+  (fine (: m-87 (U Integer String)) (define m-87 1))
+  (says ("in (bel-87 get-87)" "   this stands for (believe m-87 String)"
+         "   m-87 comes from another typed form, by (use ...), and cannot be defined here too")
+    (use m-87)
+    (define-syntax bel-87
+      (syntax-rules () ((_ get) (begin (believe m-87 String) (: get (-> Integer)) (define (get) (string-length m-87))))))
+    (bel-87 get-87))
   (gives #t (begin (define far-87 5) #t))       ; this one is outside
   (gives 6 (typed (define-syntax bel-87
                     (syntax-rules () ((_ get) (begin (believe far-87 Integer) (: get Integer) (define get (+ 1 far-87))))))
@@ -1541,7 +1548,7 @@
 (test-group "a type rule leaves the checker, and answers later"                                 ; #1578
   (test-equal "something else was checked"
     '("typed: this program is refused, and was not run" "h-89: in (f-89 1)"
-      "   the type rule one-89 gives its answer when something else has been checked")
+      "   the type rule one-89 gives its answer when something else has been checked, or has run")
     (run '(begin
             (define out-89 #f) (define answer-89 #f)
             (define (f-89 x) 1)
@@ -1554,6 +1561,25 @@
             (define r-89 (call/cc (lambda (k) (set! out-89 k) (check-89))))
             (typed (: g-89 (-> Integer String)) (define (g-89 n) "a"))
             (if (not (procedure? r-89)) (answer-89 1)))))
+  (cond-expand
+   (chibi #f)                           ; there g-93 is another one from the moment when the form is compiled
+   (else
+    (test-equal "a form that was running has come to its end"
+      '("typed: this program is refused, and was not run" "h-93: in (f-93 1)"
+        "   the type rule one-93 gives its answer when something else has been checked, or has run")
+      (run '(begin
+              (define out-93 #f) (define answer-93 #f) (define r-93 #f)
+              (define (f-93 x) 1)
+              (type-rule! 'one-93 (lambda (types) (call/cc (lambda (k) (set! answer-93 k) (out-93 0))) '(-> Any Integer)))
+              (typed (: g-93 (-> Integer Integer)) (define (g-93 n) n))
+              (define (check-93)
+                (typed (use g-93) (believe f-93 (-> Any Any) by one-93)
+                       (: h-93 (-> Integer)) (define (h-93) (+ (g-93 1) (f-93 1))))
+                h-93)
+              (define (start-93) (set! r-93 (call/cc (lambda (k) (set! out-93 k) (check-93)))) 0)
+              (typed (believe start-93 (-> Any)) (: s-93 Any) (define s-93 (start-93))
+                     (: g-93 (-> Integer String)) (define (g-93 n) "a"))
+              (if (not (procedure? r-93)) (answer-93 1)))))))
   (gives 2                              ; nothing was
     (begin
       (define out-90 #f) (define answer-90 #f)
