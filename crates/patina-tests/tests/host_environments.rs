@@ -833,12 +833,9 @@ const SUM_PROGRAM: &str = "(define (f) (sum-list '(1 2 3))) (define fold 'captur
 /// A library macro used in a host namespace that imports the binding its
 /// template names keeps that binding past a later host definition of the
 /// name, as the same program does at top level (#851). The desugarer binds
-/// the template's `fold` early, linking its record (#837), where the
-/// nearest namespace imports it, the host namespace, before asking the
-/// global namespace,
-/// which here imports nothing of `(srfi 1)` (the owner's ruling (c) of
-/// 2026-11-07 on #835's question 3). The host's own `fold` is its
-/// definition all the same.
+/// the template's `fold` early, linking the record the macro's library has
+/// for it (#837), whatever the namespace of the use has under the name
+/// (#1604). The host's own `fold` is its definition all the same.
 fn library_macro_keeps_its_import<B: Backend>(interp: Interpreter<B>) -> [String; 3] {
     interp.eval_program(SUM_LIBRARY).unwrap();
     let shown = |result: Result<_, _>| match result {
@@ -867,12 +864,11 @@ fn a_library_macro_in_a_host_namespace_keeps_its_import() {
 }
 
 /// The same program in a host namespace that imports nothing, after the
-/// global namespace imports `(srfi 1)` and `(host4b sum)`: the host
-/// namespace holds no import of `fold`'s location, so the desugarer asks the
-/// global namespace next, whose import lets it link the template's `fold`
-/// to the library's binding, as before the host-namespace kind (the owner's ruling
-/// (c) of 2026-11-07 on #835's question 3). The host's `fold` is its own
-/// definition, and the global's is still `(srfi 1)`'s.
+/// global namespace imports `(srfi 1)` and `(host4b sum)`: the macro comes
+/// from the global namespace, and the template's `fold` is the library's
+/// here too (the owner's ruling (c) of 2026-11-07 on #835's question 3). The
+/// host's `fold` is its own definition, and the global's is still
+/// `(srfi 1)`'s.
 fn library_macro_keeps_the_global_import<B: Backend>(interp: Interpreter<B>) -> [String; 3] {
     interp.eval_program(SUM_LIBRARY).unwrap();
     interp
@@ -898,6 +894,56 @@ fn a_library_macro_in_a_host_namespace_falls_back_to_the_global_import() {
     );
     assert_eq!(
         library_macro_keeps_the_global_import(tree_walker_interpreter()),
+        expected
+    );
+}
+
+/// A name that a library's macro writes and the library does not bind is
+/// unbound in a host namespace as well, whatever that or the global namespace
+/// has under it (#1598), and is not assigned there. A macro of the global
+/// program is not another library's: used in a host namespace, it finds what
+/// the program defines later.
+fn names_a_macro_does_not_bind<B: Backend>(interp: Interpreter<B>) -> [String; 6] {
+    interp
+        .eval_program(
+            "(import (scheme base))
+             (define-library (host4b nobodys)
+               (export read-it set-it!)
+               (import (scheme base))
+               (begin
+                 (define-syntax read-it (syntax-rules () ((_) nobodys)))
+                 (define-syntax set-it! (syntax-rules () ((_ v) (set! nobodys v))))))
+             (import (host4b nobodys))
+             (define-syntax read-later (syntax-rules () ((_) later)))",
+        )
+        .unwrap();
+    let shown = |result: Result<_, _>| match result {
+        Ok(value) => interp.display_tagged(&value),
+        Err(e) => format!("error: {e}"),
+    };
+    let env = interp.new_environment();
+    let caught = |form: &str| format!("(guard (e (#t 'unbound)) {form})");
+    interp.eval_str("(define nobodys 'global)").unwrap();
+    let global_only = shown(interp.eval_str_in(&env, &caught("(read-it)")));
+    interp.eval_str_in(&env, "(define nobodys 'host)").unwrap();
+    let read = shown(interp.eval_str_in(&env, &caught("(read-it)")));
+    let set = shown(interp.eval_str_in(&env, &caught("(set-it! 1)")));
+    let host = shown(interp.eval_str_in(&env, "nobodys"));
+    let global = shown(interp.eval_str("nobodys"));
+    interp
+        .eval_str_in(&env, "(define (call-read-later) (read-later))")
+        .unwrap();
+    interp.eval_str("(define later 'global)").unwrap();
+    let later = shown(interp.eval_str_in(&env, "(call-read-later)"));
+    [global_only, read, set, host, global, later]
+}
+
+#[test]
+fn a_name_a_librarys_macro_does_not_bind_is_unbound_in_a_host_namespace() {
+    let expected = ["unbound", "unbound", "unbound", "host", "global", "global"];
+    assert_eq!(names_a_macro_does_not_bind(vm_interpreter()), expected);
+    assert_eq!(
+        names_a_macro_does_not_bind(tree_walker_interpreter()),
         expected
     );
 }

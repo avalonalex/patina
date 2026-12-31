@@ -1085,8 +1085,6 @@ the two about where a definition may stand, [#855], for `load` too, and [#885].
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
 - generated local names are ordinary names that a program can read;
-- a library's macro takes the program's variable for a name that its library
-  does not bind;
 - `_` and a chosen ellipsis are recognised by their spelling, and so is `...` in
   a library that does not import it;
 - a name that a form read as a variable becomes a keyword, and the program gets
@@ -1096,9 +1094,11 @@ the two about where a definition may stand, [#855], for `load` too, and [#885].
 - the kind of a syntax error is guessed from its text;
 - what is left of the engine's [repairs](#repairs-of-the-pattern-and-template-engine).
 
-Two more were on this list. A variable that a macro binds and its own inner
-macros do not see (`sum-from`) was part of [#1447], and a body that uses a
-macro above its definition, and gets an outer one, was [#1515].
+Three more were on this list. A variable that a macro binds and its own inner
+macros do not see (`sum-from`) was part of [#1447], a body that uses a
+macro above its definition, and gets an outer one, was [#1515], and a library's
+macro that takes the program's variable for a name that its library does not
+bind was [#1598](https://github.com/avalonalex/patina/issues/1598).
 
 **Fixes in today's expander need not wait for this.** Their tests carry over,
 and so do the rules, though not the code.
@@ -1335,7 +1335,9 @@ expander](#issues-that-this-closes): what the rows say of [#887], [#1285] and
 [#1295] is so since 2026-12-26, and since 2026-12-29 what they say of [#771],
 [#874], [#888], [#889], [#890], [#1296] and `sum-from`, and of a body: one that
 uses a macro above its definition, that defines a name after a use of an outer
-macro of that name, or that ends with a `define-syntax`.
+macro of that name, or that ends with a `define-syntax`. Since 2026-12-31 it is
+so of a name that a library's macro writes and the library does not bind
+([#1598](https://github.com/avalonalex/patina/issues/1598)).
 
 | What | Today | Then |
 |---|---|---|
@@ -1348,7 +1350,7 @@ macro of that name, or that ends with a `define-syntax`.
 | A part of a top-level form reads a name as a variable, and a later part makes the name a keyword | the macro object | an error, as in Chez and Guile |
 | A macro binds a variable twice, and an inner macro of it names the first (`sum-from`) | the inner variable: 3 | the one that its text means: 300 |
 | A library's macro adds a definition to a body ([#889]) | hidden by the library's keyword of that name | found |
-| A library macro names something that its library does not bind. `import` is such a name too | means the program's variable or keyword of that name | unbound, as in chibi, Gauche and Chez |
+| A library macro names something that its library does not bind ([#1598](https://github.com/avalonalex/patina/issues/1598)). `import` is such a name too | means the program's variable or keyword of that name | unbound, as in chibi, Gauche and Chez |
 | A library macro hands a private name of its library to another macro that quotes it, to `case` or to `cond-expand` ([#887]) | another symbol, such as `secret.428` | the name as written |
 | A macro defines a keyword at top level ([#874], [#890]) | visible to the program, and shared by all uses | private to the use. A library that exports such a keyword by its bare name fails to load |
 | A macro of a `letrec-syntax` uses a variable that the form's own body defines | finds it, as in chibi and Chez | unbound, as in Gauche and Racket: the draft makes that body a body of its own |

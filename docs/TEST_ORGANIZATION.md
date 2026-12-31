@@ -2599,8 +2599,8 @@ controls line picks up by its prefix); `alpha_rename`'s
 collects between compile and load with the library's namespace dropped,
 and `a_pinned_operand_over_an_unbound_cell_never_falls_back_to_its_spelling`,
 which reaches `store_global_cold`'s refusal through a record over an
-`UNBOUND` cell that only `Cx::unbound_link_for_tests` (`test-support`)
-makes; and `backend.rs`'s `compile_for_inspection` test and
+`UNBOUND` cell, as `Cx::unbound_link` makes it for a name that a library's
+macro writes and the library does not bind (#1598); and `backend.rs`'s `compile_for_inspection` test and
 `each_form_is_handed_over_before_a_later_form_fails` (`--dump` prints the
 forms before one that fails). What programs answer
 through a template's references across forms is pinned before the switch,
@@ -3230,6 +3230,18 @@ its body has been read, so it has to keep the file it came from, for which
 holds the walk to growing its stack at a definition: 3,000 procedures, each the
 only form of the next, ended the process in a version that grew it at
 expressions only.
+
+**A name that a library's macro writes (#1598, #1604).**
+`expansion/names-of-another-library.scm` is new, with twenty rows: a name that
+the library does not bind, which is unbound whatever the program has under it,
+and a macro that a library's macro made, which keeps the library's names past
+the program's own definitions. Twelve failed before, the others are controls.
+Gauche answers all, and so does chibi with the libraries as files.
+`host_environments.rs`'s
+`a_name_a_librarys_macro_does_not_bind_is_unbound_in_a_host_namespace` has the
+same for a host's namespace, and that a macro of the global program finds there
+what the program defines later. `hygiene_matrix.rs`'s
+`the_trace_says_how_an_early_bound_reference_ended` has the trace's `nowhere`.
 
 **Where a definition may stand (#855, #885).** In a body and in a library, not
 in an expression; in an immutable environment, nowhere. `expansion/bodies.scm`

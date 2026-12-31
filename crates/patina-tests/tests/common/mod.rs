@@ -2477,7 +2477,9 @@ macro_rules! gc_shared_tests {
                 // A macro the old library's generator defined holds that
                 // library's namespace in `foreign_expansions` while the
                 // macro lives. Expanded after the redefinition, its
-                // template's `f` reads the re-pointed import, the new
+                // template's `f` is still the old library's, which wrote it
+                // (#1604), as a private name is in the row below; until
+                // then it followed the program's import to the new
                 // library's. This pins `foreign_expansions` counted among a
                 // replaced namespace's holders, by the owner's ruling of
                 // 2026-11-16 on #837's first PR; the alternative, an edge
@@ -2488,7 +2490,7 @@ macro_rules! gc_shared_tests {
                     "(defgen gm)",
                     generated_old.replace("'old", "'new"),
                     "(set! out (gm 1))\n(define gm 0)".to_string(),
-                    "((new 1) 1 0)",
+                    "((old 1) 1 0)",
                 ),
                 // A macro-introduced definition, which the program cannot
                 // name, links the old `f`'s record. A record and a cell

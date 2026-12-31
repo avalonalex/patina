@@ -771,6 +771,28 @@ site's namespace: a name a program could read, and define to change code
 compiled before it, where chibi and Gauche leave no name
 (`expansion/template-references.scm`'s last two rows).
 
+**The rule is: a name that a library's macro writes is looked up in that
+library** (#1598, #1604; `Desugarer::written_in`, `Desugarer::library_link`),
+whatever the place of the use has under the spelling. Two things follow that
+"the use site imported it" missed until 2026-12-31:
+
+- A name that the library does **not** bind is unbound, at a read and at a
+  `set!`, though the program, a library that uses the macro or a namespace of
+  `environment` has a variable, a procedure or a keyword of that name. The
+  reference is linked to a record that holds nothing (`Cx::unbound_link`). So
+  is `import`, which no library binds: a library's macro takes it from its use.
+- A macro that a library's macro **made** in the program goes on meaning what
+  the library binds, also where the program defines the name between making the
+  macro and using it. By then the program's binding is another one, so what the
+  use site has says nothing about what the template meant.
+
+The library is that of the **oldest** expansion of another library's macro
+among the identifier's scopes. An expansion takes its scope off again from what
+it was handed, so what carries the scope was in the template; and a younger one
+on the same identifier belongs to a macro that the older one generated, in a
+third library. A name that the program hands in carries none, and is looked up
+in the program. `expansion/names-of-another-library.scm` has the rows.
+
 **Where** matters more than it looks. Relinking only records that the
 expansion came from another program or library; the reference is linked where
 the desugarer *emits a reference or an assignment* (`Desugarer::early_bound`), not
@@ -788,7 +810,8 @@ clears the link and leaves the reference to its spelling. With
 (`via=byname`), and neither backend resolves it after. A reference settling
 takes back shows the same record and then the backend's own (`phase=compile`
 on the VM, `phase=run` on the tree-walker), which finds the introduced
-definition.
+definition. For a name the library does not bind the record says
+`via=nowhere`.
 
 A macro of the use site's own is not bound early (chibi and Gauche disagree
 there). No name is left out for its spelling. Five were, listed in
@@ -1229,7 +1252,7 @@ exists to catch.
 | `scopes` | what the binding is *filed under*. `{}` means the plain by-name table, where set-of-scopes resolution cannot see it. |
 | `byname` | `visible_by_name` — whether a name-only lookup may also reach it. Source-written parameters and definitions need this view; introduced definitions stay scope-only. |
 | `cands` | how many bindings captured the reference (`ScopeSet::binds`) — the same meaning at every site, so the backends can be compared. |
-| `picked` / `via` | which binding won, and how it ended: `scoped`, `byname` (the rule declined and the by-name fallback answered), `unbound` (the rule declined and the fallback found nothing — on a name whose `BIND` shows a scoped binding, that is the fallback *refusing* a rejected binding, the family-36 rule at work), `early-link` (`phase=desugar`, `cands=0`: the desugarer bound a library macro's reference to the binding its macro means, #438, and linked its record, #837, so no backend resolves it after, unless the same form's settling takes the link back, when a backend's record follows), `relink` (`phase=desugar`, `cands=0`: the desugarer emitted a reference relinking had linked to its macro's own binding, #837, under the spelling the template wrote; it follows the resolution's own record for the spelling relinking gave the identifier, and is settled and followed as `early-link` is). At `phase=compile` the VM defers its fallback to runtime, so `byname` there means only "left to a by-name lookup". |
+| `picked` / `via` | which binding won, and how it ended: `scoped`, `byname` (the rule declined and the by-name fallback answered), `unbound` (the rule declined and the fallback found nothing — on a name whose `BIND` shows a scoped binding, that is the fallback *refusing* a rejected binding, the family-36 rule at work), `early-link` (`phase=desugar`, `cands=0`: the desugarer bound a library macro's reference to the binding its macro means, #438, and linked its record, #837, so no backend resolves it after, unless the same form's settling takes the link back, when a backend's record follows), `relink` (`phase=desugar`, `cands=0`: the desugarer emitted a reference relinking had linked to its macro's own binding, #837, under the spelling the template wrote; it follows the resolution's own record for the spelling relinking gave the identifier, and is settled and followed as `early-link` is), `nowhere` (`phase=desugar`, `cands=0`: a library's macro wrote the name and the library does not bind it, #1598, so the desugarer linked the reference to a record that holds nothing; settled and followed as `early-link` is). At `phase=compile` the VM defers its fallback to runtime, so `byname` there means only "left to a by-name lookup". |
 | `op` | `get`, `set`, or `bind` for a binding occurrence being renamed. The VM's renamer serves all three through one function. |
 | `landed` | on `WROTE`: where a scoped write finally went. A write walks environment by environment, so its trace is a sequence; this is its conclusion. |
 

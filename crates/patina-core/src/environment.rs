@@ -3346,28 +3346,6 @@ impl Environment {
         Some(BindingLink::new(Record::new(&heap, cell)))
     }
 
-    /// Whether `name` is this namespace's import of `location` (#837): a
-    /// slot of its own for `name` whose record names a cell this namespace
-    /// does not own, at `location`. What `Desugarer::import_of` asks of
-    /// each namespace from the use site's up, so that a template's
-    /// reference is bound early only where the use site imported the
-    /// binding the macro means. `false` for a frame, whose imports hold no
-    /// record, for a name with no slot here, for an own binding, and for a
-    /// name defined over since its import. Borrows `heap` shared.
-    pub(crate) fn imports_location(
-        &self,
-        heap: &HeapCell,
-        name: &str,
-        location: &BindingLocation,
-    ) -> bool {
-        let Some(record) = self.local_record(name) else {
-            return false;
-        };
-        let step = self.borrow_step(heap);
-        let cell = record.cell(&step);
-        !cell.owned_by(&step, self.env_id) && cell.location() == *location
-    }
-
     /// Where this environment's `slot` lives, as `binding_hit` finds it: a
     /// namespace's record; a frame's import's cell; or a frame's own slot.
     fn slot_hit(&self, slot: u32) -> BindingHit {
@@ -6468,8 +6446,7 @@ mod binding_location_tests {
 }
 
 /// An early-bound reference's link (#837): the record its macro
-/// environment's walk finds (the owner's ruling E1 of 2026-11-12), and the
-/// query that decides whether the use site imported it.
+/// environment's walk finds (the owner's ruling E1 of 2026-11-12).
 #[cfg(test)]
 mod early_link_tests {
     use super::*;
@@ -6488,47 +6465,8 @@ mod early_link_tests {
         (library, program)
     }
 
-    /// Only a namespace's import of the location answers: not its own
-    /// binding, not a name it lacks, not an import it has defined over
-    /// since, not a frame's import, and not an import of another location.
-    #[test]
-    fn only_an_import_is_linked_early() {
-        let heap = new_shared_heap();
-        let (library, program) = library_and_program(&heap);
-        let (location, _) = library.early_link(&heap, "count").unwrap();
-        assert_eq!(
-            Some(location.clone()),
-            library.binding_location(&heap, "count")
-        );
-        assert!(program.imports_location(&heap, "count", &location));
-
-        assert!(
-            !library.imports_location(&heap, "count", &location),
-            "the library's own binding"
-        );
-        assert!(!program.imports_location(&heap, "missing", &location));
-        library.define(&heap, "other", n(1));
-        share(&heap, &program, "other", &library, "other");
-        assert!(
-            !program.imports_location(&heap, "other", &location),
-            "an import of another location"
-        );
-        let frame = Rc::new(Environment::child_frame(Rc::clone(&program)));
-        frame.import_cell(&heap, "count", library.cell_of(&heap, "count").unwrap());
-        assert!(
-            !frame.imports_location(&heap, "count", &location),
-            "a frame's import holds no record"
-        );
-        program.define(&heap, "count", n(100));
-        assert!(
-            !program.imports_location(&heap, "count", &location),
-            "defined over since"
-        );
-    }
-
     /// A location imported under two names links one location under E1,
-    /// through two records: each name's own (§16's amendment 3). The use
-    /// site answers for each name.
+    /// through two records: each name's own (§16's amendment 3).
     #[test]
     fn a_location_under_two_names_links_one_location() {
         let heap = new_shared_heap();
@@ -6544,11 +6482,6 @@ mod early_link_tests {
         assert_eq!(plain.record(), relay.local_record("count").unwrap());
         assert_eq!(prefixed.record(), relay.local_record("c:count").unwrap());
 
-        let program = Rc::new(Environment::with_heap(&heap));
-        share(&heap, &program, "count", &relay, "count");
-        share(&heap, &program, "c:count", &relay, "c:count");
-        assert!(program.imports_location(&heap, "count", &plain_at));
-        assert!(program.imports_location(&heap, "c:count", &prefixed_at));
         library.set(&heap, "count", n(9)).unwrap();
         let h = heap.borrow();
         assert_eq!(

@@ -3109,8 +3109,10 @@ fn a_relinked_imported_keyword_leaves_nothing_of_the_replaced_library() {
 /// - A library's own `and`, `or`, `not`, `library` and `else` in one, where
 ///   the grammar has names and no references: Gauche answers as asserted for
 ///   the first three, chibi for `else`.
-/// - An import set: neither takes the declaration from a template. Gauche
-///   takes one whose `import` the program hands in, and answers as asserted.
+/// - An import set. The program hands in the `import`: a library's macro that
+///   writes it itself names something its library does not bind (#1598), here
+///   as in both references. Gauche answers as asserted; chibi does not take
+///   the declaration from a template.
 #[test]
 fn a_templates_name_is_data_past_what_the_references_agree_on() {
     let program = "(define-library (t data)
@@ -3187,12 +3189,12 @@ fn a_templates_name_is_data_past_what_the_references_agree_on() {
     (define down 8)
     (define-syntax import-it
       (syntax-rules ()
-        ((_)
+        ((_ import)
          (import (only (scheme char) char-upcase)
                  (rename (prefix (only (scheme char) char-downcase) a-)
                          (a-char-downcase down))))))))
 (import (scheme base) (t data) (t datacount) (t dataops) (t dataimport))
-(import-it)
+(import-it import)
 (def-requirement made)
 (next!)
 (list (literal) (next!) (name) (sort 'count) (requirements) (made) (operators)

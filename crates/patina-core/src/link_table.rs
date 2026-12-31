@@ -46,7 +46,10 @@
 //! replaces, so the linked read finds a binding there; or, where the macro
 //! environment's walk ends at a frame's import, a fresh record over the
 //! import's cell (E1's fallback, `Environment::early_link`), in no slot and
-//! re-pointed by nothing, which reads that cell.
+//! re-pointed by nothing, which reads that cell. A name that a library's macro
+//! wrote and the library does not bind has a record over a cell of its own that
+//! holds `UNBOUND` for good (`Cx::unbound_link`, #1598): the linked read and
+//! the cold paths say that it is unbound.
 //!
 //! The table is traced from its unit's code descriptors, which hold it
 //! (their code store entries, #943, #1055), once a collection however many of them
@@ -99,8 +102,9 @@ pub struct LinkTable {
     /// holding `UNBOUND`. `UNBOUND` until linked, but for a
     /// pinned entry (#837), which holds from the table's making the record
     /// an early or a relinked link names: a namespace's slot or scoped
-    /// entry record, E1's fresh record over a frame's import's cell, or a
-    /// relink's snapshot record of a frame's keyword. Slots, so the
+    /// entry record, E1's fresh record over a frame's import's cell, a
+    /// relink's snapshot record of a frame's keyword, or the record of a name
+    /// its library does not bind (#1598). Slots, so the
     /// collector is shown each where it lives (#682, 5a.12a).
     entries: Box<[ValueSlot]>,
     /// The spellings, in the order pass 5 first emitted an operand naming
@@ -252,8 +256,9 @@ impl LinkTable {
     /// here, where the table first becomes readable, under `load_unit`'s
     /// window, that each pinned record is one an early or a relinked link
     /// names — a namespace's slot or scoped entry record, E1's fresh record
-    /// over a frame's import's cell, or a relink's snapshot record of a
-    /// frame's keyword — and not a placeholder, a read-through record
+    /// over a frame's import's cell, a relink's snapshot record of a
+    /// frame's keyword, or the record of a name its library does not bind
+    /// (`Cx::unbound_link`) — and not a placeholder, a read-through record
     /// or the by-name record: the linked read finds
     /// `UNBOUND` through those, and the cold paths refuse a pinned entry,
     /// so it would answer unbound for good instead of following an
@@ -1034,8 +1039,8 @@ mod tests {
     /// `read_cold` never goes by name for a pinned entry (C2): it answers
     /// `None`, though the use site binds the spelling, where an unpinned
     /// entry over the same kind of record is read by name. Here the pinned
-    /// record's cell holds `UNBOUND`, which no early link's does, to reach
-    /// the cold path at all. (`assignee` resolves no cell for this record
+    /// record's cell holds `UNBOUND`, as that of a name its library does not
+    /// bind does (#1598), to reach the cold path at all. (`assignee` resolves no cell for this record
     /// pinned or not, since `assignee_cold` follows only a read-through
     /// record: its refusal is
     /// `assignee_never_resolves_a_pinned_read_through_record`'s.)

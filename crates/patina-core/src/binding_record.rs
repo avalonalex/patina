@@ -359,7 +359,8 @@ impl Record {
     /// for good instead of following an adoption. Every record a namespace's
     /// slot or scoped entry holds, and every fresh record over a cell
     /// (`Environment::early_link`, `Environment::relink_record`), may be
-    /// linked. What a check build's `LinkTable::link_in` and
+    /// linked, `Cx::unbound_link`'s among them, whose cell holds `UNBOUND`
+    /// and which is to answer unbound for good (#1598). What a check build's `LinkTable::link_in` and
     /// `Heap::alloc_macro_with_relinks` refuse by.
     pub(crate) fn refused_as_a_link(self, heap: &Heap) -> Option<&'static str> {
         if self.is_placeholder(heap) {
@@ -434,8 +435,9 @@ impl BindingLink {
 
     /// What the binding holds now: record → cell → value, two loads, as
     /// `LinkTable::get` reads it; `None` where the cell holds `UNBOUND`,
-    /// which only a record of a kind no link names (a placeholder, a
-    /// read-through record, the by-name record) does.
+    /// which only `Cx::unbound_link`'s record does (#1598), and those of the
+    /// kinds no link names (a placeholder, a read-through record, the
+    /// by-name record).
     #[inline(always)]
     pub fn value(self, heap: &Heap) -> Option<TaggedValue> {
         let value = self.0.held_cell(heap).value(heap);
