@@ -4369,8 +4369,17 @@ about the kept ones only. A single one that it accepts is enough.
 
 From 70,000 kept programs, 55 of 111 weakened checkers were caught, a little less than half. Where the mistake fits
 into one typed form, it was 51 of 69. Where it takes two forms, some files, or code from outside, it was 4 of 42. So
-the random programs are a good net inside of a form, and a poor one at its borders. There one still needs somebody who
-thinks. Of the holes that the attackers found, most were at the borders too.
+the random programs were a good net inside of a form, and a poor one at its borders. Of the holes that the attackers
+found, most were at the borders too.
+
+Now some of the programs are made for the borders (`--borders`): a few typed forms that use what another one defines,
+and code around them that nobody has checked. Did that help, or does this generator only know the entries of the
+gallery? To see that, half of these entries were put aside while it was written, and only the other half was used to
+make it better. By then the gallery had 159 entries, and in 62 of them several forms meet. The old programs caught 1 of
+the 62. The new ones caught 12 of the 29 that had been used, and 8 of the 33 that had been put aside. The second number
+is the honest one. Of those inside of one form they caught 45 of 89, one less than the old ones, and of the 8 with
+several files none, since no random program has a second file. So it is 65 of 159, still less than half. At the borders
+one still needs somebody who thinks.
 
 And nobody had seen the plainest one, which was at a border as well. Take two procedures that say yes or no from
 another form, and use both: `(if (small? n) (if (tiny? n) 1 (car '())) 0)`. The checker took them for one, as long as no
