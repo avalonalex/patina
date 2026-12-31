@@ -31,7 +31,7 @@
 ;; than nests. It is the vector-template row below: `equal?` to `#(1 2 3)`
 ;; already rules out `#((1 2 3))`.
 
-(import (scheme base) (srfi 64))
+(import (scheme base) (scheme eval) (srfi 64))
 
 (test-begin "ellipsis-containers")
 
@@ -131,5 +131,81 @@
   (else
    (test-equal "a dotted macro use binds the tail to the non-list" '((1 2) 3)
      (split-tail 1 2 . 3))))
+
+;; ─── Several ellipses after one another ──────────────────────────────────────
+
+;; #1388. `x ... ...` is `(x ...) ...` with the inner lists appended, for any
+;; number of ellipses and after any template. R7RS §4.3.2 allows as many as the
+;; pattern has. Patina refused three, and `(a ...) ... ...`. chibi 0.12, Gauche
+;; 0.9.15 and Chez 10.4.1 answer the rows as written.
+(define-syntax levels
+  (syntax-rules (flat lists groups vector dotted)
+    ((_ flat ((a ...) ...) ...) '(a ... ... ...))
+    ((_ lists ((a ...) ...) ...) '((a ...) ... ...))
+    ((_ groups ((a ...) ...) ...) '((a ... ...) ...))
+    ((_ vector ((a ...) ...) ...) '#(a ... ... ... end))
+    ((_ dotted ((a ...) ...) ...) '(a ... ... ... . end))))
+
+(test-equal "three ellipses flatten three levels" '(1 2 3 4)
+  (levels flat ((1 2) (3)) ((4))))
+(test-equal "with empty groups at every level" '(1 2)
+  (levels flat () (() (1)) ((2) ())))
+(test-equal "and with nothing at all" '()
+  (levels flat))
+(test-equal "two ellipses after a list that has one" '((1 2) (3) (4))
+  (levels lists ((1 2) (3)) ((4))))
+(test-equal "one ellipsis after a list that has two" '((1 2 3) (4))
+  (levels groups ((1 2) (3)) ((4))))
+(test-equal "three ellipses in a vector template" #(1 2 3 4 end)
+  (levels vector ((1 2) (3)) ((4))))
+(test-equal "three ellipses before a dotted tail" '(1 2 3 4 . end)
+  (levels dotted ((1 2) (3)) ((4))))
+
+;; A variable under fewer ellipses than follow it is the same in each round of
+;; the others: here `x` goes with its own group. R7RS leaves that open, which
+;; "at least as many" ellipses allows. Gauche answers as Patina does; chibi
+;; takes such a template apart, and Chez refuses it.
+(define-syntax each-with-its-head
+  (syntax-rules () ((_ (x (a ...)) ...) '((x a) ... ...))))
+(test-equal "a variable of the outer level under two ellipses" '((1 2) (1 3) (4 5))
+  (each-with-its-head (1 (2 3)) (4 (5))))
+
+;; ─── The escape around a dotted list, and in a vector ────────────────────────
+
+(define-syntax escaped-dotted (syntax-rules () ((_ x) '(... (x ... . y)))))
+(test-equal "an escaped template with a dotted tail" '(1 ... . y)
+  (escaped-dotted 1))
+;; R7RS writes the escape as a list. chibi and Gauche read a whole vector
+;; `#(... (x ...))` as they read the list of its elements; Chez refuses it.
+(define-syntax escaped-vector (syntax-rules () ((_ x) '#(... (x ...)))))
+(test-equal "a whole vector template that is an escape" '#(1 ...)
+  (escaped-vector 1))
+
+;; ─── What is refused ─────────────────────────────────────────────────────────
+
+(define (refused? expression)
+  (guard (e (#t #t)) (eval expression (environment '(scheme base))) #f))
+
+;; More ellipses than any variable has: nothing says how often to repeat. The
+;; second one repeated the whole list once for each of its elements. Gauche
+;; 0.9.15 accepts the definition, and does not come to an end when it is used.
+(cond-expand
+  (gauche)
+  (else
+   (test-assert "more ellipses in a template than in the pattern"
+     (refused? '(let-syntax ((m (syntax-rules () ((_ (a ...) ...) '(a ... ... ...)))))
+                  (m (1 2) (3)))))
+   (test-assert "two where the pattern has one"
+     (refused? '(let-syntax ((m (syntax-rules () ((_ a ...) '(a ... ...))))) (m 1 2 3))))))
+
+;; One ellipsis in each list of a pattern (R7RS 7.1.5), and a vector's or a
+;; dotted list's elements are one. These two were accepted, and divided the
+;; elements somehow.
+(test-assert "two ellipses in one vector pattern"
+  (refused? '(let-syntax ((m (syntax-rules () ((_ #(a ... b ...)) '((a ...) (b ...))))))
+               (m #(1 2 3)))))
+(test-assert "two ellipses in one dotted pattern"
+  (refused? '(let-syntax ((m (syntax-rules () ((_ (a ... b ... . c)) '((a ...) (b ...) c)))))
+               (m (1 2 . 3)))))
 
 (test-end)

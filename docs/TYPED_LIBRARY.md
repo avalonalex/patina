@@ -5489,7 +5489,7 @@ The first is what the program says, and the second what the macro has made of it
 | `outside there is a macro m too, and with both of them the systems do not agree` | a macro whose name comes from a template has the name of another macro that is there already. Chibi can take the two for one | another name |
 | `a macro that comes from a macro mentions a and where it is used there is another a that Gauche takes for it` | a template has `(let ((a 1)) (define-syntax t (syntax-rules () ((_) a))) (let ((a 2)) (t)))` in it. The `a` that `t` mentions is the first one, and Gauche takes the second | another name for one of the two |
 | `a macro that comes from a macro looks for a here, and this is another a that Gauche takes for it` | the same with `(syntax-rules (a) ...)`: the literal is one `a`, and what the macro gets is another one | the same |
-| `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi or [Patina](https://github.com/avalonalex/patina/issues/1388) | another pattern: often a list around the part helps |
+| `dots after the literal k`, `dots after a vector that has dots in it`, or `so many dots after ...` | a pattern or a template that is right, and that one of the four systems does not do as the standard says: chibi, Gauche, and chibi again | another pattern: often a list around the part helps |
 | `a macro has a A of its own in this type, and gets another one` | the template has `(All (A) (-> A t))`, and `A` comes in for `t`. In `syntax-rules` nobody knows that types have letters. So the two would become one | another letter in the macro |
 | `a macro has written this form, and x stands for two variables in it, so a macro that looks for one of them may not find the other` | the same as in the next line, and `x` is a word that another macro looks for, as in `(syntax-rules (x) ...)` | another name in the macro |
 | `a macro of a library believes something of f here, and that comes from a library that has been checked: what it is, is known` | the template has a `(believe f ...)`, and the library of the macro has `f` from another one. Only the checker for files says it | no `believe`: what `f` takes and gives is known |
@@ -5858,7 +5858,7 @@ And some are programs of their own, in [`scripts/typed/`](../scripts/typed/):
 | type lines of these libraries, each asked with random values | 212 | that [found two mistakes](#libraries-that-have-types) |
 | wrong versions of these, of a heap sort, and of the [sudoku solver](#a-whole-program) | 96 | 82 are refused. For each of the others the list says why that is no mistake of the checker |
 | weakened checkers | 184 | [chapter 17](#a-program-for-every-rule) |
-| places that say no, each with its reason | 304 | the same |
+| places that say no, each with its reason | 303 | the same |
 | programs changed at random | as many as there is time for | [chapter 17](#programs-that-nobody-wrote) |
 | the examples of this document | all | each is run, and has to print what stands here |
 

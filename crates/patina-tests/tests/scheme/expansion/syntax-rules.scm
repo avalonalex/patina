@@ -502,4 +502,24 @@
 
 (test-equal "a literal keyword in a pattern" 42 (arrow-if (> 5 3) => 42))
 
+;; ── No rules, and many variables ───────────────────────────────────────────
+
+;; R7RS 7.1.3 has `<syntax rule>*`, so there may be none (#1286). A program
+;; writes one to take a word away.
+(define-syntax never (syntax-rules ()))
+(test-equal "a macro without rules can be defined, in a body too" 'defined
+  (let () (define-syntax never-here (syntax-rules (a b))) 'defined))
+(test-equal "and no use of it fits" 'refused
+  (guard (e (#t 'refused))
+    (eval '(let-syntax ((m (syntax-rules ()))) (m 1)) (environment '(scheme base)))))
+
+;; A pattern had 255 variables at most, since one was numbered by a byte.
+(define (numbered i) (string->symbol (string-append "v" (number->string i))))
+(define three-hundred (let next ((i 299) (l '())) (if (< i 0) l (next (- i 1) (cons i l)))))
+(test-equal "a pattern with 300 variables" '(0 255 256 299)
+  (eval `(let-syntax ((m (syntax-rules () ((_ ,@(map numbered three-hundred))
+                                           '(v0 v255 v256 v299)))))
+           (m ,@three-hundred))
+        (environment '(scheme base))))
+
 (test-end)

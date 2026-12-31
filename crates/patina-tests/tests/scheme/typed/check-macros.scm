@@ -581,7 +581,8 @@
   (refused (define-syntax m (syntax-rules () ((_) #(a)))) (vector-length (m)))
   (refused (define-syntax m) 1)
   (refused (define-syntax m (syntax-rules)) 1)
-  (refused (define-syntax m (syntax-rules ())) 1)         ; not in Patina (#1286)
+  (good (define-syntax m (syntax-rules ())) 1 1)          ; no rules: nothing fits
+  (refused (define-syntax m (syntax-rules ())) (m))
   (refused (define-syntax m (syntax-rules () ((_ x) x x))) 1)
   (refused (define-syntax m (syntax-rules () (_ 1))) 1)
   (refused (define-syntax m (syntax-rules (1) ((_ x) x))) 1)
@@ -623,12 +624,14 @@
   ;; chibi: such a literal fits everything
   (refused (define-syntax m (syntax-rules (k) ((_ k ...) 1) ((_ x ...) "no")))
            (string-length (m a b)))
-  ;; chibi, and Patina
+  ;; chibi: two dots repeat a name, or a list that has dots itself, but nothing else
   (refused (define-syntax m
              (syntax-rules () ((_ (a ...) ...) (+ (string-length a) ... ...))))
            (m ("a" "b") ("c")))
-  (refused (define-syntax m (syntax-rules () ((_ ((a ...) ...) ...) '(a ... ... ...))))
-           (m ((1 2) (3))))
+  (good (define-syntax m (syntax-rules () ((_ ((a ...) ...) ...) '(a ... ... ...))))
+        (m ((1 2) (3)) () ((4)))
+        (1 2 3 4))
+  (refused (define-syntax m (syntax-rules () ((_ (a ...) ...) '(a ... ... ...)))) (m (1 2) (3)))
   (good (define-syntax m (syntax-rules () ((_ ((a ...) ...) ...) '((a ... ...) ...))))
         (m ((1 2) (3)))
         ((1 2 3)))
@@ -898,7 +901,7 @@
         (define (f) (w))
         (f)
         2)
-  ;; Patina, Gauche (#1465)
+  ;; Gauche, Chez (#1465)
   (refused (guard (else (else (if else 1 (car '())))) (raise #f)))
   (refused (guard (else (else 2)) (raise #f)))
   (good (guard (e (else (if e 1 2))) (raise #f)) 2)

@@ -71,38 +71,7 @@ impl<'gc> Compiler<'gc> {
         level: usize,
     ) -> Result<Pattern, MacroError> {
         let mut patterns = vec![Pattern::Wildcard]; // First element is always wildcard
-        let mut i = 1; // Start from second element
-
-        while i < items.len() {
-            // Check for ellipsis
-            if i + 1 < items.len() && self.is_ellipsis(cx, items[i + 1]) {
-                // Found ellipsis pattern: (item ...)
-                let num_following = items.len() - i - 2;
-                let start_pvars = self.pvar_count;
-                let subpattern = self.compile_pattern(cx, items[i], level + 1)?;
-                let end_pvars = self.pvar_count;
-
-                let mut vars = Vec::new();
-                for idx in start_pvars..end_pvars {
-                    vars.push(PVRef::new((level + 1) as u8, idx as u8));
-                }
-
-                self.max_level = self.max_level.max(level + 1);
-
-                patterns.push(Pattern::Ellipsis {
-                    subpattern: Box::new(subpattern),
-                    level: (level + 1) as u8,
-                    num_following,
-                    vars,
-                });
-
-                i += 2; // Skip pattern and ellipsis
-            } else {
-                patterns.push(self.compile_pattern(cx, items[i], level)?);
-                i += 1;
-            }
-        }
-
+        patterns.extend(self.compile_pattern_items(cx, items.get(1..).unwrap_or(&[]), level)?);
         Ok(Pattern::List(patterns))
     }
 
@@ -261,6 +230,12 @@ impl<'gc> Compiler<'gc> {
         level: usize,
         num_following: usize,
     ) -> Result<Pattern, MacroError> {
+        let Ok(inner) = u8::try_from(level + 1) else {
+            return Err(MacroError::InvalidSyntax(
+                "Ellipsis nesting too deep (max 255 levels)".to_string(),
+            ));
+        };
+
         // Track which pattern variables are introduced in subpattern
         let start_pvars = self.pvar_count;
 
@@ -268,23 +243,23 @@ impl<'gc> Compiler<'gc> {
         let subpattern = self.compile_pattern(cx, item, level + 1)?;
 
         // Collect PVREFs for variables introduced in this subpattern
-        let vars = self.collect_new_pvars(start_pvars, level + 1);
+        let vars = self.collect_new_pvars(start_pvars, inner);
 
         // Update max level
         self.max_level = self.max_level.max(level + 1);
 
         Ok(Pattern::Ellipsis {
             subpattern: Box::new(subpattern),
-            level: (level + 1) as u8,
+            level: inner,
             num_following,
             vars,
         })
     }
 
     /// Collect PVREFs for pattern variables introduced since start_pvars
-    fn collect_new_pvars(&self, start_pvars: usize, level: usize) -> Vec<PVRef> {
+    fn collect_new_pvars(&self, start_pvars: usize, level: u8) -> Vec<PVRef> {
         (start_pvars..self.pvar_count)
-            .map(|idx| PVRef::new(level as u8, idx as u8))
+            .map(|idx| PVRef::new(level, idx as u16))
             .collect()
     }
 }

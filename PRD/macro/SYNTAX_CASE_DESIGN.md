@@ -139,7 +139,7 @@ and templates.
 | Is a bound identifier `free-identifier=?` to an unbound one of the same name? | says yes in one place and no in another (3.1, and [issue 398](https://codeberg.org/scheme/r7rs/issues/398)) | No, as its own example needs. Literals follow ([decision 4](#decisions-for-the-owner)) |
 | What does `#'x` mean under a local `x` of the transformer? | the local `x`, by its example. A member of the working group would leave it open ([issue 404](https://codeberg.org/scheme/r7rs/issues/404)) | The local `x` |
 | `datum->syntax` on a datum that already holds syntax objects | a Todo | They stay as they are |
-| Sequences of different length under one ellipsis | silent ([issue 306](https://codeberg.org/scheme/r7rs/issues/306)) | A violation. Today it is one under `...`. Under `... ...` elements are lost, or an internal error comes |
+| Sequences of different length under one ellipsis | silent ([issue 306](https://codeberg.org/scheme/r7rs/issues/306)) | A violation, as today |
 | How does an extra ellipsis repeat? | an editorial note asks for clearer words (4.3) | [Decision 5](#decisions-for-the-owner) |
 | Definitions after expressions in a body | allowed, tentatively. The Procedural Fascicle allows them too | Allowed, as today |
 | A body that does not end with an expression | silent. A violation in the Procedural Fascicle (2.6) | Accepted, as today and as in chibi and Gauche. Its value is unspecified |
@@ -594,8 +594,8 @@ words inside `cond-expand` and inside import sets, as `library`, `not` or
 `only`, are no keywords. They are read by name, as today.
 
 The environments of R5RS then need the auxiliary keywords that they lack today:
-`else`, `=>`, `...`, `_`, `unquote` and `unquote-splicing` in `null-environment`
-and `scheme-report-environment`, and the last two in `(scheme r5rs)`.
+`else`, `=>`, `...` and `_` in `null-environment` and `scheme-report-environment`.
+(`unquote` and `unquote-splicing` are there since [#778], and in `(scheme r5rs)`.)
 
 ### `syntax-rules` stays native
 
@@ -917,16 +917,16 @@ Today's engine breaks some rules of 4.2, 4.3 and 5, partly without an error, and
 the new forms would inherit that. The engine stays, so these can be repaired at
 any time, and at the latest before stage 4:
 
-- any number of ellipses after a subtemplate, where three are refused today;
-- an error where a template has more ellipses than each of its variables, where
-  `(a ... ...)` now gives the whole list once for each of its elements;
-- an error where lengths differ under `... ...`, where elements are lost now;
-- at most one ellipsis in a vector or dotted pattern, none at the start of a
-  list or vector, and rule patterns that begin with an identifier;
-- a dotted list inside `(... …)` in a `quote`, and more than 255 pattern
-  variables;
+- no ellipsis at the start of a list or vector, and rule patterns that begin with
+  an identifier;
 - variables of different depth in one template, by [decision
   5](#decisions-for-the-owner).
+
+[#1388] did the others on 2026-12-31: any number of ellipses after a subtemplate;
+an error for a template with more of them than each of its variables has, and for
+lengths that differ under `... ...`; one ellipsis at most in a vector or dotted
+pattern; a dotted list inside `(... …)` in a `quote`; and more than 255 pattern
+variables.
 
 ### Reader and libraries
 
@@ -1077,7 +1077,9 @@ its definitions. And on 2026-12-29 the lookup rule itself, [#1447], with [#771],
 [#888] and [#1381], after it the other half of [#1296], about the macros of a
 `letrec-syntax`, and the private keywords, [#1448], with [#874] and [#890]. Last
 came the order in [A body](#a-body), which has taken the place of the look-ahead,
-with [#889], [#1515] and what was left of [#1389].
+with [#889], [#1515] and what was left of [#1389]. On 2026-12-31 followed the words
+of a quasiquote's template, [#778], `syntax-rules` without rules, [#1286], and most
+of the engine's [repairs](#repairs-of-the-pattern-and-template-engine), [#1388].
 
 **Defects without an issue yet.** Each gets one before stage 1 starts:
 
@@ -1092,7 +1094,7 @@ with [#889], [#1515] and what was left of [#1389].
 - what one macro expands into at top level reads a name before its own
   definition of it, and the backends differ;
 - the kind of a syntax error is guessed from its text;
-- the engine's [repairs](#repairs-of-the-pattern-and-template-engine).
+- what is left of the engine's [repairs](#repairs-of-the-pattern-and-template-engine).
 
 Two more were on this list. A variable that a macro binds and its own inner
 macros do not see (`sum-from`) was part of [#1447], and a body that uses a
@@ -1103,8 +1105,7 @@ and so do the rules, though not the code.
 
 | Fix | Size | Waits for |
 |---|---|---|
-| [#1286] | a few lines in the desugarer | nothing |
-| The engine's repairs | not sized | their issues |
+| What is left of the engine's repairs | a few lines in the macro compiler | an issue |
 
 ### Other tracks and risks
 
@@ -1353,15 +1354,13 @@ macro of that name, or that ends with a `define-syntax`.
 | A literal that names a macro of the same `letrec-syntax`, its own one included ([#1296]) | does not match | matches |
 | An ellipsis chosen by the program, where a macro writes a macro and another identifier has the same spelling | taken for the ellipsis, mostly an error | told apart |
 | A literal, where only one of the two names is bound and as a global | matches | does not ([decision 4](#decisions-for-the-owner)) |
-| `else`, `=>`, `...`, `_`, `unquote` or `syntax-rules` in a library that does not import it, and the last three also where something shadows them ([#778]) | taken as the keyword | an ordinary name, as in Chez. So two `_` in one pattern under a variable `_` are a syntax error |
-| `syntax-rules` under another name ([#1295]) or without rules ([#1286]) | an error | accepted |
+| `else`, `=>`, `...` or `_` in a library that does not import it, and `_` also where something shadows it | taken as the keyword | an ordinary name, as in Chez. So two `_` in one pattern under a variable `_` are a syntax error |
 | A definition in an expression of a body or a library ([#885]) | accepted | a syntax error |
 | A body whose last form is a `define-syntax` | the value of the expression before it | unspecified, as in chibi and Gauche |
 | Two definitions of one name in a procedure's body, one keyword twice in `let-syntax` | the last one | a syntax error |
 | `eval` or `load` of a definition in an immutable environment ([#855]) | `eval` accepts a `define-syntax` inside `begin` and a `define` inside an expression, `load` every definition | refused, as in chibi |
-| Three ellipses in a row | an error | accepted |
 | Extra ellipses | as in chibi and Gauche | as in Chez and Racket ([decision 5](#decisions-for-the-owner)) |
-| A template with too many ellipses, different lengths under `... ...`, two ellipses in a vector or dotted pattern, an ellipsis at the start of a list, a rule that does not begin with an identifier | accepted, some with lost or repeated elements | a syntax error |
+| An ellipsis at the start of a list, a rule that does not begin with an identifier | accepted | a syntax error |
 | Syntax errors | text only | also the form and its parts. The wording may change, and the message of a `syntax-error` has to be a string |
 
 **Who is affected.** An instrumented copy of today's code was run over all
@@ -1802,6 +1801,7 @@ waiting on, #289–#291 were closed by #316 and triage family 41 by #318 and
 [#1304]: https://github.com/avalonalex/patina/issues/1304
 [#1380]: https://github.com/avalonalex/patina/issues/1380
 [#1381]: https://github.com/avalonalex/patina/issues/1381
+[#1388]: https://github.com/avalonalex/patina/issues/1388
 [#1389]: https://github.com/avalonalex/patina/issues/1389
 [#1394]: https://github.com/avalonalex/patina/issues/1394
 [#1406]: https://github.com/avalonalex/patina/issues/1406

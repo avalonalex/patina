@@ -176,10 +176,6 @@ pub struct Compiler<'gc> {
     /// Maximum ellipsis level seen so far
     pub(super) max_level: usize,
 
-    /// How many quasiquotes the template being compiled is inside of; a
-    /// `(quote datum)` is only special at zero (`compile_template`).
-    pub(super) quasiquote_depth: u32,
-
     /// Identifiers an enclosing expansion put into the templates compiled so
     /// far, which become [`CompiledMacro::inherited_identifiers`]. Across all
     /// rules, unlike the per-rule context above.
@@ -234,7 +230,6 @@ impl<'gc> Compiler<'gc> {
             pvars: HashMap::new(),
             pvar_count: 0,
             max_level: 0,
-            quasiquote_depth: 0,
             inherited_identifiers: HashMap::new(),
             literals: Vec::new(),
             literal_ids: HashMap::new(),
@@ -265,7 +260,6 @@ impl<'gc> Compiler<'gc> {
             pvars: HashMap::new(),
             pvar_count: 0,
             max_level: 0,
-            quasiquote_depth: 0,
             inherited_identifiers: HashMap::new(),
             literals: Vec::new(),
             literal_ids: HashMap::new(),
@@ -300,7 +294,6 @@ impl<'gc> Compiler<'gc> {
             pvars: HashMap::new(),
             pvar_count: 0,
             max_level: 0,
-            quasiquote_depth: 0,
             inherited_identifiers: HashMap::new(),
             literals: Vec::new(),
             literal_ids: HashMap::new(),

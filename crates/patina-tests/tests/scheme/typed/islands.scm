@@ -263,20 +263,15 @@
   (define no-unquote (environment '(except (scheme base) unquote) '(patina typed)))
   (define other-unquote
     (environment '(except (scheme base) unquote) '(prefix (only (scheme base) unquote) b:) '(patina typed)))
-  ;; Patina goes by how unquote is written, and so does the checker there
   (test-equal "unquote is not there"
-    (cond-expand
-     (patina '((1 2) ()))
-     (else '("typed: this program is refused, and was not run"
-             ("in `(1 ,(+ 1 1))"
-              "   the systems do not agree what unquote does in a template when it means something else here"))))
+    '("typed: this program is refused, and was not run"
+      ("in `(1 ,(+ 1 1))"
+       "   the systems do not agree what unquote does in a template when it means something else here"))
     (said-in no-unquote '(quasiquote (1 (unquote (+ 1 1))))))
   (test-equal "unquote has another name"
-    (cond-expand
-     (patina '((1 (b:unquote (+ 1 1))) ()))
-     (else '("typed: this program is refused, and was not run"
-             ("in `(1 (b:unquote (+ 1 1)))"
-              "   the systems do not agree what b:unquote does in a template under another name"))))
+    '("typed: this program is refused, and was not run"
+      ("in `(1 (b:unquote (+ 1 1)))"
+       "   the systems do not agree what b:unquote does in a template under another name"))
     (said-in other-unquote '(quasiquote (1 (b:unquote (+ 1 1)))))))
 
 (test-group "what is used has the name of a word"

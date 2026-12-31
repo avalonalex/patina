@@ -107,20 +107,10 @@ impl<'gc> Expander<'gc> {
             indices,
             vars,
             level: *level,
+            nesting: *nesting,
             inside_quote,
         };
-        let expanded = self.expand_ellipsis(cx, &ctx, *nesting)?;
-        if expanded.is_pair() {
-            out.extend(self.list_to_vec_tagged(cx, expanded)?);
-            Ok(())
-        } else if expanded.is_null() {
-            // Zero repetitions contribute nothing.
-            Ok(())
-        } else {
-            Err(ExpandError::InvalidTemplate {
-                message: "Ellipsis must expand to list".to_string(),
-            })
-        }
+        self.expand_ellipsis(cx, &ctx, out)
     }
 
     /// Check if a template list represents a (quote ...) form

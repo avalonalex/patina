@@ -257,7 +257,7 @@
             (cons (expand (first l) env) (expand-clauses (cdr l) data env))))
     (list 'guard                        ; (guard (x clause ...) form ...)
           (lambda (l env)
-            (if (eq? 'else (spelled (car (first l))))   ; in Patina (#1465) and Gauche it is the word
+            (if (eq? 'else (spelled (car (first l))))   ; in Gauche and Chez it is the word (#1465)
                 (wrong (list "the systems do not agree what" (code 'else)
                              "is in this form: give it another name")))
             (let ((inside (bind (list (car (first l))) env)))
@@ -393,9 +393,10 @@
             ((not (pair? d)) (quoted d env))
             ((not word)
              (let ((next-word (and (pair? (cdr d)) (word-of (cadr d)))))
-               (if (or (eq? next-word 'quasiquote) (and next-word (> depth 1)))
+               (if (or (eq? next-word 'quasiquote)
+                       (and (eq? next-word 'unquote-splicing) (> depth 1)))
                    (wrong (list "if one template is in another one, the systems do not agree what"
-                                "` , and ,@ mean after a dot")))
+                                "` and ,@ mean after a dot")))
                (let ((first-one (go (car d) depth #t))) (cons first-one (go (cdr d) depth #f)))))
             ((not (and (list? d) (= 2 (length d))))
              (wrong (list (code d) "is not right: it takes one expression")))

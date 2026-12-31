@@ -40,7 +40,6 @@
     (if (not (and (pair? l) (list? (car l)) (every? identifier? (car l)) (every? rule? (cdr l))))
         (wrong "the rules of a macro look like this:"
                (list " " (code '(syntax-rules (literal ...) ((_ pattern ...) template) ...)))))
-    (if (null? (cdr l)) (wrong "Patina wants at least one rule in a macro"))      ; #1286
     (let* ((dots (if own? (second rules) '...))
            (literal? (any? (lambda (x) (dots? x dots)) (car l)))
            (m (make-macro (car l) (cdr l) (and (not literal?) dots) env)))
@@ -88,7 +87,7 @@
           ((pair? t)
            (let* ((k (dots-after t dots)) (all (+ n k)))
              (define (decides? v) (and (>= (second v) all) (part-of? (first v) (car t))))
-             (if (or (> k 2) (and (= k 2) (not (identifier? (car t)))))
+             (if (and (> k 1) (not (identifier? (car t))))
                  (wrong (list "so many dots after" (code (car t)) "- the systems do not agree what"
                               "comes out")))
              (if (and (> k 0) (not (any? decides? vars)))

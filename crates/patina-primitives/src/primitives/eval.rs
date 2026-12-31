@@ -287,6 +287,10 @@ const R5RS_SYNTAX: &[&str] = &[
     "quote",
     "set!",
     "syntax-rules",
+    // R5RS has them as part of `quasiquote`'s syntax. Here each is a
+    // binding, which `quasiquote` asks for (#778).
+    "unquote",
+    "unquote-splicing",
 ];
 
 /// The [`R5RS_SYNTAX`] names `(scheme base)` does not export.
