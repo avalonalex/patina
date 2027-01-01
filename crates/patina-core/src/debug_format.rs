@@ -458,6 +458,10 @@ fn format_object(tv: TaggedValue, heap: &Heap, buf: &mut String, printer: &mut P
                 write!(buf, "{}", scopes).unwrap();
             }
         }
+        HeapObjectType::Syntax => match heap.syntax_name(tv) {
+            Some(name) => write!(buf, "#<syntax {name}>").unwrap(),
+            None => buf.push_str("#<syntax>"),
+        },
         // Space-separated, not Rust's `{:?}` — that printed `#u8([1, 2])`,
         // which is not Scheme, in the one place this formatter is
         // user-facing: the REPL echoes results through `format_tagged`.

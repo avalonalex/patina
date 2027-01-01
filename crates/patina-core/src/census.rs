@@ -520,7 +520,7 @@ pub(crate) mod imp {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) struct Variant(pub usize);
 
-    pub(crate) const VARIANT_NAMES: [&str; 33] = [
+    pub(crate) const VARIANT_NAMES: [&str; 34] = [
         "BigInt",
         "Rational",
         "Real",
@@ -569,6 +569,8 @@ pub(crate) mod imp {
         // (#1055): pairs until then, and counted among them.
         "GlobalCell",
         "BindingRecord",
+        // A syntax object (#1640).
+        "Syntax",
     ];
     pub(crate) const V_REAL: usize = 2;
     pub(crate) const V_COMPLEX: usize = 3;
@@ -610,6 +612,7 @@ pub(crate) mod imp {
     pub(crate) const V_TW_CLOSURE: usize = 29;
     pub(crate) const V_GLOBAL_CELL: usize = 31;
     pub(crate) const V_BINDING_RECORD: usize = 32;
+    pub(crate) const V_SYNTAX: usize = 33;
 
     /// The survival classes.
     const CLASS_NAMES: [&str; 9] = [

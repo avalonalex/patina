@@ -14,7 +14,7 @@
 //!
 //! What an object cannot hold is beside the objects: the Rust values it owns
 //! (`host_payloads.rs`, `port_table.rs`, `code_store.rs`) and the tables its
-//! ids name (`scope_sets.rs`, `documents.rs`, `symbols.rs`).
+//! ids name (`scope_sets.rs`, `syntax_sets.rs`, `documents.rs`, `symbols.rs`).
 //!
 //! - `block_*.rs`: each kind's allocator and accessors.
 //! - `gc.rs`: when a collection runs, and what the heap settles after one;
@@ -23,6 +23,7 @@
 
 pub(crate) mod account;
 pub mod attrs;
+mod binders;
 mod block_bignums;
 mod block_boxes;
 mod block_bytevectors;
@@ -41,6 +42,7 @@ mod block_record_instances;
 mod block_record_types;
 mod block_records;
 mod block_strings;
+mod block_syntax;
 mod block_units;
 mod block_values;
 mod block_vectors;
@@ -99,6 +101,7 @@ pub(crate) use source::Stamping;
 #[cfg(test)]
 mod fixpoint_tests;
 pub(crate) mod symbols;
+mod syntax_sets;
 pub mod table;
 pub mod telemetry;
 pub mod trace;
@@ -378,6 +381,8 @@ pub enum HeapObjectType {
     /// Internal: no program value has either type.
     GlobalCell = 31,
     BindingRecord = 32,
+    /// A syntax object (#1640)
+    Syntax = 33,
 }
 
 /// What [`Heap::vm_code_parts`] answers: raw pointers to what a VM code
@@ -419,6 +424,14 @@ pub enum PromiseState {
     Delayed(TaggedValue),
     /// Evaluated - contains the cached result
     Forced(TaggedValue),
+}
+
+/// The two tables of the heap's syntax objects (#1640), which a lookup reads
+/// together: the sets of scopes, and the binders filed under them.
+#[derive(Debug)]
+pub(crate) struct SyntaxTables {
+    pub(crate) sets: syntax_sets::SetTable,
+    pub(crate) binders: binders::BinderTable,
 }
 
 /// An identifier's payload (#791): a symbol, two ids and two flags, so it
@@ -500,6 +513,10 @@ pub struct Heap {
     /// Every scope set an identifier carries, once, by the id the identifier
     /// holds (`heap/scope_sets.rs`, #788). No id leaves core.
     scope_sets: HeapTable<ScopeSetTable>,
+
+    /// What the syntax objects' ids and names are looked up in (#1640). No
+    /// id leaves core.
+    syntax: HeapTable<SyntaxTables>,
 
     /// Where each identifier was read or expanded, once, by the id the
     /// identifier holds (`heap/documents.rs`, #791). No id leaves core.
@@ -842,6 +859,10 @@ impl Heap {
         let handles = HandleTable::new(telemetry.heap_id, account.external_bytes_handle());
         port_table::register(handles.ports());
         let scope_sets = HeapTable::new(ScopeSetTable::new(account.external_bytes_handle()));
+        let syntax = HeapTable::new(SyntaxTables {
+            sets: syntax_sets::SetTable::new(account.external_bytes_handle()),
+            binders: binders::BinderTable::new(account.external_bytes_handle()),
+        });
         let documents = HeapTable::new(DocumentTable::new(account.external_bytes_handle()));
         if verify::protect_free_runs_from_env() {
             #[cfg(any(debug_assertions, feature = "gc-check"))]
@@ -852,6 +873,7 @@ impl Heap {
             instance: Rc::new(crate::instance::Instance::default()),
             intern_table: HeapTable::new(symbols::InternTable::new()),
             scope_sets,
+            syntax,
             documents,
             core_syntax_table: HeapTable::new(std::collections::HashMap::new()),
             shared_flonums: Default::default(),
@@ -1776,6 +1798,12 @@ impl Heap {
         }
     }
 
+    /// The id of an identifier's location, or of a syntax object's (#1640).
+    fn source_id(&self, value: TaggedValue) -> Option<SourceId> {
+        let of_syntax = || self.syntax_data(value).map(|data| data.source);
+        (self.identifier(value).map(|data| data.source)).or_else(of_syntax)
+    }
+
     /// The span of the list the identifier `value` heads, as a location
     /// with the identifier's chain (#791): what the reader recorded when
     /// the list closed, or the use of the macro whose template built the
@@ -1785,7 +1813,7 @@ impl Heap {
     /// ([`Heap::source`]).
     pub fn form_span(&self, value: TaggedValue) -> Option<crate::SourceLocation> {
         self.documents
-            .with(|table| table.form_location(self.identifier(value)?.source))
+            .with(|table| table.form_location(self.source_id(value)?))
     }
 
     /// Record that the identifier `value`, which the reader has just made
@@ -2347,6 +2375,7 @@ impl Heap {
                 Some(BlockObject::Condition) => "error-object",
                 Some(BlockObject::RecordType) => "record-type",
                 Some(BlockObject::Identifier) => "identifier",
+                Some(BlockObject::Syntax) => "syntax object",
                 Some(BlockObject::Port) => "port",
                 Some(BlockObject::Macro) => "macro",
                 Some(BlockObject::Bytevector) => "bytevector",

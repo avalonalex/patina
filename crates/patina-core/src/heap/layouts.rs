@@ -2,7 +2,7 @@
 //! declared with `patina_gc::declare_layouts!` (`PRD/GC_PRD.md` §6, "One
 //! layout specification").
 //!
-//! It has thirty-seven kinds: the pair (§6's first row: no header, car and cdr),
+//! It has thirty-eight kinds: the pair (§6's first row: no header, car and cdr),
 //! which every pair of the heap is since 5b.5 (#1054); the code descriptor
 //! (`T_CODE`), which every descriptor is since 5c.3 (#1055,
 //! `heap/block_code.rs`); and the VM closure (§6's procedure row: no header,
@@ -27,7 +27,8 @@
 //! `values` object, since 5d.5 (`heap/block_record_instances.rs`,
 //! `heap/block_values.rs`); and the VM's two continuations, since 5d.6
 //! (`heap/block_continuations.rs`), the last to leave the object arena,
-//! which 5e.1 deleted (#1057): every heap object is of a kind this table
+//! which 5e.1 deleted (#1057); and the syntax object, since #1640
+//! (`heap/block_syntax.rs`): every heap object is of a kind this table
 //! names. The collector's blocks hold them, and its marker reads the table
 //! to trace them.
 //! What the workspace reads beside the table is its walk state and its heap
@@ -62,8 +63,8 @@ patina_gc::declare_layouts! {
     hosts: crate::heap::major::CorePayloads;
     // An interned symbol, which an ephemeron holds (ruling 8 on #782).
     held_keys: crate::heap::block_ephemerons::holds_key;
-    // An identifier's scope set and location, and a macro's template scopes'
-    // set, entries of core's tables.
+    // An identifier's scope set and location, a macro's template scopes' set,
+    // and a syntax object's two sets and location, entries of core's tables.
     note_entries: crate::heap::block_identifiers::note_entries;
     kind Pair = 0 {
         tag: 0b0100,
@@ -403,6 +404,17 @@ patina_gc::declare_layouts! {
         fields {},
         tail: values
     }
+    // A syntax object (#1640), in the small-object space: its datum, its home
+    // and, in its header's payload and its last word together, the ids of two
+    // sets of scopes and of its location, entries of core's tables. Only the
+    // location's is written after it is made (`heap/block_syntax.rs`), never a
+    // reference.
+    kind Syntax = 37 {
+        tag: 0b1111,
+        header: 77,
+        never_barrier: true,
+        fields { datum: value, home: value, entries: entry }
+    }
 }
 
 // SAFETY: the promises a declaration makes that its checks cannot test
@@ -464,7 +476,10 @@ patina_gc::declare_layouts! {
 // object's are too, as many as its header counts, and `alloc_values_of`
 // writes them, and nothing after; and so are a VM continuation's words, a
 // value or a fixnum each, which `fill_continuation` and the capture it calls
-// back write before any word names the object, and nothing after.
+// back write before any word names the object, and nothing after. A syntax
+// object's datum and home are `value`, written as it is made, and its ids'
+// word an `entry`, always a fixnum, which the document tables' renumbering
+// alone writes after.
 unsafe impl patina_gc::LayoutPromise for CoreModel {}
 
 /// The tags core makes words with are the ones the kinds are declared on,
@@ -501,7 +516,7 @@ mod tests {
         let table = <CoreModel as ObjectModel>::LAYOUT;
         assert_eq!(table.name(), "CoreModel");
         let kinds: &[KindLayout] = table.kinds();
-        assert_eq!(kinds.len(), 37);
+        assert_eq!(kinds.len(), 38);
         let pair = &Pair::LAYOUT;
         let word = patina_gc::Word::from_raw(0b0100);
         assert_eq!(
@@ -836,7 +851,7 @@ mod tests {
             &'static [(&'static str, FieldRole)],
             bool,
         );
-        let rows: [Row; 14] = [
+        let rows: [Row; 15] = [
             (
                 &MutableCell::LAYOUT,
                 MutableCell::KIND,
@@ -966,6 +981,18 @@ mod tests {
                     ("payload", FieldRole::Host),
                     ("literals", FieldRole::Value),
                     ("scopes", FieldRole::Entry),
+                ],
+                true,
+            ),
+            (
+                &Syntax::LAYOUT,
+                Syntax::KIND,
+                77,
+                32,
+                &[
+                    ("datum", FieldRole::Value),
+                    ("home", FieldRole::Value),
+                    ("entries", FieldRole::Entry),
                 ],
                 true,
             ),

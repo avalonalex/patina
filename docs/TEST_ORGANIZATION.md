@@ -1193,7 +1193,10 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   kinds and some 240 small ones (#1620). `compare.py patina,tree-walker rules 1 500`
   compares Patina with it, `compare.py chez,patina small` runs the small ones,
   and a difference without a known reason fails. It is run by hand. CI runs only
-  the model, in `scripts/tests/test_syntax_case_model.py`
+  the model, in `scripts/tests/test_syntax_case_model.py`. `objects.py` writes random
+  sequences of changes to syntax objects with the model's answers (#1640), which
+  core's `syntax_sequences_get_the_models_answers` replays from the file that
+  `PATINA_SYNTAX_SEQUENCES` names, or a few that are committed beside it
 - `escape_from_primitive.rs` — escaping out of a Rust primitive's callback,
   on both backends, and re-entering continuations captured around an open
   that ran out of descriptors, collected and retried (#607), or in a

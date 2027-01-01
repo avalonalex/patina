@@ -918,6 +918,20 @@ impl ExternalBytes {
         self.0.release_external(bytes);
     }
 
+    /// Charge what a table has grown by since it last settled, or give back
+    /// what it has shrunk by: it holds `bytes` now, and `charged` is what it
+    /// has charged. Nothing where it holds as much as before: to a heap past
+    /// its limit a charge of no bytes too is one that wants a collection, and
+    /// a sweep settles.
+    pub(crate) fn settle(&self, charged: &mut usize, bytes: usize) {
+        if bytes > *charged {
+            self.charge(bytes - *charged);
+        } else if bytes < *charged {
+            self.release(*charged - bytes);
+        }
+        *charged = bytes;
+    }
+
     /// A namespace was made: one more in [`Heap::namespaces`]. Crate-private,
     /// as the four below are, so that a host holding the raw handle cannot
     /// forge the counts.

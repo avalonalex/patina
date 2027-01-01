@@ -441,6 +441,9 @@ impl ObjectEdges for Verifier<'_> {
     /// A scope set's index: the scope-set table's own check (#788) keeps it.
     fn scope_set(&mut self, _index: usize) {}
 
+    /// A syntax object's set: that table's own check keeps it too.
+    fn syntax_set(&mut self, _index: usize) {}
+
     /// A document entry's index: the document tables' checks (#791) keep
     /// it.
     fn source(&mut self, _index: usize) {}

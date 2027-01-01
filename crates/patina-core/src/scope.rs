@@ -49,6 +49,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// later.
 static SCOPE_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
+/// The low bits of a scope's number, which say what it is. Bit 0 is set in a
+/// mark. Bit 1 tells the two marks of a step apart, and a splicing form's rib
+/// from any other: only [`Scope`] makes one with it set.
+const KIND_BITS: u32 = 2;
+const MARK: usize = 1;
+const SECOND_KIND: usize = 2;
+
 // Thread-local storage for scope origins (for debugging)
 thread_local! {
     static SCOPE_ORIGINS: RefCell<HashMap<usize, &'static str>> = RefCell::new(HashMap::new());
@@ -58,25 +65,26 @@ thread_local! {
 ///
 /// Each binding form (`lambda`, a body, `let-syntax`) and each expansion makes
 /// a fresh one. They are numbered in the order they are made, and an
-/// expansion's is odd. Scope 0 is reserved for the top level.
+/// expansion's is odd. Scope 0 is reserved for the top level. The scopes of
+/// syntax objects ([`Scope`]) have numbers of the same counter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScopeId(pub usize);
 
 impl ScopeId {
     /// A fresh scope for a binding form.
     pub fn fresh() -> Self {
-        ScopeId(SCOPE_COUNTER.fetch_add(1, Ordering::Relaxed) << 1)
+        ScopeId(SCOPE_COUNTER.fetch_add(1, Ordering::Relaxed) << KIND_BITS)
     }
 
     /// A fresh scope for one expansion of a macro.
     pub fn fresh_expansion() -> Self {
-        ScopeId(Self::fresh().0 | 1)
+        ScopeId(Self::fresh().0 | MARK)
     }
 
     /// Whether this is an expansion's scope, and not a binding form's.
     #[inline]
     pub fn is_expansion(self) -> bool {
-        self.0 & 1 == 1
+        self.0 & MARK != 0
     }
 
     /// Create a fresh scope ID with origin tracking (for debugging)
@@ -114,6 +122,101 @@ impl ScopeId {
 impl std::fmt::Display for ScopeId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "S{}", self.0)
+    }
+}
+
+/// A scope of a syntax object (`heap/syntax_sets.rs`, #1640): what the
+/// expander puts on one, by the rules of `PRD/macro/SYNTAX_CASE_DESIGN.md`,
+/// "Scopes, marks and ribs". A **rib** stands for a place that binds names,
+/// and a **mark** for the start or the end of one macro step.
+///
+/// The end of a step knows its start, since where it meets it both are gone.
+/// So this is a [`ScopeId`] and a second one, which only an end has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scope {
+    id: ScopeId,
+    /// An end's start, and [`ScopeId::TOP_LEVEL`] in any other, and in the
+    /// end of a step that nobody made.
+    start: ScopeId,
+}
+
+impl Scope {
+    /// No scope: what a free entry of a table has.
+    pub(crate) const NONE: Scope = Scope {
+        id: ScopeId::TOP_LEVEL,
+        start: ScopeId::TOP_LEVEL,
+    };
+
+    fn without_start(id: ScopeId) -> Self {
+        Scope {
+            id,
+            start: ScopeId::TOP_LEVEL,
+        }
+    }
+
+    /// A fresh rib: for the formals of a `lambda`, a body, the keywords of a
+    /// `let-syntax`.
+    pub fn rib() -> Self {
+        Self::without_start(ScopeId::fresh())
+    }
+
+    /// A fresh rib of a splicing form, which a definition is not filed
+    /// under.
+    pub fn splicing_rib() -> Self {
+        Self::without_start(ScopeId(ScopeId::fresh().0 | SECOND_KIND))
+    }
+
+    /// The start of a fresh macro step, for the whole use.
+    pub fn start() -> Self {
+        Self::without_start(ScopeId(ScopeId::fresh().0 | MARK))
+    }
+
+    /// The end of the step that began with `start`, for the whole result:
+    /// made once the transformer has returned.
+    ///
+    /// # Panics
+    ///
+    /// Where `start` is no start.
+    pub fn end_of(start: Scope) -> Self {
+        assert!(
+            start.id.0 & (MARK | SECOND_KIND) == MARK,
+            "the end of {}, which is no start",
+            start.id
+        );
+        Scope {
+            start: start.id,
+            ..Self::lone_end()
+        }
+    }
+
+    /// The end of a step that nobody made: the mark of an identifier that
+    /// `generate-identifier` makes.
+    pub fn lone_end() -> Self {
+        Self::without_start(ScopeId(ScopeId::fresh().0 | MARK | SECOND_KIND))
+    }
+
+    /// Its number.
+    #[inline]
+    pub fn id(self) -> ScopeId {
+        self.id
+    }
+
+    /// The start that this end takes off.
+    #[inline]
+    pub(crate) fn takes_off(self) -> Option<ScopeId> {
+        (self.start != ScopeId::TOP_LEVEL).then_some(self.start)
+    }
+
+    /// Whether it is a mark, and not a rib.
+    #[inline]
+    pub(crate) fn is_mark(self) -> bool {
+        self.id.0 & MARK != 0
+    }
+
+    /// Whether it is a splicing form's rib.
+    #[inline]
+    pub(crate) fn is_splicing_rib(self) -> bool {
+        self.id.0 & (MARK | SECOND_KIND) == SECOND_KIND
     }
 }
 

@@ -166,6 +166,7 @@ use crate::{CoreModel, RootProvider, RootToken};
 
 pub mod funnel;
 mod methods;
+mod syntax;
 
 pub use super::block_strings::Chars;
 pub use super::block_vectors::Elements;
@@ -173,6 +174,7 @@ pub use funnel::{
     CellValue, ClosureFree, ConvertedParamValue, Fresh, MachinePromiseBox, MachineVectorElem,
     PairCar, PairCdr, ParamValue, PromiseBox, RecordField, Slot, VectorElem,
 };
+pub use syntax::{Filed, Home, Meaning, Syntax};
 
 /// The mutation and allocation context. See the [module docs](self).
 ///

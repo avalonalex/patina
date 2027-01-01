@@ -1,0 +1,329 @@
+//! What the expander of `syntax-case` does with syntax objects and binders
+//! (#1640, `PRD/macro/SYNTAX_CASE_DESIGN.md`): the rules of "Syntax Objects"
+//! and of "The rule", as operations on a context. Nothing outside the tests
+//! calls them yet.
+//!
+//! A [`Syntax`] is a datum with what wraps it, held in Rust. The expander goes
+//! down a form with these and makes no object for a part that it only looks
+//! at. [`Cx::alloc_syntax`] makes the object a program sees, and
+//! [`Cx::syntax`] reads one.
+//!
+//! **A change is made to the outside alone** ([`Cx::with_scope`]), and waits
+//! there for the parts ([`Cx::syntax_part`]). So a macro step costs the same
+//! over a deep form as over a flat one.
+
+use std::marker::PhantomData;
+
+use super::Cx;
+use crate::environment::BindingLocation;
+use crate::error::SourceLocation;
+use crate::heap::SyntaxTables;
+use crate::heap::binders::Address;
+use crate::heap::block_syntax::SyntaxData;
+use crate::heap::documents::SourceId;
+use crate::heap::syntax_sets::SetId;
+use crate::scope::Scope;
+use crate::tagged_value::TaggedValue;
+use crate::value::Value;
+
+/// Where a name without a binder is looked up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Home<'gc> {
+    /// In the namespace of this mutable specifier ([`Cx::mutable_specifier`]).
+    Namespace(Value<'gc>),
+    /// Nowhere: what `datum->syntax` and the primitives make of no syntax
+    /// object's.
+    Nowhere,
+    /// What a transformer returned raw. A symbol there came from no syntax
+    /// object, which is an error.
+    Bare,
+}
+
+/// A datum with its scopes, its home, the change that its parts have yet to
+/// get, and its location. Branded with its context's lifetime, so it cannot
+/// outlive the context, beneath which nothing collects: no table entry it
+/// names is freed while it lives. Raw (`docs/README.md`), as are the methods
+/// that name it: the expander's plumbing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Syntax<'gc> {
+    data: SyntaxData,
+    /// Invariant in `'gc`, as [`Cx`]'s brand is.
+    brand: PhantomData<fn(&'gc ()) -> &'gc ()>,
+}
+
+/// What an identifier means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Meaning<'gc> {
+    /// What its binder was filed for.
+    Binder(Value<'gc>),
+    /// Its name's binding in its home.
+    Home(BindingLocation),
+}
+
+/// Where [`Cx::file_binder`] filed one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filed<'gc> {
+    /// At a place where nothing was filed.
+    New,
+    /// In the place of one that was filed for this.
+    Over(Value<'gc>),
+    /// Nowhere: its identifier has no scope to file it under, so it goes into
+    /// the namespace whose code is being expanded.
+    Namespace,
+}
+
+const NOWHERE: TaggedValue = TaggedValue::FALSE;
+const BARE: TaggedValue = TaggedValue::NULL;
+
+impl<'gc> Syntax<'gc> {
+    /// Its datum: a symbol if it is an identifier; a pair or a vector, whose
+    /// elements [`Cx::syntax_part`] reads; or something else, which nothing
+    /// wraps.
+    #[inline]
+    pub fn datum(&self) -> Value<'gc> {
+        // SAFETY: a context made this view out of its heap's words, and
+        // nothing collects for as long as the view lives (`brand`).
+        unsafe { Value::from_tagged(self.data.datum) }
+    }
+
+    /// Where its name is looked up, if it is an identifier without a binder.
+    #[inline]
+    pub fn home(&self) -> Home<'gc> {
+        match self.data.home {
+            NOWHERE => Home::Nowhere,
+            BARE => Home::Bare,
+            // SAFETY: as `datum`'s.
+            specifier => Home::Namespace(unsafe { Value::from_tagged(specifier) }),
+        }
+    }
+
+    fn with(data: SyntaxData) -> Self {
+        Self {
+            data,
+            brand: PhantomData,
+        }
+    }
+}
+
+impl<'gc> Cx<'gc> {
+    /// `datum` as code of `home`, with no scope on it. What is wrapped in it
+    /// stays as it is.
+    pub fn wrap_syntax(&self, datum: Value<'gc>, home: Home<'gc>) -> Syntax<'gc> {
+        let outside = Syntax::with(SyntaxData {
+            datum: datum.tagged(),
+            home: match home {
+                Home::Namespace(specifier) => {
+                    debug_assert!(self.get_environment_specifier(specifier).is_some());
+                    specifier.tagged()
+                }
+                Home::Nowhere => NOWHERE,
+                Home::Bare => BARE,
+            },
+            scopes: SetId::EMPTY,
+            pending: SetId::EMPTY,
+            source: SourceId::NONE,
+        });
+        self.syntax_part(&outside, datum)
+    }
+
+    /// `datum` with the scopes and the home of `like`, and no change to come:
+    /// what is wrapped in it stays as it is. That is `datum->syntax`, and with
+    /// the end of its step on it, the template of a macro.
+    /// [`Cx::syntax_part`] would give the datum what is still to come to the
+    /// parts of `like` too, so that an end put on it later meets its start
+    /// again, and what is wrapped in the datum would get the scopes.
+    pub fn wrap_syntax_as(&self, datum: Value<'gc>, like: &Syntax<'gc>) -> Syntax<'gc> {
+        let outside = Syntax::with(SyntaxData {
+            datum: datum.tagged(),
+            pending: SetId::EMPTY,
+            source: SourceId::NONE,
+            ..like.data
+        });
+        self.syntax_part(&outside, datum)
+    }
+
+    /// What the syntax object `value` holds, or `None` if it is none.
+    #[inline]
+    pub fn syntax(&self, value: Value<'gc>) -> Option<Syntax<'gc>> {
+        self.heap().syntax_data(value.tagged()).map(Syntax::with)
+    }
+
+    /// The name of the syntax object `value`, if it is an identifier.
+    pub fn syntax_name(&self, value: Value<'gc>) -> Option<&str> {
+        self.heap().syntax_name(value.tagged())
+    }
+
+    /// An object of `syntax`. What nothing wraps, a number or a string or
+    /// `()`, stays itself.
+    pub fn alloc_syntax(&self, syntax: &Syntax<'gc>) -> Value<'gc> {
+        let datum = syntax.datum();
+        if !self.is_wrapped(datum) {
+            return datum;
+        }
+        let object = self.heap().alloc_syntax_data(syntax.data);
+        self.brand(object)
+    }
+
+    /// Whether `datum` has a part that is a name, or may be one.
+    #[inline]
+    fn is_wrapped(&self, datum: Value<'gc>) -> bool {
+        let datum = datum.tagged();
+        datum.is_pair() || datum.is_vector() || datum.is_symbol_word()
+    }
+
+    /// `part`, an element of the pair or vector that `outside` is, with what
+    /// it gets from `outside`.
+    ///
+    /// Data that nobody wrapped is as its surroundings are: of the same
+    /// scopes and home, and with the same change to come. So is a name as the
+    /// reader makes it, which keeps its location. What is wrapped has its own
+    /// scopes and home, and gets the change.
+    #[inline]
+    pub fn syntax_part(&self, outside: &Syntax<'gc>, part: Value<'gc>) -> Syntax<'gc> {
+        let heap = self.heap();
+        let word = part.tagged();
+        if let Some(own) = heap.syntax_data(word) {
+            let pending = outside.data.pending;
+            if pending == SetId::EMPTY {
+                return Syntax::with(own);
+            }
+            return heap.syntax.with_mut(|SyntaxTables { sets, .. }| {
+                Syntax::with(SyntaxData {
+                    scopes: sets.with_all(own.scopes, pending),
+                    pending: sets.with_all(own.pending, pending),
+                    ..own
+                })
+            });
+        }
+        let (datum, source) = match heap.identifier(word) {
+            Some(read) => {
+                debug_assert!(
+                    !read.relinked && read.scopes == crate::heap::scope_sets::ScopeSetId::EMPTY,
+                    "an identifier of the old expander's in a syntax object"
+                );
+                (read.name, read.source)
+            }
+            None => (word, SourceId::NONE),
+        };
+        Syntax::with(SyntaxData {
+            datum,
+            source,
+            ..outside.data
+        })
+    }
+
+    /// `syntax` with `scope` on it, which its parts get when they are read. An
+    /// end takes its own start off.
+    #[inline]
+    pub fn with_scope(&self, syntax: &Syntax<'gc>, scope: Scope) -> Syntax<'gc> {
+        let SyntaxData {
+            scopes, pending, ..
+        } = syntax.data;
+        self.heap().syntax.with_mut(|SyntaxTables { sets, .. }| {
+            Syntax::with(SyntaxData {
+                scopes: sets.with(scopes, scope),
+                pending: sets.with(pending, scope),
+                ..syntax.data
+            })
+        })
+    }
+
+    /// Where `syntax` was read: an identifier's own place, or a list's, which
+    /// the identifier at its head has.
+    pub fn syntax_source(&self, syntax: &Syntax<'gc>) -> Option<SourceLocation> {
+        let heap = self.heap();
+        match syntax.data.source {
+            SourceId::NONE => heap.source(syntax.data.datum),
+            source => heap.documents.with(|table| table.location(source)),
+        }
+    }
+
+    /// File a binder of the identifier `id`, for `binding`, which is the
+    /// binding's identity: [`Cx::free_identifiers_equal`] takes two binders for
+    /// one where they were filed for one value. A binder that stands in a
+    /// `definition` is not filed under the rib of a splicing form.
+    ///
+    /// # Panics
+    ///
+    /// Where `id` is no identifier.
+    pub fn file_binder(
+        &self,
+        id: &Syntax<'gc>,
+        definition: bool,
+        binding: Value<'gc>,
+    ) -> Filed<'gc> {
+        let name = self.identifier_name(id);
+        let scopes = id.data.scopes;
+        let over = (self.heap().syntax).with_mut(|SyntaxTables { sets, binders }| {
+            let at = Address::of(sets, scopes, definition)?;
+            Some(binders.file(name, at, binding.tagged()))
+        });
+        match over {
+            None => Filed::Namespace,
+            Some(None) => Filed::New,
+            Some(Some(old)) => Filed::Over(self.brand(old)),
+        }
+    }
+
+    /// What the identifier `id` means, or `None` if it is not bound: what the
+    /// binder it finds was filed for, or its name in its home.
+    ///
+    /// # Panics
+    ///
+    /// Where `id` is no identifier.
+    pub fn resolve_syntax(&self, id: &Syntax<'gc>) -> Option<Meaning<'gc>> {
+        let name = self.identifier_name(id);
+        let binder = (self.heap().syntax)
+            .with(|SyntaxTables { sets, binders }| binders.resolve(sets, name, id.data.scopes));
+        if let Some(binding) = binder {
+            return Some(Meaning::Binder(self.brand(binding)));
+        }
+        let Home::Namespace(specifier) = id.home() else {
+            return None;
+        };
+        let (namespace, _) = self.get_environment_specifier(specifier)?;
+        namespace
+            .binding_location(self.heap, name)
+            .map(Meaning::Home)
+    }
+
+    /// `bound-identifier=?`: whether a binder of the one binds the other
+    /// where both stand in its reach: their names are the same and their marks
+    /// are.
+    ///
+    /// # Panics
+    ///
+    /// Where either is no identifier.
+    pub fn bound_identifiers_equal(&self, a: &Syntax<'gc>, b: &Syntax<'gc>) -> bool {
+        self.identifier_name(a) == self.identifier_name(b)
+            && (self.heap().syntax).with(|SyntaxTables { sets, .. }| {
+                sets.marks(a.data.scopes) == sets.marks(b.data.scopes)
+            })
+    }
+
+    /// `free-identifier=?`: whether both mean the same binding, or neither is
+    /// bound and their names are the same.
+    ///
+    /// # Panics
+    ///
+    /// Where either is no identifier.
+    pub fn free_identifiers_equal(&self, a: &Syntax<'gc>, b: &Syntax<'gc>) -> bool {
+        match (self.resolve_syntax(a), self.resolve_syntax(b)) {
+            (None, None) => self.identifier_name(a) == self.identifier_name(b),
+            (a, b) => a == b,
+        }
+    }
+
+    #[inline]
+    fn identifier_name(&self, id: &Syntax<'gc>) -> &'gc str {
+        debug_assert!(
+            id.home() != Home::Bare,
+            "a symbol that no syntax object holds"
+        );
+        let name = self.heap().get_symbol_name(id.data.datum);
+        name.expect("an identifier")
+    }
+}
+
+#[cfg(test)]
+mod tests;

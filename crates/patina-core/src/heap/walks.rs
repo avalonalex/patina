@@ -111,12 +111,17 @@ pub struct TreeWalks {
     draining: bool,
 }
 
-/// The entries of the heap's scope-set table (#788) and document tables
-/// (#791) that the marked identifiers and macro objects name, a bit each:
-/// [`MarkBits`]' own two sets, which a marking keeps here while it runs, so
+/// The entries of the heap's scope-set tables (#788, #1640) and document
+/// tables (#791) that the marked identifiers, macro objects and syntax objects
+/// name, a bit each: [`MarkBits`]' own three sets, which a marking keeps here while it runs, so
 /// that every trace of an object notes them alike (5c.10, #1055).
 struct MarkedEntries {
     scope_sets: BitSet,
+    /// The sets that the marked syntax objects name (#1640), and those these
+    /// name in turn.
+    syntax_sets: BitSet,
+    /// The ones first noted since the last drain, which has to follow them.
+    syntax_noted: Vec<usize>,
     sources: BitSet,
     /// The scope sets first noted since the last drain, whose scopes a live
     /// holder carries: read by [`drain`], since the marker notes one where
@@ -141,7 +146,9 @@ struct FrameCount {
 
 /// What a marking knows of scopes, for the definitions a namespace holds
 /// weakly: those a macro introduced at top level, on either backend (5c.9,
-/// #1055; `introduced.rs`, `ScopedBinding::weak`).
+/// #1055; `introduced.rs`, `ScopedBinding::weak`). And for the binders of
+/// syntax objects (#1640, `heap/binders.rs`), which wait for their scopes in
+/// the same way.
 ///
 /// A fixpoint as an ephemeron's is, with a scope the key. A definition met
 /// before its introducing scope is carried waits; a holder of the scope,
@@ -167,6 +174,24 @@ pub(crate) struct ScopeWatch {
 }
 
 impl ScopeWatch {
+    /// A watch for a marking of `heap`, where one is needed: for introduced
+    /// definitions, which the walk of their namespace adds, and for the
+    /// binders of syntax objects (#1640), which the heap's table has.
+    fn over(heap: &Heap) -> Option<Self> {
+        heap.syntax.with(|tables| {
+            if !heap.holds_introduced() && tables.binders.is_empty() {
+                return None;
+            }
+            let mut watch = Self::default();
+            for (scope, binding) in tables.binders.iter() {
+                if !binding.is_immediate() {
+                    watch.waiting.entry(scope).or_default().push(binding);
+                }
+            }
+            Some(watch)
+        })
+    }
+
     /// A live holder carries `scope`.
     #[inline]
     fn carry(&mut self, scope: ScopeId) {
@@ -204,7 +229,7 @@ impl TreeWalks {
                 #[cfg(any(debug_assertions, feature = "gc-check"))]
                 ledger: Rc::clone(&heap.account.shared),
             }),
-            watch: heap.holds_introduced().then(Box::default),
+            watch: ScopeWatch::over(heap).map(Box::new),
             ..Self::default()
         }
     }
@@ -215,10 +240,12 @@ impl TreeWalks {
         self.watch.take()
     }
 
-    /// Hold `marks`' two sets of tables' entries for a marking that starts.
+    /// Hold `marks`' three sets of tables' entries for a marking that starts.
     pub(super) fn take_entries(&mut self, marks: &mut MarkBits) {
         self.entries = Some(MarkedEntries {
             scope_sets: std::mem::replace(&mut marks.scope_sets, BitSet::new(0)),
+            syntax_sets: std::mem::replace(&mut marks.syntax_sets, BitSet::new(0)),
+            syntax_noted: Vec::new(),
             sources: std::mem::replace(&mut marks.sources, BitSet::new(0)),
             noted: Vec::new(),
         });
@@ -228,10 +255,11 @@ impl TreeWalks {
     pub(super) fn give_entries_back(&mut self, marks: &mut MarkBits) {
         let entries = self.entries.take().expect("the sets a marking took");
         debug_assert!(
-            entries.noted.is_empty(),
+            entries.noted.is_empty() && entries.syntax_noted.is_empty(),
             "a scope set noted after the drain"
         );
         marks.scope_sets = entries.scope_sets;
+        marks.syntax_sets = entries.syntax_sets;
         marks.sources = entries.sources;
     }
 
@@ -244,6 +272,17 @@ impl TreeWalks {
             && self.watch.is_some()
         {
             entries.noted.push(index);
+        }
+    }
+
+    /// A marked syntax object holds the entry `index` of the heap's table of
+    /// sets (#1640).
+    #[inline]
+    pub(super) fn note_syntax_set(&mut self, index: usize) {
+        if let Some(entries) = &mut self.entries
+            && entries.syntax_sets.set(index)
+        {
+            entries.syntax_noted.push(index);
         }
     }
 
@@ -498,7 +537,8 @@ impl patina_gc::WalkState<CoreModel> for TreeWalks {
 /// (`CoreModel::drain_walks`). Environments first, then
 /// continuations, then continuation environments, then the introduced
 /// definitions whose scopes a live holder was found to carry (5c.9), then
-/// the scopes of a set a marked object was found to hold.
+/// the scopes of a set a marked object was found to hold, of either kind of
+/// set.
 pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
     let walks = visitor.walks();
     if let Some(head) = walks.env_worklist.pop() {
@@ -536,10 +576,37 @@ pub(crate) fn drain<V: SlotVisitor + ?Sized>(visitor: &mut V) -> bool {
         let heap = visitor.heap().expect("a marking lends its heap to a drain");
         let set = heap.scope_sets.with(|table| table.at(index).clone());
         visitor.walks().carry_set(&set);
+    } else if let Some(index) = walks
+        .entries
+        .as_mut()
+        .and_then(|entries| entries.syntax_noted.pop())
+    {
+        carry_chain(visitor, index);
     } else {
         return false;
     }
     true
+}
+
+/// The set numbered `index` and those it names, in a loop, since there are as
+/// many as the code is deep (#1640): each is marked, and its newest scope is
+/// carried. It stops at the first that was marked before, whose own rest was
+/// followed then.
+fn carry_chain<V: SlotVisitor + ?Sized>(visitor: &mut V, mut index: usize) {
+    loop {
+        let heap = visitor.heap().expect("a marking lends its heap to a drain");
+        let (newest, rest, marks) = heap.syntax.with(|tables| tables.sets.step(index));
+        let walks = visitor.walks();
+        if let Some(watch) = &mut walks.watch {
+            watch.carry(newest);
+        }
+        walks.note_syntax_set(marks);
+        let entries = walks.entries.as_mut().expect("a marking's");
+        if !entries.syntax_sets.set(rest) {
+            return;
+        }
+        index = rest;
+    }
 }
 
 /// Walk every queued environment, and every one their walks queue.
