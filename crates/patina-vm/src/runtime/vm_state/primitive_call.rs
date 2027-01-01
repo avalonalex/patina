@@ -2,7 +2,7 @@
 
 use super::VmState;
 use crate::error::VmError;
-use crate::runtime::control::{interrupted_exit, run_apply_proc};
+use crate::runtime::control::{interrupted_exit, leave_extent, run_apply_proc};
 use crate::types::Depth;
 use crate::types::continuation::{DynamicWindRecord, PromptFrame};
 use patina_core::handler_chain::HandlerChain;
@@ -154,14 +154,12 @@ impl<'c> CallBack<'c> {
             if stopped {
                 state.execution.drop_winds(outside);
             }
-            if state.execution.winds().len() == outside {
+            let open = state.execution.winds().len() - outside;
+            if open == 0 {
                 break;
             }
-            let record = state.execution.pop_wind().expect("the call's");
-            state.execution.leave_to_environment(&record);
-            ended = catch_unwind(AssertUnwindSafe(|| {
-                run_apply_proc(state, record.after, &[])
-            }));
+            let after = leave_extent(state, self.base, self.call.handlers, open - 1);
+            ended = catch_unwind(AssertUnwindSafe(|| run_apply_proc(state, after, &[])));
         }
         if let Some(panic) = panicked {
             return Ok(Err(panic));

@@ -894,9 +894,10 @@ that frame, and Rust pops it and takes the value. A continuation can bring the
 frame back once the primitive has returned. The value goes into the frame's
 first register then, and the frame runs on, into `RefuseReturn`: it pops the frame and
 raises an error a program can catch, in the frame that had called the primitive
-(#972, #1048), and under the handlers there were, which the frame has in a
-register. Where the return is an `after` thunk's, resumed after the callback that it
-left had failed, the callback's other extents are left first (#1614). What was left of the procedure has run by then, and one that
+(#972, #1048). Where the return is an `after` thunk's, resumed after the callback that
+it left had failed, the callback's other extents are left first, and the handlers that
+it had installed are gone by then. The frame has a note of both in two registers,
+which `leave_extent` writes: counts, since a delimited continuation moves it (#1614). What was left of the procedure has run by then, and one that
 leaves again before its return, as a `guard` does to raise a condition no clause
 takes, is never refused.
 

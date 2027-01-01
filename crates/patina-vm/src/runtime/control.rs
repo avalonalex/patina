@@ -3236,11 +3236,13 @@ impl patina_primitives::ApplyContext for VmApplyContext {
 pub(super) mod callback_step {
     /// What the procedure returned.
     pub(in crate::runtime) const VALUE: u16 = 0;
-    /// The handlers in effect at the primitive's call, for [`refuse_return`].
-    ///
-    /// [`refuse_return`]: super::refuse_return
+    /// While the call back is left after it failed, the handlers that the `after`
+    /// thunk running has and the primitive's call had not: how many, as a fixnum, or
+    /// the chain of the call, where the thunk's is no extension of it. A delimited
+    /// continuation moves the frame under other handlers, so it is a count if it can
+    /// be. 0 until then.
     pub(super) const HANDLERS: u16 = 1;
-    /// How many extents were open there, as a fixnum.
+    /// How many extents are to be left after that thunk's, as a fixnum.
     pub(super) const WINDS: u16 = 2;
     /// Window size of the stub frame.
     pub(super) const NUM_REGS: u16 = 3;
@@ -3296,7 +3298,7 @@ fn callback_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 /// there were.
 ///
 /// Or what has returned is an `after` thunk, resumed once the call back that it left
-/// was over ([`leaving_on_failure`]). It does so under the handlers of its own
+/// was over ([`leave_extent`]). It does so under the handlers of its own
 /// `dynamic-wind`, which the call back may have installed, and may have extents of the
 /// call back's around it. Those are left first, each thunk returning here (#1614).
 ///
@@ -3308,16 +3310,22 @@ fn callback_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 #[cold]
 #[inline(never)]
 pub(super) fn refuse_return(state: &mut VmState, base: usize) -> Result<(), VmError> {
+    let noted = state.reg_at(base, callback_step::HANDLERS);
+    let handlers = match noted.as_fixnum() {
+        Some(own) => {
+            let (heap, running) = (&state.heap().borrow(), state.execution.handlers());
+            running.oldest(heap, running.len(heap) - own as usize)
+        }
+        None => HandlerChain::from_word(noted),
+    };
     let winds = state.reg_at(base, callback_step::WINDS).as_fixnum();
-    if state.execution.winds().len() > winds.expect("a count") as usize
-        && let Some(record) = state.execution.pop_wind()
-    {
-        state.execution.leave_to_environment(&record);
+    let winds = winds.expect("a count") as usize;
+    if winds > 0 {
+        let thunk = leave_extent(state, base, handlers, winds - 1);
         state.execution.set_pc(callback_step::RETURNED_PC);
-        call_any(state, record.after, &[], callback_step::VALUE)?;
+        call_any(state, thunk, &[], callback_step::VALUE)?;
         return Ok(());
     }
-    let handlers = HandlerChain::from_word(state.reg_at(base, callback_step::HANDLERS));
     state.execution.pop_frame();
     state.execution.set_handlers(handlers);
     Err(VmError::Runtime {
@@ -3326,6 +3334,39 @@ pub(super) fn refuse_return(state: &mut VmState, base: usize) -> Result<(), VmEr
                   over, and its value has no primitive to return to"
             .into(),
     })
+}
+
+/// Leave the innermost extent, one of a call back's that has failed, with `left` of its
+/// others around it: put the environment of its `dynamic-wind` in effect, and answer
+/// the `after` thunk, to be called from the frame at `base`, which stands for the
+/// primitive. `outside` are the handlers of the primitive's call.
+///
+/// The thunk may capture a continuation. The frame has a note of what is still to be
+/// done where that is resumed once the call back is over ([`refuse_return`]).
+///
+/// # State contract
+///
+/// Requires `callback_stub`'s frame on top at `base`. Pops a wind record, and changes
+/// the handlers, the prompts and that frame's registers.
+pub(super) fn leave_extent(
+    state: &mut VmState,
+    base: usize,
+    outside: HandlerChain,
+    left: usize,
+) -> TaggedValue {
+    let record = (state.execution.pop_wind()).expect("an extent of the call back's");
+    let own = {
+        let (heap, handlers) = (&state.heap().borrow(), record.handlers);
+        let shared = outside.len(heap);
+        let extends = handlers.len(heap) >= shared && handlers.oldest(heap, shared) == outside;
+        extends.then(|| handlers.len(heap) - shared)
+    };
+    let own = own.map_or(outside.word(), |own| TaggedValue::fixnum(own as i64));
+    (state.execution).note_in_awaiting(base, callback_step::HANDLERS, own);
+    let left = TaggedValue::fixnum(left as i64);
+    (state.execution).note_in_awaiting(base, callback_step::WINDS, left);
+    state.execution.leave_to_environment(&record);
+    record.after
 }
 
 /// Run `body`, a call into the program that Rust makes, above the frame that
@@ -3346,10 +3387,8 @@ pub(super) fn above_callback_frame<T>(
     let stub = callback_stub(state)?;
     let base = push_stub_frame(state, stub, callback_step::NUM_REGS)?;
     (state.execution).init_arg(base, callback_step::VALUE.into(), TaggedValue::UNSPECIFIED);
-    let handlers = state.execution.handlers().word();
-    (state.execution).init_arg(base, callback_step::HANDLERS.into(), handlers);
-    let winds = TaggedValue::fixnum(state.execution.winds().len() as i64);
-    (state.execution).init_arg(base, callback_step::WINDS.into(), winds);
+    (state.execution).init_arg(base, callback_step::HANDLERS.into(), TaggedValue::fixnum(0));
+    (state.execution).init_arg(base, callback_step::WINDS.into(), TaggedValue::fixnum(0));
     state.execution.set_pc(callback_step::RETURNED_PC);
     state.execution.mark_awaiting();
     let waiting = state.execution.depth();

@@ -536,6 +536,14 @@ impl ExecutionState {
         self.stack.words()[base + reg as usize].set(value);
     }
 
+    /// [`Self::set_top`] for a register that is not the value's which the frame awaits,
+    /// or is about to: a stub's note of what its callee leaves to be done.
+    pub(super) fn note_in_awaiting(&mut self, base: usize, reg: u16, value: TaggedValue) {
+        self.clear_awaiting();
+        self.set_top(base, reg, value);
+        self.mark_awaiting();
+    }
+
     /// A push's initializing write: argument `index` into the window at
     /// `base`, of the frame just pushed (`push_frame`) or given to a callee
     /// in place (`tail_replace`, `restart_closure`).

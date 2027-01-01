@@ -1736,6 +1736,54 @@ fn what_is_left_of_leaving_can_be_resumed() {
     ]);
 }
 
+/// The same by a delimited continuation, which brings it under the handlers and into
+/// the extents where it is called (#1614). On the VM: the tree-walker refuses the call
+/// of one that was captured in a call back (`escape_from_primitive.rs`).
+#[test]
+fn what_is_left_of_leaving_can_be_called_elsewhere() {
+    holds(
+        "VM",
+        &mut session(vm_interpreter()),
+        &[
+            (
+                "(begin
+                   (define (again) (let ((c k)) (set! k #f) (c 1)))
+                   (define t (make-continuation-prompt-tag))
+                   (define (delimited f) (call-with-continuation-prompt f t))
+                   (define (grab) (call-with-composable-continuation (lambda (c) (set! k c)) t))
+                   (define (left)
+                     (list (ends (lambda ()
+                       (extent 'outer (lambda ()
+                         (call/cc (lambda (out)
+                           (with-exception-handler (lambda (e) (note 'own) (out 0))
+                             (lambda ()
+                               (extent-that-does (lambda () (grab) (note 'in)) panics)))))))))))
+                   (define (handling f) (guard (e (#t (note 'dead))) (f))))",
+                "#<unspecified>",
+            ),
+            ("(delimited left)", "(2)"),
+            ("(noted)", "(in outer)"),
+            (
+                "(extent 'around (lambda ()
+                   (call/cc (lambda (out)
+                     (with-exception-handler (lambda (e) (note 'asked) (out 'there)) again)))))",
+                "there",
+            ),
+            ("(noted)", "(in outer asked around)"),
+            ("(handling (lambda () (delimited left)))", "(2)"),
+            ("(noted)", "(in outer)"),
+            (
+                "(extent 'around (lambda ()
+                   (call/cc (lambda (out)
+                     (with-exception-handler (lambda (e) (note 'asked) (out 'there)) again)))))",
+                "there",
+            ),
+            ("(noted)", "(in outer asked around)"),
+            ("(f - 2)", "(f -2)"),
+        ],
+    );
+}
+
 /// A callback's prompts are gone with its frames, also those outside the extents that
 /// are left (#1608).
 #[test]
