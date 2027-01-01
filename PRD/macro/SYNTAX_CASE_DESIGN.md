@@ -350,8 +350,9 @@ them, and the draft leaves them open or is on this design's side.
   what it did before.
 - **Names that are defined again.** In Chez a procedure keeps to the variable
   that its name was imported for, and can still read a variable whose name has
-  become a keyword. Here it looks the name up when it runs, as in Patina today
-  but for a fault of the VM ([#1631]). In the right side of its own definition an
+  become a keyword. Here it looks the name up when it runs, as in Patina today,
+  except that the VM still calls a standard procedure while its name is a
+  keyword ([#1624]). In the right side of its own definition an
   imported name has no value yet in Chez, and here it has the old one. And if one
   form defines a name as a variable and then as a keyword, Chez keeps the
   keyword ([Libraries, programs and `eval`](#libraries-programs-and-eval)).
@@ -1171,8 +1172,9 @@ the engine's last two [repairs](#repairs-of-the-pattern-and-template-engine) is
 [#1627], and the guess at the kind of a syntax error is [#1626], which stage 3
 ends. Both can be done today. The other repair, extra ellipses, waits for
 [decision 5](#decisions-for-the-owner). The random programs also found a fault of
-the VM that has nothing to do with the new expander: it calls a standard
-procedure whose name has become a keyword ([#1631]).
+the VM that has nothing to do with the new expander: it went on calling a
+standard procedure whose name had become a keyword, also after the name was
+defined again. That was repaired on 2027-01-01 ([#1631]).
 
 **What to build first.** The last three rows above and these two, as small pull
 requests in today's expander. Each changes an answer, so each has to come before
@@ -1439,7 +1441,7 @@ an expression, [decision 5](#decisions-for-the-owner) and the last two.
 | A library, or what one macro expands into at top level, uses an imported macro inside a definition, and further down defines the name as a variable | the imported macro, as in chibi and Gauche | its own variable, for a library as in Racket and Guile, and for what one macro makes as in Chez. If the use runs before that definition, that is an error |
 | What one macro expands into at top level reads a name before its own definition of that name has run | an error on the VM, the old meaning on the tree-walker | an error, as in Chez, Racket and Guile |
 | A part of a top-level form reads a name as a variable, and a later part makes the name a keyword | the macro object | an error, as in Chez and Guile |
-| A procedure reads or assigns a global, and a later form makes the name a keyword ([#1624]) | reading gives the macro object, and an assignment makes the name a variable again, as in Gauche. The VM still calls a standard procedure of Rust of that name ([#1631]) | an error. Chez and chibi still read the variable |
+| A procedure reads or assigns a global, and a later form makes the name a keyword ([#1624]) | reading gives the macro object, and an assignment makes the name a variable again, as in Gauche. The VM still calls a standard procedure of Rust of that name | an error. Chez and chibi still read the variable |
 | What one macro makes at top level reads a name that means a keyword so far, and further down defines it as a variable ([#1628]) | an error, as in chibi | the new variable, as in Chez and Gauche |
 | A macro introduces a name and defines it inside an expression, below a use outside of that | found, as in Gauche | unbound |
 | A `begin` in an expression at top level, or a clause of `when` or `cond`, uses a keyword and further down defines its name ([#1628]) | the old keyword, as in Gauche | the new keyword or variable, and an error if the variable is used before its definition has run. Chez and chibi refuse the definition |

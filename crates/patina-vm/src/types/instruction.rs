@@ -257,7 +257,9 @@ pub enum Instruction {
     /// (`resolve_primitive_calls`); and a top-level `define-syntax` over the
     /// name reports nothing, for these sites as for `CallPrimitive`'s, so one
     /// compiled before it keeps the procedure — as chibi's does, where Gauche
-    /// and the tree-walker raise.
+    /// and the tree-walker raise (#1624) — until a definition or an import
+    /// takes the name from the keyword, which reports it then (#1631,
+    /// `NamespaceView::relied_on_value`).
     JumpUnlessShadowed { form: ControlForm, target: usize },
 
     // ── Function Calls ────────────────────────────────────────────────────────
