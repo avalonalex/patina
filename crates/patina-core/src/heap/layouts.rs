@@ -171,14 +171,14 @@ patina_gc::declare_layouts! {
         tail: units(u8)
     }
     // A binding's location, a global cell (§6; 5c.8, #1055), in the
-    // non-moving space: its value, a word for its name's symbol that holds
-    // fixnum 0 until something reads one, and its owner, the fixnum
+    // non-moving space: its value, the keyword it is bound to instead, `#f`
+    // where it is a variable (#1624), and its owner, the fixnum
     // `env_id << 4`, whose low bits are free. Never a program's value
     // (`heap/block_records.rs`, `binding_record.rs`).
     kind GlobalCell = 11 {
         tag: 0b1111,
         header: 55,
-        fields { value: value, name: fixnum, owner: fixnum }
+        fields { value: value, keyword: value, owner: fixnum }
     }
     // A namespace's hold on a location, a binding record (§6; 5c.8), there
     // too: its cell, the record a host namespace's read-through record reads
@@ -445,9 +445,9 @@ patina_gc::declare_layouts! {
 // reads back, and nothing writes one after its allocation. A symbol's hash
 // and its name's bytes are no reference, and a long one's `name` is its
 // payload's id; `Heap::make_symbol` writes them, and nothing one after. A
-// global cell's `name` and `owner` and a record's `flags` are fixnums, and
-// their other fields `value`, a record's `parent` fixnum 0 where it has
-// none. A cell's one field, a promise's and a box's `value` are `value`, and
+// global cell's `owner` and a record's `flags` are fixnums, and their other
+// fields `value`, a global cell's `keyword` `#f` and a record's `parent`
+// fixnum 0 where it has none. A cell's one field, a promise's and a box's `value` are `value`, and
 // a box's `done` a fixnum, whose stores `heap/block_boxes.rs` alone makes; a
 // prompt tag's `id` is a fixnum and its `name` a `value`, a placeholder's
 // label is no reference and a marker's `form` a fixnum, and their
@@ -826,7 +826,7 @@ mod tests {
             [
                 ("header", FieldRole::Header),
                 ("value", FieldRole::Value),
-                ("name", FieldRole::Fixnum),
+                ("keyword", FieldRole::Value),
                 ("owner", FieldRole::Fixnum)
             ]
         );

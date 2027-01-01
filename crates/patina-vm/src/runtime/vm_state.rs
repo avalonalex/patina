@@ -1173,6 +1173,8 @@ impl VmState {
         // holds it. One shared borrow of the heap, which no caller holds
         // across this call.
         let window = AssertNoGc::new(&self.heap);
+        // The unit's expansion may have defined macros and imported.
+        self.mark_hidden_primitives();
         let ids: FxHashMap<CodeObjectId, CodeObjectId> = std::iter::once(&top)
             .chain(&nested)
             .map(|code| (code.id, self.next_code_id()))
@@ -2006,7 +2008,9 @@ fn vm_evaluate_parsed_library(
                         .at_opt(e.source_location().cloned())
                     },
                 )
-            })?;
+            });
+            state.mark_hidden_primitives();
+            let core_expr = core_expr?;
 
             let (top, nested) = compile_with_qq_resolving(
                 &core_expr,
@@ -2258,7 +2262,9 @@ fn compile_for_eval(
                 .at_opt(e.source_location().cloned())
             },
         )
-    })?;
+    });
+    state.mark_hidden_primitives();
+    let core_expr = core_expr?;
 
     let (top, nested) =
         compile_with_qq_resolving(&core_expr, &literals, &heap, env, &state.primitive_registry)
@@ -3272,7 +3278,8 @@ fn bundled_libraries(state: &VmState) -> Option<PathBuf> {
 /// (#836): a placeholder, a host namespace's read-through record, or the
 /// by-name record, which [`LinkTable::read_cold`] reads as
 /// `Environment::get` reads the name; a pinned entry's of a name its library
-/// does not bind, which is unbound (#1598); and a shadowed primitive's
+/// does not bind, which is unbound (#1598); a name that is a keyword now,
+/// which is an error that says so (#1624); and a shadowed primitive's
 /// deoptimization's, for the same entries. Out of line, so the linked read
 /// stays two loads and a test in the dispatch loop, and the one frame of a
 /// cold read: `read_cold` is inlined here.
@@ -3283,11 +3290,12 @@ pub(super) fn load_global_cold(
     links: &LinkTable,
     k: LinkIdx,
 ) -> Result<TaggedValue, VmError> {
-    links
-        .read_cold(&state.heap, k)
-        .ok_or_else(|| VmError::UnboundVariable {
-            name: links.name(k).clone(),
-        })
+    let name = links.name(k);
+    let found = links.read_cold(&state.heap, k);
+    match found.and_then(|bound| state.heap.borrow().syntax_as_a_value(name, bound)) {
+        Some(message) => Err(VmError::Runtime { message }),
+        None => found.ok_or_else(|| VmError::UnboundVariable { name: name.clone() }),
+    }
 }
 
 /// `StoreGlobal`'s store to operand `k` where the table resolves no cell
@@ -3304,8 +3312,8 @@ pub(super) fn load_global_cold(
 /// name: its spelling in the namespace may be another binding than the one
 /// it links, and writing that would be #438's capture. Its record's cell
 /// holds `UNBOUND` to be here, as that of a name does which a library's macro
-/// wrote and the library does not bind (#1598), and the store is refused as
-/// unbound.
+/// wrote and the library does not bind (#1598), or a keyword's (#1624), and
+/// the store is refused.
 #[cold]
 #[inline(never)]
 fn store_global_cold(
@@ -3315,14 +3323,18 @@ fn store_global_cold(
     val: TaggedValue,
 ) -> Result<(), VmError> {
     let name = links.name(k);
-    if links.is_pinned(k) {
-        return Err(VmError::UnboundVariable { name: name.clone() });
+    if !links.is_pinned(k) {
+        let ns = links.namespace().expect("a unit's table is linked at load");
+        let view = NamespaceView::of(ns);
+        mark_if_shadowing_primitive(state, view, name, val);
+        if view.set(&state.heap, name, val).is_ok() {
+            return Ok(());
+        }
     }
-    let ns = links.namespace().expect("a unit's table is linked at load");
-    let view = NamespaceView::of(ns);
-    mark_if_shadowing_primitive(state, view, name, val);
-    view.set(&state.heap, name, val)
-        .map_err(|_| VmError::UnboundVariable { name: name.clone() })
+    // Refused, and for what reading the name is refused for: it is unbound, or
+    // a keyword, which an assignment makes no variable of (#1624).
+    load_global_cold(state, links, k)?;
+    Err(VmError::UnboundVariable { name: name.clone() })
 }
 
 /// Run bytecode until an instruction needs the machine whole, and then that
@@ -4592,15 +4604,12 @@ fn invoke_continuation_composable(
 /// primitive *before* replacing it. An assignment the unit's table resolves
 /// no cell for, the `StoreGlobal` handler's by name (`store_global_cold`),
 /// calls this, since it writes the binding `get` finds, which may be a
-/// parent's or a visible scoped definition. A definition, the `Define`
-/// handler's or a host's through `Backend::define_in` or the deprecated
-/// `define`, goes through [`define_global`], which marks by the
-/// environment's own binding. The import machinery in both this file and
-/// `backend.rs` does the same job through `import_export` (PRD P8.1), which
-/// compares the value before with the value after, since what an import
-/// installs is a binding rather than a value they hold. Rebinding a name to
-/// the value it already has is a no-op and does not deoptimize, so
-/// re-importing a library never pays for this.
+/// parent's or a visible scoped definition. A definition, an import and a
+/// macro's definition bind the environment's own name, and it is the
+/// environment that notes what they take it from
+/// ([`VmState::mark_hidden_primitives`]). Rebinding a name to the value it
+/// already has is a no-op and does not deoptimize, so re-importing a library
+/// never pays for this.
 fn mark_if_shadowing_primitive(
     state: &mut VmState,
     globals: NamespaceView<'_>,
@@ -4621,8 +4630,8 @@ fn mark_if_shadowing_primitive(
 /// compiled in `env` stands on no other: `resolve_primitive_calls` leaves a
 /// name `env` reaches through a parent or the name-only view of a scoped
 /// definition to an ordinary call. So this marks the primitive that binding
-/// held, if any, and only where code may rely on it (#1482,
-/// [`NamespaceView::relied_on_value`]): a program that defines a name over an
+/// held, if any, and only where code may rely on it (#1482), which the
+/// namespace judges ([`VmState::mark_hidden_primitives`]): a program that defines a name over an
 /// import before it compiles a call of it gets a binding of its own, and
 /// leaves its libraries' fast paths alone. A definition that gives `env` a
 /// binding of its own marks nothing either: a host namespace that defines
@@ -4636,23 +4645,40 @@ pub(crate) fn define_global(
     name: Rc<str>,
     value: TaggedValue,
 ) {
-    let view = NamespaceView::of(env);
-    // Read first: the mark takes `state` mutably.
-    let old = view.relied_on_value(&state.heap.borrow(), &name);
-    if let Some(old) = old {
-        mark_if_shadowing_primitive_value(state, old, value);
+    NamespaceView::of(env).define(&state.heap, name, value);
+    state.mark_hidden_primitives();
+}
+
+impl VmState {
+    /// Mark the primitives whose names have been bound to something else since
+    /// this was last called, where compiled code may take them to hold the
+    /// primitive ([`Heap::take_hidden_primitives`](patina_core::Heap)). A call
+    /// that was compiled for one then reads the name instead. The machine calls
+    /// this after each definition and each import that it makes. The expander
+    /// makes some too: a macro, which the call reports as no value (#1624), and
+    /// an import in a form that has defined something before it (#1642). So it
+    /// is called before the program runs again as well: as code is loaded, a
+    /// host's call of a procedure among it, and after an expansion whose failure
+    /// the program may catch.
+    pub(crate) fn mark_hidden_primitives(&mut self) {
+        let hidden = self.heap.borrow().take_hidden_primitives();
+        for primitive in hidden {
+            mark_primitive(self, primitive);
+        }
     }
-    view.define(&state.heap, name, value);
 }
 
 /// Value-taking core of [`mark_if_shadowing_primitive`], for callers that
 /// already hold the binding's current value (the linked `StoreGlobal`'s
-/// resolved cell, `LinkTable::assignee`; [`define_global`]) and need no name
-/// lookup.
+/// resolved cell, `LinkTable::assignee`) and need no name lookup.
 fn mark_if_shadowing_primitive_value(state: &mut VmState, old: TaggedValue, new_val: TaggedValue) {
-    if old == new_val {
-        return;
+    if old != new_val {
+        mark_primitive(state, old);
     }
+}
+
+/// Mark `old` as shadowed, if it is a primitive.
+fn mark_primitive(state: &mut VmState, old: TaggedValue) {
     let proc = state.heap.borrow().get_procedure(old);
     let Some(proc) = proc else { return };
     let Procedure::Primitive {
@@ -4672,16 +4698,16 @@ fn mark_if_shadowing_primitive_value(state: &mut VmState, old: TaggedValue, new_
 }
 
 /// Import-path install: make `name` in `env` the library's binding of
-/// `export`, marking the shadow bit when that rebinds a primitive (see
-/// `mark_if_shadowing_primitive`). Both import-set resolvers (this file's and
+/// `export`, marking the shadow bit when that rebinds a primitive
+/// ([`VmState::mark_hidden_primitives`]). Both import-set resolvers (this file's and
 /// `backend.rs`'s) funnel every binding they install through here, including
 /// names transformed by `ImportSet::resolve_bindings`. Fresh library
 /// environments find no existing binding and mark nothing, and nor does an
 /// import over one that no compiled code relies on (#1482).
 ///
 /// What gets installed is `Library::import_into`'s business — the binding
-/// itself, not the value it held (#406) — so the value compared against is
-/// read back afterwards rather than assumed.
+/// itself, not the value it held (#406) — and the namespace compares what it
+/// holds with what the name held before.
 pub(crate) fn import_export(
     state: &mut VmState,
     env: &Rc<Environment>,
@@ -4689,25 +4715,8 @@ pub(crate) fn import_export(
     library: &Library,
     export: &str,
 ) {
-    let view = NamespaceView::of(env);
-    let old = view.relied_on_value(&state.heap.borrow(), &name);
     library.import_into(&state.heap, env, name.as_str(), export);
-    mark_if_import_rebound(state, view, &name, old);
-}
-
-fn mark_if_import_rebound(
-    state: &mut VmState,
-    env: NamespaceView<'_>,
-    name: &str,
-    old: Option<TaggedValue>,
-) {
-    // Nothing was bound before — every install into a fresh
-    // library environment — or nothing relies on it, so there is nothing to
-    // have shadowed, and no reason to look the name up a second time.
-    let Some(old) = old else { return };
-    if let Some(new) = env.get(&state.heap, name) {
-        mark_if_shadowing_primitive_value(state, old, new);
-    }
+    state.mark_hidden_primitives();
 }
 
 /// What `test_support::read_an_unwritten_register` does (#714): on a fresh

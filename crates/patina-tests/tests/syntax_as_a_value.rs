@@ -25,15 +25,14 @@
 //! its own form refused; the rows that show the rule *accepting* things are a
 //! suite file, `tests/scheme/expansion/keyword-bindings.scm`.
 //!
-//! **It has one recorded residual**, pinned at the bottom of this file. The
-//! check asks what a name resolves to *while the form is being desugared*,
-//! and what the desugarer knows then is not everything: a name that is not
-//! syntax yet still loads `#<macro>` or `#<syntax:…>` as a value. That is a
-//! missed rejection, and closing it means resolving at every variable *read*,
-//! on the VM's hottest instruction. The residual is the price; it is written
-//! down rather than implied.
+//! **What was no syntax then, and is when the code runs, is refused as it runs**
+//! (#1624), at the bottom of this file: a variable, an assigned one or a
+//! standard procedure, over which a later form defines a macro. Until
+//! 2027-01-01 such a name loaded as `#<macro>`, could be assigned, and called
+//! the old procedure still on the VM. A keyword has no value in its cell since,
+//! so that the read of a global finds none by the test it makes anyway.
 //!
-//! A second residual rejected legal programs, and closed on 2026-09-14. Only
+//! A residual rejected legal programs, and closed on 2026-09-14. Only
 //! the definitions written in a body were found, so a keyword a *macro use*
 //! rebinds there — `(define-values (if) (values 3))` — left the check seeing
 //! the core binding. A body's macro uses are expanded now before any of its
@@ -43,6 +42,7 @@
 mod common;
 use common::{
     ErrorClass, assert_program_eval_error, assert_program_eval_error_at, assert_program_eval_to,
+    eval_program_tree_walker, eval_program_vm,
 };
 
 // ============================================================================
@@ -126,8 +126,8 @@ fn test_a_macro_is_not_a_value_either() {
 // are what the rule proved *works*, which a portable program can observe and
 // chibi and Gauche can arbitrate — all 14 rows agree on all four
 // implementations. What stays here is what a program cannot observe from
-// inside: a rejection the desugarer makes before the program runs, a keyword
-// rebound at the top level, and the residuals.
+// inside: a rejection the desugarer makes before the program runs, and a keyword
+// rebound at the top level.
 
 // That `else` and `=>` still work inside `cond` and `case` — matched as
 // `syntax-rules` literals, never desugared as expressions — is covered on both
@@ -183,36 +183,6 @@ fn test_an_unimported_keyword_is_merely_unbound() {
     );
 }
 
-// ============================================================================
-// Residuals — the rule is a desugar-time snapshot
-// ============================================================================
-
-/// A name that is not syntax *yet* still loads as a value.
-///
-/// The check reads the environment as it stands while the enclosing form is
-/// desugared, and returns "not syntax" on a lookup miss — which is right, or an
-/// ordinary forward reference to a procedure would be an error. The cost is
-/// that `#<macro>`, the value this rule exists to abolish, is still reachable
-/// through a forward reference. chibi reports `undefined variable: foo` here,
-/// because it resolves at the *read*.
-///
-/// Pinned rather than fixed: closing it means checking on every variable read,
-/// which is `LoadGlobal` on the VM — and its unit's link table names the
-/// binding's record from load on (#836), whose value can change after, so a
-/// link-time check would be unsound and a per-load tag test would sit on the
-/// hottest instruction in the interpreter. Recorded so the
-/// `#<macro>` formatting in `datum_writer.rs` is not mistaken for dead code.
-#[test]
-fn test_a_forward_reference_to_syntax_is_not_caught() {
-    assert_program_eval_to(
-        "(import (scheme base))
-         (define (f) (list foo))
-         (define-syntax foo (syntax-rules () ((_) 1)))
-         (f)",
-        "(#<macro>)",
-    );
-}
-
 /// A binding that merely shares a spelling no longer suppresses the check.
 ///
 /// The template binds a *scoped* `cond`; the reference is the use site's own,
@@ -231,5 +201,172 @@ fn test_a_shadowed_spelling_no_longer_suppresses_the_check() {
         "(import (scheme base))
          (define-syntax m (syntax-rules () ((_ body) (let ((cond 5)) body))))
          (m cond)",
+    );
+}
+
+// ============================================================================
+// Refused as the code runs (#1624)
+// ============================================================================
+
+/// What `program` answers on both backends, where `(try expression)` answers
+/// the message of an error, and `(keyword name)` makes a macro of a name.
+#[track_caller]
+fn assert_tries(program: &str, expected: &str) {
+    let program = format!(
+        "(import (scheme base) (scheme eval) (scheme repl))
+         (define-syntax try
+           (syntax-rules ()
+             ((_ e) (guard (x ((error-object? x) (error-object-message x))) e))))
+         (define-syntax keyword
+           (syntax-rules ()
+             ((_ name) (define-syntax name (syntax-rules () ((_ . any) 'expanded))))))
+         {program}"
+    );
+    for answer in [
+        eval_program_vm(&program),
+        eval_program_tree_walker(&program),
+    ] {
+        // The tree-walker's message says what kind of error it is, and where.
+        let mut answer = answer.replace("Invalid syntax: ", "");
+        while let Some(place) = answer.find(" at <eval>") {
+            let end = place + answer[place..].find('"').unwrap();
+            answer.replace_range(place..end, "");
+        }
+        assert_eq!(answer, expected, "{program}");
+    }
+}
+
+const K_IS_A_MACRO: &str = r#""invalid use of syntax as a value: `k` is a macro""#;
+
+/// A forward reference, and a variable that had a value: read, called and
+/// assigned, by code from before the macro. The assignment writes nothing, and
+/// a definition makes a variable of the name again, for that code too.
+#[test]
+fn a_name_that_becomes_a_keyword_has_no_value() {
+    assert_tries("(define (f) (list k)) (keyword k) (try (f))", K_IS_A_MACRO);
+    assert_tries(
+        "(define k car)
+         (define (read) k) (define (call) (k '(1 2))) (define (write! v) (set! k v))
+         (define before (call))
+         (keyword k)
+         (define during (list (try (read)) (try (call)) (try (write! 5)) (try (read)) (k)))
+         (define k cdr)
+         (define after (call))
+         (write! 6)
+         (list before during after (read))",
+        &format!(
+            "(1 ({K_IS_A_MACRO} {K_IS_A_MACRO} {K_IS_A_MACRO} {K_IS_A_MACRO} expanded) (2) 6)"
+        ),
+    );
+}
+
+/// A form of the language under a name of the program's is the other kind.
+#[test]
+fn a_name_that_becomes_a_form_has_no_value() {
+    assert_tries(
+        "(define k 1) (define (f) k)
+         (import (rename (only (scheme base) if) (if k)))
+         (list (try (f)) (k #f 2 3))",
+        r#"("invalid use of syntax as a value: `k` is a syntactic keyword" 3)"#,
+    );
+}
+
+/// A standard procedure, whose calls the VM compiles to instructions of their
+/// own: an operation on fixnums, a list operation, one passed as an argument,
+/// and the forms of control. A library's calls are its own.
+#[test]
+fn a_standard_procedure_that_becomes_a_keyword_has_no_value() {
+    for (name, call, answer) in [
+        ("+", "(+ 1 2)", "3"),
+        ("car", "(car '(1 2))", "1"),
+        ("vector-ref", "(vector-ref #(1 2) 1)", "2"),
+        ("string-length", "(string-length \"abc\")", "3"),
+        ("car", "(map car '((1) (2)))", "(1 2)"),
+        (
+            "call-with-values",
+            "(call-with-values (lambda () 1) list)",
+            "(1)",
+        ),
+        (
+            "dynamic-wind",
+            "(dynamic-wind list (lambda () 1) list)",
+            "1",
+        ),
+        ("call/cc", "(call/cc (lambda (k) (k 1)))", "1"),
+    ] {
+        assert_tries(
+            &format!(
+                "(define (f) {call}) (define before (f)) (define own (list-copy '(1)))
+                 (keyword {name})
+                 (list before (try (f)) (assoc 2.0 '((1 one) (2 two)) =) own)"
+            ),
+            &format!(
+                "({answer} \"invalid use of syntax as a value: `{name}` is a macro\" (2 two) (1))"
+            ),
+        );
+    }
+}
+
+/// The macro is there although the form that defined it failed, and the code
+/// that runs next, with nothing compiled between, finds it.
+#[test]
+fn a_keyword_of_a_form_that_failed_is_one() {
+    assert_tries(
+        "(define (f) (car '(1 2)))
+         (define (fail)
+           (guard (e (#t 'failed))
+             (eval '(begin (define-syntax car (syntax-rules () ((_ x) 'expanded))) (if))
+                   (interaction-environment))))
+         (let* ((before (f)) (failed (fail))) (list before failed (try (f))))",
+        r#"(1 failed "invalid use of syntax as a value: `car` is a macro")"#,
+    );
+}
+
+/// A macro that an import brings, before a definition in the same form and
+/// behind one, where the expander makes the import by another way (#1642).
+#[test]
+fn a_name_that_an_import_makes_a_keyword_has_no_value() {
+    for form in [
+        "(begin (import (only (macros) car k)) (define z 1))",
+        "(begin (define z 1) (import (only (macros) car k)))",
+    ] {
+        assert_tries(
+            &format!(
+                "(define-library (macros)
+                   (export car k)
+                   (import (except (scheme base) car))
+                   (begin
+                     (define-syntax car (syntax-rules () ((_ x) 'expanded)))
+                     (define-syntax k (syntax-rules () ((_) 'expanded)))))
+                 (define k 1)
+                 (define (f) (car '(1 2)))
+                 (define (g) k)
+                 (define before (list (f) (g)))
+                 {form}
+                 (list before (try (f)) (try (g)) (car 1) (k))"
+            ),
+            &format!(
+                "((1 1) \"invalid use of syntax as a value: `car` is a macro\" {K_IS_A_MACRO} expanded expanded)"
+            ),
+        );
+    }
+}
+
+/// In a library, whose importers see the name as it is now.
+#[test]
+fn a_librarys_name_that_becomes_a_keyword_has_no_value() {
+    assert_tries(
+        "(define-library (lib)
+           (export f g v)
+           (import (scheme base))
+           (begin
+             (define v 1)
+             (define (f) v)
+             (define (g) (cdr '(1)))
+             (define-syntax v (syntax-rules () ((_) 'expanded)))
+             (define-syntax cdr (syntax-rules () ((_ x) 'expanded)))))
+         (import (prefix (lib) lib:))
+         (list (try (lib:f)) (try (lib:g)) (lib:v) (cdr '(1)))",
+        r#"("invalid use of syntax as a value: `v` is a macro" "invalid use of syntax as a value: `cdr` is a macro" expanded ())"#,
     );
 }

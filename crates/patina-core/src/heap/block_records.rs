@@ -3,17 +3,24 @@
 //! a namespace's bindings through. Neither is ever a program's value.
 //!
 //! **The layouts.** Each is 32 B, headered under `1111` as the kinds of
-//! `heap/block_objects.rs` are. A cell is its header, its value, a word kept
-//! fixnum 0, and its owner, a fixnum. A record is its header, its cell, its
-//! parent's record where it is a host namespace's read-through record
-//! (fixnum 0 where it is not), and its flags, a fixnum. What a linked global
+//! `heap/block_objects.rs` are. A cell is its header, its value, the keyword
+//! that it is bound to where it is no variable, and its owner, a fixnum. A
+//! record is its header, its cell, its parent's record where it is a host
+//! namespace's read-through record (fixnum 0 where it is not), and its flags,
+//! a fixnum. What a linked global
 //! reads, a record's cell and a cell's value, is the word after the header,
 //! so [`Regions::granule_slots_of`](patina_gc::space::blocks::Regions) reaches
 //! it with one range check, as it reached a pair's car while both were pairs.
 //!
-//! §6 gives each a word for its name's symbol. Nothing reads one yet, and to
-//! fill it would intern a name at each define and import, so a cell's stays
-//! fixnum 0 and a record's holds the parent, until a reader comes.
+//! **A keyword has a word of its own** (#1624), a macro or the marker of a
+//! form of the language, and the value word beside it holds
+//! `TaggedValue::UNBOUND` then. So a linked read of a variable takes a keyword
+//! for a name that is not bound, by the one test it makes, and its cold path
+//! tells the two apart.
+//!
+//! §6 gives each a word for its name's symbol. Nothing would read one, and to
+//! fill it would intern a name at each define and import: a cell's is the
+//! keyword's, and a record's the parent's.
 //!
 //! **What each accessor checks.** In every build, that the address is in the
 //! reservation's data. A check build also refuses a stale stamp and a header
@@ -24,7 +31,7 @@
 //! [`Record`]: crate::binding_record::Record
 //! [`BindingCell`]: crate::binding_record::BindingCell
 
-use super::block_objects::{BINDING_RECORD, GLOBAL_CELL, HEADER_CODE};
+use super::block_objects::{BINDING_RECORD, CORE_SYNTAX, GLOBAL_CELL, HEADER_CODE, MACRO};
 use super::layouts::{BindingRecord, GlobalCell};
 use super::{GC_CHECK, Heap, check_storable};
 use crate::census::Site;
@@ -37,7 +44,10 @@ pub(crate) const RECORD_BYTES: usize = match BindingRecord::LAYOUT.size_for(0) {
     None => panic!("a fixed-size kind"),
 };
 
+const KEYWORD: usize = std::mem::offset_of!(GlobalCell, keyword);
 const OWNER: usize = std::mem::offset_of!(GlobalCell, owner);
+/// A cell's keyword word where it is bound to none.
+const NO_KEYWORD: TaggedValue = TaggedValue::FALSE;
 const PARENT: usize = std::mem::offset_of!(BindingRecord, parent);
 const FLAGS: usize = std::mem::offset_of!(BindingRecord, flags);
 
@@ -47,7 +57,7 @@ const _: () = {
     assert!(std::mem::offset_of!(GlobalCell, value) == 8);
     assert!(std::mem::offset_of!(BindingRecord, cell) == 8);
     // The four words `alloc_record_words` writes, in order.
-    assert!(std::mem::offset_of!(GlobalCell, name) == 16 && OWNER == 24);
+    assert!(KEYWORD == 16 && OWNER == 24);
     assert!(PARENT == 16 && FLAGS == 24);
 };
 
@@ -64,7 +74,41 @@ fn not_the_kind(word: TaggedValue, kind: &str, header: u64) -> ! {
 }
 
 impl Heap {
-    /// A cell holding `value`, whose owner word is `owner`
+    /// Whether `value` is what a keyword is bound to: a macro, or the marker of
+    /// a form of the language. A program never has one as a value (#1624). One
+    /// load, and for an object with a header alone.
+    #[inline]
+    pub fn is_keyword(&self, value: TaggedValue) -> bool {
+        self.headered(value)
+            .is_some_and(|(header, _)| matches!(header & HEADER_CODE, MACRO | CORE_SYNTAX))
+    }
+
+    /// What both backends say of a read of `name`, or an assignment to it,
+    /// where it is bound to `bound`, if that is a keyword (#1624): what the
+    /// desugarer says where it finds one in the place of a variable. `None` if
+    /// it is none.
+    #[cold]
+    pub fn syntax_as_a_value(&self, name: &str, bound: TaggedValue) -> Option<String> {
+        self.is_keyword(bound).then(|| {
+            let kind = if self.is_macro(bound) {
+                "a macro"
+            } else {
+                "a syntactic keyword"
+            };
+            format!("invalid use of syntax as a value: `{name}` is {kind}")
+        })
+    }
+
+    /// The value word and the keyword word of a cell bound to `value`.
+    fn cell_words(&self, value: TaggedValue) -> (TaggedValue, TaggedValue) {
+        if self.is_keyword(value) {
+            (TaggedValue::UNBOUND, value)
+        } else {
+            (value, NO_KEYWORD)
+        }
+    }
+
+    /// A cell bound to `value`, whose owner word is `owner`
     /// (`BindingCell::new_own`, `BindingCell::free`).
     ///
     /// # Panics
@@ -73,12 +117,8 @@ impl Heap {
     pub(crate) fn alloc_global_cell(&self, value: TaggedValue, owner: TaggedValue) -> TaggedValue {
         check_storable(value, "binding cell");
         debug_assert!(owner.is_fixnum());
-        let cell = self.alloc_old_words([
-            GLOBAL_CELL,
-            value.raw(),
-            TaggedValue::fixnum(0).raw(),
-            owner.raw(),
-        ]);
+        let (value, keyword) = self.cell_words(value);
+        let cell = self.alloc_old_words([GLOBAL_CELL, value.raw(), keyword.raw(), owner.raw()]);
         #[cfg(feature = "gc-census")]
         self.census_alloc_block(
             cell,
@@ -133,14 +173,30 @@ impl Heap {
         first
     }
 
-    /// The value the cell `cell` holds.
+    /// The value the cell `cell` holds: `TaggedValue::UNBOUND` where it is a
+    /// keyword's ([`Heap::cell_keyword`]).
     #[inline(always)]
     #[track_caller]
     pub(crate) fn cell_value(&self, cell: TaggedValue) -> TaggedValue {
         let value = self.record_slot(cell, GLOBAL_CELL, "binding cell");
-        // SAFETY: a cell's value, which only `alloc_global_cell` and `store_cell`
-        // write, each with a value of this heap.
+        // SAFETY: a cell's value, which only `alloc_global_cell`, `store_cell`
+        // and `bind_cell` write, each with a value of this heap.
         unsafe { TaggedValue::from_word(value.load()) }
+    }
+
+    /// The keyword the cell `cell` is bound to, `TaggedValue::UNBOUND` for
+    /// none. Out of line: it is asked where a name has no value.
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub(crate) fn cell_keyword(&self, cell: TaggedValue) -> TaggedValue {
+        let keyword = self.record_word(cell, GLOBAL_CELL, "binding cell", KEYWORD);
+        // SAFETY: a cell's keyword, a value of this heap or `#f`, which only
+        // `alloc_global_cell` and `bind_cell` write.
+        match unsafe { TaggedValue::from_word(keyword.load()) } {
+            NO_KEYWORD => TaggedValue::UNBOUND,
+            keyword => keyword,
+        }
     }
 
     /// The cell the record `record` names.
@@ -211,8 +267,23 @@ impl Heap {
             .store(flags.to_word());
     }
 
-    /// Store `value` into a binding cell (#834, `binding_record.rs`): the
-    /// funnel's checks, then the census at `site` with the cell as holder.
+    /// Bind the cell `cell` to `value`, a variable's value or a keyword, over
+    /// either: a definition's store, where [`Heap::store_cell`] is an
+    /// assignment's. Logged at `site` with the cell as holder.
+    #[track_caller]
+    pub(crate) fn bind_cell(&self, cell: TaggedValue, value: TaggedValue, site: Site) {
+        let (value, keyword) = self.cell_words(value);
+        self.store_cell(cell, value, site);
+        let word = self.record_word(cell, GLOBAL_CELL, "binding cell", KEYWORD);
+        if word.load() != keyword.to_word() {
+            crate::census::store(site, Some(cell), keyword);
+            self.store_word(word, keyword);
+        }
+    }
+
+    /// Store `value` into a binding cell (#834, `binding_record.rs`), the value
+    /// of a variable that stays one: the funnel's checks, then the census at
+    /// `site` with the cell as holder.
     /// Every store into a cell names its site: a cell is allocated old and
     /// the value may be young, an old-to-young edge stage 7's barrier must
     /// see.
@@ -260,6 +331,7 @@ impl Heap {
 mod tests {
     use super::*;
     use crate::heap::HeapObjectType;
+    use crate::heap::compiled_macro;
     use crate::heap::sentinels::Sentinels;
     use crate::heap::trace_sentinels::collect_from;
 
@@ -348,6 +420,63 @@ mod tests {
         collect_from(&mut heap, &[]);
         if GC_CHECK {
             assert!(!heap.block_word_is_live(kept) && !heap.block_word_is_live(record));
+        }
+    }
+
+    /// A cell is bound to a value or to a keyword, which is in a word of its own
+    /// and leaves `UNBOUND` where the value was (#1624): as it is made, and as
+    /// one is bound over the other.
+    #[test]
+    fn a_keyword_has_a_word_of_its_own() {
+        const NONE: TaggedValue = TaggedValue::UNBOUND;
+        let heap = Heap::new();
+        let words = |cell| (heap.cell_value(cell), heap.cell_keyword(cell));
+        let keyword = heap.alloc_macro(compiled_macro(None), vec![]);
+        let form = heap.core_syntax(crate::ALL_CORE_FORMS[0]);
+        let cell = heap.alloc_global_cell(keyword, n(80));
+        assert_eq!(words(cell), (NONE, keyword));
+        assert_eq!(words(heap.alloc_global_cell(n(1), n(0))), (n(1), NONE));
+        for (bound, expected) in [
+            (form, (NONE, form)),
+            (n(2), (n(2), NONE)),
+            (n(3), (n(3), NONE)),
+            (keyword, (NONE, keyword)),
+            (keyword, (NONE, keyword)),
+            (TaggedValue::FALSE, (TaggedValue::FALSE, NONE)),
+            (NONE, (NONE, NONE)),
+        ] {
+            heap.bind_cell(cell, bound, Site::EnvDefine);
+            assert_eq!(words(cell), expected);
+            assert_eq!(heap.cell_owner(cell), n(80));
+        }
+        let says = |bound| heap.syntax_as_a_value("k", bound);
+        let message = |kind| Some(format!("invalid use of syntax as a value: `k` is {kind}"));
+        assert_eq!(says(keyword), message("a macro"));
+        assert_eq!(says(form), message("a syntactic keyword"));
+        for value in [n(1), TaggedValue::NULL, cell, heap.alloc_pair(form, form)] {
+            assert!(!heap.is_keyword(value), "{value:?}");
+            assert_eq!(says(value), None);
+        }
+    }
+
+    /// The sentinel of a cell's keyword (#1624): a macro that only a cell names
+    /// survives, with what it holds. Fails with `keyword` declared a fixnum in
+    /// `heap/layouts.rs`.
+    #[test]
+    fn a_cell_keeps_its_keyword() {
+        let mut heap = Heap::new();
+        let mut made = Sentinels::new(&heap);
+        let literal = made.pair(&heap, "GlobalCell.keyword: its macro's literal");
+        let keyword = heap.alloc_macro(compiled_macro(None), vec![literal]);
+        let cell = heap.alloc_global_cell(n(0), n(0));
+        heap.bind_cell(cell, keyword, Site::EnvDefine);
+        collect_from(&mut heap, &[cell]);
+        made.assert_survived(&heap);
+        assert!(heap.is_macro(heap.cell_keyword(cell)));
+        heap.bind_cell(cell, n(1), Site::EnvDefine);
+        collect_from(&mut heap, &[cell]);
+        if GC_CHECK {
+            assert!(!heap.block_word_is_live(keyword), "nothing names it now");
         }
     }
 

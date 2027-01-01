@@ -948,6 +948,60 @@ fn a_name_a_librarys_macro_does_not_bind_is_unbound_in_a_host_namespace() {
     );
 }
 
+/// A global name that becomes a keyword is one for a host environment's code
+/// that read the name before (#1624): by name through the parent, and by the link
+/// of a macro that wrote it; and a host environment's own macro is one for its
+/// code alone.
+fn a_name_that_becomes_a_keyword<B: Backend>(interp: Interpreter<B>) {
+    let keyword = |name| format!("(define-syntax {name} (syntax-rules () ((_) 'expanded)))");
+    interp
+        .eval_program(
+            "(import (scheme base)) (define x 'global) (define y 'global)
+             (define-syntax read-x (syntax-rules () ((_) x)))
+             (define-syntax set-x! (syntax-rules () ((_ v) (set! x v))))
+             (define (global-y) y)",
+        )
+        .unwrap();
+    let env = interp.new_environment();
+    interp
+        .eval_program_in(
+            &env,
+            "(define (by-name) x) (define (linked) (read-x)) (define (assign) (set-x! 'assigned))
+             (define (own) y)",
+        )
+        .unwrap();
+    let shown = |call: &str| match interp.eval_str_in(&env, call) {
+        Ok(value) => interp.display_tagged(&value),
+        Err(e) => e.to_string(),
+    };
+    for (call, value) in [
+        ("(by-name)", "global"),
+        ("(linked)", "global"),
+        ("(own)", "global"),
+    ] {
+        assert_eq!(shown(call), value, "{call}");
+    }
+    interp.eval_program(&keyword("x")).unwrap();
+    interp.eval_program_in(&env, &keyword("y")).unwrap();
+    for (call, name) in [
+        ("(by-name)", "x"),
+        ("(linked)", "x"),
+        ("(assign)", "x"),
+        ("(own)", "y"),
+    ] {
+        let said = shown(call);
+        let expected = format!("invalid use of syntax as a value: `{name}` is a macro");
+        assert!(said.contains(&expected), "{call}: {said}");
+    }
+    assert_eq!(shown("(global-y)"), "global");
+}
+
+#[test]
+fn a_global_that_becomes_a_keyword_has_no_value_in_a_host_namespace() {
+    a_name_that_becomes_a_keyword(vm_interpreter());
+    a_name_that_becomes_a_keyword(tree_walker_interpreter());
+}
+
 /// `(host4b cell)` exports `value` and a procedure that assigns it.
 const CELL_LIBRARY: &str = "(import (scheme base) (scheme eval))
     (define-library (host4b cell)

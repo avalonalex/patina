@@ -205,8 +205,6 @@ class Otherwise:
                                 # name's definitions in it as a variable and as a keyword the last one counts, and not the one that runs last
     old_imports = False         # a reference keeps to the variable that its name was imported for, and to the program's own behind a keyword. In
                                 # its own definition the name of an imported variable has no value
-    macros_as_values = False    # Patina: a name that has become a keyword gives the macro as its value, and an assignment makes it a variable
-    fixed_calls = False         # Patina's VM: a call of a standard procedure reaches it while its name is a keyword, until a definition has taken the name (#1624)
     form_by_form = False        # Patina: a library, what a macro makes at top level, and a `begin` in an expression go part by part, as a program
                                 # does. In an expression a keyword stays one until the definition of its name runs
 
@@ -354,7 +352,7 @@ class Namespace:
     transformers that it calls know of them: for what runs, a definition takes effect when it runs itself."""
     def __init__(self, name, world, base=None, library=False):
         self.name, self.world, self.base, self.library = name, world, base, library
-        self.names, self.properties, self.waiting, self.slots, self.imported, self.replaced = {}, {}, {}, {}, {}, set()
+        self.names, self.properties, self.waiting, self.slots, self.imported = {}, {}, {}, {}, {}
         self.expanding, self.used = library, {}     # `used`: what the transformers of a library name that is not its own, so far
 
     def find(self, name):
@@ -379,7 +377,6 @@ class Namespace:
         """A definition runs. One of the same name that stands below it still waits."""
         variable, later = definition.variable, self.waiting.get(definition.variable.name)
         self.slots[variable.name] = variable
-        self.replaced.add(variable.name)
         if not (Otherwise.whole_forms and not later and isinstance(self.names.get(variable.name), Macro)):
             self.bind(variable.name, variable, definition.properties)
             if later and later is not definition:
@@ -726,7 +723,7 @@ NOTHING = ('constant', UNSPECIFIED)
 
 class Expander:
     def __init__(self, world):
-        self.world, self.fixed = world, []
+        self.world = world
 
     # -- macro uses
 
@@ -981,9 +978,6 @@ class Expander:
         n = len(operands)
         order = [i for k in range(n - n % 2, -1, -2) for i in (k, k + 1) if i < n] if Otherwise.other_order else range(n)
         code = [self.expression(operator, at)] + [None] * n
-        if Otherwise.fixed_calls and code[0][0] == 'global' and code[0][2]:
-            code[0] = ['fixed', None, *code[0][1:]]
-            self.fixed.append(code[0])
         for i in order:
             code[i + 1] = self.expression(operands[i], at)
         return ('call', code)
@@ -1138,8 +1132,6 @@ def variable_of(code):
 
 def value_of(code):
     g = variable_of(code)
-    if Otherwise.macros_as_values and isinstance(g, Macro):
-        return g
     if not isinstance(g, Global) or g.value is None:
         raise SchemeError('a keyword where a variable was' if isinstance(g, (Macro, Core)) else 'a variable without a value')
     return g.value
@@ -1188,9 +1180,6 @@ def compile_code(code):
         return local
     if kind in ('global', 'cell'):
         return lambda env: value_of(code)
-    if kind == 'fixed':
-        _, g, name, home = code
-        return lambda env: g.value if g and name not in home.replaced else value_of(('global', name, home))
     if kind == 'call':
         codes = [go(c) for c in code[1]]
 
@@ -1488,10 +1477,6 @@ def run_form(expander, x, at):
     expander.world.expansion = at.home
     try:
         codes = expander.program(x, at)
-        for call in expander.fixed:             # `Otherwise.fixed_calls`
-            g = call[3].find(call[2])
-            call[1] = g if isinstance(g, Global) and g.home is call[3].base else None
-        expander.fixed.clear()
         for code in codes:
             expander.world.execute(code)
     finally:

@@ -153,17 +153,51 @@ impl BindingCell {
         BindingCell(heap.alloc_global_cell(value, TaggedValue::fixnum(0)))
     }
 
-    /// What the cell holds now.
+    /// What the cell is bound to now: a variable's value, or a macro or the
+    /// marker of a form where the name is a keyword.
     #[inline(always)]
     pub(crate) fn value(self, heap: &Heap) -> TaggedValue {
+        match heap.cell_value(self.0) {
+            TaggedValue::UNBOUND => heap.cell_keyword(self.0),
+            value => value,
+        }
+    }
+
+    /// The value of the variable whose location this is, in two loads, or
+    /// `TaggedValue::UNBOUND` where it has none: also where the name is a
+    /// keyword (#1624), which [`BindingCell::value`] answers. What code that
+    /// runs reads, and the test for `UNBOUND` is the only one it makes.
+    #[inline(always)]
+    pub(crate) fn variable(self, heap: &Heap) -> TaggedValue {
         heap.cell_value(self.0)
     }
 
-    /// Store `value` into the cell, logged at `site` with the cell as holder
-    /// ([`Heap::store_cell`]).
+    /// Bind the cell to `value`, a keyword or not, logged at `site` with the
+    /// cell as holder ([`Heap::bind_cell`]): a definition's store.
+    #[inline]
+    pub(crate) fn bind(self, heap: &Heap, value: TaggedValue, site: Site) {
+        heap.bind_cell(self.0, value, site);
+    }
+
+    /// Store `value` into the cell of a variable, which [`BindingCell::variable`]
+    /// has just shown to have a value ([`Heap::store_cell`]).
     #[inline(always)]
     pub(crate) fn store(self, heap: &Heap, value: TaggedValue, site: Site) {
+        debug_assert!(self.variable(heap) != TaggedValue::UNBOUND);
         heap.store_cell(self.0, value, site);
+    }
+
+    /// Assign `value` to the variable whose location this is. Answers
+    /// `false`, and stores nothing, where it has no value: an assignment binds
+    /// no name, and makes no variable of a keyword (#1624).
+    #[inline]
+    #[must_use = "`false` is an error, which the caller reports"]
+    pub(crate) fn assign(self, heap: &Heap, value: TaggedValue, site: Site) -> bool {
+        if self.variable(heap) == TaggedValue::UNBOUND {
+            return false;
+        }
+        self.store(heap, value, site);
+        true
     }
 
     /// Whether this is a cell of the namespace numbered `env_id`'s own.
@@ -248,14 +282,15 @@ impl Record {
         heap.set_record_flags(self.0, TaggedValue::fixnum(RELIED_ON));
     }
 
-    /// Whether a definition or an import that gives this record of the
-    /// namespace `env_id` another value may take the one it has from code
+    /// What this record of the namespace `env_id` is bound to, if a definition
+    /// or an import that binds it to something else may take that from code
     /// compiled before: where code relies on the record, or where the record
     /// is over a cell of the namespace's own, which a definition stores into
     /// and an importer's record may name too.
-    pub(crate) fn may_be_relied_on(self, heap: &Heap, env_id: u64) -> bool {
-        heap.record_flags(self.0) == TaggedValue::fixnum(RELIED_ON)
-            || self.cell(heap).owned_by(heap, env_id)
+    pub(crate) fn relied_on_value(self, heap: &Heap, env_id: u64) -> Option<TaggedValue> {
+        let relied_on = heap.record_flags(self.0) == TaggedValue::fixnum(RELIED_ON)
+            || self.cell(heap).owned_by(heap, env_id);
+        relied_on.then(|| self.value(heap))
     }
 
     /// The record a namespace's slot or scoped entry holds as `word`.
@@ -435,30 +470,33 @@ impl BindingLink {
 
     /// What the binding holds now: record → cell → value, two loads, as
     /// `LinkTable::get` reads it; `None` where the cell holds `UNBOUND`,
-    /// which only `Cx::unbound_link`'s record does (#1598), and those of the
-    /// kinds no link names (a placeholder, a read-through record, the
-    /// by-name record).
+    /// which only these do: a keyword's ([`bound`](Self::bound)),
+    /// `Cx::unbound_link`'s record (#1598), and those of the kinds no link
+    /// names (a placeholder, a read-through record, the by-name record).
     #[inline(always)]
     pub fn value(self, heap: &Heap) -> Option<TaggedValue> {
-        let value = self.0.held_cell(heap).value(heap);
+        let value = self.0.held_cell(heap).variable(heap);
         (value != TaggedValue::UNBOUND).then_some(value)
+    }
+
+    /// What the name is bound to, a variable's value or the macro or form of a
+    /// keyword: what the expander reads, and where there is no
+    /// [`value`](Self::value), why (#1624).
+    pub fn bound(self, heap: &Heap) -> Option<TaggedValue> {
+        let bound = self.0.held_cell(heap).value(heap);
+        (bound != TaggedValue::UNBOUND).then_some(bound)
     }
 
     /// Store `value` into the binding: into the record's cell, through the
     /// funnel, logged as a store through a namespace's slot
     /// (`Site::EnvSetSlot`), as `LinkTable::assign` logs the VM's. The
     /// tree-walker's write of a linked `set!` (#837). Answers `false`, and
-    /// stores nothing, where the cell holds `UNBOUND`, which no store
+    /// stores nothing, where the cell holds `UNBOUND`, which no assignment
     /// binds: [`value`](Self::value)'s `None`.
     #[inline]
     #[must_use = "`false` is an unbound variable, which the caller reports"]
     pub fn assign(self, heap: &Heap, value: TaggedValue) -> bool {
-        let cell = self.0.held_cell(heap);
-        if cell.value(heap) == TaggedValue::UNBOUND {
-            return false;
-        }
-        cell.store(heap, value, Site::EnvSetSlot);
-        true
+        self.0.held_cell(heap).assign(heap, value, Site::EnvSetSlot)
     }
 }
 

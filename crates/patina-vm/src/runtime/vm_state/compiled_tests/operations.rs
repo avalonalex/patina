@@ -537,6 +537,54 @@ fn compiled_code_sees_a_primitive_redefined() {
     }
 }
 
+/// A macro over a name is seen by the code that reads or assigns the name, and
+/// by the code that has in line the primitive it held, once the machine has
+/// been told (#1624): each leaves for the interpreter, which reports it.
+#[test]
+fn compiled_code_sees_a_keyword() {
+    let Some(mut state) = machine_with_primitives() else {
+        return;
+    };
+    let keyword = (state.heap.borrow()).core_syntax(patina_core::ALL_CORE_FORMS[0]);
+    let define = |state: &mut VmState, name: &str| {
+        let env = Rc::clone(state.global_env());
+        env.define(&state.heap, name, keyword);
+        state.mark_hidden_primitives();
+    };
+    let args = [fixnum(0); REGS as usize];
+    let link = NAMES.iter().position(|&n| n == "a-global").unwrap() as LinkIdx;
+    let load = compile_one(&mut state, Instruction::LoadGlobal { dst: 5, link });
+    let store = compile_one(&mut state, Instruction::StoreGlobal { link, src: 0 });
+    let before = state.mutator.words().redefined();
+    state
+        .global_env()
+        .define(&state.heap, "a-global", fixnum(1));
+    assert_eq!(
+        (enter(&state, load, &args).0, enter(&state, store, &args).0),
+        (1, 1)
+    );
+    define(&mut state, "a-global");
+    assert_eq!(
+        (enter(&state, load, &args).0, enter(&state, store, &args).0),
+        (0, 0)
+    );
+    assert_eq!(
+        state.mutator.words().redefined(),
+        before,
+        "it held no primitive"
+    );
+    let codes = NAMES[..OPERATIONS].iter().map(|name| {
+        let one = operation(&state, name, [0, 1, 2], 5);
+        compile_one(&mut state, one)
+    });
+    for (name, code) in NAMES.iter().zip(codes.collect::<Vec<_>>()) {
+        define(&mut state, name);
+        let mark = marks::of_body(&code);
+        assert_eq!(state.mutator.words().redefined() & mark, mark, "{name}");
+        assert_eq!(enter(&state, code, &args), (0, fixnum(0)), "{name}");
+    }
+}
+
 /// Code that has an object which has been freed leaves for the interpreter,
 /// whose accessor panics at it, in a build that can tell.
 #[test]

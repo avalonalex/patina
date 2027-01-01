@@ -255,11 +255,9 @@ pub enum Instruction {
     /// alone (the name-only view of a scoped definition), which can be
     /// re-pointed without a write, or to a relinked operand
     /// (`resolve_primitive_calls`); and a top-level `define-syntax` over the
-    /// name reports nothing, for these sites as for `CallPrimitive`'s, so one
-    /// compiled before it keeps the procedure — as chibi's does, where Gauche
-    /// and the tree-walker raise (#1624) — until a definition or an import
-    /// takes the name from the keyword, which reports it then (#1631,
-    /// `NamespaceView::relied_on_value`).
+    /// name, which the expander makes, is reported before the program runs
+    /// again (`VmState::mark_hidden_primitives`), and the call then reads the
+    /// operator and raises (#1624).
     JumpUnlessShadowed { form: ControlForm, target: usize },
 
     // ── Function Calls ────────────────────────────────────────────────────────

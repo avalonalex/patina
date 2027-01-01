@@ -21,10 +21,10 @@
 //! its names alone.
 //!
 //! A linked table is read through [`LinkTable::get`], two loads and a test
-//! for `UNBOUND`, which answers every own and imported binding; a
-//! placeholder, a read-through record and the by-name record answer
-//! `UNBOUND` there and are read by [`LinkTable::read_cold`], which reads a
-//! read-through record's parent and otherwise the name, as
+//! for `UNBOUND`, which answers every own and imported variable; a
+//! placeholder, a read-through record, the by-name record and a keyword's
+//! (#1624) answer `UNBOUND` there and are read by [`LinkTable::read_cold`],
+//! which reads a read-through record's parent and otherwise the name, as
 //! `Environment::get` does. A store resolves its cell the same way
 //! ([`LinkTable::assignee`]), and a definition goes by name in the table's
 //! namespace. So the VM's reads and writes of a global key on the binding a
@@ -315,16 +315,17 @@ impl LinkTable {
     /// `link[k] → record → cell → value`, two loads and a test, with `heap`
     /// borrowed (#836). `None` where that cell holds `UNBOUND`: a
     /// placeholder, a host namespace's read-through record, whose own cell
-    /// names no binding, and the by-name record, each of which
-    /// [`LinkTable::read_cold`] reads. Every binding of the namespace's own
-    /// and every import answers here. `UNBOUND` is never a program's value,
+    /// names no binding, the by-name record, and the record of a name that is a
+    /// keyword (#1624), each of which [`LinkTable::read_cold`] reads. Every
+    /// variable of the namespace's own and every import of one answers here.
+    /// `UNBOUND` is never a program's value,
     /// so the test cannot take a binding for a miss.
     ///
     /// The table must be linked: an unlinked entry is no record.
     #[inline(always)]
     pub fn get(&self, heap: &Heap, k: LinkIdx) -> Option<TaggedValue> {
         let record = Record::from_word(self.entries[k as usize].get());
-        let value = record.held_cell(heap).value(heap);
+        let value = record.held_cell(heap).variable(heap);
         (value != TaggedValue::UNBOUND).then_some(value)
     }
 
@@ -341,8 +342,13 @@ impl LinkTable {
     /// adopting the record, is seen. `None` is unbound,
     /// and is not remembered: the next read asks again.
     ///
-    /// A pinned entry (#837) answers `None` here, unread: its spelling in
-    /// the namespace may be another binding than the one it links.
+    /// A name that is a keyword comes here too (#1624): its cell has no value,
+    /// and this answers the keyword, which the caller reports and never takes
+    /// for a value.
+    ///
+    /// A pinned entry (#837) is never read by name here, since its spelling in
+    /// the namespace may be another binding than the one it links: `None`, or
+    /// its own binding's keyword.
     ///
     /// In a check build, a placeholder read here is asserted to be still
     /// its namespace's store's entry for the name: a running unit's table is
@@ -357,7 +363,9 @@ impl LinkTable {
     #[inline(always)]
     pub fn read_cold(&self, heap: &HeapCell, k: LinkIdx) -> Option<TaggedValue> {
         if self.is_pinned(k) {
-            return None;
+            let heap = heap.borrow();
+            let record = Record::from_word(self.entries[k as usize].get());
+            return BindingLink::new(record).bound(&heap);
         }
         let ns = self.namespace.get()?;
         let name = &self.names[k as usize];
@@ -392,13 +400,14 @@ impl LinkTable {
     /// record and a read-through record over a parent's placeholder among
     /// them, which a store resolves by name. Never a cell that holds
     /// `UNBOUND`, so a store never binds a placeholder's cell or a host's
-    /// `unbound` cell. A pinned entry (#837) answers its record's cell, or
-    /// `None` where that holds `UNBOUND`, never a cell found by name.
+    /// `unbound` cell, nor a keyword's (#1624). A pinned entry (#837) answers
+    /// its record's cell, or `None` where that holds `UNBOUND`, never a cell
+    /// found by name.
     #[inline(always)]
     pub fn assignee(&self, heap: &Heap, k: LinkIdx) -> Option<(Assignee, TaggedValue)> {
         let record = Record::from_word(self.entries[k as usize].get());
         let cell = record.held_cell(heap);
-        let old = cell.value(heap);
+        let old = cell.variable(heap);
         if old != TaggedValue::UNBOUND {
             return Some((Assignee(cell), old));
         }
@@ -419,7 +428,7 @@ impl LinkTable {
             return None;
         }
         let cell = record.resolved_cell(heap);
-        let old = cell.value(heap);
+        let old = cell.variable(heap);
         (old != TaggedValue::UNBOUND).then_some((Assignee(cell), old))
     }
 

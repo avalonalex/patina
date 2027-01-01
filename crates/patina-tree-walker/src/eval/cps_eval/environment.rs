@@ -86,17 +86,32 @@ impl<'a> CpsEvaluator<'a> {
         env: &Rc<Environment>,
     ) -> Result<TaggedValue, EvalError> {
         // Use scoped lookup if scopes are present (for hygienic macros)
-        if scopes.is_empty() {
-            env.get(&self.evaluator.heap, name)
-                .ok_or_else(|| EvalError::UndefinedVariable(name.to_string()))
+        let heap = &self.evaluator.heap;
+        let value = if scopes.is_empty() {
+            env.variable(heap, name)
         } else {
             // Scope-based lookup for hygienic macros, by the rule that the
             // desugarer resolved the same reference with. The tree-walker
             // carries scope sets to runtime and resolves at each read, where
-            // the VM resolves once and is done.
-            env.get_with_scopes(&self.evaluator.heap, name, scopes)
-                .ok_or_else(|| EvalError::UndefinedVariable(name.to_string()))
-        }
+            // the VM resolves once and is done. A macro is no value (#1624).
+            env.get_with_scopes(heap, name, scopes)
+                .filter(|&value| !value.is_headered() || !heap.borrow().is_keyword(value))
+        };
+        value.ok_or_else(|| self.no_variable(name, env.keyword(heap, name, scopes)))
+    }
+
+    /// Why the variable `name` has no value or took none: `bound` is what it
+    /// is bound to, a keyword (#1624), if it is bound at all.
+    #[cold]
+    #[inline(never)]
+    fn no_variable(&self, name: &str, bound: Option<TaggedValue>) -> EvalError {
+        let heap = self.evaluator.heap.borrow();
+        bound
+            .and_then(|bound| heap.syntax_as_a_value(name, bound))
+            .map_or_else(
+                || EvalError::UndefinedVariable(name.to_string()),
+                EvalError::InvalidSyntax,
+            )
     }
 
     /// Read a reference the desugarer bound early (#438): the binding
@@ -117,8 +132,9 @@ impl<'a> CpsEvaluator<'a> {
         name: &str,
         link: BindingLink,
     ) -> Result<TaggedValue, EvalError> {
-        link.value(&self.evaluator.heap.borrow())
-            .ok_or_else(|| EvalError::UndefinedVariable(name.to_string()))
+        let heap = self.evaluator.heap.borrow();
+        link.value(&heap)
+            .ok_or_else(|| self.no_variable(name, link.bound(&heap)))
     }
 
     /// A step that is a linked reference or assignment (#837): what the
@@ -161,10 +177,11 @@ impl<'a> CpsEvaluator<'a> {
         link: BindingLink,
         value: TaggedValue,
     ) -> Result<(), EvalError> {
-        if link.assign(&self.evaluator.heap.borrow(), value) {
+        let heap = self.evaluator.heap.borrow();
+        if link.assign(&heap, value) {
             Ok(())
         } else {
-            Err(EvalError::UndefinedVariable(name.to_string()))
+            Err(self.no_variable(name, link.bound(&heap)))
         }
     }
 
@@ -177,8 +194,9 @@ impl<'a> CpsEvaluator<'a> {
         env: &Rc<Environment>,
     ) -> Result<(), EvalError> {
         // Scope-based for hygienic macros: without scopes this is `set`.
-        env.set_with_scopes(&self.evaluator.heap, name, scopes, value)
-            .map_err(EvalError::UndefinedVariable)
+        let heap = &self.evaluator.heap;
+        env.set_with_scopes(heap, name, scopes, value)
+            .map_err(|name| self.no_variable(&name, env.keyword(heap, &name, scopes)))
     }
 
     /// Create a CPS closure as TaggedValue

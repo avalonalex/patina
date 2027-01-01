@@ -573,6 +573,23 @@ impl Heap {
         shared
     }
 
+    /// A name that compiled code may take to hold `primitive` still is bound to
+    /// something else.
+    pub(crate) fn note_hidden_primitive(&self, primitive: TaggedValue) {
+        self.hidden_primitives.with_mut(|hidden| {
+            if !hidden.contains(&primitive) {
+                hidden.push(primitive);
+            }
+        });
+    }
+
+    /// The primitives that definitions, imports and macros have taken names
+    /// from since this was last asked, for the VM to tell the code that stands
+    /// on them (#1624): none, nearly always.
+    pub fn take_hidden_primitives(&self) -> Vec<TaggedValue> {
+        self.hidden_primitives.with_mut(std::mem::take)
+    }
+
     /// Whether `tv` is a primitive procedure ([`Heap::get_procedure`]).
     #[inline]
     pub fn is_primitive(&self, tv: TaggedValue) -> bool {
@@ -911,9 +928,11 @@ impl Heap {
                     edges.host(id);
                 }
             }
-            // Its owner is a fixnum, and so is the word its name would
-            // have.
-            Some(BlockObject::GlobalCell) => edges.value(self.cell_value(tv)),
+            // Its owner is a fixnum.
+            Some(BlockObject::GlobalCell) => {
+                edges.value(self.cell_value(tv));
+                edges.value(self.cell_keyword(tv));
+            }
             // Its flags are a fixnum.
             Some(BlockObject::BindingRecord) => {
                 edges.value(self.record_cell(tv));

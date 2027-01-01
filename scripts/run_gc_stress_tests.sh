@@ -119,7 +119,7 @@ TARGETS=(
     "finished_forms_release_code 3 8812 15 12"
     "gc_tree_walker 101 313342 246927 51"
     "gc_vm 13 124732 80182 66"
-    "host_environments 101 120007 992 35"
+    "host_environments 101 120007 992 36"
     "hygiene_matrix 3 51795 3442 36"
     "interpreter_api 3 6647 8 30"
     "library_loading 3 285 0 9"
@@ -127,7 +127,7 @@ TARGETS=(
     "owned_handles 101 118852 14 9"
     "raise_site_matrix 3 168060 117312 7"
     "rooted_loading 3 2031 22 9"
-    "vm_callprimitive 13 31838 3 29"
+    "vm_callprimitive 13 31838 3 31"
     "scheme_suite:rest 32749 45488 3684 13"
     "scheme_suite:typed 32749 78977 10361 13"
 )

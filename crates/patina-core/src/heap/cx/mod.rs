@@ -821,13 +821,13 @@ impl<'gc> Cx<'gc> {
         crate::Linkable::new(pool.link(link), link.kind())
     }
 
-    /// What `link`'s record holds now (#837): record → cell → value, as a
-    /// linked read reads it. `None` where the cell holds `UNBOUND`, which
-    /// only [`unbound_link`](Self::unbound_link)'s does. Raw: names
-    /// `Linkable`.
+    /// What `link`'s record is bound to now (#837): a variable's value, or
+    /// the macro or form of a keyword, which a linked read does not answer
+    /// (#1624). `None` where it is bound to nothing, which only
+    /// [`unbound_link`](Self::unbound_link)'s is. Raw: names `Linkable`.
     #[inline]
     pub fn linked_value(&self, link: crate::Linkable<'gc>) -> Option<Value<'gc>> {
-        let value = link.link().value(self.heap())?;
+        let value = link.link().bound(self.heap())?;
         Some(self.brand(value))
     }
 

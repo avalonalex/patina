@@ -235,7 +235,6 @@
 ;; want: ERR
 ;; chez: 5
 ;; chibi: 5
-;; patina: #<macro>
 ;; gauche: #<macro k>
 ; A global is looked up by its name when the code runs, and a keyword has no value.
 (define k 5)
@@ -245,9 +244,8 @@
 
 ;;; a name that a procedure assigns becomes a keyword
 ;; want: ERR
-;; patina: 2
 ;; gauche: 2
-; In Patina and Gauche the name is a variable again.
+; In Gauche the name is a variable again.
 (define v 1)
 (define (f) (set! v 2))
 (define-syntax v (syntax-rules () ((_) 'keyword)))
@@ -258,10 +256,7 @@
 ;; want: ERR
 ;; chez: 1
 ;; chibi: 1
-;; patina: 1
-;; tree-walker: ERR
 ;; gauche: 1
-; The VM calls a standard procedure of Rust without looking at the name, until a definition or an import takes it (#1624).
 (define (f) (car '(1 2)))
 (define-syntax car (syntax-rules () ((_ x) 'keyword)))
 (write (f))
@@ -290,7 +285,6 @@
 ;;; a part of a form reads a name that a later part makes a keyword
 ;; want: ERR
 ;; chibi: (5)
-;; patina: (#<macro>)
 ;; gauche: (#<macro v>)
 ; A keyword takes effect at once, and the form runs when all of it is expanded.
 (define v 5)

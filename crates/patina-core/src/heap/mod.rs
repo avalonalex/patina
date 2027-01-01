@@ -72,6 +72,8 @@ mod finalize;
 pub mod gc;
 pub mod handles;
 mod host_payloads;
+#[cfg(test)]
+pub(crate) use host_payloads::tests::compiled_macro;
 mod idle;
 pub mod interrupt;
 // `CoreModel`, the production object model (5a.4, #1053), whose walk state
@@ -594,6 +596,12 @@ pub struct Heap {
     /// name ([`Heap::shared_primitive`]).
     shared_primitives: HeapTable<rustc_hash::FxHashMap<Rc<str>, TaggedValue>>,
 
+    /// The primitives that a name held until it was bound to something else,
+    /// and that code compiled before may still take it to hold, each once
+    /// (#1624). The VM takes them to tell that code. The tree-walker, which has
+    /// none, leaves them here. They are immortal, so nothing traces them.
+    hidden_primitives: HeapTable<Vec<TaggedValue>>,
+
     /// Bytes allocated, reclaimed and found live (`heap/account.rs`, #606):
     /// what the adaptive trigger counts and `(gc-stats)` reports.
     account: ByteAccount,
@@ -878,6 +886,7 @@ impl Heap {
             immortals: Cell::new((0, 0)),
             primitives: HeapTable::new(Vec::new()),
             shared_primitives: Default::default(),
+            hidden_primitives: Default::default(),
             account,
             gc_threshold: Cell::new(GcThreshold::NEVER),
             mutator,

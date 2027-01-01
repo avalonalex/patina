@@ -92,25 +92,28 @@ fn resolve(step: Option<&Heap>, word: TaggedValue) -> TaggedValue {
 /// store into a cell is (#834); in a frame, the entry's word itself, off the
 /// heap, logged at `site` with no holder where `log_frame` says so. Only
 /// [`Environment::set`]'s by-name step logs a frame's entry; the scoped
-/// assignments write it unlogged, as they did before #834.
+/// assignments write it unlogged, as they did before #834. Answers `false`,
+/// and writes nothing, where the name is a keyword ([`BindingCell::assign`]).
 #[inline]
+#[must_use]
 fn write_entry(
     step: Option<&Heap>,
     entry: &mut ScopedBinding,
     value: TaggedValue,
     site: Site,
     log_frame: bool,
-) {
+) -> bool {
     match step {
         Some(heap) => {
             let cell = Record::from_word(entry.tagged_value).cell(heap);
-            cell.store(heap, value, site);
+            cell.assign(heap, value, site)
         }
         None => {
             if log_frame {
                 crate::census::store(site, None, value);
             }
             entry.tagged_value = value;
+            true
         }
     }
 }
@@ -631,22 +634,7 @@ struct RareTables {
         reason = "weak (R1, R7, #836): a link table marks an entry, and the sweep's pass drops each it did not"
     )]
     placeholders: OnceCell<PlaceholderHandle>,
-    /// A namespace's: for each name that is a keyword now and held a
-    /// primitive before, that primitive (#1631). Code compiled before the
-    /// `define-syntax` may take the name to hold it still, and a definition
-    /// or an import that takes the name from the keyword has to tell that
-    /// code ([`NamespaceView::relied_on_value`]), where the name's value is
-    /// the macro alone. Made for the first such keyword.
-    #[trace(
-        skip,
-        reason = "primitives, which are immortal: no collection takes one"
-    )]
-    under_keywords: OnceCell<Box<UnderKeywords>>,
 }
-
-/// The primitives that keywords took a namespace's names from
-/// ([`RareTables::under_keywords`]).
-type UnderKeywords = RefCell<FxHashMap<Rc<str>, TaggedValue>>;
 
 /// A host namespace's read-through records (#835): for each name its parent
 /// binds in a slot that a linker asked for ([`Environment::link_record`]),
@@ -1832,13 +1820,16 @@ impl Environment {
     /// The namespace step's write (#834): a namespace borrows `heap`,
     /// and stores into the cell the slot's record names; a frame
     /// borrows it only for an import, to store into the import's cell.
+    ///
+    /// Answers `false`, and writes nothing, where the slot's name is a keyword,
+    /// which an assignment makes no variable of (#1624).
     #[inline]
-    pub fn set_slot_value(&self, heap: &HeapCell, slot: u32, value: TaggedValue) {
+    #[must_use = "`false` is an error, which the caller reports"]
+    pub fn set_slot_value(&self, heap: &HeapCell, slot: u32, value: TaggedValue) -> bool {
         if let Some(step) = self.step(heap) {
-            self.set_slot_value_in(&step, slot, value);
-            return;
+            return self.set_slot_value_in(&step, slot, value);
         }
-        self.frame_set_slot_value(heap, slot, value);
+        self.frame_set_slot_value(heap, slot, value)
     }
 
     /// [`set_slot_value`](Self::set_slot_value) for a frame, out of line as
@@ -1846,7 +1837,7 @@ impl Environment {
     /// written with no borrow; an import borrows `heap` before
     /// anything is recorded, and stores into its cell.
     #[inline(never)]
-    fn frame_set_slot_value(&self, heap: &HeapCell, slot: u32, value: TaggedValue) {
+    fn frame_set_slot_value(&self, heap: &HeapCell, slot: u32, value: TaggedValue) -> bool {
         let imported = {
             let mut bindings = self.bindings.borrow_mut();
             let imported = bindings.read_slot(slot) == TaggedValue::IMPORTED;
@@ -1856,11 +1847,12 @@ impl Environment {
             }
             imported
         };
-        if imported {
-            let step = self.borrow_step(heap);
-            let cell = self.frame_import_cell(slot);
-            cell.store(&step, value, Site::EnvSetSlot);
+        if !imported {
+            return true;
         }
+        let step = self.borrow_step(heap);
+        let cell = self.frame_import_cell(slot);
+        cell.assign(&step, value, Site::EnvSetSlot)
     }
 
     /// [`set_slot_value`](Self::set_slot_value) with the heap already
@@ -1868,18 +1860,19 @@ impl Environment {
     /// the slot's record names. A frame's slot is written as
     /// [`frame_set_slot_value`](Self::frame_set_slot_value) writes it, with
     /// the heap in hand.
-    fn set_slot_value_in(&self, heap: &Heap, slot: u32, value: TaggedValue) {
+    fn set_slot_value_in(&self, heap: &Heap, slot: u32, value: TaggedValue) -> bool {
         self.check_heap(heap);
         let word = self.bindings.borrow().read_slot(slot);
         if self.is_namespace() {
             let cell = Record::from_word(word).cell(heap);
-            cell.store(heap, value, Site::EnvSetSlot);
+            cell.assign(heap, value, Site::EnvSetSlot)
         } else if word == TaggedValue::IMPORTED {
             let cell = self.frame_import_cell(slot);
-            cell.store(heap, value, Site::EnvSetSlot);
+            cell.assign(heap, value, Site::EnvSetSlot)
         } else {
             crate::census::store(Site::EnvSetSlot, None, value);
             self.bindings.borrow_mut().write_slot(slot, value);
+            true
         }
     }
 
@@ -1905,6 +1898,13 @@ impl Environment {
     #[inline(never)]
     fn frame_import_value_in(&self, heap: &Heap, slot: u32) -> TaggedValue {
         self.frame_import_cell(slot).value(heap)
+    }
+
+    /// The variable a frame imports, read ([`BindingCell::variable`]).
+    #[inline(never)]
+    fn frame_import_variable(&self, heap: &HeapCell, slot: u32) -> TaggedValue {
+        let cell = self.frame_import_cell(slot);
+        cell.variable(&self.borrow_step(heap))
     }
 
     /// A frame's import, read: it borrows `heap` shared, to read the cell.
@@ -2131,12 +2131,9 @@ impl Environment {
                 read_through,
                 // A namespace's; empty in a frame.
                 placeholders: _,
-                // A namespace's; empty in a frame.
-                under_keywords,
             } = &**rare;
             debug_assert!(introduced_global_names.borrow().is_empty());
             debug_assert!(read_through.get().is_none());
-            debug_assert!(under_keywords.get().is_none());
             debug_assert!(namespace.is_none());
             let scoped_index = scoped_index.borrow();
             bytes += size_of::<RareTables>()
@@ -2206,7 +2203,6 @@ impl Environment {
                 // The weak entries' store charges itself, through the same
                 // account (#836).
                 placeholders: _,
-                under_keywords,
             } = &**rare;
             bytes += size_of::<RareTables>()
                 // Its two tables and the renamed globals' names (5c.9); the
@@ -2222,12 +2218,6 @@ impl Environment {
                 + read_through.get().map_or(0, |table| {
                     size_of::<RefCell<ReadThrough>>()
                         + hash_table_bytes::<Rc<str>, Record>(table.borrow().records.capacity())
-                })
-                // The box and the table's buffer (#1631). Its keys are slot
-                // names, shared, and its values immortal objects.
-                + under_keywords.get().map_or(0, |table| {
-                    size_of::<UnderKeywords>()
-                        + hash_table_bytes::<Rc<str>, TaggedValue>(table.borrow().capacity())
                 });
         }
         bytes
@@ -2375,9 +2365,9 @@ impl Environment {
             Some(slot) => {
                 let record = Record::from_word(self.bindings.borrow().read_slot(slot));
                 let cell = record.cell(heap);
-                self.note_under_keyword(heap, &name, record, value);
+                self.tell_of_rebinding(heap, record, value);
                 if cell.owned_by(heap, self.env_id) {
-                    cell.store(heap, value, Site::EnvDefine);
+                    cell.bind(heap, value, Site::EnvDefine);
                 } else {
                     crate::census::store(Site::EnvDefine, None, value);
                     let fresh = BindingCell::new_own(heap, value, self.env_id);
@@ -2430,37 +2420,19 @@ impl Environment {
         }
     }
 
-    /// Before `record`, this namespace's for `name`, is given `value`: keep
-    /// the primitive that a keyword takes the name from, where compiled code
-    /// may rely on it, until the name is no keyword any more (#1631,
-    /// [`RareTables::under_keywords`]).
-    fn note_under_keyword(&self, heap: &Heap, name: &Rc<str>, record: Record, value: TaggedValue) {
-        if !heap.is_macro(value) {
-            self.forget_under_keyword(name);
-            return;
+    /// Before `record`, this namespace's for a name, is bound to `value`, by a
+    /// definition, an import or a macro's: where compiled code may take the
+    /// name to hold the primitive that it holds now, the machine has to tell
+    /// that code ([`Heap::take_hidden_primitives`]). Noted here, since the
+    /// expander makes such a binding too, and not the machine alone (#1624,
+    /// #1642). One to what the name holds already takes nothing.
+    fn tell_of_rebinding(&self, heap: &Heap, record: Record, value: TaggedValue) {
+        if let Some(old) = record.relied_on_value(heap, self.env_id)
+            && old != value
+            && heap.is_primitive(old)
+        {
+            heap.note_hidden_primitive(old);
         }
-        let old = record.value(heap);
-        if !(heap.is_primitive(old) && record.may_be_relied_on(heap, self.env_id)) {
-            return;
-        }
-        let (rare, _) = self.rare_or_init();
-        let table = rare.under_keywords.get_or_init(Box::default);
-        table.borrow_mut().insert(Rc::clone(name), old);
-        self.recharge();
-    }
-
-    /// `name` is given something else than a keyword here.
-    fn forget_under_keyword(&self, name: &str) {
-        if let Some(table) = self.rare.get().and_then(|rare| rare.under_keywords.get()) {
-            table.borrow_mut().remove(name);
-        }
-    }
-
-    /// The primitive `name` held here before it became the keyword it is now,
-    /// if compiled code may still rely on it (#1631).
-    pub(crate) fn under_keyword(&self, name: &str) -> Option<TaggedValue> {
-        let table = self.rare.get()?.under_keywords.get()?;
-        table.borrow().get(name).copied()
     }
 
     /// A slot for `name`, which has none here, holding `word`: a namespace's
@@ -2918,10 +2890,10 @@ impl Environment {
                 if old == cell {
                     return;
                 }
+                self.tell_of_rebinding(heap, record, cell.value(heap));
                 if old.owned_by(heap, self.env_id) {
                     self.count_cell_let_go();
                 }
-                self.forget_under_keyword(&name);
                 record.repoint(heap, cell);
             }
             None => {
@@ -3077,9 +3049,10 @@ impl Environment {
         }
     }
 
-    /// The value of a binding in this environment's own table, read through
-    /// its record in a namespace and through its cell for a frame's import.
-    /// Every by-name read of the table goes through here; `Bindings` has no
+    /// The value of a variable in this environment's own table, read through
+    /// its record in a namespace and through its cell for a frame's import, and
+    /// `TaggedValue::UNBOUND` where the name is a keyword there. Every by-name
+    /// read of the table goes through here or `slot_value`; `Bindings` has no
     /// `get` of its own, so none can hand out a record or the marker.
     ///
     /// A hit in a namespace is read at its step, under a shared borrow of
@@ -3094,10 +3067,10 @@ impl Environment {
             (slot, bindings.read_slot(slot))
         };
         if let Some(step) = self.step(heap) {
-            return Some(Record::from_word(tv).value(&step));
+            return Some(Record::from_word(tv).cell(&step).variable(&step));
         }
         if tv == TaggedValue::IMPORTED {
-            return Some(self.frame_import_value(heap, slot));
+            return Some(self.frame_import_variable(heap, slot));
         }
         Some(tv)
     }
@@ -3145,6 +3118,9 @@ impl Environment {
     ///
     /// The binding it writes, in a namespace, is written at that
     /// namespace's step, under a borrow of `heap` (#834).
+    ///
+    /// `Err` carries the name, which nothing binds, or which is a keyword
+    /// (#1624; [`Environment::keyword`] tells). Nothing was written then.
     pub fn set(&self, heap: &HeapCell, name: &str, value: TaggedValue) -> Result<(), String> {
         // A loop up the chain, not a call per parent: a chain is as long as
         // the code is nested, and recursing on it overflowed the native stack
@@ -3152,8 +3128,8 @@ impl Environment {
         let mut env = self;
         loop {
             if let Some(slot) = env.local_slot(name) {
-                env.set_slot_value(heap, slot, value);
-                return Ok(());
+                let written = env.set_slot_value(heap, slot, value);
+                return written.then_some(()).ok_or_else(|| name.to_string());
             }
             // The write side of the same fallback `get` takes: a name that
             // reads through to a scoped definition and does not write
@@ -3161,14 +3137,14 @@ impl Environment {
             if let Some(i) = env.visible_scoped_index(name) {
                 let step = env.step(heap);
                 if let Some(bindings) = env.scoped_bindings.borrow_mut().get_mut(name) {
-                    write_entry(
+                    let written = write_entry(
                         step.as_deref(),
                         &mut bindings[i],
                         value,
                         Site::EnvSetScoped,
                         true,
                     );
-                    return Ok(());
+                    return written.then_some(()).ok_or_else(|| name.to_string());
                 }
             }
             match &env.parent {
@@ -3178,7 +3154,16 @@ impl Environment {
         }
     }
 
-    /// Get a TaggedValue from the environment (searches parent environments)
+    /// The keyword that a reference to `name` at `scopes` names, if it is one,
+    /// a macro or the marker of a form: why it has no value and takes no
+    /// assignment (#1624). For code that runs and has found it has none.
+    pub fn keyword(&self, heap: &HeapCell, name: &str, scopes: &ScopeSet) -> Option<TaggedValue> {
+        let bound = self.get_with_scopes(heap, name, scopes)?;
+        heap.borrow().is_keyword(bound).then_some(bound)
+    }
+
+    /// What `name` is bound to here or in a parent: a variable's value, or the
+    /// macro or form that a keyword is.
     ///
     /// This is the primary API - returns TaggedValue directly.
     /// For the simple name-based lookup for identifiers.
@@ -3186,6 +3171,38 @@ impl Environment {
     /// A hit in a namespace is read at that namespace's step, under a shared
     /// borrow of `heap`; a miss, and a frame's own binding, take none (#834).
     pub fn get(&self, heap: &HeapCell, name: &str) -> Option<TaggedValue> {
+        match self.value_by_name(heap, name) {
+            Some(TaggedValue::UNBOUND) => self.keyword_by_name(heap, name),
+            found => found,
+        }
+    }
+
+    /// The value of the variable `name` names here or in a parent, `None` where
+    /// it names none: nothing binds it, or it is a keyword
+    /// ([`Environment::keyword`], #1624). What the tree-walker reads, which
+    /// tests no value for being a macro. (A host's raw frame, in which it
+    /// evaluates a definition of a macro, holds the macro itself, and answers
+    /// it here.)
+    #[inline]
+    pub fn variable(&self, heap: &HeapCell, name: &str) -> Option<TaggedValue> {
+        (self.value_by_name(heap, name)).filter(|&value| value != TaggedValue::UNBOUND)
+    }
+
+    /// [`get`](Self::get)'s answer where [`value_by_name`](Self::value_by_name)
+    /// found a name without a value.
+    #[cold]
+    fn keyword_by_name(&self, heap: &HeapCell, name: &str) -> Option<TaggedValue> {
+        let cell = match self.binding_hit(name)? {
+            BindingHit::Record(record) => record.cell(&self.borrow_step(heap)),
+            BindingHit::FrameImport(cell) => cell,
+            BindingHit::Frame(_) => return None,
+        };
+        Some(cell.value(&self.borrow_step(heap)))
+    }
+
+    /// [`get`](Self::get)'s walk, which answers `TaggedValue::UNBOUND` for a
+    /// keyword, as its cell does ([`BindingCell::variable`]).
+    fn value_by_name(&self, heap: &HeapCell, name: &str) -> Option<TaggedValue> {
         // Walked iteratively rather than by recursing into the parent: the
         // tree-walker builds a frame per `let`-bound temporary, so this chain
         // is the hottest loop in the backend.
@@ -3201,9 +3218,12 @@ impl Environment {
                 && let Some(i) = env.visible_scoped_index(name)
             {
                 let step = env.step(heap);
-                return env.scoped_bindings.borrow()[name]
-                    .get(i)
-                    .map(|b| resolve(step.as_deref(), b.tagged_value));
+                return env.scoped_bindings.borrow()[name].get(i).map(|binding| {
+                    let word = binding.tagged_value;
+                    (step.as_deref()).map_or(word, |heap| {
+                        Record::from_word(word).cell(heap).variable(heap)
+                    })
+                });
             }
             env = env.parent.as_deref()?;
         }
@@ -3940,7 +3960,7 @@ impl Environment {
                             existing.visible_by_name = visible_by_name;
                             existing.weak = weak;
                             let cell = Record::from_word(existing.tagged_value).cell(heap);
-                            cell.store(heap, value, Site::EnvDefine);
+                            cell.bind(heap, value, Site::EnvDefine);
                             (false, false)
                         }
                         None => {
@@ -4233,7 +4253,8 @@ impl Environment {
     /// The binding it writes, in a namespace, is written at that
     /// namespace's step, under a borrow of `heap` (#834).
     ///
-    /// `Err` carries the name, which nothing binds. Nothing was written then.
+    /// `Err` carries the name, which nothing binds, or which is a keyword
+    /// (#1624; [`Environment::keyword`] tells). Nothing was written then.
     ///
     /// [`get_with_scopes`]: Self::get_with_scopes
     /// [`show_scoped`]: Self::show_scoped
@@ -4273,10 +4294,12 @@ impl Environment {
         let mut scoped = env.scoped_bindings.borrow_mut();
         match scoped.get_mut(name).and_then(|bs| bs.get_mut(position)) {
             Some(binding) => {
-                write_entry(step.as_deref(), binding, value, Site::EnvSetScoped, false);
+                let written =
+                    write_entry(step.as_deref(), binding, value, Site::EnvSetScoped, false);
                 drop(scoped);
-                crate::scope_trace::wrote(name, scopes, "scoped");
-                Ok(())
+                let how = if written { "scoped" } else { "undefined" };
+                crate::scope_trace::wrote(name, scopes, how);
+                written.then_some(()).ok_or_else(|| name.to_string())
             }
             // The table cannot shrink between choosing and writing —
             // nothing removes a scoped binding — so this is
@@ -4318,8 +4341,8 @@ impl Environment {
         let mut env = self;
         loop {
             if let Some(slot) = env.local_slot(name) {
-                env.set_slot_value(heap, slot, value);
-                return Ok(());
+                let written = env.set_slot_value(heap, slot, value);
+                return written.then_some(()).ok_or_else(|| name.to_string());
             }
             if env.has_visible_scoped.get()
                 && let Some(i) = env.visible_scoped_index(name)
@@ -4341,8 +4364,9 @@ impl Environment {
                         let step = env.step(heap);
                         let mut table = env.scoped_bindings.borrow_mut();
                         if let Some(binding) = table.get_mut(name).and_then(|bs| bs.get_mut(i)) {
-                            write_entry(step.as_deref(), binding, value, Site::EnvSetScoped, false);
-                            return Ok(());
+                            let site = Site::EnvSetScoped;
+                            let written = write_entry(step.as_deref(), binding, value, site, false);
+                            return written.then_some(()).ok_or_else(|| name.to_string());
                         }
                         return Err(name.to_string());
                     }
@@ -4484,8 +4508,8 @@ impl Environment {
         // A loop up the chain, as `get` walks it (#617).
         let mut env = self;
         loop {
-            if let Some(tv) = env.local_value(heap, name) {
-                return Some(tv);
+            if let Some(slot) = env.local_slot(name) {
+                return Some(env.slot_value(heap, slot));
             }
             if env.has_visible_scoped.get()
                 && let Some(i) = env.visible_scoped_index(name)
@@ -5150,7 +5174,7 @@ mod tests {
         assert_eq!(env.slot_value(&heap, slot), TaggedValue::fixnum(2));
 
         // set! through the slot API is visible to name lookup and vice versa.
-        env.set_slot_value(&heap, slot, TaggedValue::fixnum(3));
+        assert!(env.set_slot_value(&heap, slot, TaggedValue::fixnum(3)));
         assert_eq!(env.get(&heap, "x"), Some(TaggedValue::fixnum(3)));
         env.set(&heap, "x", TaggedValue::fixnum(4)).unwrap();
         assert_eq!(env.slot_value(&heap, slot), TaggedValue::fixnum(4));
@@ -6019,7 +6043,7 @@ mod shared_binding_tests {
         assert_eq!(library.get(&heap, "count"), Some(n(10)));
 
         let slot = importer.local_slot("count").unwrap();
-        importer.set_slot_value(&heap, slot, n(11));
+        assert!(importer.set_slot_value(&heap, slot, n(11)));
         assert_eq!(library.get(&heap, "count"), Some(n(11)));
         assert_eq!(importer.get(&heap, "count"), Some(n(11)));
     }
@@ -6803,15 +6827,15 @@ mod relink_link_tests {
 
         let before = by_name(&heap, &host, "kw").unwrap();
         assert_eq!(before.record(), global.local_record("kw").unwrap());
-        assert_eq!(before.value(&heap.borrow()), Some(inherited));
+        assert_eq!(before.bound(&heap.borrow()), Some(inherited));
 
         let own = a_macro(&heap, "kw");
         host.define(&heap, "kw", own);
         let after = by_name(&heap, &host, "kw").unwrap();
         assert_eq!(after.record(), host.local_record("kw").unwrap());
-        assert_eq!(after.value(&heap.borrow()), Some(own));
+        assert_eq!(after.bound(&heap.borrow()), Some(own));
         assert_eq!(
-            before.value(&heap.borrow()),
+            before.bound(&heap.borrow()),
             Some(inherited),
             "the earlier link is the parent's record still"
         );
@@ -6912,9 +6936,9 @@ mod relink_link_tests {
                 location(&heap, second),
                 "and a fresh cell"
             );
-            assert_eq!(first.value(&heap.borrow()), Some(keyword));
+            assert_eq!(first.bound(&heap.borrow()), Some(keyword));
             assert_eq!(
-                by_name(&heap, env, "my-if").unwrap().value(&heap.borrow()),
+                by_name(&heap, env, "my-if").unwrap().bound(&heap.borrow()),
                 Some(marker)
             );
             assert_eq!(
@@ -6948,7 +6972,7 @@ mod relink_link_tests {
         };
 
         let link = keyword(&library, &identity).unwrap();
-        assert_eq!(link.value(&heap.borrow()), Some(first));
+        assert_eq!(link.bound(&heap.borrow()), Some(first));
         assert_eq!(
             Some(location(&heap, link)),
             library.scoped_definition_location(&heap, "kw", &identity)
@@ -6958,7 +6982,7 @@ mod relink_link_tests {
         assert_ne!(link.record(), library.local_record("kw").unwrap());
         let second = a_macro(&heap, "kw");
         library.define_with_scopes(&heap, "kw", identity.clone(), second);
-        assert_eq!(link.value(&heap.borrow()), Some(second), "a redefinition");
+        assert_eq!(link.bound(&heap.borrow()), Some(second), "a redefinition");
         assert_eq!(
             keyword(&library, &scopes(&[9])),
             None,
@@ -6975,7 +6999,7 @@ mod relink_link_tests {
         frame.define_with_scopes(&heap, "kw", scopes(&[5]), local);
         frame.define_with_scopes(&heap, "variable", scopes(&[5]), n(3));
         let snapshot = keyword(&frame, &scopes(&[5])).unwrap();
-        assert_eq!(snapshot.value(&heap.borrow()), Some(local));
+        assert_eq!(snapshot.bound(&heap.borrow()), Some(local));
         assert_ne!(keyword(&frame, &scopes(&[5])), Some(snapshot), "fresh");
         assert_eq!(
             keyword(&frame, &identity),
@@ -9356,8 +9380,6 @@ mod gc_edge_tests {
                 read_through: OnceCell::new(),
                 // Weak, never traced (#836): a namespace's alone.
                 placeholders: OnceCell::new(),
-                // Immortal, never traced (#1631): a namespace's alone.
-                under_keywords: OnceCell::new(),
             }))),
             parent: Some(parent),
         };
@@ -9706,7 +9728,7 @@ mod heap_step_tests {
                 ("ns.set", Box::new(|| ns.set(&heap, "own", n(22)).unwrap())),
                 (
                     "ns.set_slot_value",
-                    Box::new(|| ns.set_slot_value(&heap, own, n(23))),
+                    Box::new(|| assert!(ns.set_slot_value(&heap, own, n(23)))),
                 ),
                 (
                     "ns.define_with_scopes",

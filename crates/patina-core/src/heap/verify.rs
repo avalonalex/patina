@@ -753,6 +753,7 @@ mod tests {
     fn every_store_into_an_old_object_is_logged() {
         use crate::census::Site;
         use crate::heap::PromiseState;
+        use crate::heap::compiled_macro;
         use crate::heap::cx::funnel::{write_promise_box_state, write_promise_box_word};
         type Make = fn(&mut Heap) -> TaggedValue;
         type Store = fn(&Heap, TaggedValue, TaggedValue);
@@ -768,7 +769,7 @@ mod tests {
         let vector: Make = |h| h.alloc_vector(vec![NIL; 9]);
         let large: Make = |h| h.alloc_vector(vec![NIL; 5000]);
         let promise: Make = |h| h.alloc_promise(PromiseState::Delayed(NIL));
-        let cases: [(&str, Make, Store); 14] = [
+        let cases: [(&str, Make, Store); 15] = [
             ("set-car!", |h| h.alloc_pair(NIL, NIL), Heap::set_car),
             ("set-cdr!", |h| h.alloc_pair(NIL, NIL), Heap::set_cdr),
             ("vector-set!", vector, |h, to, v| h.vector_set(to, 8, v)),
@@ -817,6 +818,10 @@ mod tests {
             }),
             ("a global's cell", cell, |h, to, v| {
                 h.store_cell(to, v, Site::EnvSetSlot);
+            }),
+            ("a global's keyword", cell, |h, to, _| {
+                let keyword = h.alloc_macro(compiled_macro(None), Vec::new());
+                h.bind_cell(to, keyword, Site::EnvDefine);
             }),
             (
                 "a binding's cell",

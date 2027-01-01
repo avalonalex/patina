@@ -465,7 +465,7 @@ are declared raw in the layout specification, never scanned, and never a barrier
 | time (SRFI 18) | `1111` | header, f64 seconds | 16, pf |
 | continuation (design A) | `1111` | header(words), meta (fixnums), dynamic-state references, frame words | variable; LOS above 8 KiB |
 | code descriptor | `1111` (`T_CODE`) | see below | 48 + 8·nconst as planned here, 56 + 8·nconst as built at 5c.3 ([#1055]); NMS (primitive descriptors: immortal) |
-| global cell (never a value) | — | header, value, name symbol, namespace id + flags (fixnum; includes `WATCHED`) | 32; NMS, allocated old. Built at 5c.8 ([#1055]) under `111`, the name word fixnum 0 until something reads a name: to fill it would intern one at every define and import |
+| global cell (never a value) | — | header, value, name symbol, namespace id + flags (fixnum; includes `WATCHED`) | 32; NMS, allocated old. Built at 5c.8 ([#1055]) under `111`, without a name, which would intern one at every define and import. The word holds the macro or form of a name that is a keyword, and `#f` for a variable ([#1624](https://github.com/avalonalex/patina/issues/1624)) |
 | binding record (variant R only; never a value) | — | header, cell reference, name symbol, flags (fixnum; includes `WATCHED`) | 32; NMS, allocated old. Built at 5c.8 ([#1055]) under `111`, the third word the parent's record of a host namespace's read-through record, fixnum 0 in any other |
 
 Waiter queues are heap lists, written through the store funnel; a thread object's `GreenThread` (register stack,
