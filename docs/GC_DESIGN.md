@@ -4451,7 +4451,9 @@ these checks except the defer balance, which every build checks.
 - *A holder sees no collection.* A Rust scope or value that keeps heap values
   across a call that can evaluate takes `GcDeferGuard::holding`:
   `ParsedLibrary` (whose constructor now requires the heap, so it cannot be
-  built without its guard); `VmState::with_globals` too, until #677, and
+  built without its guard); the VM's `PrimitiveCall`, which keeps the prompts
+  and extents of a primitive's call while the primitive calls back (#1610);
+  `VmState::with_globals` too, until #677, and
   `Desugarer::desugar_with_imports` until #704, whose expansion's values are
   now a context's, which no collection may see either: a collection with a
   context live panics in check builds (#703). The guard records the heap's

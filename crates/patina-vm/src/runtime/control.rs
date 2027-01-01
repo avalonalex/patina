@@ -2887,8 +2887,9 @@ pub(super) fn resume_force(state: &mut VmState, base: usize) -> Result<(), VmErr
 /// across threads.
 struct VmApplyContext {
     state: *mut VmState,
-    /// The machine at the primitive's first call back, if it has made one.
-    called_back: OnceCell<PrimitiveCall>,
+    /// The machine at the primitive's first call back, if it has made one, which
+    /// few do. Boxed, since every resumable primitive's call makes this struct.
+    called_back: OnceCell<Box<PrimitiveCall>>,
 }
 
 impl VmApplyContext {
@@ -2905,7 +2906,7 @@ impl VmApplyContext {
     fn calling_back(&self) -> &mut VmState {
         // SAFETY: we have exclusive access (see struct doc comment).
         let state = unsafe { &mut *self.state };
-        let call = self.called_back.get_or_init(|| PrimitiveCall::of(state));
+        let call = (self.called_back).get_or_init(|| Box::new(PrimitiveCall::of(state)));
         call.settle(state, true);
         state
     }
