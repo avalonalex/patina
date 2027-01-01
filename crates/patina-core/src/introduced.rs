@@ -535,6 +535,7 @@ mod tests {
     /// A macro whose template carries `scopes`.
     fn a_macro_at(heap: &SharedHeap, scopes: ScopeSet) -> TaggedValue {
         let compiled = CompiledMacro {
+            written_by: None,
             name: Rc::from("m"),
             rules: vec![],
             max_pvars: 0,

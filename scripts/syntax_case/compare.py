@@ -5,7 +5,8 @@
     python3 scripts/syntax_case/compare.py chez small             those of programs.scm
 
 The first argument names the systems, with commas: chez, chibi, gauche, patina
-(the VM) or tree-walker. The kinds are those of generate.py; the last two need
+(the VM) or tree-walker, and walk or walk-tree-walker for the same with the new
+expander (#1640). The kinds are those of generate.py; the last two need
 `syntax-case`, so only Chez has them. The program exits with 1 if an answer
 differs from the model's, and prints the first differences, `--show N` of them.
 `--keep DIR` writes each of those programs into a new directory.
@@ -48,6 +49,10 @@ SYSTEMS = {
     'gauche': ([os.environ.get('GOSH', 'gosh'), '-r7'], '.scm'),
     'patina': ([os.environ.get('PATINA', os.path.join(ROOT, 'target/release/patina'))], '.scm'),
     'tree-walker': ([os.environ.get('PATINA', os.path.join(ROOT, 'target/release/patina')), '--tree-walker'], '.scm')}
+# The same with the new expander, which a switch turns on (#1640).
+WALK = {'walk': 'patina', 'walk-tree-walker': 'tree-walker'}
+SYSTEMS.update({new: (['env', 'PATINA_EXPANDER=walk', *SYSTEMS[old][0]], '.scm') for new, old in WALK.items()})
+PATINA = ('patina', 'tree-walker', *WALK)
 SECONDS, BYTES = 10, 2 << 30
 LONG = 20000                            # as much of an answer is compared
 
@@ -156,7 +161,7 @@ def run(system, text, derived=False):
             out.seek(0)
             err.seek(0)
             written, message = [normal(f.read(LONG).decode(errors='replace')) for f in (out, err)]
-            if status < 0 or status == 101 and system in ('patina', 'tree-walker'):     # a signal, or a panic
+            if status < 0 or status == 101 and system in PATINA:     # a signal, or a panic
                 return 'KILLED' if -status in (signal.SIGXCPU, signal.SIGKILL) else 'CRASHED', message
             return written if status == 0 else 'ERR', message
 
@@ -187,14 +192,15 @@ REFUSED = [
     ('multiple definitions for', 'Chez refuses two definitions of one name in a whole program, and one of an imported name')]
 
 # What a system does by another rule, as the model can do it too. Of Chez's, the draft asks for the plan's rule in the first and the third, and leaves the others
-# open. The last is what stage 1 of the plan changes in Patina.
+# open. The last two are what stage 1 of the plan changes in Patina. Its new expander has changed the last.
 OTHERWISE = {
     'one_start': 'Chez has one start for all steps',
     'other_order': 'a transformer keeps something, and Chez expands the parts of a form in another order',
     'plain_names': 'a generated identifier has no mark of its own in Chez',
     'whole_forms': 'Chez takes a `begin` or a splicing form of the program at top level as a whole',
     'old_imports': 'in Chez a procedure keeps to the variable that it named, when the name is defined again after an import or as a keyword',
-    'form_by_form': 'Patina takes a library, what a macro makes at top level, and a `begin` in an expression form by form'}
+    'library_forms': 'Patina takes a library form by form',
+    'form_by_form': 'Patina takes what a macro makes at top level, and a `begin` in an expression, form by form'}
 NEEDS = {                                   # what has to stand in a program before a rule of Chez is tried
     'one_start': r'\(set! kept', 'other_order': r'\(set! kept', 'plain_names': r'\(generate-temporaries', 'whole_forms': r'(?m)^\((begin|splicing)',
     'old_imports': r'\(show '}
@@ -221,10 +227,13 @@ def definitions_first(text):
 
 def explain(system, text, answer, why, got, message):
     """Why a system may differ from the model here, or None."""
-    if system in ('patina', 'tree-walker'):
-        other = otherwise(text, ['form_by_form'])
-        same = got == other or other == 'ENDLESS' and got in ('ERR', 'KILLED')
-        return OTHERWISE['form_by_form'] if same else None
+    if system in PATINA:
+        rules = ['library_forms'] if system in WALK else ['library_forms', 'form_by_form']
+        for n in range(1, len(rules) + 1):
+            other = otherwise(text, rules[:n])
+            if got == other or other == 'ENDLESS' and got in ('ERR', 'KILLED'):
+                return ', and '.join(OTHERWISE[k] for k in rules[:n])
+        return None
     if system != 'chez':
         return None
     for pattern, reason in REFUSED:
@@ -347,7 +356,9 @@ def compare_small(systems, jobs):
     with Pool(jobs) as pool:
         for name, fields, _, answer, why, others in pool.imap(small, [(systems, p) for p in small_programs()]):
             for system, got in {'model': answer, **others}.items():
-                known = fields.get(system, fields.get('patina', fields['want']) if system == 'tree-walker' else fields['want'])
+                # The tree-walker answers what the VM does where nothing else is said, and with the new expander too.
+                vm = {'tree-walker': 'patina', 'walk-tree-walker': 'walk'}.get(system, system)
+                known = fields.get(system.replace('walk-', '') if vm == 'walk' else system, fields.get(vm, fields['want']))
                 if got != known:
                     wrong += 1
                     print(f'{name}: {system} answers {got} {why if system == "model" else ""}, and not {known}')

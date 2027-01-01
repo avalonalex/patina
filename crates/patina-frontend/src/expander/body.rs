@@ -118,7 +118,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             CoreForm::Include => self.included(form, false)?,
             CoreForm::IncludeCi => self.included(form, true)?,
             CoreForm::SplicingLetSyntax | CoreForm::SplicingLetrecSyntax => {
-                self.local_keywords(core, form)?
+                self.local_keywords(core, form, true)?
             }
             _ => return Ok(None),
         }))
@@ -392,27 +392,25 @@ impl<'gc> Expander<'_, '_, 'gc> {
     }
 
     /// Bind the keywords of `form`, a `let-syntax` or one of its like: the
-    /// forms of its body.
+    /// forms of its body. Those of a splicing form may be none where they are
+    /// `spliced` into what is around them.
     pub(super) fn local_keywords(
         &mut self,
         core: CoreForm,
         form: &Form<'gc>,
+        spliced: bool,
     ) -> Result<Vec<Form<'gc>>> {
         let recursive = matches!(
             core,
             CoreForm::LetrecSyntax | CoreForm::SplicingLetrecSyntax
         );
-        let splicing = matches!(
-            core,
-            CoreForm::SplicingLetSyntax | CoreForm::SplicingLetrecSyntax
-        );
         let parts = self.operands(form)?;
         let bindings = match parts.split_first() {
-            Some((bindings, body)) if splicing || !body.is_empty() => bindings,
+            Some((bindings, body)) if spliced || !body.is_empty() => bindings,
             _ => {
                 return invalid(format!(
                     "{core} requires {}",
-                    match splicing {
+                    match spliced {
                         true => "a binding list",
                         false => "bindings and at least one body expression",
                     }
@@ -473,12 +471,12 @@ impl<'gc> Expander<'_, '_, 'gc> {
     /// The macro that `form` describes, a `syntax-rules` form, for the keyword
     /// `name`.
     fn transformer(&mut self, form: &Form<'gc>, name: &str) -> Result<Value<'gc>> {
-        let made = self.transformer_of(&form.syntax, name);
+        let made = self.transformer_of(form, name);
         made.map_err(|error| self.blame(error, form))
     }
 
-    fn transformer_of(&mut self, syntax: &Syntax<'gc>, name: &str) -> Result<Value<'gc>> {
-        let parts = self.list(syntax)?;
+    fn transformer_of(&mut self, form: &Form<'gc>, name: &str) -> Result<Value<'gc>> {
+        let parts = self.list(&form.syntax)?;
         let head = parts
             .first()
             .and_then(|head| Some((head, self.cx.identifier_in(head)?)));
@@ -524,10 +522,11 @@ impl<'gc> Expander<'_, '_, 'gc> {
             ellipsis,
             literals,
             rules: rules.iter().map(rule).collect::<Result<_>>()?,
+            written_by: self.chain_of(form),
         };
         let made = syntax_rules::compile(self.cx, &self.names, name, &rules);
         made.map_err(|error| match error {
-            MacroError::NestedTooDeeply => self.too_deep(syntax),
+            MacroError::NestedTooDeeply => self.too_deep(&form.syntax),
             error => {
                 DesugarError::InvalidSyntax(format!("Failed to compile macro {name}: {error}"))
             }

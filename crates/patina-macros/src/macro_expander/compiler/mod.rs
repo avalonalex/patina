@@ -358,6 +358,7 @@ impl<'a, 'gc> Compiler<'a, 'gc> {
         self.literal_ids.clear();
         self.held_literals.clear();
         let compiled = CompiledMacro {
+            written_by: None,
             name,
             template_symbols,
             inherited_identifiers: std::mem::take(&mut self.inherited_identifiers),

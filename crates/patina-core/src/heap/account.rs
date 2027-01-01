@@ -1328,12 +1328,14 @@ impl Heap {
         self.account.shared.code_units.set(n);
     }
 
-    /// The scope sets the heap's scope-set table holds, not counting the
+    /// The scope sets the heap's scope-set table holds, and its syntax
+    /// objects' table (#1640), not counting the
     /// empty set (#788): read after a collection, the sets the marked
     /// identifiers carry; between collections, those and the ones interned
     /// since. `(gc-stats)`'s `scope-sets`.
     pub fn scope_sets(&self) -> usize {
-        self.scope_sets.with(|table| table.len())
+        let of_syntax = self.syntax.with(|tables| tables.sets.len());
+        self.scope_sets.with(|table| table.len()) + of_syntax
     }
 
     /// The memory the heap's objects have, live or not: each block the
@@ -1483,6 +1485,7 @@ mod tests {
 
         let compiled = || {
             Rc::new(CompiledMacro {
+                written_by: None,
                 name: Rc::from("m"),
                 rules: vec![],
                 max_pvars: 0,
@@ -1558,6 +1561,7 @@ mod tests {
         use std::collections::{HashMap, HashSet};
 
         let body = Rc::new(CompiledMacro {
+            written_by: None,
             name: Rc::from("m"),
             rules: vec![],
             max_pvars: 0,

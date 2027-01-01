@@ -3515,6 +3515,7 @@ mod tests {
         foreign: &[Rc<Environment>],
     ) -> TaggedValue {
         let body = crate::compiled_macro::CompiledMacro {
+            written_by: None,
             name: Rc::from("m"),
             rules: vec![],
             max_pvars: 0,

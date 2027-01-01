@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use patina_core::source_document::ExpansionChain;
-use patina_core::{Scope, ScopeId, SourceLocation, Syntax, Value};
+use patina_core::{CompiledMacro, Scope, ScopeId, SourceLocation, Syntax, Value};
 
 use super::Expander;
 
@@ -43,6 +43,8 @@ pub(super) struct Step<'gc> {
     /// The end of the step, which is the newest mark on what the macro put in.
     end: ScopeId,
     macro_name: Rc<str>,
+    /// The macros that wrote the macro.
+    written_by: Option<ExpansionChain>,
     used: Syntax<'gc>,
     used_at: Rc<At<'gc>>,
     /// The macros from the outermost step to this one, once asked for.
@@ -59,12 +61,12 @@ impl<'gc> Form<'gc> {
         }
     }
 
-    /// What the macro `macro_name` made of this form, in the step that ended
-    /// with `end`.
-    pub(super) fn made_into(&self, made: Syntax<'gc>, macro_name: Rc<str>, end: Scope) -> Self {
+    /// What `mac` made of this form, in the step that ended with `end`.
+    pub(super) fn made_into(&self, made: Syntax<'gc>, mac: &CompiledMacro, end: Scope) -> Self {
         let step = Step {
             end: end.id(),
-            macro_name,
+            macro_name: Rc::clone(&mac.name),
+            written_by: mac.written_by.clone(),
             used: self.syntax,
             used_at: Rc::clone(&self.at),
             chain: OnceCell::new(),
@@ -106,34 +108,45 @@ impl<'gc> Expander<'_, '_, 'gc> {
     /// Where `form` is, for an error and for code that is made of it.
     pub(super) fn location(&self, form: &Form<'gc>) -> Option<SourceLocation> {
         let cx = &*self.cx;
-        let Some(step) = &form.at.step else {
-            return cx.syntax_source(&form.syntax);
-        };
         let (mut syntax, mut at) = (&form.syntax, &form.at);
-        let mut maker = None;
-        while let Some(end) = cx.made_by(syntax) {
-            // A later step has a later end.
-            let mut steps = at.steps().take_while(|step| step.end >= end);
-            maker = steps.find(|step| step.end == end);
-            match maker {
-                // A list that the macro made is at its use.
-                Some(maker) if cx.identifier_in(syntax).is_none() => {
-                    (syntax, at) = (&maker.used, &maker.used_at);
-                }
-                _ => break,
-            }
+        // A list that a macro made is at its use.
+        while cx.identifier_in(syntax).is_none()
+            && let Some(maker) = self.maker(syntax, at)
+        {
+            (syntax, at) = (&maker.used, &maker.used_at);
         }
         let mut location = cx.syntax_source(syntax)?;
         if let Some(span) = &mut location.span {
-            // A name is from the macro that wrote it on.
-            span.expansion_chain = Some(match maker {
-                Some(maker) if cx.identifier_in(&form.syntax).is_some() => {
-                    self.chain_since(maker, step)
-                }
-                _ => self.chain(step),
-            });
+            span.expansion_chain = self.chain_of(form);
         }
         Some(location)
+    }
+
+    /// The step that made `syntax`, which stands `at`, if one did.
+    fn maker<'s>(&self, syntax: &Syntax<'gc>, at: &'s At<'gc>) -> Option<&'s Step<'gc>> {
+        at.step.as_ref()?;
+        let end = self.cx.made_by(syntax)?;
+        // A later step has a later end.
+        let mut steps = at.steps().take_while(|step| step.end >= end);
+        steps.find(|step| step.end == end)
+    }
+
+    /// The macros that `form` came out of, the outermost first. What a macro
+    /// made that a macro wrote begins with what led to its definition (#612).
+    pub(super) fn chain_of(&self, form: &Form<'gc>) -> Option<ExpansionChain> {
+        let step = form.at.step.as_ref()?;
+        let maker = self.maker(&form.syntax, &form.at);
+        let Some((maker, written_by)) = maker.and_then(|m| Some((m, m.written_by.as_ref()?)))
+        else {
+            return Some(self.chain(step));
+        };
+        let steps = form.at.steps();
+        let mut since: Vec<_> = steps.take_while(|step| step.end > maker.end).collect();
+        since.push(maker);
+        let steps = since.into_iter().rev();
+        steps.fold(Some(written_by.clone()), |chain, step| {
+            Some(self.extended(chain.as_ref(), step))
+        })
     }
 
     /// The macros that led to what `step` made, the outermost first.
@@ -155,22 +168,6 @@ impl<'gc> Expander<'_, '_, 'gc> {
             outer = Some(step.chain.get_or_init(|| chain).clone());
         }
         outer.expect("a step has a chain")
-    }
-
-    /// The same, from the step `first` on.
-    fn chain_since(&self, first: &Step<'gc>, step: &Rc<Step<'gc>>) -> ExpansionChain {
-        if first.used_at.step.is_none() {
-            return self.chain(step);
-        }
-        let mut steps = vec![&**step];
-        while !std::ptr::eq(steps[steps.len() - 1], first) {
-            let outer = &steps[steps.len() - 1].used_at.step;
-            steps.push(outer.as_ref().expect("`first` is one of the steps"));
-        }
-        let extend =
-            |chain: Option<ExpansionChain>, step| Some(self.extended(chain.as_ref(), step));
-        let chain = steps.into_iter().rev().fold(None, extend);
-        chain.expect("there is a step")
     }
 
     fn extended(&self, chain: Option<&ExpansionChain>, step: &Step<'gc>) -> ExpansionChain {

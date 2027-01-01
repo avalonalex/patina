@@ -266,7 +266,6 @@ impl SetTable {
     }
 
     /// The sets held, but the empty one.
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.index.len()
     }

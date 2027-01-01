@@ -98,6 +98,19 @@ impl<'gc> Syntax<'gc> {
         }
     }
 
+    /// The same with another home, for who wants its name and its scopes and
+    /// no more, and so would keep a namespace for nothing.
+    pub fn at_home(self, home: Home<'gc>) -> Self {
+        Self::with(SyntaxData {
+            home: match home {
+                Home::Namespace(specifier) => specifier.tagged(),
+                Home::Nowhere => NOWHERE,
+                Home::Bare => BARE,
+            },
+            ..self.data
+        })
+    }
+
     fn with(data: SyntaxData) -> Self {
         Self {
             data,
@@ -110,21 +123,17 @@ impl<'gc> Cx<'gc> {
     /// `datum` as code of `home`, with no scope on it. What is wrapped in it
     /// stays as it is.
     pub fn wrap_syntax(&self, datum: Value<'gc>, home: Home<'gc>) -> Syntax<'gc> {
+        if let Home::Namespace(specifier) = home {
+            debug_assert!(self.get_environment_specifier(specifier).is_some());
+        }
         let outside = Syntax::with(SyntaxData {
             datum: datum.tagged(),
-            home: match home {
-                Home::Namespace(specifier) => {
-                    debug_assert!(self.get_environment_specifier(specifier).is_some());
-                    specifier.tagged()
-                }
-                Home::Nowhere => NOWHERE,
-                Home::Bare => BARE,
-            },
+            home: NOWHERE,
             scopes: SetId::EMPTY,
             pending: SetId::EMPTY,
             source: SourceId::NONE,
         });
-        self.syntax_part(&outside, datum)
+        self.syntax_part(&outside.at_home(home), datum)
     }
 
     /// `datum` with the scopes and the home of `like`, and no change to come:

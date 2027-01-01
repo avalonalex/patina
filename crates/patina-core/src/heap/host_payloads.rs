@@ -1174,6 +1174,7 @@ pub(crate) mod tests {
     /// A body with no rules, over `definition_env` if it has one.
     pub(crate) fn compiled_macro(definition_env: Option<Rc<Environment>>) -> Rc<CompiledMacro> {
         Rc::new(CompiledMacro {
+            written_by: None,
             name: Rc::from("m"),
             rules: vec![],
             max_pvars: 0,

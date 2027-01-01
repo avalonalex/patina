@@ -108,6 +108,7 @@ fn compiled_macro_fields() {
         pvar_names: HashMap::new(),
     };
     let compiled = CompiledMacro {
+        written_by: None,
         name: Rc::from("m"),
         rules: vec![
             rule(
@@ -163,6 +164,7 @@ fn a_macros_relinks_die_with_the_macro() {
     let h = &mut *heap;
     let compiled = || {
         Rc::new(CompiledMacro {
+            written_by: None,
             name: Rc::from("m"),
             rules: vec![],
             max_pvars: 0,
@@ -232,6 +234,7 @@ fn a_macros_relinks_cross_a_context_and_a_collection() {
 
     let compiled = |name: &str| {
         Rc::new(CompiledMacro {
+            written_by: None,
             name: Rc::from(name),
             rules: vec![],
             max_pvars: 0,
@@ -344,6 +347,7 @@ fn a_foreign_expansion_environment_dies_with_its_macro() {
     let foreign = env_holding(&shared, held);
     let weak = Rc::downgrade(&foreign);
     let compiled = CompiledMacro {
+        written_by: None,
         name: Rc::from("m"),
         rules: vec![],
         max_pvars: 0,
@@ -2021,6 +2025,7 @@ fn a_macros_template_scopes_live_with_it() {
         Template::Symbol(Identifier::with_scopes("free", ScopeSet::singleton(symbol))),
     ]);
     let compiled = CompiledMacro {
+        written_by: None,
         name: Rc::from("m"),
         rules: vec![CompiledRule {
             pattern: Pattern::Wildcard,
@@ -2070,6 +2075,7 @@ fn a_macros_template_scopes_live_with_it() {
     );
 
     let bare = CompiledMacro {
+        written_by: None,
         name: Rc::from("bare"),
         rules: vec![],
         max_pvars: 0,

@@ -4366,6 +4366,7 @@ mod tests {
     #[test]
     fn a_spelling_is_taken_by_the_macros_own_names_and_by_the_expansions() {
         let compiled = patina_core::CompiledMacro {
+            written_by: None,
             name: Rc::from("m"),
             rules: Vec::new(),
             max_pvars: 0,

@@ -173,6 +173,7 @@
 ;; chez: ERR
 ;; chibi: ERR
 ;; patina: ERR
+;; walk: ERR
 ;; tree-walker: keyword
 ;; gauche: ERR
 (define-syntax def
@@ -886,6 +887,7 @@
 ;; chibi: (((a 1) (a 2)) ((b 3) (b 4)))
 ;; gauche: (((a 1) (a 2)) ((b 3) (b 4)))
 ;; patina: (((a 1) (a 2)) ((b 3) (b 4)))
+;; walk: (((a 1) (a 2)) ((b 3) (b 4)))
 ; Decision 5 of the plan, which is open: this is the draft's way (Fascicle 4.3). SRFI 149 asks for the other.
 (define-syntax m (syntax-rules () ((_ (x y ...) ...) '(((x y) ...) ...))))
 (write (m (a 1 2) (b 3 4)))
@@ -898,6 +900,7 @@
 ;;; an ellipsis after the keyword of a rule
 ;; want: 2
 ;; patina: ERR
+;; walk: ERR
 ;; chibi: ERR
 ;; gauche: ERR
 ; The keyword takes no part in the matching, so R7RS gives this no meaning. The
@@ -999,6 +1002,7 @@
 ;; chibi: ERR
 ;; gauche: ERR
 ;; patina: ERR
+;; walk: ERR
 ; A library is one body.
 (define-library (a) (export f) (import (scheme base)) (begin (define (f) (k 7)) (define-syntax k (syntax-rules () ((_ x) x)))))
 (import (a))
@@ -1015,6 +1019,7 @@
 ;; want: 2
 ;; chez: ERR
 ;; patina: 1
+;; walk: 1
 ;; chibi: 1
 ;; gauche: 1
 ; What waits is expanded when the whole library is known.
@@ -1034,6 +1039,7 @@
 ;; want: (mine 1)
 ;; chez: ERR
 ;; patina: 1
+;; walk: 1
 ;; chibi: 1
 ;; gauche: 1
 ; Chez refuses a definition of an imported name.

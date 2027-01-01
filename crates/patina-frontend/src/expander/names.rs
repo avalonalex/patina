@@ -49,6 +49,7 @@ pub(super) enum Meant<'gc> {
 /// What `free-identifier=?` compares: where the binding of a name is.
 #[derive(PartialEq, Eq)]
 enum Binding<'gc> {
+    /// What a binder was filed for, or a keyword.
     Filed(Value<'gc>),
     /// Of the namespace that is being expanded, and defined by this form.
     Declared(&'gc str),
@@ -158,7 +159,9 @@ impl<'a, 'gc> Names<'a, 'gc> {
     /// File a definition of `id`, which a macro introduced at top level, as a
     /// variable or as the keyword that `object` is.
     pub(super) fn introduce(&self, cx: &Cx<'gc>, id: &Syntax<'gc>, object: Option<Value<'gc>>) {
-        let mut definition = cx.alloc_pair(self.home, cx.alloc_syntax(id));
+        // Its own home would keep the namespace of the library that wrote it.
+        let named = cx.alloc_syntax(&id.at_home(Home::Namespace(self.home)));
+        let mut definition = cx.alloc_pair(self.home, named);
         if let Filed::Over(older) = cx.file_binder(id, true, definition)
             && older.is_pair()
         {
@@ -187,6 +190,13 @@ impl<'a, 'gc> Names<'a, 'gc> {
             return Binding::Declared(name);
         }
         let env = self.namespace(cx, home);
+        // A keyword is the same one wherever it is: a host can give it a
+        // second name.
+        if let Some(value) = cx.lookup(&env, name)
+            && (cx.is_macro(value) || cx.get_core_syntax(value).is_some())
+        {
+            return Binding::Filed(value);
+        }
         let location = cx.binding_location(NamespaceView::of(&env), name);
         location.map_or(Binding::None(name), Binding::At)
     }
@@ -241,13 +251,21 @@ impl<'a, 'gc> Names<'a, 'gc> {
                 Home::Namespace(home) if home == self.home => return Ok(by_name()),
                 Home::Namespace(home) => self.link(home, id.datum(), || {
                     let env = self.namespace(cx, home);
+                    // What a library does not bind stays unbound. But one that
+                    // the program around a host's namespace does not bind can
+                    // be defined later, and is found by its name then.
+                    if env.root_id() == self.env.root_id()
+                        && cx.binding_location(NamespaceView::of(&env), name).is_none()
+                    {
+                        return None;
+                    }
                     Desugarer::library_link(name, &env, cx).map(|(link, _)| link)
                 }),
                 _ => Some(cx.literals.add_link(cx.unbound_link())),
             },
         };
-        // A frame's own variable is the one thing that no link names. Only a
-        // host's environment can be a frame here, and there the name serves.
+        // Nor does a link name a frame's own variable. Only a host's
+        // environment can be a frame here, and there the name serves.
         if link.is_none() {
             return Ok(by_name());
         }

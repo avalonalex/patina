@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use patina_core::source_document::ExpansionChain;
 use patina_core::walk::{MAX_FORM_DEPTH, OpenNodes, ensure_sufficient_stack_if};
 use patina_core::{
     CompiledMacro, CompiledRule, CoreForm, Cx, Home, LiteralId, PVRef, Pattern, Scope, ScopeSet,
@@ -59,6 +60,8 @@ pub struct Rules<'gc> {
     pub ellipsis: Option<Syntax<'gc>>,
     pub literals: Vec<Syntax<'gc>>,
     pub rules: Vec<(Syntax<'gc>, Syntax<'gc>)>,
+    /// The macros that made them, if they are in no program's own text.
+    pub written_by: Option<ExpansionChain>,
 }
 
 /// Compile `rules` as the macro `name`: its object.
@@ -84,6 +87,7 @@ pub fn compile<'gc>(
         .collect::<Result<Vec<_>>>()?;
     let body = CompiledMacro {
         name: name.into(),
+        written_by: rules.written_by.clone(),
         max_pvars: compiled
             .iter()
             .map(|rule| rule.num_pvars)
@@ -193,10 +197,12 @@ impl<'gc> Compiler<'_, 'gc> {
         done
     }
 
-    fn spine(&self, x: &Syntax<'gc>, what: &str) -> Result<(Vec<Syntax<'gc>>, Syntax<'gc>)> {
+    fn spine(&self, x: &Syntax<'gc>) -> Result<(Vec<Syntax<'gc>>, Syntax<'gc>)> {
         self.cx.syntax_spine(x).ok_or_else(|| {
             let x = written(self.cx, x);
-            MacroError::InvalidSyntax(format!("a syntax-rules {what} cannot be circular: {x}"))
+            MacroError::InvalidSyntax(format!(
+                "a syntax-rules pattern or template cannot be a circular list: {x}"
+            ))
         })
     }
 
@@ -211,7 +217,7 @@ impl<'gc> Compiler<'_, 'gc> {
     /// The pattern of a rule. Its first element stands for the macro's name
     /// and matches anything (R7RS 4.3.2), and has to be an identifier (#1627).
     fn rule_pattern(&mut self, x: &Syntax<'gc>) -> Result<Pattern> {
-        let (elements, tail) = self.spine(x, "pattern")?;
+        let (elements, tail) = self.spine(x)?;
         let Some((first, rest)) = elements.split_first() else {
             return invalid("Pattern must be a list starting with macro keyword");
         };
@@ -252,7 +258,7 @@ impl<'gc> Compiler<'_, 'gc> {
             };
         }
         if datum.is_pair() {
-            let (elements, tail) = self.spine(x, "pattern")?;
+            let (elements, tail) = self.spine(x)?;
             let mut patterns = Vec::with_capacity(elements.len());
             self.patterns(&elements, level, &mut patterns)?;
             return self.ended(patterns, &tail, level);
@@ -368,7 +374,7 @@ impl<'gc> Compiler<'_, 'gc> {
             return Ok(Part::Filled(Template::Var(variable)));
         }
         if datum.is_pair() {
-            let (elements, tail) = self.spine(x, "template")?;
+            let (elements, tail) = self.spine(x)?;
             // `(... template)`, whether or not it ends in a list's end, as
             // today's engine reads it.
             if let [first, escaped] = &elements[..]

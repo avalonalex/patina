@@ -320,7 +320,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
     fn step(&self, form: &Form<'gc>, object: Value<'gc>) -> Result<Form<'gc>> {
         let body = self.cx.get_macro(object).expect("a macro has a body");
         match syntax_rules::expand(self.cx, &self.names, object, &body, &form.syntax) {
-            Ok((made, end)) => Ok(form.made_into(made, Rc::clone(&body.name), end)),
+            Ok((made, end)) => Ok(form.made_into(made, &body, end)),
             Err(MacroError::NoMatchingPattern(name)) => invalid(format!(
                 "no `syntax-rules` pattern of `{name}` matches this use"
             )),

@@ -12,7 +12,16 @@ use crate::desugarer::{DesugarError, Result};
 
 impl<'gc> Expander<'_, '_, 'gc> {
     pub(super) fn expression(&mut self, form: &mut Form<'gc>, stand: Stand) -> Result<()> {
-        match self.head(form)? {
+        let written = (stand == Stand::Late).then(|| form.clone());
+        let head = self.head(form)?;
+        // At the use that made it, which is what has to move.
+        if let (Head::Core(CoreForm::Define | CoreForm::DefineSyntax), Some(written)) =
+            (&head, written)
+        {
+            let message = "a macro that makes a definition has to be defined above its use";
+            return invalid(message).map_err(|error| self.blame(error, &written));
+        }
+        match head {
             Head::Datum => self.datum(form),
             Head::Name(meant) => {
                 let reference = self.names.reference(self.cx, &form.syntax, meant)?;
@@ -145,11 +154,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             }
             CoreForm::Define | CoreForm::DefineSyntax => match stand {
                 Stand::Loose => self.scan_whole(form, false)?,
-                Stand::Late => {
-                    return invalid(
-                        "a macro that makes a definition has to be defined above its use",
-                    );
-                }
+                Stand::Late => unreachable!("refused where it was found"),
                 Stand::Operand => {
                     return invalid(format!(
                         "cannot define {} in an expression: a definition belongs at top level or \
@@ -177,11 +182,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             | CoreForm::LetrecSyntax
             | CoreForm::SplicingLetSyntax
             | CoreForm::SplicingLetrecSyntax => {
-                let parts = self.local_keywords(core, form)?;
-                if parts.is_empty() {
-                    self.push_unspecified();
-                    return Ok(());
-                }
+                let parts = self.local_keywords(core, form, false)?;
                 let source = self.location(form);
                 self.local_body(parts, source)?;
             }
