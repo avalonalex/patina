@@ -192,7 +192,7 @@ const SUITE: &[(&str, i64)] = &[
     ("srfi/sorting.scm", 5),
     ("srfi/string-cursors.scm", 15),
     ("stdlib/comparators.scm", 37),
-    ("stdlib/eval.scm", 49),
+    ("stdlib/eval.scm", 50),
     ("stdlib/hash-tables.scm", 7),
     ("stdlib/lazy-evaluation.scm", 33),
     ("stdlib/library-bindings.scm", 21),

@@ -261,6 +261,13 @@ const R5RS_SYNTAX: &[&str] = &[
     "quote",
     "set!",
     "syntax-rules",
+    // R5RS has these as part of the syntax of `cond`, `case` and
+    // `syntax-rules`. Here they are bindings, and `cond` asks for its own
+    // `=>` (#1621). chibi's `(scheme r5rs)` exports the four as well.
+    "else",
+    "=>",
+    "...",
+    "_",
     // R5RS has them as part of `quasiquote`'s syntax. Here each is a
     // binding, which `quasiquote` asks for (#778).
     "unquote",
