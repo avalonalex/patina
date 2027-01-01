@@ -1555,7 +1555,10 @@ Notes on the cells that are not a plain yes:
   matter of depths, so a callback that was over could answer for the one it was
   invoked in. The forms of one library load are inside
   one boundary, the load's, and an earlier form's return is the later one's, as
-  it is in chibi and Gauche for a file that is loaded. No continuation carries a
+  it is in chibi and Gauche for a file that is loaded. An error that leaves a
+  callback leaves its frames, which say where it was raised; where the primitive
+  goes on all the same, or caught a panic, they are dropped with what the callback
+  had put in effect (`PrimitiveCall`, #1607). No continuation carries a
   Rust frame. So the procedures that call back into the program are Scheme
   (#471; `member`, `assoc`, `call-with-port` and the file variants, beside
   `map` and `for-each`) or, on the VM, run the callee as a frame of the
@@ -1621,6 +1624,16 @@ Notes on the cells that are not a plain yes:
   `patina-repl/tests/uncaught_error_unwinds.rs` holds the oracle table. Gauche
   and Chez run the thunks too; chibi runs none, and puts only its parameters
   back. Until then the winds were dropped.
+- **A panic leaves its form in the same way** (#1459). A host can catch the panic
+  of its own primitive and evaluate again, so the machine has to be whole by then.
+  `run_to_empty_stack` is the one place that catches one. It drops what a nested
+  loop, a callback or a load would have put back (the collector's driver, the
+  re-entry boundaries), and `run_top_frame` leaves the extents as for an error and
+  lets the panic go on. Before that the frames stayed, and the next form returned
+  into them. The tree-walker's stacks are Rust locals, which the panic drops, so
+  there the context of each primitive's call notes the open extents as it unwinds
+  (`CallbackContext`'s `Drop`). `patina-tests/tests/host_panics.rs` holds both
+  backends to it.
 
 #### What the reference implementations answer
 

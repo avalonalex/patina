@@ -71,8 +71,8 @@ pub(super) struct Running<'s> {
     fill: TaggedValue,
 }
 
-/// Puts the machine back where a panic unwinds out of the loop, so that a
-/// host that catches it drops a machine whose stack is whole.
+/// Puts the machine back where a panic unwinds out of the loop, so that the
+/// outermost run, which catches it, has a machine whose stack is whole.
 impl Drop for Running<'_> {
     #[inline(always)]
     fn drop(&mut self) {
@@ -725,7 +725,6 @@ fn call_context_primitive(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     /// A panic that unwinds out of the loop leaves the machine as the
     /// instruction found it (`Running`'s `Drop`): both frames of a call made
@@ -769,7 +768,8 @@ mod tests {
         let base = (state.execution)
             .push_frame(top, CallFrame::NO_CLOSURE, 0)
             .unwrap();
-        assert!(catch_unwind(AssertUnwindSafe(|| run_top_frame(&mut state))).is_err());
+        // The outermost run before it drops the frames.
+        assert!(run_to_empty_stack(&mut state).is_err());
 
         let frames: Vec<_> = (state.execution.stack().frames())
             .map(|frame| (frame.desc, frame.pc, frame.num_regs))

@@ -18,6 +18,10 @@
 //!   once the error has been reported ([`crate::exit_status`]).
 //! - An interrupt is an error like any other, except that a second one stops all
 //!   of this, so that a program whose thunks never end can be stopped.
+//! - A panic, a host's primitive's nearly always, ends the form in the same way, and
+//!   goes on to the host once the extents are left (#1459). No handler is offered
+//!   it, and the host gets it whatever errors came before or after. A second panic
+//!   stops all of this: the thunks that are left do not run.
 
 use crate::{Diagnostic, DiagnosticKind, HasDiagnostic};
 use patina_core::error::HasSourceLocation;

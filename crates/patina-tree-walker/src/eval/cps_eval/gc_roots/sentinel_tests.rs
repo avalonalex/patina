@@ -247,6 +247,7 @@ fn every_evaluator_root_is_traced() {
             prompts: 0,
         }]),
         form_abandoned: std::cell::Cell::new(false),
+        panic_noted: std::cell::Cell::new(false),
         loader_registry: Rc::new(RefCell::new(LibraryLoaderRegistry::new())),
         primitive_registry: patina_primitives::PrimitiveRegistry::new(),
         fs: Arc::new(patina_core::NativeFs),

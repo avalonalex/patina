@@ -6,6 +6,7 @@
 
 pub(super) mod gc_roots;
 mod lent;
+mod primitive_call;
 mod running;
 
 #[cfg(feature = "test-support")]
@@ -13,6 +14,7 @@ pub(crate) use gc_roots::collect_with_a_frame_at_an_unmapped_pc;
 use gc_roots::switches;
 pub(crate) use lent::LentDriver;
 pub(super) use lent::lend_for_load;
+pub(super) use primitive_call::PrimitiveCall;
 use running::{Running, Step};
 
 use super::control::{
@@ -55,6 +57,7 @@ use rustc_hash::FxHashMap;
 
 use std::cell::RefCell;
 use std::mem::MaybeUninit;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -476,14 +479,6 @@ impl LoadedUnit {
 }
 
 impl VmState {
-    /// Give the driver back to the carrier, for the backend's teardown: a
-    /// panic a host caught unwound the run past the point that puts it back
-    /// (`run_loop_until`), and a teardown declines while the driver
-    /// is out (#1057). The machine runs nothing afterwards.
-    pub(crate) fn give_back_driver(&mut self) {
-        self.driver = None;
-    }
-
     /// Say that the transfer being made keeps the first `kept` re-entry
     /// boundaries and leaves the rest ([`Self::reentry_kept`]).
     pub(super) fn leave_boundaries(&mut self, kept: usize) {
@@ -2465,19 +2460,33 @@ pub(super) fn poll_in_window(state: &VmState, on: bool) {
 /// Run the frame [`execute`] pushed until the stack is empty, and clear what the
 /// run leaves behind.
 ///
-/// An error that nothing handled abandons the form. The extents it was in are
-/// left as a jump leaves them, by the rules `patina_runtime::abandoned_form`
-/// states for both backends, and the error is answered once they are.
+/// An error that nothing handled abandons the form, and so does a panic, a host's
+/// primitive's say. The extents it was in are left as a jump leaves them, by the
+/// rules `patina_runtime::abandoned_form` states for both backends. Then the error
+/// is answered, or the panic goes on to the host, which may catch it and evaluate
+/// again (#1459).
 fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
     let mut abandoned = None;
+    let mut panicked = None;
     let result = loop {
-        let error = match run_to_empty_stack(state) {
-            Ok(value) => break Ok(value),
-            Err(error) => error,
+        let stopped = match run_to_empty_stack(state) {
+            Ok(Ok(value)) => break Ok(value),
+            Ok(Err(error)) => {
+                // The runner that reports the error must still end the process
+                // if it interrupted an `exit`, which the frames say.
+                if let Some(status) = super::control::exit_in_progress(state) {
+                    patina_runtime::exit_status::note_interrupted_exit(status);
+                }
+                AbandonedForm::record(&mut abandoned, error).stopped()
+            }
+            Err(panic) => {
+                let again = panicked.is_some();
+                panicked.get_or_insert(panic);
+                again
+            }
         };
         abandon_frames(state);
-        let form = AbandonedForm::record(&mut abandoned, error);
-        if form.stopped() || state.execution.winds().is_empty() {
+        if stopped || state.execution.winds().is_empty() {
             break Ok(TaggedValue::UNSPECIFIED);
         }
         state.form_abandoned = true;
@@ -2488,6 +2497,9 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
     state.form_abandoned = false;
     // Empty already, but for the extents of a form that was stopped.
     state.execution.clear();
+    if let Some(panic) = panicked {
+        resume_unwind(panic);
+    }
     match abandoned {
         None => result,
         Some(form) => Err(match form.into_report() {
@@ -2498,8 +2510,12 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
 }
 
 /// One run of [`run_top_frame`]: of the form, or of what is left to run once an
-/// error has abandoned it.
-fn run_to_empty_stack(state: &mut VmState) -> Result<TaggedValue, VmError> {
+/// error or a panic has abandoned it. The outer `Err` is a panic's payload.
+///
+/// This is the one place that catches a panic, so everything inside it may leave
+/// the machine as the panic found it: what a nested loop, a load or a callback
+/// would have put back on its way out goes here with the frames.
+fn run_to_empty_stack(state: &mut VmState) -> std::thread::Result<Result<TaggedValue, VmError>> {
     // The driver entry (#702): the run takes the carrier's driver and may
     // collect, unless a run further out holds it, beneath which it is nested.
     let driver = GcDriver::acquire(&state.heap);
@@ -2509,17 +2525,24 @@ fn run_to_empty_stack(state: &mut VmState) -> Result<TaggedValue, VmError> {
         reason = "[may-collect][machine] the state is in the machine: the frame the caller pushed \
                   is the run's root, and this frame holds nothing"
     )]
-    let result = run_loop_until(
-        state,
-        Depth::BASE,
-        driver.map_or(LoopDriver::Nested, LoopDriver::Entry),
-    );
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        run_loop_until(
+            state,
+            Depth::BASE,
+            driver.map_or(LoopDriver::Nested, LoopDriver::Entry),
+        )
+    }));
+    if result.is_err() {
+        // Back to the carrier.
+        state.driver = None;
+        state.reentry.clear();
+    }
     // Where the outermost loop returns, an interrupt posted during the
     // form's last returns, which pass no poll, stops this form rather than
     // the next one (#700, #701). Its handlers have gone with it.
     let result = match result {
-        Ok(_) if outermost && state.mutator.poll_due() && state.mutator.take_signal() => {
-            Err(VmError::Interrupt)
+        Ok(Ok(_)) if outermost && state.mutator.poll_due() && state.mutator.take_signal() => {
+            Ok(Err(VmError::Interrupt))
         }
         result => result,
     };
@@ -2536,8 +2559,8 @@ fn run_to_empty_stack(state: &mut VmState) -> Result<TaggedValue, VmError> {
     result
 }
 
-/// Drop the frames an error abandoned, with the handlers and prompts in effect
-/// in them, and keep the wind records, whose extents are still to be left.
+/// Drop the frames an error or a panic abandoned, with the handlers and prompts in
+/// effect in them, and keep the wind records, whose extents are still to be left.
 ///
 /// None of the frames can be resumed, and the next `execute` runs "until the
 /// frame stack is empty": left in place, they would be where that next form
@@ -2545,13 +2568,7 @@ fn run_to_empty_stack(state: &mut VmState) -> Result<TaggedValue, VmError> {
 /// re-reporting the old error. They go before the `after` thunks run rather than
 /// under them, so that a thunk finds room on a stack that ran out, and a full
 /// heap has let go of what only the frames held.
-///
-/// If the error interrupted an `exit`, the runner that reports it must still end
-/// the process, so that is noted before the frames that say so are gone.
 fn abandon_frames(state: &mut VmState) {
-    if let Some(status) = super::control::exit_in_progress(state) {
-        patina_runtime::exit_status::note_interrupted_exit(status);
-    }
     state.execution.abandon_frames();
     state.rearm_stack_limit();
 }
@@ -4225,7 +4242,7 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
 fn outside_compiled(state: &mut VmState) -> Step {
     match state.jit.as_mut().and_then(|jit| jit.failure.take()) {
         Some(Ok(error)) => return Err(super::control::eval_to_vm_error(error)),
-        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        Some(Err(panic)) => resume_unwind(panic),
         None => {}
     }
     let frame = state.execution.top_frame().expect("no active frame");

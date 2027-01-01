@@ -1,24 +1,41 @@
 # Patina third-party compatibility (vm backend)
 
-**Measured:** 2026-09-28T05:25:41Z
+**Measured:** 2027-01-01T00:18:13Z
 
-**143 of 161 packages pass.**
+**142 of 161 packages pass.**
 
-Of these passes, **37 ran test suites**, **106 passed smoke checks**, and **0 passed import-only probes**. The harness does not call exported procedures in probe mode.
+Of these passes, **36 ran test suites**, **106 passed smoke checks**, and **0 passed import-only probes**. The harness does not call exported procedures in probe mode.
 
-**143 of 143 in scope** — 18 packages are excluded from the score by `compat/EXCLUSIONS.scm`, each for a reason that is not a measurement of Patina. The raw number above never moves because of that file.
+**142 of 142 in scope** — 19 packages are excluded from the score by `compat/EXCLUSIONS.scm`, each for a reason that is not a measurement of Patina. The raw number above never moves because of that file.
 
 | Status | Packages | In scope |
 |---|---|---|
-| pass | 143 | 143 |
+| pass | 142 | 142 |
 | missing-library | 4 | 0 |
-| parse-error | 1 | 0 |
+| parse-error | 2 | 0 |
 | load-error | 1 | 0 |
 | unbound-identifier | 0 | 0 |
-| wrong-result | 1 | 0 |
+| wrong-result | 2 | 0 |
 | runtime-error | 1 | 0 |
 | timeout | 0 | 0 |
-| out-of-scope | 10 | 0 |
+| out-of-scope | 9 | 0 |
+
+## Wrong results
+
+Failure evidence is retained for excluded packages too; scope only affects the score.
+
+| Package | Mode | Scope | Evidence |
+|---|---|---|---|
+| chibi-math-linalg | test | upstream-test-defect | 1 failure (1.9%).<br>linear algebra: ...x................................................<br>51 out of 52 (98.1%) tests passed.<br>FAIL: (array-append 0 (list (list-&gt;array (make-interval '#(2 2) '#(4 ...<br>expected #&lt;record Array&gt; but got #&lt;record Array&gt;<br>(array-append 0 (list (list-&gt;array (make-interval '#(2 2) '#(4 4)) '(4 7 2 6)) (identity-array 2))) |
+| chibi-voting | test | upstream-test-defect | 1 failure (14.3%).<br>(chibi voting): ..x....<br>6 out of 7 (85.7%) tests passed.<br>FAIL: (instant-runoff-rank votes)<br>expected (A C D B) but got (A B D C) |
+
+## Runtime errors
+
+Failure evidence is retained for excluded packages too; scope only affects the score.
+
+| Package | Mode | Scope | Evidence |
+|---|---|---|---|
+| srfi-197 | test | upstream-test-defect | No such file or directory (os error 2)<br>path: ./test.scm<br>exit status: 1 |
 
 ## Excluded from the score
 
@@ -33,7 +50,7 @@ These packages still run on every pass — exclusion decides whether a result co
 | chibi-net-smtp | out-of-scope | needs (chibi net), which is C-backed upstream |
 | chibi-snow-commands | missing-library | needs (chibi net http), C-backed upstream like the rest of (chibi net); (srfi 18) threads is wanted behind it |
 | chibi-ssl | out-of-scope | chibi/ssl.sld:14 (include-shared "ssl") — bindings to OpenSSL |
-| chibi-xgboost | out-of-scope | chibi/xgboost.sld:5 (include-shared "xgboost/xgboost") — bindings to libxgboost, reported directly since #383 bundled the (srfi 160 base) that used to shadow it |
+| chibi-xgboost | parse-error | chibi/xgboost.sld:5 (include-shared "xgboost/xgboost") — bindings to libxgboost; the parse error before it is the uniform vector literal #f32(…) at chibi/xgboost-test.sld:14, which SRFI 160 leaves to the implementation and Patina does not read |
 | chibi-xlib | out-of-scope | chibi/xlib.sld:45 (include-shared "xlib") — bindings to Xlib |
 | independentresearch-xattr | out-of-scope | independentresearch/xattr.sld:9 (include-shared "xattr") — POSIX extended attributes |
 | postgresql | out-of-scope | imports (foreign c); reported directly since compat/patches/chibi-bytevector.patch removed the (chibi bytevector) typo that used to stop it first |
@@ -54,11 +71,12 @@ These packages still run on every pass — exclusion decides whether a result co
 | edn | parse-error | (chibi parse) parse.sld:66 — the fallback grammar-bind generates a pattern with `ch` twice; duplicate pattern variables are an error (R7RS 4.3.2) and Gauche fails edn end-to-end as we do |
 | srfi-179 | load-error | srfi/179/transforms.scm:34 builds u1-storage-class from u1vector-ref and friends, which nothing defines: they are a chibi C extension (lib/srfi/160/uvprims.c), not part of SRFI 160, whose own reference implementation starts at u8 |
 
-### Upstream test defect (3)
+### Upstream test defect (4)
 
 | Package | Status | Why |
 |---|---|---|
 | chibi-assert | missing-library | (chibi assert) itself loads and runs on Patina — its cond-expand else branch is portable — but chibi/assert-test.sld:2 imports (chibi), chibi's implementation core, for protect and exception-irritants. Not patched, measured 2026-09-19: with those rewritten to guard and error-object-irritants it is 3 of 4, and the fourth cannot pass off chibi — the portable branch reports the datum inside 'three as a free variable and raises unbound variable, on Gauche exactly as on Patina |
+| chibi-math-linalg | wrong-result | chibi/math/linalg-test.sld:25 joins arrays over [2, 4) × [2, 4) and [0, 2) × [0, 2) along axis 0, which is an error in SRFI 231, whose array-append takes domains that differ at most in the joined axis; the test expects chibi's answer, with both axes moved to 0 |
 | chibi-voting | wrong-result | instant-runoff-rank's expectation depends on hash-table iteration order, which no standard specifies; chibi, Gauche and Patina each produce a different ranking and Gauche fails the suite as we do |
 | srfi-197 | runtime-error | its test program (include "./test.scm")s a file the package does not ship |
 
@@ -85,7 +103,7 @@ These packages still run on every pass — exclusion decides whether a result co
 | chibi-iset | test | pass | in scope |
 | chibi-locale | test | pass | in scope |
 | chibi-match | test | pass | in scope |
-| chibi-math-linalg | test | pass | in scope |
+| chibi-math-linalg | test | wrong-result | upstream-test-defect |
 | chibi-math-prime | test | pass | in scope |
 | chibi-math-stats | test | pass | in scope |
 | chibi-mecab | test | out-of-scope | ffi |
@@ -107,7 +125,7 @@ These packages still run on every pass — exclusion decides whether a result co
 | chibi-term-edit-line | smoke | pass | in scope |
 | chibi-uri | test | pass | in scope |
 | chibi-voting | test | wrong-result | upstream-test-defect |
-| chibi-xgboost | test | out-of-scope | ffi |
+| chibi-xgboost | test | parse-error | ffi |
 | chibi-xlib | probe | out-of-scope | ffi |
 | chrisoei-cint | test | pass | in scope |
 | chrisoei-test | smoke | pass | in scope |

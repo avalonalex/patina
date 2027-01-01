@@ -1379,6 +1379,10 @@ impl<B: Backend + HostPrimitives> Interpreter<B> {
     /// that needs to call a procedure is resumable
     /// ([`Interpreter::register_resumable`]).
     ///
+    /// An error it answers is raised in the program. A panic is not: it ends the
+    /// evaluation and comes out of it, once the program's `dynamic-wind`s have run
+    /// their `after` thunks. A host that catches it can go on with the interpreter.
+    ///
     /// Refused for a library of the bundled namespaces (`scheme`, `srfi`,
     /// `patina`), for one loaded otherwise or that a search path finds, and
     /// for a name `lib` already exports. A primitive's name is kept for the

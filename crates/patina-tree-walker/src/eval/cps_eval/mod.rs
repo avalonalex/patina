@@ -80,6 +80,7 @@ use patina_core::TaggedValue;
 use patina_core::cps_expr::CpsExpr;
 use patina_core::{AssertNoGcCount, AtCall, GcController, GcDriver, NoGcScope};
 use patina_runtime::HasDiagnostic;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 use tracing::debug;
 
@@ -465,21 +466,38 @@ impl<'a> CpsEvaluator<'a> {
     /// trampoline before anything after `eval_step` ran, this return
     /// included. Released here, outside the loop, rather than by a guard
     /// over it, which measured more cycles on the tree-walker's workloads;
-    /// so a panic unwinding through the loop skips it, and the pool goes at
-    /// the next retirement, collection or run's return instead.
+    /// so a panic unwinding out of a nested run skips it, and the pool goes
+    /// where the outermost one ends.
+    ///
+    /// The outermost run catches a panic, leaves the extents it was in as an
+    /// error's are left, and lets it go on (#1459).
     fn run_trampoline(
         &self,
         initial: StepResult,
         expr: Option<&CpsExpr>,
         trampoline: types::TrampolineGuard,
     ) -> Result<TaggedValue, EvalError> {
+        let evaluator = self.evaluator;
+        let outermost = trampoline.is_outermost();
         // A run is a Rust call inside the step that asked for it, so runs nest
         // on the native stack (#1520).
-        let result = patina_core::walk::ensure_sufficient_stack(|| {
-            self.run_steps(initial, expr, trampoline)
-        });
-        self.evaluator.release_retired_pool();
-        result
+        let run = || {
+            patina_core::walk::ensure_sufficient_stack(|| self.run_steps(initial, expr, trampoline))
+        };
+        if !outermost {
+            let result = run();
+            evaluator.release_retired_pool();
+            return result;
+        }
+        evaluator.form_abandoned.set(false);
+        evaluator.panic_noted.set(false);
+        evaluator.abandoned_winds.borrow_mut().clear();
+        let result = catch_unwind(AssertUnwindSafe(run));
+        if result.is_err() {
+            self.leave_after_a_panic();
+        }
+        evaluator.release_retired_pool();
+        result.unwrap_or_else(|panic| resume_unwind(panic))
     }
 
     /// [`Self::run_trampoline`]'s loop.
@@ -504,10 +522,6 @@ impl<'a> CpsEvaluator<'a> {
         // The error that has abandoned the form, while the extents it was in
         // are left (`Self::leave_abandoned`).
         let mut abandoned = None;
-        if trampoline.is_outermost() {
-            self.evaluator.form_abandoned.set(false);
-            self.evaluator.abandoned_winds.borrow_mut().clear();
-        }
 
         loop {
             // GC safe point: all live state is in `current_step` and `expr`,

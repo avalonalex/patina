@@ -290,11 +290,7 @@ fn run_package(
         }
     };
 
-    if let Status::WrongResult(lines) | Status::RuntimeError(lines) = &mut status {
-        for line in lines {
-            *line = line.replace(scratch.to_string_lossy().as_ref(), "<scratch>");
-        }
-    }
+    forget_the_machine(&mut status, &scratch, &package.root);
 
     PackageResult {
         slug: package.slug.clone(),
@@ -627,6 +623,23 @@ fn self_check_package(config: &RunConfig) -> Package {
         test_script: None,
         smoke: None,
         off_path_libraries: Vec::new(),
+    }
+}
+
+/// Take the folders of this machine out of what a run said: the report is checked in.
+fn forget_the_machine(status: &mut Status, scratch: &Path, package_root: &Path) {
+    let (Status::ParseError(lines)
+    | Status::LoadError(lines)
+    | Status::WrongResult(lines)
+    | Status::RuntimeError(lines)) = status
+    else {
+        return;
+    };
+    let corpus = package_root.parent().unwrap_or(package_root);
+    for line in lines {
+        for (folder, name) in [(scratch, "<scratch>"), (corpus, "<corpus>")] {
+            *line = line.replace(folder.to_string_lossy().as_ref(), name);
+        }
     }
 }
 
@@ -1252,6 +1265,23 @@ mod tests {
             exit_status: None,
             exit_ok,
             timed_out: false,
+        }
+    }
+
+    #[test]
+    fn a_report_names_no_folder_of_the_machine() {
+        let said = |folder: &str| vec![format!("bad token\n  at {folder}/p/a.sld:1:2")];
+        let (scratch, corpus) = ("/tmp/run-1", "/home/me/compat/vendor");
+        for (folder, name) in [(scratch, "<scratch>"), (corpus, "<corpus>")] {
+            for kind in [Status::ParseError, Status::LoadError, Status::RuntimeError] {
+                let mut status = kind(said(folder));
+                forget_the_machine(
+                    &mut status,
+                    scratch.as_ref(),
+                    format!("{corpus}/p").as_ref(),
+                );
+                assert_eq!(status, kind(said(name)));
+            }
         }
     }
 

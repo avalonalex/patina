@@ -116,6 +116,25 @@ impl<'a> CallbackContext<'_, 'a, '_> {
     }
 }
 
+/// A step makes a context for whatever it runs that is not its own: a primitive,
+/// an expansion, a load. So a panic of a host's primitive unwinds through one, the
+/// innermost first, and here the extents open at the call are noted for the
+/// outermost run to leave ([`CpsEvaluator::leave_after_a_panic`], #1459). They are
+/// the step's Rust locals, which the panic drops.
+///
+/// A context that no panic drops says that the one noted went no further: a
+/// primitive caught it.
+impl Drop for CallbackContext<'_, '_, '_> {
+    fn drop(&mut self) {
+        let evaluator = self.cps.evaluator;
+        let panicking = std::thread::panicking();
+        if panicking && !evaluator.panic_noted.get() {
+            (evaluator.abandoned_winds).replace(self.dynamic_winds.to_vec());
+        }
+        evaluator.panic_noted.set(panicking);
+    }
+}
+
 /// A catchable error leaving the nested run was offered to every handler the
 /// run inherited — the calling step's own — and declined by all of them.
 /// Marking it is what stops the call site from routing it through the same
