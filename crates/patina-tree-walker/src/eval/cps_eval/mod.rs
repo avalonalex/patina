@@ -485,6 +485,9 @@ impl<'a> CpsEvaluator<'a> {
             patina_core::walk::ensure_sufficient_stack(|| self.run_steps(initial, expr, trampoline))
         };
         if !outermost {
+            // The primitive may have kept to itself how an earlier callback ended.
+            types::take_unhandled_in_callback();
+            evaluator.panic_noted.set(false);
             let result = run();
             evaluator.release_retired_pool();
             return result;

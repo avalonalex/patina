@@ -48,10 +48,9 @@ fn panics_on_the_answer<'gc>(
 }
 
 /// `(ends f)` calls `f` from Rust, and says how the call ended: 0 for a value, 1 for
-/// an error and 2 for a panic, which it keeps to itself. `(ends f #f)` lets a panic
-/// go on, and panics itself for an error. `(ends f #t)` raises an error of its own
-/// for either. `(ends f 'and g)` calls `g` after `f`, whose ending it keeps, and says
-/// how `g`'s call ended.
+/// an error and 2 for a panic, which it keeps to itself. `(ends f #f)` panics for
+/// either, and `(ends f #t)` raises an error of its own. With a third argument `g` it
+/// keeps to itself how `f` ended, and does all this for `g`.
 fn ends<'gc>(
     cx: &mut Cx<'gc>,
     context: &dyn ApplyContext,
@@ -63,13 +62,13 @@ fn ends<'gc>(
         Ok(Err(_)) => Ok(1),
         Err(_) => Ok(2),
     };
-    let ended = ending(args[0])?;
+    let mut ended = ending(args[0])?;
     if let Some(&next) = args.get(2) {
-        return Ok(Step::Done(Value::fixnum(ending(next)?)));
+        ended = ending(next)?;
     }
     match args.get(1) {
         Some(&Value::FALSE) if ended > 0 => panic!("a host's own"),
-        Some(_) if ended > 0 => Err(EvalError::TypeError("the host's".into())),
+        Some(&Value::TRUE) if ended > 0 => Err(EvalError::TypeError("the host's".into())),
         _ => Ok(Step::Done(Value::fixnum(ended))),
     }
 }
@@ -314,6 +313,40 @@ fn its_extents_are_left_as_an_errors_are() {
                 PANIC,
             ),
             ("(noted)", "(inner outer)"),
+        ],
+        // Also where the primitive panics at the error, as `unwrap` does.
+        &[
+            (
+                "(extent 'outer (lambda ()
+                   (list (ends (lambda ()
+                                 (parameterize ((p 'inner))
+                                   (extent 'inner (lambda () (list (raise 'x))))))
+                               #f))))",
+                PANIC,
+            ),
+            ("(noted)", "(inner outer)"),
+            ("(p)", "outer"),
+        ],
+        // Of two such calls, the one that it lets go: the first was kept.
+        &[
+            (
+                "(define (second first then)
+                   (extent 'outer (lambda ()
+                     (list (ends (lambda () (extent 'first first)) #f
+                                 (lambda () (extent 'second then)))))))",
+                "#<unspecified>",
+            ),
+            ("(define (fails) (list (raise 'x)))", "#<unspecified>"),
+            ("(second panics panics)", PANIC),
+            ("(noted)", "(second outer)"),
+            ("(second fails panics)", PANIC),
+            ("(noted)", "(second outer)"),
+            ("(second panics fails)", PANIC),
+            ("(noted)", "(second outer)"),
+            ("(second fails fails)", PANIC),
+            ("(noted)", "(second outer)"),
+            ("(second panics list)", "(0)"),
+            ("(noted)", "(second outer)"),
         ],
         // An extent that is being entered is not one that is open.
         &[

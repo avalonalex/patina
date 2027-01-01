@@ -122,13 +122,16 @@ impl<'a> CallbackContext<'_, 'a, '_> {
 /// outermost run to leave ([`CpsEvaluator::leave_after_a_panic`], #1459). They are
 /// the step's Rust locals, which the panic drops.
 ///
+/// A primitive that panics at its callback's error leaves those that are noted, where
+/// the error was raised, which the callback's run has not left.
+///
 /// A context that no panic drops says that the one noted went no further: a
 /// primitive caught it.
 impl Drop for CallbackContext<'_, '_, '_> {
     fn drop(&mut self) {
         let evaluator = self.cps.evaluator;
         let panicking = std::thread::panicking();
-        if panicking && !evaluator.panic_noted.get() {
+        if panicking && !evaluator.panic_noted.get() && !super::types::unhandled_in_callback() {
             (evaluator.abandoned_winds).replace(self.dynamic_winds.to_vec());
         }
         evaluator.panic_noted.set(panicking);
