@@ -4029,8 +4029,10 @@ impl<'a> Desugarer<'a> {
             if second == Value::NULL || second.is_pair() {
                 // It's a list (literals list) — no custom ellipsis
                 (None, 1)
-            } else if let Some((name, _)) = self.identifier_of(second, cx) {
-                (Some(name), 2)
+            } else if let Some(key) = IdentifierKey::from_cx(second, cx) {
+                // One identifier, and no spelling: a pattern variable spelled
+                // like it can come from another expansion (#1623).
+                (Some(key), 2)
             } else {
                 return Err(DesugarError::InvalidSyntax(
                     "syntax-rules: expected literals list or ellipsis identifier".to_string(),
@@ -4052,8 +4054,13 @@ impl<'a> Desugarer<'a> {
 
         let macro_name = name.clone();
         let expansion_env = self.expansion_env(env, cx);
-        let mut compiler =
-            Compiler::with_env_and_scopes(literals, custom_ellipsis, expansion_env, scopes.clone());
+        let names = self.form_relinks(cx);
+        let site = patina_macros::Site {
+            env: &expansion_env,
+            scopes,
+            ..self.site(&expansion_env, &names)
+        };
+        let mut compiler = Compiler::at_site(literals, custom_ellipsis, site);
         let compiled = compiler.compile_macro(cx, name, rules);
         let (mut compiled, literals) = compiled.map_err(|e| match e {
             // A pattern or template nested past the limit code is held to

@@ -3,13 +3,13 @@
 //! This module contains utility functions used throughout pattern and template
 //! compilation, including symbol extraction, literal checking, and list traversal.
 
-use super::super::IdentifierKey;
-use super::Compiler;
+use super::super::{IdentifierKey, Site};
+use super::{Compiler, Ellipsis};
 use crate::error::MacroError;
-use patina_core::{Cx, SpineEnd, Value};
+use patina_core::{CoreForm, Cx, SpineEnd, Value};
 use patina_runtime::PVRef;
 
-impl<'gc> Compiler<'gc> {
+impl<'gc> Compiler<'_, 'gc> {
     /// Add a pattern variable and assign it a PVREF
     ///
     /// # Arguments
@@ -59,108 +59,55 @@ impl<'gc> Compiler<'gc> {
         self.literal_keys.contains(key)
     }
 
-    /// Whether the default `...` names something other than the ellipsis here.
+    /// Whether `form` is an identifier that is bound to `keyword`, `...` or
+    /// `_`, where the macro is defined.
     ///
-    /// R7RS 4.3.2 identifies the default ellipsis by its **binding**, so in a
-    /// scope that binds `...` — `(let ((... 'dots)) …)` — a `syntax-rules`
-    /// written there has no ellipsis and `(_ a b ...)` is a three-variable
-    /// pattern. chibi, Larceny, Kawa and Sagittarius agree.
+    /// R7RS 4.3.2 identifies both by their **binding**. So in a scope that
+    /// binds `...`, as `(let ((... 'dots)) …)`, or in a library that does not
+    /// import it, `(_ a b ...)` is a three-variable pattern; and under another
+    /// name, `(rename (scheme base) (... ___))`, it is an ellipsis still
+    /// (#1623; Chez and chibi agree).
     ///
-    /// The question is asked per token, not per macro, and that is the whole
-    /// difficulty. A macro defined where `...` *is* the ellipsis can generate
-    /// one used where it is not — `(... ...)` escapes an ellipsis into a
-    /// generated `syntax-rules` — and that token must keep working. So the
-    /// scopes consulted are the token's own where it has any, which is the
-    /// case for an identifier an outer expansion introduced, and this macro's
-    /// definition scopes otherwise, which is the case for a `...` written in
-    /// source and for one substituted through a pattern variable (those
-    /// arrive bare). Deciding once for a whole macro was #111 and lost the
-    /// introduced ellipsis; deciding from the enclosing bindings' scope sets
-    /// was #114 and could not tell a token's own scopes from unioned ones.
-    ///
-    /// A declared ellipsis (SRFI 46) is exempt: it is a declaration, not a
-    /// reference, so no binding is consulted.
-    fn default_ellipsis_is_bound_away(&self, cx: &Cx<'gc>, form: Value<'gc>) -> bool {
-        if self.ellipsis_is_custom {
-            return false;
-        }
-        // Without an environment there is no binding to consult, so the
-        // spelling keeps its default meaning. Only `Compiler::new` builds a
-        // compiler that way and only tests call it; every path that compiles a
-        // real macro carries the definition environment. If that stops being
-        // true this is a silent divergence, not an error, which is why it is
-        // spelled out rather than left to read as a deliberate exemption.
-        let Some(env) = self.env.as_ref() else {
+    /// The question is asked per token, not per macro. A macro defined where
+    /// `...` *is* the ellipsis can generate one used where it is not:
+    /// `(... ...)` escapes an ellipsis into a generated `syntax-rules`, and
+    /// that token must keep working. Deciding once for a whole macro was #111
+    /// and lost the introduced ellipsis; deciding from the enclosing bindings'
+    /// scope sets was #114 and could not tell a token's own scopes from
+    /// unioned ones.
+    pub(super) fn is_keyword(&self, cx: &Cx<'gc>, form: Value<'gc>, keyword: CoreForm) -> bool {
+        let Some(name) = cx.get_symbol_or_identifier_name(form) else {
             return false;
         };
-        // Resolve the scopes before touching the environment: `get_with_scopes`
-        // borrows the heap itself when macro debugging is on.
-        let scopes = {
-            match cx
-                .get_identifier_data_any(form)
-                .filter(|_| !cx.is_source_identifier(form))
-            {
-                // An identifier: introduced by an expansion, and its own scopes
-                // are the context it came from — empty meaning top level, where
-                // `...` is the ellipsis. `get_identifier_data_any` answers None
-                // for a plain symbol; written source identifiers take that
-                // same branch, regardless of whether spans were requested.
-                Some((_, token_scopes)) => token_scopes,
-                None => self.definition_scopes.clone(),
-            }
+        let Some(env) = self.env.as_ref().filter(|_| !self.keywords_by_name) else {
+            return name == keyword.name();
         };
-        // Since the family-36 fix, `get_with_scopes` also answers `None` when
-        // the only by-name binding of `...` is a scoped definition these
-        // scopes reject (a macro expansion's own top-level `(define ... v)`)
-        // — the ellipsis then *stays* the ellipsis where it was previously
-        // treated as bound away. That is the hygienic reading (a rejected
-        // binding is not visible to these scopes), and no program in the
-        // suites reaches it; noted so the next audit of this caller does not
-        // rediscover the dependency.
-        let (Some(tv), _) = cx.resolve_with_scopes(env, super::super::utils::ELLIPSIS, &scopes)
-        else {
-            return false;
+        let site = Site {
+            env,
+            scopes: &self.definition_scopes,
+            relinked: self.relinked,
         };
-        // The binding is compared by identity with the one
-        // `CoreForm::Ellipsis` marker (#704).
-        cx.interned_core_syntax(patina_core::CoreForm::Ellipsis)
-            .is_none_or(|marker| marker.tagged() != tv.tagged())
+        site.value_of(form, name, cx)
+            .is_some_and(|value| cx.get_core_syntax(value) == Some(keyword))
     }
 
-    /// Check if a form is the ellipsis symbol
+    /// Whether `form` is an ellipsis in this macro.
     ///
-    /// Recognizes both plain Symbol and Identifier (with marks/scopes)
-    /// to support nested macro definitions where ellipsis may be wrapped.
-    ///
-    /// R7RS 4.3.2: "Literals have priority over ellipsis."
-    /// If the ellipsis symbol is also in the literals list, return false.
+    /// R7RS 4.3.2: "Literals have priority over ellipsis." So one that is also
+    /// in the literals list is not.
     pub(super) fn is_ellipsis(&self, cx: &Cx<'gc>, form: Value<'gc>) -> bool {
-        match &self.ellipsis {
-            None => false, // Ellipsis disabled
-            Some(ellipsis_sym) => {
-                let is_ellipsis_match = if let Some(s) = cx.get_symbol_name(form) {
-                    s == ellipsis_sym.as_ref()
-                } else if let Some((name, _)) = cx.get_identifier_data_any(form) {
-                    &name == ellipsis_sym
-                } else {
-                    false
-                };
-                // Literals have priority over ellipsis (SRFI-46, R7RS 4.3.2).
-                // Only reached for a token actually spelled like the ellipsis,
-                // so the extra identity read is rare.
-                if is_ellipsis_match
-                    && self
-                        .identifier_key(cx, form)
-                        .is_some_and(|key| self.is_literal_key(&key))
-                {
-                    return false;
-                }
-                if is_ellipsis_match && self.default_ellipsis_is_bound_away(cx, form) {
-                    return false;
-                }
-                is_ellipsis_match
+        let found = match &self.ellipsis {
+            Ellipsis::Escaped => false,
+            Ellipsis::Keyword => self.is_keyword(cx, form, CoreForm::Ellipsis),
+            Ellipsis::Declared(declared) => {
+                cx.get_symbol_or_identifier_name(form) == Some(&*declared.name)
+                    && self.identifier_key(cx, form).as_ref() == Some(declared)
             }
-        }
+        };
+        found
+            && !self
+                .identifier_key(cx, form)
+                .is_some_and(|key| self.is_literal_key(&key))
     }
 
     /// Check if a form is a SUBSTITUTED identifier from outer macro expansion.

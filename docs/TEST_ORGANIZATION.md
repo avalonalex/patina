@@ -3264,7 +3264,7 @@ only form of the next, ended the process in a version that grew it at
 expressions only.
 
 **A name that a library's macro writes (#1598, #1604).**
-`expansion/names-of-another-library.scm` is new, with twenty-one rows: a name that
+`expansion/names-of-another-library.scm` was new, with twenty-one rows: a name that
 the library does not bind, which is unbound whatever the program has under it,
 and a macro that a library's macro made, which keeps the library's names past
 the program's own definitions. Thirteen failed before, the others are controls.

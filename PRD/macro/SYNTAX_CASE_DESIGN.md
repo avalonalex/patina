@@ -1161,8 +1161,6 @@ this plan had listed without one:
 | A step of a macro costs the same at every depth | [#667] | `cond` with 3,000 clauses takes 3 to 13 s, by what its tests are, 1,000 nested `let` 2 s, 2,000 of them 7 s. chibi takes at most 0.4 s. In October it was 42 s for the `cond`. A step of a long `cond` still copies the list of the clauses that are left, so both points of the issue are measured | partly, and in the new one again |
 | An import in the middle of a form stops the expander, and the load can collect | [#826] | 290 MiB for one library then. The VM's side needs the stop. The tree-walker's window stays, as the issue allows | no |
 | A name is resolved once, and a local variable has an identity in place of a name | [#1622], [#1624], [#1625] | a program reads `t__#0`. A procedure gets a macro object as a value. The backends differ on a name that is read before its definition | [#1625] perhaps. [#1624] is known and pinned by a test, since checking each read of a global would cost time in the VM's hottest instruction. R7RS allows both answers |
-| A literal means its binding, `else` and `=>` too, and two globals are never one because they hold one value | [#1621] | [decision 4](#decisions-for-the-owner), and a library that does not import `else` | yes |
-| `_` and `...` are keywords only where they are bound to them, and a chosen ellipsis is one identifier and not a spelling | [#1623] | a library that does not import them, a variable `_`, a macro that writes a macro | yes |
 | Two definitions of one name in a body are refused | [#1629] | [decision 7](#decisions-for-the-owner) | yes |
 
 Not in the table, because programs cannot see them: an identifier with a *home*
@@ -1193,7 +1191,8 @@ the same as over a flat one. The expander's walk comes after that.
 [#1515] and [#1389], the words of a quasiquote's template [#778], `syntax-rules`
 without rules [#1286], most of the engine's repairs [#1388], where a definition
 may stand, [#855] and [#885], and a name that a library's macro writes and its
-library does not bind, [#1598]. Their tests hold for the new expander too.
+library does not bind, [#1598]. Since 2027-01-01 what a literal means, [#1621], and
+`...` and `_`, [#1623]. Their tests hold for the new expander too.
 
 ### Other tracks and risks
 
@@ -1422,7 +1421,7 @@ error. All of the following comes with stage 1 at the latest, but for the last
 three rows: two come with the engine's repairs, and syntax errors with stage 3.
 What is cheap comes earlier, in [today's expander](#what-stage-1-still-gains):
 what the rows say of [#887] and [#1285] is so since 2026-12-26, but for two
-globals of one spelling ([#1621]), and since 2026-12-29 what they say of [#771],
+globals of one spelling, which came on 2027-01-01 ([#1621]), and since 2026-12-29 what they say of [#771],
 [#874], [#888], [#889], [#890], [#1296] and `sum-from`, and of a body: one that
 uses a macro above its definition, that defines a name after a use of an outer
 macro of that name, or that ends with a `define-syntax`. Since 2026-12-31 it is

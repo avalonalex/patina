@@ -30,7 +30,7 @@ mod template;
 mod tests;
 
 use super::IdentifierKey;
-use super::utils::ELLIPSIS;
+use super::{RelinkedNames, Site};
 use crate::error::MacroError;
 use patina_core::walk::OpenNodes;
 use patina_core::{Cx, Value};
@@ -120,7 +120,7 @@ pub use patina_runtime::{CompiledMacro, CompiledRule};
 ///     chars.len()
 /// });
 /// ```
-pub struct Compiler<'gc> {
+pub struct Compiler<'a, 'gc> {
     /// Literals exactly as written, for identity-based membership tests.
     ///
     /// R7RS 4.3.2 decides literal membership by identifier identity, so a
@@ -128,27 +128,19 @@ pub struct Compiler<'gc> {
     /// both name and scopes. See [`IdentifierKey`].
     pub(super) literal_keys: Vec<IdentifierKey>,
 
-    /// Symbol used for ellipsis (usually "...")
-    /// None means ellipsis is disabled (inside escape)
-    pub(super) ellipsis: Option<Rc<str>>,
+    /// What is an ellipsis here: a declared one, or `...` by its binding.
+    pub(super) ellipsis: Ellipsis,
 
-    /// Inside `(... template)`, the spelling the escape suspended — the one
-    /// token in there that is not compiled as an ordinary template symbol.
-    /// `None` outside an escape. Saved and restored by
-    /// [`Compiler::compile_with_escaped_ellipsis`], like `ellipsis` itself.
-    pub(super) escaped_ellipsis: Option<Rc<str>>,
-
-    /// Whether that symbol was named by the macro (SRFI 46 / R7RS 4.3.2's
-    /// `(syntax-rules <ellipsis> …)`) as something other than `...`.
+    /// What relinking and other libraries' macros did to the identifiers of
+    /// the form the macro is defined in, as a literal's [`Site`] has it. Asked
+    /// for the binding of `...` and `_`.
     ///
-    /// The two are identified differently and must not be conflated. A named
-    /// ellipsis is a *declaration*: `:::` is the ellipsis inside this macro
-    /// whatever `:::` may be bound to elsewhere. The default `...` is
-    /// identified by its **binding** — R7RS 4.3.2 — so where `...` is bound
-    /// as a variable it is an ordinary pattern variable instead. Looking the
-    /// binding up for a declared ellipsis is one of the ways the backed-out
-    /// attempt in #114 went wrong.
-    pub(super) ellipsis_is_custom: bool,
+    /// [`Site`]: crate::macro_expander::Site
+    pub(super) relinked: Option<&'a dyn RelinkedNames>,
+
+    /// Whether `...` and `_` are those names, for a compiler that was given no
+    /// definition site: only the direct-API tests make one.
+    pub(super) keywords_by_name: bool,
 
     /// Lexical environment where the macro is being defined (for hygiene)
     ///
@@ -201,30 +193,39 @@ pub struct Compiler<'gc> {
     pub(super) open: OpenNodes,
 }
 
-/// Whether an ellipsis spelling was *declared* as something other than `...`.
-///
-/// Derived from the spelling rather than from `Some`/`None`, because a caller
-/// that passes the default spelling explicitly means the default. Keying on
-/// `is_some()` made `Compiler::new(_, Some("...".into()), _)` — which is how a
-/// dozen of this module's own unit tests build a compiler — count as a
-/// declaration, and so silently disabled the R7RS 4.3.2 binding rule in
-/// exactly the tests meant to cover it.
-fn is_declared_ellipsis(ellipsis: &Option<Rc<str>>) -> bool {
-    ellipsis.as_deref().is_some_and(|e| e != ELLIPSIS)
+/// What a `syntax-rules` takes for an ellipsis.
+#[derive(Clone)]
+pub(super) enum Ellipsis {
+    /// What is bound to `...`, under whatever name (R7RS 4.3.2).
+    Keyword,
+    /// The identifier the macro declares, `(syntax-rules <ellipsis> …)` in
+    /// SRFI 46 and R7RS. It is a declaration and no reference, so no binding
+    /// is asked for: each identifier that is this one, in name and scopes, is
+    /// the ellipsis, as for a literal or a pattern variable (#1623).
+    Declared(IdentifierKey),
+    /// None, inside `(... template)`.
+    Escaped,
 }
 
-impl<'gc> Compiler<'gc> {
-    /// Create a new compiler
+impl From<Option<IdentifierKey>> for Ellipsis {
+    fn from(declared: Option<IdentifierKey>) -> Self {
+        declared.map_or(Ellipsis::Keyword, Ellipsis::Declared)
+    }
+}
+
+impl<'a, 'gc> Compiler<'a, 'gc> {
+    /// Create a compiler with no definition site, for tests: `...` and `_` are
+    /// what is spelled so.
     ///
     /// # Arguments
-    /// - `literals`: List of literal identifier names
-    /// - `ellipsis`: Symbol to use for ellipsis (typically "...")
-    pub fn new(literals: Vec<IdentifierKey>, ellipsis: Option<Rc<str>>) -> Self {
+    /// - `literals`: the literals, as written
+    /// - `ellipsis`: the ellipsis the macro declares, if it does
+    pub fn new(literals: Vec<IdentifierKey>, ellipsis: Option<IdentifierKey>) -> Self {
         Self {
             literal_keys: literals,
-            ellipsis_is_custom: is_declared_ellipsis(&ellipsis),
-            ellipsis: ellipsis.or_else(|| Some(ELLIPSIS.into())),
-            escaped_ellipsis: None,
+            ellipsis: ellipsis.into(),
+            relinked: None,
+            keywords_by_name: true,
             env: None,
             definition_scopes: ScopeSet::new(),
             pvars: HashMap::new(),
@@ -238,67 +239,34 @@ impl<'gc> Compiler<'gc> {
         }
     }
 
-    /// Create a new compiler with environment capture (for hygiene)
-    ///
-    /// # Arguments
-    /// - `literals`: List of literal identifier names
-    /// - `ellipsis`: Symbol to use for ellipsis (typically "...")
-    /// - `env`: Lexical environment where the macro is being defined
+    /// [`Self::new`], capturing `env` as the environment of the definition.
     pub fn with_env(
         literals: Vec<IdentifierKey>,
-        ellipsis: Option<Rc<str>>,
+        ellipsis: Option<IdentifierKey>,
         env: Rc<Environment>,
     ) -> Self {
-        let definition_scopes = ScopeSet::new();
         Self {
-            literal_keys: literals,
-            ellipsis_is_custom: is_declared_ellipsis(&ellipsis),
-            ellipsis: ellipsis.or_else(|| Some(ELLIPSIS.into())),
-            escaped_ellipsis: None,
             env: Some(env),
-            definition_scopes,
-            pvars: HashMap::new(),
-            pvar_count: 0,
-            max_level: 0,
-            inherited_identifiers: HashMap::new(),
-            literals: Vec::new(),
-            literal_ids: HashMap::new(),
-            held_literals: HashMap::new(),
-            open: OpenNodes::default(),
+            ..Self::new(literals, ellipsis)
         }
     }
 
-    /// Create a new compiler with environment and scope set (for scope-based hygiene)
+    /// Create a compiler for a macro defined at `site`.
     ///
-    /// # Arguments
-    /// - `literals`: List of literal identifier names
-    /// - `ellipsis`: Symbol to use for ellipsis (typically "...")
-    /// - `env`: Lexical environment where the macro is being defined
-    /// - `scopes`: Scope set at macro definition time
-    ///
-    /// Free variables in templates will carry the scope set so they resolve to
-    /// definition-time bindings, not use-site bindings.
-    pub fn with_env_and_scopes(
+    /// Free variables in templates will carry the site's scopes, so they
+    /// resolve to definition-time bindings, not use-site bindings. `...` and
+    /// `_` are what is bound to them there.
+    pub fn at_site(
         literals: Vec<IdentifierKey>,
-        ellipsis: Option<Rc<str>>,
-        env: Rc<Environment>,
-        scopes: ScopeSet,
+        ellipsis: Option<IdentifierKey>,
+        site: Site<'a>,
     ) -> Self {
         Self {
-            literal_keys: literals,
-            ellipsis_is_custom: is_declared_ellipsis(&ellipsis),
-            ellipsis: ellipsis.or_else(|| Some(ELLIPSIS.into())),
-            escaped_ellipsis: None,
-            env: Some(env),
-            definition_scopes: scopes,
-            pvars: HashMap::new(),
-            pvar_count: 0,
-            max_level: 0,
-            inherited_identifiers: HashMap::new(),
-            literals: Vec::new(),
-            literal_ids: HashMap::new(),
-            held_literals: HashMap::new(),
-            open: OpenNodes::default(),
+            env: Some(Rc::clone(site.env)),
+            definition_scopes: site.scopes.clone(),
+            relinked: site.relinked,
+            keywords_by_name: false,
+            ..Self::new(literals, ellipsis)
         }
     }
 

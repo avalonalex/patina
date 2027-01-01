@@ -183,6 +183,7 @@ REFUSED = [
      'Chez refuses a name that nothing binds, used or not, in a library or whole program, and a generated one in a script too'),
     ('definition not permitted', 'Chez refuses to define in one body an identifier that a transformer kept from another'),
     ('invalid context for definition', 'Chez refuses a definition in an expression'),
+    (r'invalid syntax \(syntax-rules [^(]', 'Chez has no `syntax-rules` that chooses its ellipsis'),
     ('multiple definitions for', 'Chez refuses two definitions of one name in a whole program, and one of an imported name')]
 
 # What a system does by another rule, as the model can do it too. Of Chez's, the draft asks for the plan's rule in the first and the third, and leaves the others

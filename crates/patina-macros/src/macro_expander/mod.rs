@@ -306,6 +306,32 @@ pub struct Site<'a> {
 }
 
 impl Site<'_> {
+    /// What the identifier `tv`, spelled `name`, is bound to at this site, as a
+    /// reference there would find it: the binding its scopes select, then what
+    /// it was relinked to, then its name, in the library whose macro wrote it.
+    pub(crate) fn value_of<'gc>(
+        self,
+        tv: Value<'gc>,
+        name: &str,
+        cx: &Cx<'gc>,
+    ) -> Option<Value<'gc>> {
+        let own = cx
+            .get_identifier_data_any(tv)
+            .map(|(_, scopes)| scopes)
+            .filter(|scopes| !scopes.is_empty());
+        let scopes = own.as_ref().unwrap_or(self.scopes);
+        let (value, selected) = cx.resolve_with_scopes(self.env, name, scopes);
+        if !selected && let (Some(own), Some(names)) = (&own, self.relinked) {
+            if let Some((_, value)) = names.binding(name, own, cx) {
+                return value;
+            }
+            if let Some(library) = names.written_in(own) {
+                return cx.lookup(&library, name);
+            }
+        }
+        value
+    }
+
     /// Whether the identifiers `a` and `b`, one of which can be a symbol,
     /// have one binding at this site, or have one name and none: the
     /// comparison of a literal with an input, both of them read here.

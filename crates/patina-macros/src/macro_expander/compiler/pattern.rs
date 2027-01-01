@@ -6,11 +6,10 @@
 use super::Compiler;
 use crate::error::MacroError;
 use crate::macro_expander::Pattern;
-use crate::macro_expander::utils::WILDCARD;
-use patina_core::{Cx, Value};
+use patina_core::{CoreForm, Cx, Value};
 use patina_runtime::PVRef;
 
-impl<'gc> Compiler<'gc> {
+impl<'gc> Compiler<'_, 'gc> {
     /// Compile a top-level syntax-rules pattern (a rule pattern)
     ///
     /// R7RS Section 4.3.2: "The first element of each clause is the keyword, which
@@ -130,8 +129,8 @@ impl<'gc> Compiler<'gc> {
             // treatment here: R7RS 4.3.2 classifies a pattern identifier by the
             // literals list alone, not by where it came from. See
             // `IdentifierKey` for why identity is name plus scopes.
-            if key.name.as_ref() == WILDCARD {
-                // Underscore is wildcard only if NOT in literals
+            if self.is_keyword(cx, form, CoreForm::Underscore) {
+                // `_` is the wildcard only if it is not a literal
                 Ok(Pattern::Wildcard)
             } else {
                 // Pattern variable - assign PVREF
