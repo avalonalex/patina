@@ -1838,3 +1838,35 @@ fn a_callbacks_prompts_are_gone_in_its_thunks() {
         ("(list (aborts panics) (noted))", "(2 (after))"),
     ]]);
 }
+
+/// A prompt that an `after` thunk opens, as its last call, is its own. An abort to it
+/// stays inside what the primitive called or evaluated (#1618).
+#[test]
+fn an_after_thunk_may_abort_to_its_own_prompt() {
+    const ABORTS: &str = "(call-with-continuation-prompt
+                            (lambda ()
+                              (abort-current-continuation (default-continuation-prompt-tag) 3))
+                            (default-continuation-prompt-tag)
+                            (lambda (x) (note x)))";
+    fn on<B: Backend + HostPrimitives>(backend: &str, interp: Interpreter<B>) {
+        let mut interp = session(interp);
+        for (fails, ended) in [("(list (raise 'x))", 1), ("(list (panics))", 2), ("5", 0)] {
+            let leaves = format!("(extent-that-does (lambda () {ABORTS}) (lambda () {fails}))");
+            for form in [
+                format!("(ends (lambda () {leaves}))"),
+                format!("(evaluates '{leaves} (interaction-environment))"),
+            ] {
+                let answer = evaluates(&mut interp, &format!("(list {form} (noted))"));
+                assert_eq!(answer, format!("({ended} (3))"), "{form} on the {backend}");
+            }
+        }
+        // As the last call of what is evaluated.
+        let answer = evaluates(
+            &mut interp,
+            &format!("(list (evaluates '{ABORTS} (interaction-environment)) (noted))"),
+        );
+        assert_eq!(answer, "(0 (3))", "on the {backend}");
+    }
+    on("VM", vm_interpreter());
+    on("tree-walker", tree_walker_interpreter());
+}

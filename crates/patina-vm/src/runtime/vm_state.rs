@@ -2115,7 +2115,9 @@ pub(crate) fn vm_process_import_set(
 /// continuation cannot carry this Rust frame: code resumed once the primitive
 /// has returned has nobody to return to, as a callback has not, and its
 /// return is refused, in the frame the caller put under this for it
-/// (`above_callback_frame`, #972, #981). Executes in the main VmState
+/// (`above_callback_frame`, #972, #981). `outside` is the depth under that frame: a
+/// prompt that an `after` thunk opens as its last call is at the frame's own, and is
+/// inside the boundaries (#1618). Executes in the main VmState
 /// using `execute_nested` (which respects the current frame depth), in a
 /// frame with no closure, its unit linked in `env`; the machine's own
 /// `globals` stay the program's environment (#823). `env` is a namespace: a
@@ -2123,6 +2125,7 @@ pub(crate) fn vm_process_import_set(
 pub(super) fn vm_eval_expr(
     state: &mut VmState,
     call: &PrimitiveCall,
+    outside: Depth,
     expr: TaggedValue,
     env: &Rc<Environment>,
 ) -> Result<std::thread::Result<TaggedValue>, VmError> {
@@ -2130,7 +2133,6 @@ pub(super) fn vm_eval_expr(
     // imports run their bodies in the first, and a form of theirs that is
     // brought back in the second is not `expr` returning. What failed in either
     // leaves its extents there.
-    let outside = state.execution.depth();
     #[expect(
         clippy::disallowed_methods,
         reason = "[holds-nothing][no-driver] holds nothing: `expr` moves into the compile, which \
