@@ -212,6 +212,22 @@ class RandomPrograms(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(compare.ask_model("(import (scheme base))" + text)[0], "ERR")
 
+    def test_a_form_that_fails_leaves_the_old_meaning(self):
+        """Also for what comes after it, as in a REPL. A program ends with its first error."""
+        for form in ("(begin (car 5) (define k 1))", "(define k (car 5))", "(if #t (begin (car 5) (define k 1)))", "(begin (define k 1) (lambda))"):
+            with self.subTest(form):
+                world = model.World(model.prelude(True))
+                world.prelude, world.base.current, world.base.running = world.base.prelude, model.procedures(world), world
+                home = world.program = model.Namespace("program", world, world.base.prelude)
+                results = []
+                for x in model.read(f"(define-syntax k (syntax-rules () ((_) 'old))) {form} (write (k))"):
+                    try:
+                        model.run_form(model.Expander(world), model.Syntax(x, (), home), model.Place(home))
+                        results.append("ran")
+                    except (model.Violation, model.SchemeError):
+                        results.append("failed")
+                self.assertEqual((results, "".join(world.out)), (["ran", "failed", "ran"], "old"))
+
     def test_a_seed_makes_one_program(self):
         for kind in generate.KINDS:
             self.assertEqual(generate.program(kind, 7).text(), generate.program(kind, 7).text())

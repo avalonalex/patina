@@ -356,9 +356,11 @@ them, and the draft leaves them open or is on this design's side.
   form defines a name as a variable and then as a keyword, Chez keeps the
   keyword ([Libraries, programs and `eval`](#libraries-programs-and-eval)).
 - **Refusals.** Chez refuses a library or a whole program that names what nothing
-  binds, also where the name is never reached. It refuses a name that a library
-  keeps to itself, if a procedure of the library puts it into a template and no
-  macro of the library does. And it refuses every definition in an expression.
+  binds, also where the name is never reached, and a script too if the name is a
+  generated one. It refuses a name that a library keeps to itself, if a procedure
+  of the library puts it into a template and no macro of the library does. It
+  refuses to define an identifier in one body that a transformer kept from
+  another. And it refuses every definition in an expression.
 - **Numbers, strings and the like.** Chez wraps one that stands in a form, and
   here it stays as it is ([Syntax Objects](#syntax-objects)).
 - **Properties.** `define-property` inside a splicing form, for one of the form's
@@ -392,16 +394,16 @@ small programs and on some random ones. It also plants 25 wrong rules, such as
 Racket's comparison of sets or a library that goes form by form, and each is
 noticed.
 
-| What was run on 2027-01-01 | The model and Chez | Patina, both backends, on a part of them |
+| What was run on 2027-01-01 | The model and Chez | Patina, both backends |
 |---|---|---|
-| 11,050 random programs with `syntax-rules` macros, 1,750 of them with a library | the same in all but three, which were given up | 5,000, one given up: 24 differ, all invalid, since they define one name twice in a body ([#1629]) |
+| 11,050 random programs with `syntax-rules` macros, 1,750 of them with a library | the same in all but three, which were given up | 5,000, 750 of them not asked of Chez and one given up: 24 differ, all invalid, since they define one name twice in a body ([#1629]) |
 | 4,000 with macros that have ellipses and with the longer binding forms (`case-lambda`, `letrec*`, `let-values`, `define-values`) | the same in all but one, which was given up | 2,000, the same one given up: 11 differ, by [#1629] |
 | 6,000 whose macros define several names at top level, before and after the references to them | the same in all | 2,500: 498 differ. What one macro makes is taken form by form ([#1628]) |
 | 2,000 with libraries, whose procedures use macros that stand anywhere in them | the same in all | 2,000: 844 differ. A library is taken form by form ([#1628]) |
 | 6,000 with bodies that define things in any order, half of them with splicing forms | the same in all | 4,000: none differ |
 | 4,000 that define names again at top level, as variables and as keywords, standard names too | 1,951 the same. In 487 Chez refuses a definition in an expression. In 765 a procedure keeps to the variable that its name meant before, in 611 a form is taken whole, and in 186 it is both. All three are [above](#beside-racket-and-chez) | 2,000: 797 differ on the VM and 751 on the tree-walker. In 419 a name that has become a keyword gives the macro as a value ([#1624]), in 389 what one macro makes, or a `begin` in an expression, is taken form by form ([#1628]), and in 85 the VM calls a standard procedure that it should not ([#1631]). Some are more than one of these |
 | 8,200 with procedural transformers. In 4,100 they keep identifiers in variables | the same but for 258, all explained, and two given up. 200 are refusals of Chez. In 37 its one start for all steps decides, which is the fifth case above. In 24 a transformer keeps something and sees the order of expansion, three of which are both | cannot run them |
-| 235 small programs, 165 of them with `syntax-rules` alone, and 31 after the draft's examples | The model gives the draft's answer in all but one, which needs records. Chez differs in 53, where it lacks a form or refuses, or by a reason above | 165: 25 differ on the VM and 23 on the tree-walker. [What stage 1 still gains](#what-stage-1-still-gains) has all but three: two are of [#1631], and in one a macro defines a name further inside, in an expression |
+| 237 small programs, 167 of them with `syntax-rules` alone, and 31 after the draft's examples | The model gives the draft's answer in all but one, which needs records. Chez differs in 54, where it lacks a form or refuses, or by a reason above | 167: 27 differ on the VM and 25 on the tree-walker. [What stage 1 still gains](#what-stage-1-still-gains) has all but three: two are of [#1631], and in one a macro defines a name further inside, in an expression |
 
 No disagreement was the rule's fault. Where the model was at fault it was
 repaired, and the counts are of the repaired one. Most of those faults only the
@@ -645,7 +647,9 @@ a procedure that an earlier form defined.
   keyword too. A `begin` there is taken whole, whoever wrote it: step 2 runs over
   its parts, and step 3 follows. So the clauses of `when` and `cond` behave
   alike. A splicing form there has a body of its own, and an `import` is an
-  error, both as today.
+  error, both as today. What follows a definition in the same form takes the name
+  for the new one, also if the definition never runs, as in `(if #f (define k 1)
+  (k))`.
 - **A keyword takes effect at once,** and stays if the form fails later, as
   today. So if one form defines a name as a variable and then as a keyword, the
   variable is what stays, as today and in Gauche.
@@ -1152,7 +1156,7 @@ this plan had listed without one:
 
 | What | Issue | How it shows | In today's expander? |
 |---|---|---|---|
-| A library is one body, and so is what one macro makes at top level | [#1628] | 42% of the random libraries, 20% of the programs whose macros define things at top level | no: it expands a form and runs it before it looks at the next one |
+| A library is one body, and so are what one macro makes at top level and a `begin` in an expression there | [#1628] | 42% of the random libraries, 20% of the programs whose macros define things at top level | no: it expands a form and runs it before it looks at the next one |
 | A step of a macro costs the same at every depth | [#667] | `cond` with 3,000 clauses takes 3 to 13 s, by what its tests are, 1,000 nested `let` 2 s, 2,000 of them 7 s. chibi takes at most 0.4 s. In October it was 42 s for the `cond`. A step of a long `cond` still copies the list of the clauses that are left, so both points of the issue are measured | partly, and in the new one again |
 | An import in the middle of a form stops the expander, and the load can collect | [#826] | 290 MiB for one library then. The VM's side needs the stop. The tree-walker's window stays, as the issue allows | no |
 | A name is resolved once, and a local variable has an identity in place of a name | [#1622], [#1624], [#1625] | a program reads `t__#0`. A procedure gets a macro object as a value. The backends differ on a name that is read before its definition | [#1625] perhaps. [#1624] is known and pinned by a test, since checking each read of a global would cost time in the VM's hottest instruction. R7RS allows both answers |
@@ -1423,8 +1427,8 @@ macro of that name, or that ends with a `define-syntax`. Since 2026-12-31 it is
 so of a name that a library's macro writes and the library does not bind
 ([#1598]). What the column *Today* says is of `4ce66894`. The rows that programs
 can still tell on 2027-01-01 are those with an issue in [What stage 1 still
-gains](#what-stage-1-still-gains), the two on definitions in expressions,
-[decision 5](#decisions-for-the-owner) and the last two.
+gains](#what-stage-1-still-gains), the one on a name that a macro defines inside
+an expression, [decision 5](#decisions-for-the-owner) and the last two.
 
 | What | Today | Then |
 |---|---|---|
@@ -1438,7 +1442,8 @@ gains](#what-stage-1-still-gains), the two on definitions in expressions,
 | A procedure reads or assigns a global, and a later form makes the name a keyword ([#1624]) | reading gives the macro object, and an assignment makes the name a variable again, as in Gauche. The VM still calls a standard procedure of Rust of that name ([#1631]) | an error. Chez and chibi still read the variable |
 | What one macro makes at top level reads a name that means a keyword so far, and further down defines it as a variable ([#1628]) | an error, as in chibi | the new variable, as in Chez and Gauche |
 | A macro introduces a name and defines it inside an expression, below a use outside of that | found, as in Gauche | unbound |
-| A `begin` in an expression at top level uses a keyword, and further down defines one of that name | the old keyword, as in Gauche | the new one. Chez and chibi refuse the definition |
+| A `begin` in an expression at top level, or a clause of `when` or `cond`, uses a keyword and further down defines its name ([#1628]) | the old keyword, as in Gauche | the new keyword or variable, and an error if the variable is used before its definition has run. Chez and chibi refuse the definition |
+| A part of an expression at top level uses a keyword after another part that defines its name as a variable and never runs ([#1628]) | the old keyword, as in Gauche | an error. Chez and chibi refuse the definition |
 | A macro binds a variable twice, and an inner macro of it names the first (`sum-from`) | the inner variable: 3 | the one that its text means: 300 |
 | A library's macro adds a definition to a body ([#889]) | hidden by the library's keyword of that name | found |
 | A library macro names something that its library does not bind ([#1598]). `import` is such a name too | means the program's variable or keyword of that name | unbound, as in chibi, Gauche and Chez |

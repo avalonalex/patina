@@ -423,6 +423,23 @@
 (if #t (begin (define (f) (k)) (define-syntax k (syntax-rules () ((_) 'new)))))
 (write (list (f) (k)))
 
+;;; a clause in an expression makes a procedure and then a variable that it uses
+;; want: new
+;; chez: ERR
+;; chibi: ERR
+;; patina: old
+;; gauche: old
+(define-syntax k (syntax-rules () ((_) 'old)))
+(when #t (define (f) (k)) (define (k) 'new))
+(write (f))
+
+;;; a definition in an expression counts for what follows in the form, also if it does not run
+;; want: ERR
+;; patina: old
+;; gauche: old
+(define-syntax k (syntax-rules () ((_) 'old)))
+(if #f (define k 1) (write (k)))
+
 ;;; a splicing form in an expression has a body of its own
 ;; want: (new old)
 ;; chez: ERR

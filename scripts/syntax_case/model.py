@@ -1486,16 +1486,18 @@ World.bring = bring
 
 
 def run_form(expander, x, at):
-    """A form of a program: all of it is expanded, and then it runs. A definition that did not run leaves nothing behind."""
+    """A form of a program: all of it is expanded, and then it runs. A definition that did not run leaves nothing behind, also if the form fails."""
     expander.world.expansion = at.home
-    codes = expander.program(x, at)
-    for call in expander.fixed:             # `Otherwise.fixed_calls`
-        g = call[3].find(call[2])
-        call[1] = g if isinstance(g, Global) and g.home is call[3].base else None
-    expander.fixed.clear()
-    for code in codes:
-        expander.world.execute(code)
-    at.home.waiting.clear()
+    try:
+        codes = expander.program(x, at)
+        for call in expander.fixed:             # `Otherwise.fixed_calls`
+            g = call[3].find(call[2])
+            call[1] = g if isinstance(g, Global) and g.home is call[3].base else None
+        expander.fixed.clear()
+        for code in codes:
+            expander.world.execute(code)
+    finally:
+        at.home.waiting.clear()
 
 
 PRELUDES = {}
