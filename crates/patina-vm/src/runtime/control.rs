@@ -3135,7 +3135,9 @@ impl patina_primitives::ApplyContext for VmApplyContext {
     ) -> Result<TaggedValue, patina_primitives::EvalError> {
         self.call_back(|state, call| {
             // Across two boundaries of its own.
-            above_callback_frame(state, |s| vm_eval_expr(s, call, expr, env)).map_err(|e| match e {
+            let outside = state.execution.depth();
+            let run = |s: &mut VmState| vm_eval_expr(s, call, outside, expr, env);
+            above_callback_frame(state, run).map_err(|e| match e {
                 VmError::ContinuationEscape => Reentry::Escaped,
                 e => Reentry::Failed(e),
             })
