@@ -708,6 +708,8 @@ class Dots:
         if a == '_':
             a, b = b, a     # `_ ...` repeats nothing in a template
         pattern = self.r.choice([f'x {a}', f'x y {a}', f'x {a} {b}', f'(x {a}) {b}', f'x {a} y'])
+        if self.r.random() < .05:           # which is an error, if it is an ellipsis
+            pattern = self.r.choice([f'({a} x)', f'#({a} x)', f'x ({a})', f'x {a} {a}', f'x . {a}'])
         return f"(syntax-rules {chosen}() ((k {pattern}) '({pattern})) ((k . rest) 'none))"
 
     def maker(self):

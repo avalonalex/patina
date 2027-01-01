@@ -898,14 +898,32 @@
 
 ;;; an ellipsis at the start of a list
 ;; want: ERR
-;; patina: 2
-; One of the repairs that are left for the engine.
 (define-syntax m (syntax-rules () ((_ (... x)) 'x)))
 (write (m (1 2)))
 
+;;; an ellipsis after the keyword of a rule
+;; want: 2
+;; patina: ERR
+;; chibi: ERR
+;; gauche: ERR
+; The keyword takes no part in the matching, so R7RS gives this no meaning. The
+; draft's own definition of `syntax-rules` takes it, as Chez does.
+(define-syntax m (syntax-rules () ((_ ... x) 'x)))
+(write (m 1 2))
+
+;;; two ellipses after one pattern
+;; want: ERR
+(define-syntax m (syntax-rules () ((_ (x ... ...)) '(x ...))))
+(write (m (1 2)))
+
+;;; an ellipsis that is a literal, at the start of a list
+;; want: 2
+;; chez: ERR
+(define-syntax m (syntax-rules (...) ((_ (... x)) 'x)))
+(write (m (... 2)))
+
 ;;; a rule that does not begin with an identifier
 ;; want: ERR
-;; patina: 2
 ;; chibi: 2
 ;; gauche: 2
 (define-syntax m (syntax-rules () ((1 x) 'x)))

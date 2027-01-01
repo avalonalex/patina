@@ -43,6 +43,10 @@
 ;; for a macro that it writes. 16 pass on both backends and chibi. Gauche passes
 ;; the last, and the other three are omitted: it answers 2, `none` and an error.
 ;;
+;; Three more that day for #1627, of which the first and the third failed before
+;; it. Both backends pass them. chibi and Gauche fail the third, for which
+;; DIVERGENCES.tsv has the reason, and Gauche skips the first.
+;;
 ;; **Gauche cannot compile three of the seven rows**, as Patina could not until
 ;; 2026-08-25, by three separate refusals: `swap-first-two`'s definition is
 ;; "Pattern variable b is used in wrong level", the generated `first-of`'s use
@@ -79,7 +83,7 @@
 ;; Gauche starts accepting these programs — nothing will notice, and this
 ;; header is the only record. That is a cost worth naming and worth paying.
 
-(import (scheme base) (srfi 64)
+(import (scheme base) (scheme eval) (srfi 64)
         (rename (only (scheme base) ... _) (... ___) (_ any)))
 
 (test-begin "ellipsis")
@@ -280,5 +284,36 @@
    (test-equal "and a _ under another name" 'two
      (let-syntax ((m (syntax-rules () ((_ any any) 'two))))
        (m 1 7)))))
+
+;; ── Where an ellipsis cannot stand (#1627) ─────────────────────────────────
+
+;; Each was taken until 2027-01-01, with the ellipsis as a pattern variable.
+(define (refused? form)
+  (call-with-current-continuation
+   (lambda (k)
+     (with-exception-handler
+      (lambda (e) (k #t))
+      (lambda () (eval form (environment '(scheme base))) #f)))))
+;; Gauche refuses each, asked one by one, with an error that no handler sees.
+(cond-expand (gauche (test-skip 1)) (else))
+(test-equal "an ellipsis of a pattern follows what it repeats"
+  '(#t #t #t #t #t #t)
+  (map refused?
+       '((let-syntax ((m (syntax-rules () ((_ (... x)) 'x)))) (m (1 2)))
+         (let-syntax ((m (syntax-rules () ((_ #(... x)) 'x)))) (m #(1 2)))
+         (let-syntax ((m (syntax-rules () ((_ ... x) 'x)))) (m 1 2))
+         (let-syntax ((m (syntax-rules () ((_ x ... ...) '(x ...))))) (m 1 2))
+         (let-syntax ((m (syntax-rules () ((_ x . ...) 'x)))) (m 1 2))
+         (let-syntax ((m (syntax-rules ::: () ((_ (::: x)) 'x)))) (m (1 2))))))
+(test-equal "but one that is a literal can stand anywhere" 2
+  (let-syntax ((m (syntax-rules (...) ((_ (... x)) 'x))))
+    (m (... 2))))
+
+;; "A list whose first element is an identifier" (4.3.2).
+(test-equal "the pattern of a rule begins with an identifier" '(#t #t #t)
+  (map refused?
+       '((let-syntax ((m (syntax-rules () ((1 x) 'x)))) (m 2))
+         (let-syntax ((m (syntax-rules () (((a) x) 'x)))) (m 2))
+         (let-syntax ((m (syntax-rules () ((() . x) 'x)))) (m 2)))))
 
 (test-end)

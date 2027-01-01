@@ -1083,6 +1083,11 @@ is what it was. An ellipsis that a macro declares, `(syntax-rules ::: …)`, is 
 reference: it is each identifier of its name and scopes, as a literal or a
 pattern variable is.
 
+In a pattern an ellipsis follows what it repeats. One that follows nothing, as at
+the start of a list or vector, is refused when the macro is defined, and so is a
+rule whose pattern does not begin with an identifier (R7RS 4.3.2, #1627). Until
+2027-01-01 such an ellipsis was a pattern variable.
+
 ### num_following Optimization
 
 Gauche's insight: pre-calculate how many elements follow the ellipsis to avoid backtracking.
