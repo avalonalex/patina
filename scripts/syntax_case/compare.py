@@ -118,7 +118,7 @@ def footprint(pid):
 
 
 def run(system, text, derived=False):
-    """What a system answers, which is what it wrote or ERR, and its message."""
+    """What a system answers, which is what it wrote, or ERR, KILLED at a limit or CRASHED, and its message."""
     command, suffix = SYSTEMS[system]
     environment = {k: v for k, v in os.environ.items() if not k.startswith('Malloc')}
     environment['PATINA_HEAP_MAX'] = '512M'
@@ -153,6 +153,8 @@ def run(system, text, derived=False):
             out.seek(0)
             err.seek(0)
             written, message = [normal(f.read(LONG).decode(errors='replace')) for f in (out, err)]
+            if status < 0 or status == 101 and system in ('patina', 'tree-walker'):     # a signal, or a panic
+                return 'KILLED' if -status in (signal.SIGXCPU, signal.SIGKILL) else 'CRASHED', message
             return written if status == 0 else 'ERR', message
 
 
@@ -163,7 +165,7 @@ def normal(text):
 def ask_model(text):
     """The model's answer, and why it is an error. Both of its modes have to agree."""
     (out, error), (out2, error2) = model.run_program(text), model.run_program(text, False)
-    if any(re.search('too many|too deep', str(e)) for e in (error, error2)):
+    if any(isinstance(e, model.TooLong) for e in (error, error2)):
         return 'TOO LONG', f'{error} / {error2}'
     if (out, bool(error)) != (out2, bool(error2)):
         return 'MODES DIFFER', f'{out} {error} / {out2} {error2}'
@@ -194,7 +196,7 @@ def otherwise(text, switches):
     finally:
         for k in switches:
             setattr(model.Otherwise, k, False)
-    return 'ENDLESS' if re.search('too many|too deep', str(error)) else 'ERR' if error else normal(out[:LONG])
+    return 'ENDLESS' if isinstance(error, model.TooLong) else 'ERR' if error else normal(out[:LONG])
 
 
 def explain(system, text, answer, why, got, message):

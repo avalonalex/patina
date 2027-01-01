@@ -34,6 +34,10 @@ class Violation(Exception):
     """A syntax error."""
 
 
+class TooLong(Violation):
+    """A program that goes over a limit of the model, so that it has no answer. No handler of the program gets it."""
+
+
 class SchemeError(Exception):
     """What a program raised."""
     def __init__(self, payload):
@@ -683,7 +687,7 @@ class Expander:
         """One macro step: the start goes on the whole use, the end on the whole result."""
         self.world.steps += 1
         if self.world.steps > STEPS:
-            raise Violation('too many macro steps')
+            raise TooLong('too many macro steps')
         start = Scope('start')
         result = (t.procedure if isinstance(t, VariableTransformer) else t)(x.changed(start))
         if not isinstance(result, Syntax):
@@ -1049,7 +1053,7 @@ def closure(code, env):
             raise SchemeError('a wrong number of arguments')
         Running.calls += 1
         if Running.calls > CALLS:
-            raise Violation('too many calls')
+            raise TooLong('too many calls')
         values = list(args[:n]) + [to_list(args[n:])] * rest
         return body((dict(zip(variables, values)), env))
     procedure.accepts = lambda k: k == n or k > n and rest
@@ -1183,10 +1187,12 @@ def map_(f, *lists):
     return to_list([call(f, xs) for xs in zip(*map(from_list, lists))])
 
 
+class Leave(Exception):
+    """A call of a continuation."""
+
+
 def call_cc(f):
     """Only for leaving: a continuation that has been left cannot be entered again."""
-    class Leave(Exception):
-        pass
     leave = Leave()
 
     def k(*values):
@@ -1203,6 +1209,8 @@ def call_cc(f):
 def try_(thunk, handler):
     try:
         return call(thunk, [])
+    except TooLong:
+        raise
     except SchemeError as e:
         payload = Text(e.payload) if isinstance(e.payload, str) and ' ' in e.payload else e.payload
     except Violation as e:
@@ -1354,6 +1362,22 @@ World.bring = bring
 PRELUDES = {}
 
 
+def primitive(world, name):
+    """A standard procedure, which asks the program that is running. What it cannot take is the program's error and not the model's."""
+    def procedure(*args):
+        f = world.current[name]
+        try:
+            return f(*args)
+        except (TypeError, AttributeError, IndexError, ValueError) as e:
+            at = e.__traceback__.tb_next
+            while at:                       # raised in the procedure's own line below, and not further inside of the model
+                if not at.tb_frame.f_code.co_name.startswith('<'):
+                    raise
+                at = at.tb_next
+            raise SchemeError(f'{name} cannot take these arguments')
+    return procedure
+
+
 def prelude(native):
     """The world of the standard names, made once. The procedures that ask the binder table ask that of the program that is running."""
     if native not in PRELUDES:
@@ -1364,7 +1388,7 @@ def prelude(native):
                 home.names[name] = Core(name)
         for name in procedures(world):
             g = home.names[name] = Global(name, home)
-            g.value = lambda *args, name=name: world.current[name](*args)
+            g.value = primitive(world, name)
         world.current = procedures(world)
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prelude.scm')
         with open(path) as f:
@@ -1396,8 +1420,10 @@ def run_program(text, native=True):
                     run(code)
     except (Violation, SchemeError) as e:
         return ''.join(world.out), e
-    except RecursionError as e:
-        return ''.join(world.out), Violation('too deep')
+    except Leave:
+        return ''.join(world.out), SchemeError('a continuation that has been left is entered again')
+    except RecursionError:
+        return ''.join(world.out), TooLong('too deep')
     return ''.join(world.out), None
 
 

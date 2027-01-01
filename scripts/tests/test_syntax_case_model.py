@@ -135,6 +135,11 @@ class RandomPrograms(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(compare.ask_model("(import (scheme base))" + text)[0], "TOO LONG")
 
+    def test_a_faulty_program_is_an_error(self):
+        for text in ("(if)", "(car)", "(vector-ref (vector 1) 5)", "(string-append 1)", "(define k #f) (call/cc (lambda (c) (set! k c))) (k 1)"):
+            with self.subTest(text):
+                self.assertEqual(compare.ask_model("(import (scheme base))" + text)[0], "ERR")
+
     def test_a_seed_makes_one_program(self):
         for kind in generate.KINDS:
             self.assertEqual(generate.program(kind, 7).text(), generate.program(kind, 7).text())
