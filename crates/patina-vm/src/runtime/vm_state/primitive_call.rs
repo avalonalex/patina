@@ -151,3 +151,32 @@ pub(in crate::runtime) fn leaving_on_failure<T>(
         Err(panic) => call.leave(state, Err(panic)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::Boundary;
+    use super::*;
+    use crate::runtime::control::above_callback_frame;
+
+    /// The rest of the instruction that called the primitive is the caller's code's,
+    /// which a collection has to find in the running slot.
+    #[test]
+    fn the_running_code_is_the_callers_again() {
+        let mut state = VmState::on_a_fresh_heap();
+        let [caller, callee] = [1, 2].map(TaggedValue::fixnum);
+        state.execution.set_running(caller);
+        above_callback_frame(&mut state, |state| {
+            let call = PrimitiveCall::of(state);
+            state.reentry.push(Boundary {
+                id: 0,
+                outside: Depth::BASE,
+            });
+            state.execution.set_running(callee);
+            call.drop_frames(state);
+            assert_eq!(state.execution.running(), caller);
+            assert!(state.reentry.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    }
+}

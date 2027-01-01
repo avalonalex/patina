@@ -896,6 +896,15 @@ fn a_callback_that_failed_has_left_its_extents() {
                            (noted))))",
                 "(2 back (thunk back y))",
             ),
+            (
+                "(list (ends (lambda ()
+                               (with-exception-handler (lambda (e) (note (list 'its e)) 'own)
+                                 (lambda ()
+                                   (extent-that-does (lambda () (note (raise-continuable 'thunk)))
+                                                     breaks)))))
+                       (noted))",
+                "(2 ((its thunk) own))",
+            ),
         ],
         // The first error is the one that the primitive gets.
         &[
@@ -992,6 +1001,15 @@ fn a_callback_that_ran_out_of_stack_leaves_its_extents() {
             DEEP,
             RUNS_OUT,
             RUNS_OUT,
+            // A thunk that runs out of it in its turn can catch that.
+            (
+                "(list (ends (lambda ()
+                               (extent-that-does
+                                 (lambda () (note (guard (e (#t 'caught)) (deep))))
+                                 deep)))
+                       (noted))",
+                "(1 (caught))",
+            ),
             ("(guard (e (#t (list 'caught))) (deep))", "(caught)"),
         ],
     );
@@ -1094,6 +1112,29 @@ fn code_that_a_primitive_ran_from_rust_has_left_its_extents() {
             ("(loading 'outer)", "(0 here (body outer))"),
             ("(noted)", "(around)"),
             ("(p)", "outer"),
+        ],
+        // `eval` is no such primitive. What its libraries had open is the form's.
+        &[
+            IMPORT,
+            (
+                "(define (import-in name)
+                   (extent 'around (lambda ()
+                     (list (eval (list 'import (list name)) (interaction-environment))))))",
+                "#<unspecified>",
+            ),
+            ("(import-in 'fails)", "error: unhandled exception: x"),
+            ("(noted)", "(body around)"),
+            ("(import-in 'breaks)", PANIC),
+            ("(noted)", "(body around)"),
+            // And in a callback, the callback's. A jump goes where it did before.
+            (
+                "(list (call/cc (lambda (k)
+                         (ends (lambda () (import-in 'breaks)))
+                         (ends (lambda () (import-in 'fails)))
+                         (k 'jumped)))
+                       (noted))",
+                "(jumped (body around body around))",
+            ),
         ],
         // The handler that declined the first error is asked about the second.
         &[
@@ -1202,6 +1243,7 @@ fn an_exit_in_a_calls_thunk_ends_the_process() {
         ("(stopped)", true),
         ("(passes-on stopped)", true),
         ("(begin (ends stopped) (raise 'x))", false),
+        ("(ends stopped #t fails)", false),
         // What a thunk keeps to itself after that is none of it.
         ("(extent-that-does keeps stopped)", true),
         (
