@@ -15,8 +15,8 @@ mod common;
 use common::{tree_walker_interpreter, vm_interpreter};
 use patina_core::{Cx, Value};
 use patina_interpreter::{
-    ApplyContext, Arity, Backend, EvalError, HostPrimitives, Interpreter, InterruptHandle,
-    PrimClass, PrimSpec, Step, event,
+    ApplyContext, Arity, Backend, EvalError, HeapConfig, HostPrimitives, Interpreter,
+    InterruptHandle, PrimClass, PrimSpec, Step, event,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -981,7 +981,10 @@ fn a_callback_that_ran_out_of_stack_leaves_its_extents() {
         "(list (ends (lambda () (parameterize ((p 'inner)) (extent 'in (lambda () (deep)))))) (p) (noted))",
         "(1 outer (in))",
     );
-    let mut vm = session(vm_interpreter());
+    // Of 2 MiB, which the recursion fills at once.
+    let mut vm = session(Interpreter::new_vm_with_config(
+        HeapConfig::new().max_stack(2 << 20),
+    ));
     holds(
         "VM",
         &mut vm,
