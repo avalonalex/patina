@@ -424,6 +424,30 @@ impl EarlyBinding {
             && self.relinked_emits.borrow().is_empty()
     }
 
+    /// The environment of the macro whose template wrote an identifier with
+    /// `scopes`, where that is a macro of another program or library
+    /// ([`Self::foreign`]). `None` for what the program here wrote,
+    /// whether outside its macros or in one.
+    ///
+    /// The **oldest** such expansion says so. An expansion takes its scope
+    /// off again from what it was handed, so what has the scope was in the
+    /// template. A younger one on the same identifier is that of a macro
+    /// which the older one generated, in a third library, with the
+    /// identifier in its own template.
+    fn written_in(&self, scopes: &ScopeSet) -> Option<Rc<Environment>> {
+        let foreign = self.foreign.borrow();
+        if foreign.is_empty() {
+            return None;
+        }
+        scopes.iter().find_map(|scope| foreign.get(scope)).cloned()
+    }
+
+    /// Whether an identifier of this form can mean what its spelling does not
+    /// say at its site: one was relinked, or another library's macro wrote one.
+    fn any_named_elsewhere(&self) -> bool {
+        self.any_relinked.get() || !self.foreign.borrow().is_empty()
+    }
+
     /// Forget the form, handing back what settling it needs.
     fn finish_form(&self) -> FinishedForm {
         self.foreign.borrow_mut().clear();
@@ -1003,7 +1027,7 @@ impl<'a> Desugarer<'a> {
             // and its record is live beneath the form's context.
             value = cx.linked_value(cx.linkable(cx.literals, link));
             reached = Reached::Relinked(link);
-        } else if !selected && let Some(library) = self.written_in(own) {
+        } else if !selected && let Some(library) = self.early.written_in(own) {
             (value, _) = cx.resolve_with_scopes(&library, name, &ScopeSet::new());
         }
         let Some(tv) = value else {
@@ -1014,24 +1038,6 @@ impl<'a> Desugarer<'a> {
         }
         let mac = cx.get_macro(tv).map(|body| SyntaxRef::Macro(tv, body));
         (mac, reached)
-    }
-
-    /// The environment of the macro whose template wrote an identifier with
-    /// `scopes`, where that is a macro of another program or library
-    /// (`EarlyBinding::foreign`). `None` for what the program here wrote,
-    /// whether outside its macros or in one.
-    ///
-    /// The **oldest** such expansion says so. An expansion takes its scope
-    /// off again from what it was handed, so what has the scope was in the
-    /// template. A younger one on the same identifier is that of a macro
-    /// which the older one generated, in a third library, with the
-    /// identifier in its own template.
-    fn written_in(&self, scopes: &ScopeSet) -> Option<Rc<Environment>> {
-        let foreign = self.early.foreign.borrow();
-        if foreign.is_empty() {
-            return None;
-        }
-        scopes.iter().find_map(|scope| foreign.get(scope)).cloned()
     }
 
     /// The spelling a template wrote for the identifier `name` at `scopes`,
@@ -1595,7 +1601,7 @@ impl<'a> Desugarer<'a> {
                 // Then there is no record, and `early_bound` says so.
                 let (kind, linkable) = match &alias_to {
                     None => {
-                        let writer = self.written_in(identity);
+                        let writer = self.early.written_in(identity);
                         let home = NamespaceView::of(writer.as_ref().unwrap_or(def_env));
                         (
                             RelinkKind::ByName,
@@ -1784,7 +1790,7 @@ impl<'a> Desugarer<'a> {
         if !by_name {
             return None;
         }
-        let library = self.written_in(scopes)?;
+        let library = self.early.written_in(scopes)?;
         // The same for every reference in a form, so it is asked once per name.
         let known = self
             .early
@@ -2891,7 +2897,7 @@ impl<'a> Desugarer<'a> {
         };
         let (mut value, selected) =
             cx.resolve_with_scopes(&self.expansion_env(&self.env, cx), name, scopes);
-        if !selected && let Some(library) = self.written_in(own) {
+        if !selected && let Some(library) = self.early.written_in(own) {
             (value, _) = cx.resolve_with_scopes(&library, name, &ScopeSet::new());
         }
         let Some(value) = value else {
@@ -4060,27 +4066,36 @@ impl<'a> Desugarer<'a> {
         // Compilation consults declarations (notably a bound `...`), but an
         // escaping transformer must retain the live environment, not its view.
         compiled.definition_env = Some(env.clone());
-        compiled.foreign_expansions = self.foreign_expansions_carried_by(&compiled);
+        compiled.foreign_expansions = self.foreign_expansions_carried_by(&compiled, &literals, cx);
         let relinks = self.relinks_carried_by(&literals, cx);
         Ok((compiled, literals, relinks))
     }
 
     /// The foreign expansions (`EarlyBinding::foreign`) whose scopes the
-    /// identifiers `compiled` inherited carry, for its `foreign_expansions`.
+    /// identifiers `compiled` inherited carry, or those of its `literals`, which
+    /// a pattern can have alone (#1621), for its `foreign_expansions`.
     ///
     /// Asked while the form that expanded the generator is still being
     /// desugared, which is the last moment the record is there: it is emptied
     /// at the end of the form (#446).
-    fn foreign_expansions_carried_by(
+    fn foreign_expansions_carried_by<'gc>(
         &self,
         compiled: &patina_core::CompiledMacro,
+        literals: &[Value<'gc>],
+        cx: &FormCx<'_, 'gc>,
     ) -> Vec<(ScopeId, Rc<Environment>)> {
         let foreign = self.early.foreign.borrow();
         if foreign.is_empty() {
             return Vec::new();
         }
         let mut carried: Vec<(ScopeId, Rc<Environment>)> = Vec::new();
-        for scopes in compiled.inherited_identifiers.values().flatten() {
+        let of_literals: Vec<ScopeSet> = literals
+            .iter()
+            .filter_map(|&literal| cx.get_identifier_data_any(literal))
+            .map(|(_, scopes)| scopes)
+            .collect();
+        let inherited = compiled.inherited_identifiers.values().flatten();
+        for scopes in inherited.chain(&of_literals) {
             for scope in scopes.iter() {
                 if let Some(env) = foreign.get(scope)
                     && !carried.iter().any(|(seen, _)| seen == scope)

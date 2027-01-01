@@ -132,6 +132,21 @@
           (eval '(list (number? 42) (string? "hello") (null? '())) env)
           (eval '(string-append "hello" " " "world") env))))
 
+;; `=>`, `else` and `...` belong to the syntax of the keywords in there, and are
+;; bindings, which `cond` and `syntax-rules` ask for (#1621). chibi ends the
+;; program at the `syntax-rules`, which its null environment does not have.
+(cond-expand (chibi (test-skip 1)) (else))
+(test-equal "the R5RS environments have what cond and syntax-rules ask for"
+  '((7 2 4 (1 2 3)) (7 2 4 (1 2 3)))
+  (map (lambda (env)
+         (list (eval '(cond (7 => (lambda (x) x))) env)
+               (eval '(cond (#f 1) (else 2)) env)
+               (eval '(case 1 ((2) 3) (else 4)) env)
+               (eval '(let-syntax ((m (syntax-rules () ((_ x ...) '(x ...)))))
+                        (m 1 2 3))
+                     env)))
+       (list (null-environment 5) (scheme-report-environment 5))))
+
 ;; "If version is neither 5 nor another value supported by the
 ;; implementation, an error is signaled." Patina supports only 5.
 (test-error "null-environment rejects a version it does not support" #t

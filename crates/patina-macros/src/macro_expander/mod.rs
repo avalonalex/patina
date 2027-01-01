@@ -277,6 +277,15 @@ pub trait RelinkedNames {
         scopes: &patina_runtime::ScopeSet,
         cx: &Cx<'gc>,
     ) -> Option<(patina_core::BindingLocation, Option<Value<'gc>>)>;
+
+    /// The environment of the macro whose template wrote an identifier with
+    /// `scopes`, where that is a macro of another program or library than the
+    /// form's (#1598). A name that no scope binds means there what it means to
+    /// a literal comparison (#1621). `None` for what was written at the site.
+    fn written_in(
+        &self,
+        scopes: &patina_runtime::ScopeSet,
+    ) -> Option<std::rc::Rc<patina_runtime::Environment>>;
 }
 
 /// One side of a literal comparison: where a macro was defined, or where it is
@@ -289,8 +298,9 @@ pub struct Site<'a> {
     pub env: &'a std::rc::Rc<patina_runtime::Environment>,
     pub scopes: &'a patina_runtime::ScopeSet,
     /// The identifiers relinking renamed in the form this site is expanded
-    /// in (#837), asked where neither side of a comparison reaches a local
-    /// binding. `None` where nothing was relinked, and on the direct-API
+    /// in (#837), and which of its identifiers another library's macro wrote
+    /// (#1621), asked where neither side of a comparison reaches a local
+    /// binding. `None` where the form has neither, and on the direct-API
     /// paths: the comparison is then by the environments alone. Raw.
     pub relinked: Option<&'a dyn RelinkedNames>,
 }

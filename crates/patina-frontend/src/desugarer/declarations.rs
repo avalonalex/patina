@@ -205,13 +205,14 @@ impl Desugarer<'_> {
         patina_macros::Site {
             env,
             scopes: &self.current_scopes,
-            relinked: self.early.any_relinked.get().then_some(names as _),
+            relinked: self.early.any_named_elsewhere().then_some(names as _),
         }
     }
 }
 
-/// A form's relinked names as the literal matcher asks for them (#837): the
-/// form's table, and the pool its links are entries of.
+/// What the literal matcher asks of a form about its identifiers: the form's
+/// table of relinked names (#837) with the pool its links are entries of, and
+/// its foreign expansions (#1621).
 pub(super) struct FormRelinks<'a> {
     early: &'a EarlyBinding,
     literals: &'a LiteralPool,
@@ -233,5 +234,9 @@ impl patina_macros::RelinkedNames for FormRelinks<'_> {
         // read now and held across nothing.
         let linkable = cx.linkable(self.literals, link);
         Some((cx.linked_location(linkable), cx.linked_value(linkable)))
+    }
+
+    fn written_in(&self, scopes: &ScopeSet) -> Option<Rc<Environment>> {
+        self.early.written_in(scopes)
     }
 }

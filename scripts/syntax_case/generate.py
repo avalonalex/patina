@@ -19,6 +19,8 @@ Kinds (`KINDS`):
   splicing    the same, with some of the definitions in `splicing-let-syntax` (SRFI 188)
   again       at top level: names that are defined again, as variables and as keywords, standard ones too, by forms of the program and of
               macros, in a `begin` or a splicing form or an expression, and what procedures that named them before find then
+  literals    macros of one to three libraries and of the program that ask whether a name is their literal, where the name is bound in some
+              of them, in all or in none, with one value everywhere, and is given by hand, by another library's macro or to a macro it makes
   procedures  transformers that are procedures: templates in several parts, some of them written by
               procedures of another library or by a macro that is used inside the transformer
   kept        the same, and transformers keep identifiers of their uses for a later call"""
@@ -38,7 +40,7 @@ HEAD = """(define (seq . thunks) (let next ((l thunks)) (cond ((null? l) '()) (e
 """
 DEFINABLE = {'list', 'car', 'values', '=>'}
 LONGEST = 5000
-KINDS = ['rules', 'shapes', 'library', 'define', 'libraries', 'bodies', 'splicing', 'again', 'procedures', 'kept']
+KINDS = ['rules', 'shapes', 'library', 'define', 'libraries', 'bodies', 'splicing', 'again', 'literals', 'procedures', 'kept']
 
 
 class Program:
@@ -595,6 +597,93 @@ def again(seed):
     return Program([], [SHOW, *forms, f"(write (vector {' '.join(last)}))"], ['(srfi 188)'] if any('splicing' in f for f in forms) else [])
 
 
+class Literals:
+    """Each place, a library or the program, has macros of six sorts, and of its names some are bound and hold 1."""
+    NAMES = ['by', 'to', 'else']
+
+    def __init__(self, seed):
+        self.r, self.count = random.Random(seed), 0
+
+    def new(self, prefix):
+        self.count += 1
+        return f'{prefix}{self.count}'
+
+    def name(self):
+        return self.r.choice(self.NAMES)
+
+    def ask(self):
+        """A transformer that says whether a name is its literal."""
+        name, yes = self.name(), self.new('q')
+        return f"(syntax-rules ({name}) ((_ {name}) '{yes}) ((_ other) 'no))"
+
+    def macro(self, asks, makers):
+        """-> (its definition, its name, its sort)"""
+        sort = self.r.choice(['ask', 'ask', 'give', 'pass', 'local', 'make', 'remake']) if asks else 'ask'
+        name, ask = self.new(sort), self.r.choice(asks) if asks else None
+        text = {'ask': self.ask,
+                'give': lambda: f'(syntax-rules () ((_) ({ask} {self.name()})))',
+                'pass': lambda: f'(syntax-rules () ((_ x) (let ((tmp 1)) ({ask} x))))',
+                'local': lambda: f'(syntax-rules () ((_) (let (({self.name()} 1)) ({ask} {self.name()}))))',
+                'make': lambda: f'(syntax-rules () ((_ m) (define-syntax m {self.ask()})))',
+                'remake': lambda: f'(syntax-rules () ((_ m) (define-syntax m (syntax-rules () ((_ x) (list ({ask} x) ({ask} {self.name()})))))))'}[sort]()
+        return f'(define-syntax {name} {text})', name, {'pass': 'ask', 'local': 'give', 'remake': 'make'}.get(sort, sort)
+
+    def library(self, n, outer):
+        """`outer` has the macros of the libraries before, and what each of them exports of the names."""
+        known, forms, macros, imports = {}, [], {k: list(v) for k, v in outer['macros'].items()}, [f'(lib{i})' for i in range(n)]
+        for name in self.NAMES:
+            kind, source = self.r.randrange(5), self.r.choice(outer['names'][name] or [None])
+            if kind == 0 and source is not None:
+                imports[source] = imports[source].replace(f'(lib{source})', f'(lib{source} {name})')
+            elif kind < 3 and name != 'else':
+                forms.append(f'(define {name} 1)')
+                known[name] = True
+        text = [f'(only (lib{i}) {" ".join(outer["exports"][i] + re.findall(r"[a-z]+", x[4 + len(str(i)):]))})' for i, x in enumerate(imports)]
+        own = [self.macro(macros['ask'], macros['make']) for _ in range(self.r.choice([2, 3]))]
+        for form, name, sort in own:
+            forms.append(form)
+            macros[sort].append(name)
+        for _ in range(self.r.choice([0, 1])):
+            forms.append(f'(define ({self.new("proc")}) {self.use(macros)})')
+            macros['give'].append(f'proc{self.count}')
+        new = [m for sort in macros for m in macros[sort] if m not in outer['macros'][sort]]
+        outer['macros'] = macros
+        outer['exports'].append(new)
+        for name in known:
+            outer['names'][name].append(n)
+        base = '(except (scheme base) else)' if self.r.random() < .4 else '(scheme base)'
+        return f'(define-library (lib{n})\n(export {" ".join(new + sorted(known))})\n(import {" ".join([base, *text])})\n(begin\n' + '\n'.join(forms) + '))'
+
+    def use(self, macros):
+        if macros['give'] and (self.r.random() < .5 or not macros['ask']):
+            return f"({self.r.choice(macros['give'])})"
+        return f"({self.r.choice(macros['ask'])} {self.name()})" if macros['ask'] else "'none"
+
+
+def literals(seed):
+    g, outer = Literals(f'literals {seed}'), {'macros': {'ask': [], 'give': [], 'make': []}, 'exports': [], 'names': {n: [] for n in Literals.NAMES}}
+    texts = [g.library(n, outer) for n in range(g.r.choice([1, 2, 3]))]
+    macros, forms, imports = {k: list(v) for k, v in outer['macros'].items()}, [], []
+    for i, names in enumerate(outer['exports']):
+        own = [n for n in g.NAMES if i in outer['names'][n]]
+        taken = [n for n in own if g.r.random() < .3 and not any(f' {n})' in x or f' {n} ' in x for x in imports)]
+        imports.append(f'(only (lib{i}) {" ".join(names + taken)} )')
+    for _ in range(g.r.choice([4, 6, 8])):
+        kind = g.r.randrange(8)
+        if kind == 0:
+            forms.append(f'(define {g.r.choice(["by", "to"])} 1)')
+        elif kind == 1:
+            form, name, sort = g.macro(macros['ask'], macros['make'])
+            forms.append(form)
+            macros[sort].append(name)
+        elif kind < 4 and macros['make']:
+            macros['ask'].append(g.new('made'))
+            forms.append(f"({g.r.choice(macros['make'])} {macros['ask'][-1]})")
+        else:
+            forms.append(f'(write {g.use(macros)})')
+    return Program(texts, [*forms, *[f'(write {g.use(macros)})' for _ in range(4)]], imports)
+
+
 def program(kind, seed):
     """The first of the seed's programs that is not too long."""
     for turn in range(1000):
@@ -602,7 +691,7 @@ def program(kind, seed):
         if kind in ('procedures', 'kept'):
             p = rules(name, .75, kind == 'kept')
         else:
-            p = {'rules': rules, 'shapes': shapes, 'again': again, 'library': in_library, 'define': define, 'libraries': libraries, 'bodies': bodies,
+            p = {'rules': rules, 'shapes': shapes, 'again': again, 'literals': literals, 'library': in_library, 'define': define, 'libraries': libraries, 'bodies': bodies,
                  'splicing': lambda name: bodies(name, True)}[kind](name)
         if len(p.text()) < LONGEST:
             return p
