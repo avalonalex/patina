@@ -427,10 +427,9 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
         HeapObjectType::Ephemeron => out.push_str("#<ephemeron>"),
         HeapObjectType::Promise => out.push_str("#<promise>"),
         HeapObjectType::Macro => out.push_str("#<macro>"),
-        // Syntactic keyword. Not dead, though it is hard to reach: a variable
-        // reference to syntax is refused at desugar time, so this formats the
-        // residual cases pinned in `patina-tests/tests/syntax_as_a_value.rs`
-        // (a forward reference, a shadowed spelling). Names the form rather
+        // Syntactic keyword. No program has one as a value: a reference to
+        // syntax is refused at desugar time, or where it runs (#1624). A host
+        // can read one (`Interpreter::lookup`). Names the form rather
         // than the binding it arrived through, so `blk` still writes
         // `#<syntax:begin>`.
         HeapObjectType::CoreSyntax => {

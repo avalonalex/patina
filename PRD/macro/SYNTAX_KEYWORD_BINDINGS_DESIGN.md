@@ -233,14 +233,15 @@ it later is a decision rather than a discovery.
 with the message it gives for `(list if)`; Gauche accepts it and then breaks inside its own startup
 code. Without this, reading syntax was an error while overwriting it silently succeeded.
 
-**Two residuals, recorded rather than implied.** The check asks what a name resolves to *while the
-form is being desugared*, so it misses a name that is not syntax yet (a forward reference to a
-later `define-syntax`) and one whose spelling is shadowed by an unrelated binding — both still load
-`#<macro>`. Both fail safe, never producing a wrong rejection, and both are pinned at the bottom of
-`syntax_as_a_value.rs`. Closing them means checking at every variable *read* instead: `LoadGlobal`
-on the VM, whose per-site inline cache stores a slot, so a fill-time check would be unsound and a
-per-load tag test would sit on the interpreter's hottest instruction. That price is the reason, and
-it is written down so the `#<macro>` formatting in `datum_writer.rs` is not mistaken for dead code.
+**Two residuals, both closed.** The check asks what a name resolves to *while the form is being
+desugared*, so it missed a name that is not syntax yet (a forward reference to a later
+`define-syntax`) and one whose spelling is shadowed by an unrelated binding: both loaded `#<macro>`.
+The second closed on 2026-08-27. The first stayed for the price of a test at every read of a global,
+the interpreter's hottest instruction, until
+[#1624](https://github.com/avalonalex/patina/issues/1624) found a way without one (2027-01-01): a
+keyword is in a word of its own in the cell, and has no value in the other, so the test for an
+unbound name finds it. Such a name is an error now for the code that reads, assigns or calls it.
+The tests are at the bottom of `syntax_as_a_value.rs`.
 
 **One lookup, three askers.** Head position, value position and the `set!` target had grown three
 resolutions of the same question with two different shadowing rules and two different environment

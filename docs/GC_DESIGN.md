@@ -1542,12 +1542,19 @@ moved. Until then each was a two-word pair, the home stage 4b's spike chose,
 
 | | word 0 | word 1 | word 2 | word 3 |
 |---|---|---|---|---|
-| cell | header | value | fixnum 0 | owner |
+| cell | header | value, or `UNBOUND` | the keyword, or `#f` | owner |
 | record | header | cell | the parent's record, or fixnum 0 | flags |
 
-`PRD/GC_PRD.md` §6 gives each a word for its name's symbol. Nothing reads
+A name that is a keyword has its macro, or the marker of its form, in the third
+word of its cell, and no value in the second (#1624). So code that reads or
+assigns a variable, compiled before the name became a keyword, finds no value by
+the one test that it makes for an unbound name, and its cold path tells the two
+apart. `BindingCell::variable` is that read, and `BindingCell::value` the
+expander's, which answers the keyword.
+
+`PRD/GC_PRD.md` §6 gives each a word for its name's symbol. Nothing would read
 one, and filling it would intern a name at every define and import, so a
-cell's stays fixnum 0 and a record's holds the parent, which keeps the flags
+cell's is the keyword's and a record's holds the parent, which keeps the flags
 a fixnum in every record. The word a linked read takes is the one after the
 header in both, so `Regions::granule_slots_of` reaches it with one range
 check. A release build checks no more, and reads no header: only

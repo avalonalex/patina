@@ -170,14 +170,14 @@ patina_gc::declare_layouts! {
         tail: units(u8)
     }
     // A binding's location, a global cell (§6; 5c.8, #1055), in the
-    // non-moving space: its value, a word for its name's symbol that holds
-    // fixnum 0 until something reads one, and its owner, the fixnum
+    // non-moving space: its value, the keyword it is bound to instead, `#f`
+    // where it is a variable (#1624), and its owner, the fixnum
     // `env_id << 4`, whose low bits are free. Never a program's value
     // (`heap/block_records.rs`, `binding_record.rs`).
     kind GlobalCell = 11 {
         tag: 0b1111,
         header: 55,
-        fields { value: value, name: fixnum, owner: fixnum }
+        fields { value: value, keyword: value, owner: fixnum }
     }
     // A namespace's hold on a location, a binding record (§6; 5c.8), there
     // too: its cell, the record a host namespace's read-through record reads
@@ -811,7 +811,7 @@ mod tests {
             [
                 ("header", FieldRole::Header),
                 ("value", FieldRole::Value),
-                ("name", FieldRole::Fixnum),
+                ("keyword", FieldRole::Value),
                 ("owner", FieldRole::Fixnum)
             ]
         );

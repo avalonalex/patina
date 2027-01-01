@@ -102,9 +102,9 @@ fn define_after_use_deoptimizes_in_one_form_and_through_a_macro() {
 }
 
 /// A keyword between the built-in and the definition hides neither from the
-/// other (#1631): `define-syntax` tells the calls compiled before nothing,
-/// and they keep the built-in until a definition or an import takes the name
-/// from the keyword. What they do while it is a keyword is #1624's question.
+/// other (#1631): it takes the name from the calls compiled before, which are
+/// errors while it is there (#1624, `syntax_as_a_value.rs`), and a definition
+/// or an import gives them theirs.
 #[test]
 fn a_definition_after_a_keyword_deoptimizes() {
     let keyword = "(define-syntax car (syntax-rules () ((_ p) 'keyword)))";

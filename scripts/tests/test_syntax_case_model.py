@@ -152,7 +152,12 @@ def wraps_all(self, x):
     return x.changed(*self.pending) if isinstance(x, model.Syntax) else model.Syntax(x, self.scopes, self.home, self.pending)
 
 
-expression = model.Expander.expression
+def keywords_too(code):
+    g = model.variable_of(code)
+    return g if isinstance(g, model.Macro) else value_of(code)
+
+
+expression, value_of = model.Expander.expression, model.value_of
 resolve, address, run_form, is_core, free_equal = model.resolve, model.address, model.run_form, model.is_core, model.free_equal
 is_dots, but = model.Dots.__call__, model.Place.but
 scan, file_definition, library = model.Expander.scan, model.Expander.file_definition, model.Expander.library
@@ -173,7 +178,7 @@ WRONG = {
     "the parts of a form in Chez's order": ((model.Otherwise, "other_order", True), ["kept"]),
     "a program's `begin` is taken whole": ((model.Otherwise, "whole_forms", True), ["again"]),
     "a reference keeps to its binding": ((model.Otherwise, "old_imports", True), ["again"]),
-    "a keyword is a value": ((model.Otherwise, "macros_as_values", True), ["again"]),
+    "a keyword is a value": ((model, "value_of", keywords_too), ["again"]),
     "a definition takes effect when it is expanded": ((model.Expander, "file_definition", at_once), ["again"]),
     "no definition in an expression": ((model.Place, "but", never_loose), ["again"]),
     "a program's `begin` runs part by part": ((model, "run_form", run_each), []),

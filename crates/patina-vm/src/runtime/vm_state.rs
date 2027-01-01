@@ -1173,6 +1173,8 @@ impl VmState {
         // holds it. One shared borrow of the heap, which no caller holds
         // across this call.
         let window = AssertNoGc::new(&self.heap);
+        // The unit's expansion may have defined macros.
+        self.tell_of_keywords();
         let ids: FxHashMap<CodeObjectId, CodeObjectId> = std::iter::once(&top)
             .chain(&nested)
             .map(|code| (code.id, self.next_code_id()))
@@ -2006,7 +2008,9 @@ fn vm_evaluate_parsed_library(
                         .at_opt(e.source_location().cloned())
                     },
                 )
-            })?;
+            });
+            state.tell_of_keywords();
+            let core_expr = core_expr?;
 
             let (top, nested) = compile_with_qq_resolving(
                 &core_expr,
@@ -2258,7 +2262,9 @@ fn compile_for_eval(
                 .at_opt(e.source_location().cloned())
             },
         )
-    })?;
+    });
+    state.tell_of_keywords();
+    let core_expr = core_expr?;
 
     let (top, nested) =
         compile_with_qq_resolving(&core_expr, &literals, &heap, env, &state.primitive_registry)
@@ -3272,7 +3278,8 @@ fn bundled_libraries(state: &VmState) -> Option<PathBuf> {
 /// (#836): a placeholder, a host namespace's read-through record, or the
 /// by-name record, which [`LinkTable::read_cold`] reads as
 /// `Environment::get` reads the name; a pinned entry's of a name its library
-/// does not bind, which is unbound (#1598); and a shadowed primitive's
+/// does not bind, which is unbound (#1598); a name that is a keyword now,
+/// which is an error that says so (#1624); and a shadowed primitive's
 /// deoptimization's, for the same entries. Out of line, so the linked read
 /// stays two loads and a test in the dispatch loop, and the one frame of a
 /// cold read: `read_cold` is inlined here.
@@ -3283,11 +3290,12 @@ pub(super) fn load_global_cold(
     links: &LinkTable,
     k: LinkIdx,
 ) -> Result<TaggedValue, VmError> {
-    links
-        .read_cold(&state.heap, k)
-        .ok_or_else(|| VmError::UnboundVariable {
-            name: links.name(k).clone(),
-        })
+    let name = links.name(k);
+    let found = links.read_cold(&state.heap, k);
+    match found.and_then(|bound| state.heap.borrow().syntax_as_a_value(name, bound)) {
+        Some(message) => Err(VmError::Runtime { message }),
+        None => found.ok_or_else(|| VmError::UnboundVariable { name: name.clone() }),
+    }
 }
 
 /// `StoreGlobal`'s store to operand `k` where the table resolves no cell
@@ -3304,8 +3312,8 @@ pub(super) fn load_global_cold(
 /// name: its spelling in the namespace may be another binding than the one
 /// it links, and writing that would be #438's capture. Its record's cell
 /// holds `UNBOUND` to be here, as that of a name does which a library's macro
-/// wrote and the library does not bind (#1598), and the store is refused as
-/// unbound.
+/// wrote and the library does not bind (#1598), or a keyword's (#1624), and
+/// the store is refused.
 #[cold]
 #[inline(never)]
 fn store_global_cold(
@@ -3315,14 +3323,18 @@ fn store_global_cold(
     val: TaggedValue,
 ) -> Result<(), VmError> {
     let name = links.name(k);
-    if links.is_pinned(k) {
-        return Err(VmError::UnboundVariable { name: name.clone() });
+    if !links.is_pinned(k) {
+        let ns = links.namespace().expect("a unit's table is linked at load");
+        let view = NamespaceView::of(ns);
+        mark_if_shadowing_primitive(state, view, name, val);
+        if view.set(&state.heap, name, val).is_ok() {
+            return Ok(());
+        }
     }
-    let ns = links.namespace().expect("a unit's table is linked at load");
-    let view = NamespaceView::of(ns);
-    mark_if_shadowing_primitive(state, view, name, val);
-    view.set(&state.heap, name, val)
-        .map_err(|_| VmError::UnboundVariable { name: name.clone() })
+    // Refused, and for what reading the name is refused for: it is unbound, or
+    // a keyword, which an assignment makes no variable of (#1624).
+    load_global_cold(state, links, k)?;
+    Err(VmError::UnboundVariable { name: name.clone() })
 }
 
 /// Run bytecode until an instruction needs the machine whole, and then that
@@ -4645,14 +4657,33 @@ pub(crate) fn define_global(
     view.define(&state.heap, name, value);
 }
 
+impl VmState {
+    /// Mark the primitives whose names macros have taken since this was last
+    /// called, as [`define_global`] marks one that a definition rebinds: the
+    /// expander defines a macro, and not the machine, so it learns of one here
+    /// (#1624). A call that was compiled for such a primitive then reads the name
+    /// instead, and reports the keyword. Called before the program runs again:
+    /// as code is loaded, and after an expansion whose failure it may catch.
+    pub(crate) fn tell_of_keywords(&mut self) {
+        let hidden = self.heap.borrow().take_hidden_primitives();
+        for primitive in hidden {
+            mark_primitive(self, primitive);
+        }
+    }
+}
+
 /// Value-taking core of [`mark_if_shadowing_primitive`], for callers that
 /// already hold the binding's current value (the linked `StoreGlobal`'s
 /// resolved cell, `LinkTable::assignee`; [`define_global`]) and need no name
 /// lookup.
 fn mark_if_shadowing_primitive_value(state: &mut VmState, old: TaggedValue, new_val: TaggedValue) {
-    if old == new_val {
-        return;
+    if old != new_val {
+        mark_primitive(state, old);
     }
+}
+
+/// Mark `old` as shadowed, if it is a primitive.
+fn mark_primitive(state: &mut VmState, old: TaggedValue) {
     let proc = state.heap.borrow().get_procedure(old);
     let Some(proc) = proc else { return };
     let Procedure::Primitive {

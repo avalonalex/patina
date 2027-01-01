@@ -317,7 +317,7 @@ impl IntroducedGlobals {
         if let Some(record) = global.record
             && !record.is_placeholder(heap)
         {
-            record.cell(heap).store(heap, value, Site::EnvDefine);
+            record.cell(heap).bind(heap, value, Site::EnvDefine);
             return Some(Defined::Counted);
         }
         store(Site::EnvDefine, None, value);

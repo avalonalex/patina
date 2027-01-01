@@ -211,10 +211,16 @@ fn no_crate_declares_a_static_mut() {
 /// objects, which are all in the collector's spaces since GC stage 5e.1
 /// (#1057). One that grows with what a program allocates is an arena again,
 /// whatever it is called.
-const HEAP_VECS: &[(&str, &str)] = &[(
-    "primitives",
-    "the primitives' Rust side, one for each the binary registers or a host does",
-)];
+const HEAP_VECS: &[(&str, &str)] = &[
+    (
+        "primitives",
+        "the primitives' Rust side, one for each the binary registers or a host does",
+    ),
+    (
+        "hidden_primitives",
+        "the primitives whose names macros took, each once, until the VM asks",
+    ),
+];
 
 /// `Heap` holds the `Vec`s `HEAP_VECS` lists, and no arena (5e.1's
 /// acceptance on #1057). The scan reads each field's type as written, so a

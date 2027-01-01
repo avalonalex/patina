@@ -414,9 +414,10 @@ another, so it marks where code compiled in the namespace relies on the record,
 which the compiler notes in it when it gives a call a fast path (`rely_on`,
 #1482). So a program that defines a `car` of its own before it uses the name
 marks nothing, and its libraries' `car` stays fast. A `define-syntax` over the
-name marks nothing either, so the calls compiled before keep the primitive
-while the name is a keyword (#1624); the namespace keeps the primitive, and the
-definition or the import that takes the name from the keyword marks it (#1631).
+name is made by the expander, which notes the primitive on the heap, and the
+machine marks it before the program runs again (`VmState::tell_of_keywords`).
+The calls compiled before then read the name, and are errors while it is a
+keyword (#1624).
 What is written into a cell
 marks always, since other namespaces' records may name the cell. A set bit routes
 the call through the binding the site's `link` links in the frame's unit's
