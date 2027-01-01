@@ -11,7 +11,7 @@ use patina_core::source_document::ExpansionChain;
 use patina_core::{Cx, Value};
 use patina_runtime::ScopeSet;
 
-impl<'gc> Compiler<'gc> {
+impl<'gc> Compiler<'_, 'gc> {
     /// Compile a template at the given ellipsis level
     ///
     /// Based on Gauche's template compilation (macro.c:400+).
@@ -99,29 +99,6 @@ impl<'gc> Compiler<'gc> {
         // template reaches here, so the identity is read once and reused.
         if let Some(key) = self.identifier_key(cx, form) {
             let s = key.name.clone();
-
-            // The spelling an enclosing `(... template)` suspended. It
-            // becomes a literal Symbol value so a nested `syntax-rules` this
-            // template generates receives it as data and can recognise it as
-            // its own ellipsis — carrying this macro's definition scopes, so
-            // it stays an ellipsis where it lands. Emitted bare, the token
-            // would be read against the *use* site's bindings, and `(let
-            // ((... 'dots)) (def-first f))` would produce a macro with no
-            // ellipsis at all. Stamped even when the scope set is empty:
-            // what the later compiler reads is that the token is an
-            // identifier at all, which is what says it was introduced here.
-            //
-            // Checked before the pattern-variable case, as the escape's own
-            // walker did.
-            //
-            // Not where relinking renamed it (#837): a generator's private
-            // name, which the macro it makes declares as its ellipsis. The
-            // name is made up, and only the token itself, kept below, says
-            // what it means and what it is as data (#887).
-            if self.escaped_ellipsis.as_ref() == Some(&s) && !cx.is_relinked_identifier(form) {
-                let stamped = cx.alloc_identifier(s.clone(), self.definition_scopes.clone());
-                return Ok(self.make_literal_template(stamped));
-            }
 
             // Check if it's a pattern variable.
             //

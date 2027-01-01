@@ -22,7 +22,8 @@
 ;; too, so a name that one side binds is not the other's. Four failed before it,
 ;; on both backends. chibi, run as below, answers all five as asserted. Gauche
 ;; matches a name that is bound on one side only, and is registered for the two
-;; rows on that.
+;; rows on that. **#1623 added two**, on `...` and `_`, which failed before it
+;; and are skipped on Gauche.
 ;;
 ;; ── The other systems ───────────────────────────────────────────────────────
 ;;
@@ -331,6 +332,29 @@
 (test-equal "a library that does not import `else` has none"
   'unbound
   (or-unbound (second-clause)))
+
+;; `...` and `_` are names like these (#1623): in a library that imports neither
+;; they are pattern variables. Both were refused before, as a template that
+;; repeats nothing and as a `_` in an expression. Gauche refuses both, while it
+;; compiles the library, so it gets two procedures there.
+(define-library (probe no ellipsis)
+  (export turned the-argument)
+  (cond-expand
+    (gauche
+     (import (scheme base))
+     (begin (define (turned . x) 'none) (define (the-argument x) 'none)))
+    (else
+     (import (only (scheme base) define-syntax syntax-rules list))
+     (begin
+       (define-syntax turned (syntax-rules () ((m x ...) (list ... x))))
+       (define-syntax the-argument (syntax-rules () ((m _) (list _))))))))
+(import (probe no ellipsis))
+
+(cond-expand (gauche (test-skip 2)) (else))
+(test-equal "a library that does not import `...` has no ellipsis" '(7 1)
+  (turned 1 7))
+(test-equal "nor a wildcard, without `_`" '(7)
+  (the-argument 7))
 
 ;; ─── A name that the library binds, in a macro made in the program (#1604) ──
 ;;

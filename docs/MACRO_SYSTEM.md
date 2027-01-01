@@ -1065,17 +1065,21 @@ refused when the macro is defined (`compile_ellipsis_template`).
 ### Pattern Compilation
 
 ```rust
-// In compiler.rs, detecting ellipsis
-fn next_is_ellipsis(&self, items: &[Value], idx: usize) -> bool {
-    items.get(idx + 1).map_or(false, |v| {
-        matches!(v, Value::Symbol(s) if self.ellipsis.as_ref() == Some(s))
-    })
-}
+// In compiler/helpers.rs: is `form` an ellipsis in this macro?
+fn is_ellipsis(&self, cx: &Cx, form: Value) -> bool
 
 // Compiling ellipsis pattern
 fn compile_ellipsis_pattern(&mut self, subpat: &Value, level: usize,
                             num_following: usize) -> Result<Pattern, MacroError>
 ```
+
+`...` and `_` are recognised by their **binding** (R7RS §4.3.2, #1623), each
+where it stands: `Compiler::is_keyword` asks `Site::value_of`, which finds what a
+reference in that place would. So where a variable has the name, or in a library
+that does not import it, it is an ordinary identifier, and under another name it
+is what it was. An ellipsis that a macro declares, `(syntax-rules ::: …)`, is no
+reference: it is each identifier of its name and scopes, as a literal or a
+pattern variable is.
 
 ### num_following Optimization
 
@@ -1107,9 +1111,9 @@ c matches: 5
 
 ```rust
 fn compile_with_escaped_ellipsis(&mut self, form: &Value, level: usize) {
-    let saved = self.ellipsis.take();  // Disable ellipsis recognition
+    let saved = std::mem::replace(&mut self.ellipsis, Ellipsis::Escaped);
     let result = self.compile_template(form, level);
-    self.ellipsis = saved;             // Restore
+    self.ellipsis = saved;
     result
 }
 ```

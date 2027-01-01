@@ -9,15 +9,14 @@
 //! by the word.
 
 use crate::macro_expander::IdentifierKey;
-use crate::macro_expander::utils::{get_identifier_name_tagged, list_to_vec_tagged};
+use crate::macro_expander::utils::list_to_vec_tagged;
 use patina_core::{Cx, Value};
-use std::rc::Rc;
 
 /// Parsed components of a syntax-rules form, in the context it was read in
 #[derive(Debug, Clone)]
 pub struct ParsedSyntaxRules<'gc> {
     /// Optional custom ellipsis symbol (SRFI-46)
-    pub custom_ellipsis: Option<Rc<str>>,
+    pub custom_ellipsis: Option<IdentifierKey>,
     /// List of literal identifiers, with the scopes they were written with
     pub literals: Vec<IdentifierKey>,
     /// List of (pattern, template) pairs
@@ -81,8 +80,8 @@ pub fn parse_syntax_rules<'gc>(
     // If it's a symbol or identifier, it's a custom ellipsis
     let (custom_ellipsis, literals_index) = if list[1].is_pair() || list[1].is_null() {
         (None, 1)
-    } else if let Some(name) = get_identifier_name_tagged(list[1], cx) {
-        (Some(name), 2)
+    } else if let Some(key) = IdentifierKey::from_cx(list[1], cx) {
+        (Some(key), 2)
     } else {
         return Err(SyntaxRulesParseError(
             "Expected literals list or custom ellipsis".to_string(),
@@ -238,7 +237,7 @@ mod tests {
 
             let parsed = parse_syntax_rules(form, cx).unwrap();
             assert_eq!(
-                parsed.custom_ellipsis.as_ref().map(|s| s.as_ref()),
+                parsed.custom_ellipsis.as_ref().map(|key| key.name.as_ref()),
                 Some(":::")
             );
             assert!(parsed.literals.is_empty());

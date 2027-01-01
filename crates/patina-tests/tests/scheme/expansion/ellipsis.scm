@@ -38,6 +38,11 @@
 ;; in a generated macro: 12 pass on both backends and chibi, 9 pass and the
 ;; same 3 omitted on Gauche, which compiles all five new rows.
 ;;
+;; Re-measured 2027-01-01 with four rows for #1623, which failed before it: `_`
+;; by its binding, both under another name, and an ellipsis that a macro chooses
+;; for a macro that it writes. 16 pass on both backends and chibi. Gauche passes
+;; the last, and the other three are omitted: it answers 2, `none` and an error.
+;;
 ;; **Gauche cannot compile three of the seven rows**, as Patina could not until
 ;; 2026-08-25, by three separate refusals: `swap-first-two`'s definition is
 ;; "Pattern variable b is used in wrong level", the generated `first-of`'s use
@@ -74,7 +79,8 @@
 ;; Gauche starts accepting these programs — nothing will notice, and this
 ;; header is the only record. That is a cost worth naming and worth paying.
 
-(import (scheme base) (srfi 64))
+(import (scheme base) (srfi 64)
+        (rename (only (scheme base) ... _) (... ___) (_ any)))
 
 (test-begin "ellipsis")
 
@@ -196,6 +202,17 @@
          '(x y))))
     (with-dots a ... b)))
 
+;; The declared ellipsis is one identifier. The maker's template writes a
+;; variable `dots`, and the program chooses `dots` for the ellipsis, so they are
+;; two (#1623). Was 1.
+(define-syntax def-with-ellipsis
+  (syntax-rules ()
+    ((_ name e) (define-syntax name (syntax-rules e () ((_ dots) '(dots 1)))))))
+(def-with-ellipsis one-argument dots)
+(test-equal "a declared ellipsis is one identifier, and not each of its spelling"
+  '(5 1)
+  (one-argument 5))
+
 ;; ── Rows Gauche cannot compile ──────────────────────────────────────────────
 ;;
 ;; Last in the file on purpose: a row appended at the end must not land inside
@@ -246,6 +263,22 @@
      '(1 dots)
      (let ((... 'dots) (if 'nineteen))
        (define-syntax mention-dots (syntax-rules () ((_ a) (list a ...))))
-       (mention-dots 1)))))
+       (mention-dots 1)))
+
+   ;; `_` is identified by its binding too (#1623). Was 2: the body's `_` is
+   ;; the pattern's, and not the variable.
+   (test-equal "_ where a variable has the name is a pattern variable" 7
+     (let ((_ 2))
+       (let-syntax ((m (syntax-rules () ((m _) _))))
+         (m 7))))
+
+   ;; And both are found under another name. The first was `none`, and the
+   ;; second was refused, for two pattern variables of one name.
+   (test-equal "an ellipsis under another name" '(1 7 8 9)
+     (let-syntax ((m (syntax-rules () ((_ x ___) '(x ___)) ((_ . x) 'none))))
+       (m 1 7 8 9)))
+   (test-equal "and a _ under another name" 'two
+     (let-syntax ((m (syntax-rules () ((_ any any) 'two))))
+       (m 1 7)))))
 
 (test-end)

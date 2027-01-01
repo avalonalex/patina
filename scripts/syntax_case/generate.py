@@ -21,6 +21,8 @@ Kinds (`KINDS`):
               macros, in a `begin` or a splicing form or an expression, and what procedures that named them before find then
   literals    macros of one to three libraries and of the program that ask whether a name is their literal, where the name is bound in some
               of them, in all or in none, with one value everywhere, and is given by hand, by another library's macro or to a macro it makes
+  dots        macros of a library and of the program that have `...`, `_` and `etc` in their patterns, where each can be the standard
+              one, not imported, imported under another name, a variable, or the ellipsis that the macro or its maker chooses
   procedures  transformers that are procedures: templates in several parts, some of them written by
               procedures of another library or by a macro that is used inside the transformer
   kept        the same, and transformers keep identifiers of their uses for a later call"""
@@ -40,18 +42,18 @@ HEAD = """(define (seq . thunks) (let next ((l thunks)) (cond ((null? l) '()) (e
 """
 DEFINABLE = {'list', 'car', 'values', '=>'}
 LONGEST = 5000
-KINDS = ['rules', 'shapes', 'library', 'define', 'libraries', 'bodies', 'splicing', 'again', 'literals', 'procedures', 'kept']
+KINDS = ['rules', 'shapes', 'library', 'define', 'libraries', 'bodies', 'splicing', 'again', 'literals', 'dots', 'procedures', 'kept']
 
 
 class Program:
-    """Libraries (as text), the forms of a program (as text), and what they import beside the standard names."""
-    def __init__(self, libraries, forms, imports=()):
-        self.libraries, self.forms, self.imports = libraries, forms, list(imports)
+    """Libraries (as text), the forms of a program (as text), what they import beside the standard names, and the import set of those."""
+    def __init__(self, libraries, forms, imports=(), base=None):
+        self.libraries, self.forms, self.imports, self.base = libraries, forms, list(imports), base
 
     def text(self):
         """One file, as the model reads it and as an R7RS system does."""
         own = sorted({n for n in DEFINABLE if any(f.startswith(f'(define {n} ') for f in self.forms)}) if self.libraries else []
-        base = f'(except (scheme base) {" ".join(own)})' if own else '(scheme base)'
+        base = self.base or (f'(except (scheme base) {" ".join(own)})' if own else '(scheme base)')
         names = ' '.join([base, '(scheme write)', '(scheme cxr)'] + self.imports)
         return '\n'.join([*self.libraries, f'(import {names})', *self.forms]) + '\n'
 
@@ -684,6 +686,80 @@ def literals(seed):
     return Program(texts, [*forms, *[f'(write {g.use(macros)})' for _ in range(4)]], imports)
 
 
+class Dots:
+    """The rules are right, and give another answer, whether a name in them is an ellipsis, any form or a variable."""
+    NAMES = ['...', '_', 'etc']
+
+    def __init__(self, seed):
+        self.r, self.count = random.Random(seed), 0
+        self.chooses = self.r.random() < .7     # the rest is for Chez, where a macro cannot choose its ellipsis
+
+    def new(self, prefix):
+        self.count += 1
+        return f'{prefix}{self.count}'
+
+    def rules(self, given=()):
+        a, b = self.r.sample(self.NAMES, 2)
+        if given and self.r.random() < .6:
+            a = given[0]
+        chosen = self.r.choice([a, b, *given]) + ' ' if self.chooses and self.r.random() < .35 else ''
+        if a == '_':
+            a, b = b, a     # `_ ...` repeats nothing in a template
+        pattern = self.r.choice([f'x {a}', f'x y {a}', f'x {a} {b}', f'(x {a}) {b}', f'x {a} y'])
+        return f"(syntax-rules {chosen}() ((k {pattern}) '({pattern})) ((k . rest) 'none))"
+
+    def maker(self):
+        return f'(syntax-rules ::: () ((k0 name given) (define-syntax name {self.rules(["given"])})))'
+
+    def use(self, name):
+        args = [self.new('q') for _ in range(self.r.choice([1, 2, 3, 3, 4]))]
+        if len(args) > 1 and self.r.random() < .3:
+            args = [f'({" ".join(args[:-1])})', args[-1]]
+        return f'({name} {" ".join(args)})'
+
+    def place(self, macros, makers, library):
+        """-> the import set of the standard names, and the forms. A program has the standard names also where it does not import them."""
+        out, forms = [n for n in ('...', '_') if library and self.r.random() < .25], []
+        base = f'(except (scheme base) {" ".join(out)})' if out else '(scheme base)'
+        if self.r.random() < .3:
+            name = self.r.choice([n for n in ('...', '_') if n not in out] or ['car'])
+            base = f'(rename {base} ({name} etc))' if library else f'{base} (rename (only (scheme base) {name}) ({name} etc))'
+        for _ in range(self.r.choice([2, 3])):
+            kind, name = self.r.randrange(6) if self.chooses else 2, self.new('m')
+            if kind == 0:
+                makers.append(name)
+                forms.append(f'(define-syntax {name} {self.maker()})')
+            elif kind == 1 and makers:
+                forms.append(f'({self.r.choice(makers)} {name} {self.r.choice(self.NAMES)})')
+                macros.append(name)
+            elif kind < 4:
+                forms.append(f'(define-syntax {name} {self.rules()})')
+                macros.append(name)
+            else:
+                forms.append(f'(define-syntax {name} (syntax-rules ::: () ((k0 arg :::) {self.inside(["arg :::"])})))')
+                macros.append(name)
+        return base, forms
+
+    def inside(self, args=()):
+        """A macro in a form that binds one of the names."""
+        name = self.new('n')
+        use = f'({name} {args[0]})' if args else self.use(name)
+        return f"(let (({self.r.choice(self.NAMES)} 'bound)) (let-syntax (({name} {self.rules()})) {use}))"
+
+
+def dots(seed):
+    g, macros, makers, texts, imports = Dots(f'dots {seed}'), [], [], [], []
+    if g.r.random() < .7:
+        base, forms = g.place(macros, makers, True)
+        texts.append(f'(define-library (lib0)\n(export {" ".join(macros + makers)})\n(import {base})\n(begin\n' + '\n'.join(forms) + '))')
+        imports.append('(lib0)')
+    base, forms = g.place(macros, makers, False)
+    if g.r.random() < .3:
+        forms.insert(g.r.randrange(len(forms) + 1), f"(define {g.r.choice(g.NAMES)} 'defined)")
+    shown = [g.use(g.r.choice(macros)) if macros and g.r.random() < .8 else g.inside() for _ in range(4)]
+    return Program(texts, [*forms, *[f'(write {x})' for x in shown]], imports, base)
+
+
 def program(kind, seed):
     """The first of the seed's programs that is not too long."""
     for turn in range(1000):
@@ -691,7 +767,7 @@ def program(kind, seed):
         if kind in ('procedures', 'kept'):
             p = rules(name, .75, kind == 'kept')
         else:
-            p = {'rules': rules, 'shapes': shapes, 'again': again, 'literals': literals, 'library': in_library, 'define': define, 'libraries': libraries, 'bodies': bodies,
+            p = {'rules': rules, 'shapes': shapes, 'again': again, 'literals': literals, 'dots': dots, 'library': in_library, 'define': define, 'libraries': libraries, 'bodies': bodies,
                  'splicing': lambda name: bodies(name, True)}[kind](name)
         if len(p.text()) < LONGEST:
             return p

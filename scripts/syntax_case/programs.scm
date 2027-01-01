@@ -816,7 +816,6 @@
 ;;; an ellipsis that the program chooses for what a macro writes, beside a variable of that spelling
 ;; want: (5 1)
 ;; chez: ERR
-;; patina: 1
 ; A chosen ellipsis is each identifier that is `bound-identifier=?` to it, and this variable comes from another step. R6RS has no such form.
 (define-syntax def (syntax-rules () ((_ n dots) (define-syntax n (syntax-rules dots () ((_ etc) '(etc 1)))))))
 (def m etc)
@@ -831,13 +830,10 @@
 ;;; `_` bound around the macro is a pattern variable
 ;; want: 7
 ;; gauche: 2
-;; patina: 2
-; Patina recognises `_` by its spelling.
 (write (let ((_ 2)) (let-syntax ((m (syntax-rules () ((m _) _)))) (m 7))))
 
 ;;; `_` in a library that does not import it
 ;; want: (7)
-;; patina: ERR
 ;; gauche: ERR
 ; It is a pattern variable there, since it is recognised by its binding.
 (define-library (a) (export m) (import (only (scheme base) define-syntax syntax-rules list))
@@ -847,7 +843,6 @@
 
 ;;; `...` in a library that does not import it
 ;; want: (7 1)
-;; patina: ERR
 ;; gauche: ERR
 (define-library (a) (export m) (import (only (scheme base) define-syntax syntax-rules list))
   (begin (define-syntax m (syntax-rules () ((m x ...) (list ... x))))))
