@@ -54,17 +54,17 @@ Five points carry the design.
 
 1. **The hygiene rule changes.** The earlier plan said that hygiene "remains
    unchanged". It could not. On 62 small `syntax-rules` programs in which names
-   from the use and names from the macro meet, Patina answered 20 wrongly on both
-   backends, 12 of them without an error. A plain `do` loop at top level was
-   refused if its variable was called `loop`, because Patina's own `do` uses that
-   name. Chez, Racket, chibi and Gauche give the draft's answer to all 62. Since
-   2026-12-29 today's expander has the rule too ([#1447]), and no program that
-   was tried since gets a wrong answer because of it. The new rule in one
-   sentence: *a binder captures the identifiers that were
-   `bound-identifier=?` to it when its scope was put on.* Two identifiers are
-   `bound-identifier=?` if they have the same name and were written by the same
-   macro step, or both by the program. A binder's scope is a number that the
-   expander puts on everything in the region of the binder. See [Hygiene
+   from the use and names from the macro meet, Patina answered 20 wrongly on
+   both backends in December 2026, 12 of them without an error. A plain `do`
+   loop at top level was refused if its variable was called `loop`, because
+   Patina's own `do` uses that name. Chez, Racket, chibi and Gauche give the
+   draft's answer to all 62. Since 2026-12-29 today's expander has the rule too
+   ([#1447]), and no program that was tried since gets a wrong answer because of
+   it. The new rule in one sentence: *a binder captures the identifiers that
+   were `bound-identifier=?` to it when its scope was put on.* Two identifiers
+   are `bound-identifier=?` if they have the same name and were written by the
+   same macro step, or both by the program. A binder's scope is a number that
+   the expander puts on everything in the region of the binder. See [Hygiene
    Model](#hygiene-model).
 2. **The expander is written anew.** If an identifier has no scopes, today's
    desugarer and macro expander take it to be written at the place they are just
@@ -159,7 +159,7 @@ and templates.
 | A continuation that returns into a finished transformer call | undefined | An error that the program can catch |
 | Properties and phases | a Todo (2.5) | A property is seen in every phase |
 | `identifier-property` outside a transformer call | unspecified (2.5) | Works as inside one |
-| A form of a body that reads a variable before its definition has run, as in `(let () (define y x) (define x 1) y)` | undefined (2.6) | As today: an error on the tree-walker, an unspecified value on the VM |
+| A form of a body that reads a variable before its definition has run, as in `(let () (define y x) (define x 1) y)` | undefined (2.6) | As today: an unspecified value |
 | The source position of a form | silent | [Decision 10](#decisions-for-the-owner) |
 
 **The Procedural Fascicle** is not part of this plan, but it touches it. It
@@ -280,13 +280,17 @@ scopes are of two kinds now, and an expansion's is a mark.
 - **`identifier-defined?`** is: the identifier resolves to something.
 - **A top-level definition that a macro introduces is private to its step,**
   because it is filed under the step's mark. [#427] decided this for variables.
-  The rule does the same for keywords, which closes [#874] and [#890]. A step
-  that defines one name twice changes one variable, as at top level.
+  The rule does the same for keywords, which closes [#874] and [#890]. In all
+  else it is like one that the program writes: it takes effect when it runs, and
+  a step that defines one name twice changes one variable.
 - **The definitions of one step see each other in any order,** at top level too,
   because all that a macro expands into is filed before any of it is expanded
   further ([Libraries, programs and `eval`](#libraries-programs-and-eval)). A
   name that finds nothing even then is a reference by name to a global of its
-  home, which a later form may define.
+  home, which a later form may define. Step 2 does not look into expressions. So
+  if a macro introduces a name and defines it further inside, as in `(begin
+  (define (get) t) (if #t (define t 1)))`, the use above the definition does not
+  find it.
 - **An import binds the names of the library as they are,** without marks, also
   when a macro wrote it.
 - **An identifier property** is a second kind of entry: name, marks and the
@@ -298,7 +302,9 @@ scopes are of two kinds now, and an expansion's is a mark.
   definition of the name empties them, as in Chez, since the record itself
   stays. An export has to lead to them beside the cell, which is all it leads to
   today, and an import copies them. If a name is imported twice with two values
-  for one key, that is an import error (2.5).
+  for one key, and both times it is the same binding, that is an import error
+  (2.5). A value that the program has given in between does not count, and the
+  import replaces it.
 - **A syntax parameter** is bound like any keyword. `syntax-parameterize`
   changes no scopes. It changes a map in the context of its body, from the
   parameter to its current transformer. A keyword in it that is no syntax
@@ -319,8 +325,8 @@ scopes are of two kinds now, and an expansion's is a mark.
 
 ### Beside Racket and Chez
 
-Racket and Chez part in the first six places below, and the seventh is Chez's
-alone. The rule gives the draft's answer in all of them. Not listed are uses that
+Racket and Chez part in the first six places below. The seventh was tried in Chez
+only. The rule gives the draft's answer in all of them. Not listed are uses that
 Chez or both simply refuse, such as a definition inside a splicing form that has
 the name of the form's own keyword.
 
@@ -334,13 +340,32 @@ the name of the form's own keyword.
 | A call keeps an identifier `t` of its use. A macro that the same call defines puts it under a binder `t` of its own | not captured | captured | not captured | Racket has one scope for the start and the end of a step |
 | `datum->syntax` makes a `t` with the context of a generated identifier, and the template binds `t` | not captured | not tried | captured | In the draft a generated identifier has the end of a step that nobody made (3.1). In Chez it is a new name without a mark |
 
-Three more differences are no matter of the rule. Chez expands the parts of a
-call in another order, and ends the scan of a body at its first expression. A
-transformer that keeps something can tell, and the draft leaves that order open
-(2.6). Chez refuses a library or a whole program that names what nothing binds,
-also where the name is never reached. And its optimiser may answer a
-`free-identifier=?` between two constants before the definitions below are
-known, which is a fault of Chez.
+Other differences from Chez are no matter of the rule. A program can tell each of
+them, and the draft leaves them open or is on this design's side.
+
+- **Order.** Chez expands the parts of a call in another order, and ends the scan
+  of a body at its first expression. It expands all of a library before any of it
+  runs. It takes a `begin` or a splicing form that the program wrote at top level
+  as a whole. And in the right side of a `define-syntax` the name still means
+  what it did before.
+- **Names that are defined again.** In Chez a procedure keeps to the variable
+  that its name was imported for, and can still read a variable whose name has
+  become a keyword. Here it looks the name up when it runs, as in Patina today
+  but for a fault of the VM ([#1631]). In the right side of its own definition an
+  imported name has no value yet in Chez, and here it has the old one. And if one
+  form defines a name as a variable and then as a keyword, Chez keeps the
+  keyword ([Libraries, programs and `eval`](#libraries-programs-and-eval)).
+- **Refusals.** Chez refuses a library or a whole program that names what nothing
+  binds, also where the name is never reached. It refuses a name that a library
+  keeps to itself, if a procedure of the library puts it into a template and no
+  macro of the library does. And it refuses every definition in an expression.
+- **Numbers, strings and the like.** Chez wraps one that stands in a form, and
+  here it stays as it is ([Syntax Objects](#syntax-objects)).
+- **Properties.** `define-property` inside a splicing form, for one of the form's
+  own keywords, gives the property to that keyword here, and in Chez to the name
+  outside.
+- **A fault of Chez.** Its optimiser may answer a `free-identifier=?` between two
+  constants before the definitions below are known.
 
 So this is Chez's lookup, with a numbered start for each step in place of Chez's
 one. Of today's design it keeps the ids, the interned sets and the two changes
@@ -348,7 +373,7 @@ around a step.
 
 ### Evidence
 
-**The model** is `scripts/syntax_case/model.py` ([#1620]), some 1,400 lines of
+**The model** is `scripts/syntax_case/model.py` ([#1620]), some 1,600 lines of
 Python that share no code with Patina. It was written from this section and
 [Expansion](#expansion) alone. An earlier one, which this section reported until
 2027-01-01, was never committed and is lost. The model runs `syntax-rules` in two
@@ -357,26 +382,36 @@ a macro that writes a procedure, and the two have to agree on each program. It
 has no `include`, `cond-expand`, `eval`, `load` or records, and a library in it
 may import every standard name from any standard library.
 
-`generate.py` writes random programs of eight kinds in which names meet often,
+`generate.py` writes random programs of ten kinds in which names meet often,
 `programs.scm` holds small ones with the answer that each should get, and
 `compare.py` runs both on Chez 10.4.1, chibi 0.12, Gauche 0.9.15 and Patina. It
-names the reason for every difference that is known, and fails on any other. CI
-runs the model on all small programs and on some random ones. It also plants ten
-wrong rules, such as Racket's comparison of sets, and each is noticed.
+names the reason for every difference that is known, and fails on any other. Two
+errors count as the same answer, whatever they say, and a program that Chez
+refuses for a known reason is not compared further. CI runs the model on all
+small programs and on some random ones. It also plants 25 wrong rules, such as
+Racket's comparison of sets or a library that goes form by form, and each is
+noticed.
 
 | What was run on 2027-01-01 | The model and Chez | Patina, both backends, on a part of them |
 |---|---|---|
 | 11,050 random programs with `syntax-rules` macros, 1,750 of them with a library | the same in all but three, which were given up | 5,000, one given up: 24 differ, all invalid, since they define one name twice in a body ([#1629]) |
+| 4,000 with macros that have ellipses and with the longer binding forms (`case-lambda`, `letrec*`, `let-values`, `define-values`) | the same in all but one, which was given up | 2,000, the same one given up: 11 differ, by [#1629] |
 | 6,000 whose macros define several names at top level, before and after the references to them | the same in all | 2,500: 498 differ. What one macro makes is taken form by form ([#1628]) |
 | 2,000 with libraries, whose procedures use macros that stand anywhere in them | the same in all | 2,000: 844 differ. A library is taken form by form ([#1628]) |
 | 6,000 with bodies that define things in any order, half of them with splicing forms | the same in all | 4,000: none differ |
+| 4,000 that define names again at top level, as variables and as keywords, standard names too | 1,951 the same. In 487 Chez refuses a definition in an expression. In 765 a procedure keeps to the variable that its name meant before, in 611 a form is taken whole, and in 186 it is both. All three are [above](#beside-racket-and-chez) | 2,000: 797 differ on the VM and 751 on the tree-walker. In 419 a name that has become a keyword gives the macro as a value ([#1624]), in 389 what one macro makes, or a `begin` in an expression, is taken form by form ([#1628]), and in 85 the VM calls a standard procedure that it should not ([#1631]). Some are more than one of these |
 | 8,200 with procedural transformers. In 4,100 they keep identifiers in variables | the same but for 258, all explained, and two given up. 200 are refusals of Chez. In 37 its one start for all steps decides, which is the fifth case above. In 24 a transformer keeps something and sees the order of expansion, three of which are both | cannot run them |
-| 191 small programs, 135 of them with `syntax-rules` alone, and 31 after the draft's examples | The model gives the draft's answer in all but one, which needs records. Chez differs in 19, where it lacks a form or refuses, or by a reason above | 135: 16 differ. [What stage 1 still gains](#what-stage-1-still-gains) has them all |
+| 235 small programs, 165 of them with `syntax-rules` alone, and 31 after the draft's examples | The model gives the draft's answer in all but one, which needs records. Chez differs in 53, where it lacks a form or refuses, or by a reason above | 165: 25 differ on the VM and 23 on the tree-walker. [What stage 1 still gains](#what-stage-1-still-gains) has all but three: two are of [#1631], and in one a macro defines a name further inside, in an expression |
 
 No disagreement was the rule's fault. Where the model was at fault it was
 repaired, and the counts are of the repaired one. Most of those faults only the
-small programs found. A program that makes more than 4,000 macro steps or 200,000
-calls is given up and not compared. The seeds are those from 30,001 on.
+small programs found. Some were found by neither, but by reading the model
+beside this text, sentence by sentence: for a global it did what Chez does and
+not what is written here, it wrapped numbers and `()`, it copied data without
+need, and it knew two kinds of top-level names where there is one. So there are
+programs for these points now. A program that makes
+more than 4,000 macro steps or 200,000 calls is given up and not compared. The
+seeds are those from 30,001 on.
 
 **Racket and Guile** are not installed where this was run, so what they answer
 was not asked again. The lines below are of December 2026, from the first model
@@ -386,6 +421,7 @@ top level) and Guile 3.0.11.
 
 | What was run in December 2026 | Result |
 |---|---|
+| 62 small programs with `syntax-rules` alone, on Patina at `4ce66894` | 20 wrong on both backends, 12 of them without an error. Chez, Racket, chibi and Gauche answer all as the draft asks |
 | The first model against Racket | The same in all 11,050 random programs with `syntax-rules`. In 2,000 libraries the same in all but 11, where a macro names something that its library does not bind. In 8,105 programs with procedural transformers all but 140. In 110 of these a variable is used outside its form, and Racket takes another one of that name. The other 30 are the second case of the table |
 | Patina's VM at `4ce66894` against the first model | 135 of those 11,050 programs differed, and 840 of the 2,000 libraries. None of 6,000 programs whose macros define names at top level did, but those held no macro above its definition |
 | Two more expanders, each written by a reviewer from this text alone | One has the context and the native `syntax-rules` that the first model lacked, and gives its answer in all 27,155 random programs of that time. The other, from an earlier version of the text, was run on real code: it expands 414 of the 422 libraries of `lib`, `test-lib` and the compat corpus. The other eight fail for other reasons, such as C code or a body without an expression |
@@ -444,9 +480,10 @@ and is noted in `pending`. The parts are changed when somebody looks at them:
 
 A start and its end cancel in `pending` as they do in `scopes`. Today both
 changes around a step copy the whole form, and that copying is most of [#667],
-where a `cond` of 3,000 clauses takes 42 seconds. This is decision 16 of the GC
-plan, "lazy scope propagation". The plan has it as a project beside the GC
-stages. Here it is part of stage 1 and waits for them, and #667 waits with it.
+where a `cond` of 3,000 clauses took 42 seconds in October 2026 and takes up to
+13 on 2027-01-01. This is decision 16 of the GC plan, "lazy scope propagation".
+The plan has it as a project beside the GC stages. Here it is part of stage 1
+and waits for them, and #667 waits with it.
 
 **Sets must stay cheap in deep code.** #667 asks for code nested thousands of
 levels deep, where every level adds a rib. A sorted array for each set would be
@@ -525,7 +562,8 @@ not on their size.
      whose value is unspecified, as today.
    - A splicing form: file its keywords under a rib of its own and evaluate
      their right sides at once, for `splicing-let-syntax` outside that rib, for
-     `splicing-letrec-syntax` inside it. Then its parts take its place.
+     `splicing-letrec-syntax` inside it. Then its parts take its place. One
+     without parts counts as an empty `begin`, as today.
    - `define`: file the name. Keep the right side, with its context.
    - `define-syntax`, `define-syntax-parameter`, `define-property`: file the
      name and evaluate the right side at once.
@@ -576,10 +614,11 @@ at the top level of its library, none of the library's procedures has run yet.
 Inside a later form, or in an importer, they have. So such a call would work or
 fail by the place of the use. The expander refuses it everywhere: if a
 transformer's expression names a variable of the library that is being expanded,
-be it defined above or below, that is an error, and it says that the procedure
-belongs in a library of its own. An imported name counts too if the library
-defines its own further down. The draft leaves the case undefined, and Chez and
-Racket refuse it ([decision 9](#decisions-for-the-owner)).
+be it defined above or below, by itself or by a macro, that is an error, and it
+says that the procedure belongs in a library of its own. An imported name counts
+too if the library defines its own further down. The draft leaves the case
+undefined, and Chez and Racket refuse it ([decision
+9](#decisions-for-the-owner)).
 
 **A program goes form by form,** as today, and so does the REPL: a form is
 expanded, compiled and run before the next is looked at. A transformer can call
@@ -601,10 +640,15 @@ a procedure that an earlier form defined.
   is the new variable from the start of the form, so a right side can refer to
   itself even if the name was a keyword. But the variable keeps the old value
   until then, so that `(define car (let ((old car)) …))` works, as today and in
-  Guile. If the form fails before that, the name keeps its old meaning. A
-  `define` inside an expression is accepted here, as today.
+  Guile. If the form fails before that, the name keeps its old meaning.
+- **A definition inside an expression** is accepted here, as today, and a
+  keyword too. A `begin` there is taken whole, whoever wrote it: step 2 runs over
+  its parts, and step 3 follows. So the clauses of `when` and `cond` behave
+  alike. A splicing form there has a body of its own, and an `import` is an
+  error, both as today.
 - **A keyword takes effect at once,** and stays if the form fails later, as
-  today.
+  today. So if one form defines a name as a variable and then as a keyword, the
+  variable is what stays, as today and in Gauche.
 
 **`eval` and `load`** work like a program. If the environment is immutable, the
 expander refuses a definition itself, before it binds anything. Today's does so
@@ -886,10 +930,11 @@ spelling. The names that are generated today, such as `x__#0` and `a_4`, are
 ordinary names, and a program that uses one of them reads the wrong variable. A
 global carries its name and its home. As today, the VM links it to its binding
 record when the code is linked, and the tree-walker looks it up when it runs. If
-the name has become a keyword by then, that is an error. Today the program gets
-the macro object: `(begin (write (list v)) (define-syntax v …))` prints
-`(#<macro>)`. Only a definition that a macro introduced carries the record
-itself, since no name leads to it. Error messages keep the spelling.
+the name has become a keyword by then, that is an error, for an assignment too.
+Today the program gets the macro object: `(begin (write (list v)) (define-syntax
+v …))` prints `(#<macro>)`. An assignment makes the name a variable again. Only
+a definition that a macro introduced carries the record itself, since no name
+leads to it. Error messages keep the spelling.
 
 What the decision had to settle first, by its old numbers:
 
@@ -1108,19 +1153,22 @@ this plan had listed without one:
 | What | Issue | How it shows | In today's expander? |
 |---|---|---|---|
 | A library is one body, and so is what one macro makes at top level | [#1628] | 42% of the random libraries, 20% of the programs whose macros define things at top level | no: it expands a form and runs it before it looks at the next one |
-| A step of a macro costs the same at every depth | [#667] | `cond` with 3,000 clauses takes 14 s, 1,000 nested `let` 2 s, 2,000 of them 7.6 s. chibi takes at most 0.3 s. It was three times as slow in October. A step of a long `cond` still copies the list of the clauses that are left, so both points of the issue are measured | partly, and in the new one again |
+| A step of a macro costs the same at every depth | [#667] | `cond` with 3,000 clauses takes 3 to 13 s, by what its tests are, 1,000 nested `let` 2 s, 2,000 of them 7 s. chibi takes at most 0.4 s. In October it was 42 s for the `cond`. A step of a long `cond` still copies the list of the clauses that are left, so both points of the issue are measured | partly, and in the new one again |
 | An import in the middle of a form stops the expander, and the load can collect | [#826] | 290 MiB for one library then. The VM's side needs the stop. The tree-walker's window stays, as the issue allows | no |
-| A name is resolved once, and a local variable has an identity in place of a name | [#1622], [#1624], [#1625] | a program reads `t__#0`. A procedure gets a macro object as a value. The backends differ on a name that is read before its definition | [#1624] and [#1625] perhaps |
-| A literal means its binding, and two globals are never one because they hold one value | [#1621] | [decision 4](#decisions-for-the-owner) | yes |
-| `_`, `else` and `=>` are keywords only where they are bound to them | [#1623] | a library that does not import them | yes |
+| A name is resolved once, and a local variable has an identity in place of a name | [#1622], [#1624], [#1625] | a program reads `t__#0`. A procedure gets a macro object as a value. The backends differ on a name that is read before its definition | [#1625] perhaps. [#1624] is known and pinned by a test, since checking each read of a global would cost time in the VM's hottest instruction. R7RS allows both answers |
+| A literal means its binding, `else` and `=>` too, and two globals are never one because they hold one value | [#1621] | [decision 4](#decisions-for-the-owner), and a library that does not import `else` | yes |
+| `_` and `...` are keywords only where they are bound to them, and a chosen ellipsis is one identifier and not a spelling | [#1623] | a library that does not import them, a variable `_`, a macro that writes a macro | yes |
 | Two definitions of one name in a body are refused | [#1629] | [decision 7](#decisions-for-the-owner) | yes |
 
 Not in the table, because programs cannot see them: an identifier with a *home*
 can be put anywhere, which a transformer needs, and the backends lose their own
-lookups by scope in stage 2. Two more of the nine belong to other parts: the
-engine's last [repairs](#repairs-of-the-pattern-and-template-engine) are
+lookups by scope in stage 2. Two more of the nine belong to other parts: one of
+the engine's last two [repairs](#repairs-of-the-pattern-and-template-engine) is
 [#1627], and the guess at the kind of a syntax error is [#1626], which stage 3
-ends. Both can be done today.
+ends. Both can be done today. The other repair, extra ellipses, waits for
+[decision 5](#decisions-for-the-owner). The random programs also found a fault of
+the VM that has nothing to do with the new expander: it calls a standard
+procedure whose name has become a keyword ([#1631]).
 
 **What to build first.** The last three rows above and these two, as small pull
 requests in today's expander. Each changes an answer, so each has to come before
@@ -1174,8 +1222,8 @@ proofs ([#1219]) depend on nothing here.
 - **Meetings of names.** The small programs of `scripts/syntax_case/programs.scm`
   get the answers written there, on both backends. The lines that say what Patina
   answers otherwise go away one after the other.
-- **Random programs.** `scripts/syntax_case/compare.py` runs the eight kinds on
-  Patina beside the model, and none differs. Until stage 4 that is for the six
+- **Random programs.** `scripts/syntax_case/compare.py` runs the ten kinds on
+  Patina beside the model, and none differs. Until stage 4 that is for the eight
   kinds without procedures. [#588] asks for much of this: combinations of macro
   features, and orders of definitions. Gauche 0.9.15 cannot read `#'` and chibi's
   `(chibi syntax-case)` covers only the basics, so for procedures Chez is the
@@ -1243,8 +1291,8 @@ to the engine, which is most of the work of this plan. And two expanders are
 kept in step until stage 2 is done. No time is estimated. It also takes in
 decision 16 of the GC plan of 2026-11-01, by which cheap changes of scopes are a
 project beside the GC stages. So [#667] waits for stage 1. Its `cond` of 3,000
-clauses takes 42 seconds today. The other way is to make such changes cheap in
-today's expander first, and again in the new one.
+clauses took 42 seconds then, and takes up to 13 on 2027-01-01. The other way is
+to make such changes cheap in today's expander first, and again in the new one.
 
 **2. The time, and `ExpansionContext`.** *Decided 2026-12-27: yes.* Decision 17
 also said "sooner" if an import in the middle of a form takes too much memory. A
@@ -1362,19 +1410,21 @@ second kind of lookup for these frames alone.
 ## Backward Compatibility
 
 `syntax-rules` programs that chibi, Gauche, Chez and Racket agree on keep their
-meaning or get the right one. All of the following comes with stage 1 at the
-latest, but for the last three rows: two come with the engine's repairs, and
-syntax errors with stage 3. What is cheap comes earlier, in [today's
-expander](#what-stage-1-still-gains): what the rows say of [#887], [#1285] and
-[#1295] is so since 2026-12-26, and since 2026-12-29 what they say of [#771],
+meaning or get the right one, but for names that a program uses and then defines
+again. There a procedure finds the new meaning, and where that is a keyword, an
+error. All of the following comes with stage 1 at the latest, but for the last
+three rows: two come with the engine's repairs, and syntax errors with stage 3.
+What is cheap comes earlier, in [today's expander](#what-stage-1-still-gains):
+what the rows say of [#887] and [#1285] is so since 2026-12-26, but for two
+globals of one spelling ([#1621]), and since 2026-12-29 what they say of [#771],
 [#874], [#888], [#889], [#890], [#1296] and `sum-from`, and of a body: one that
 uses a macro above its definition, that defines a name after a use of an outer
 macro of that name, or that ends with a `define-syntax`. Since 2026-12-31 it is
 so of a name that a library's macro writes and the library does not bind
 ([#1598]). What the column *Today* says is of `4ce66894`. The rows that programs
 can still tell on 2027-01-01 are those with an issue in [What stage 1 still
-gains](#what-stage-1-still-gains), [decision 5](#decisions-for-the-owner) and the
-last two.
+gains](#what-stage-1-still-gains), the two on definitions in expressions,
+[decision 5](#decisions-for-the-owner) and the last two.
 
 | What | Today | Then |
 |---|---|---|
@@ -1382,9 +1432,13 @@ last two.
 | A body, a library, or what one macro expands into at top level uses a macro that it defines further down | what the name means outside, or an error | its own macro. For a library Chez, Racket and Guile do so, while chibi and Gauche go form by form, as Patina does today |
 | A body uses an outer macro and then defines the name itself | an error | the earlier use keeps the outer macro |
 | A library defines a keyword twice, and a right side between the two uses it | the first | the second, as in Guile |
-| A library, or what one macro expands into at top level, uses an imported macro inside a definition, and further down defines the name as a variable | the imported macro, as in chibi and Gauche | its own variable, as in Racket and Guile. If the use runs before that definition, that is an error |
+| A library, or what one macro expands into at top level, uses an imported macro inside a definition, and further down defines the name as a variable | the imported macro, as in chibi and Gauche | its own variable, for a library as in Racket and Guile, and for what one macro makes as in Chez. If the use runs before that definition, that is an error |
 | What one macro expands into at top level reads a name before its own definition of that name has run | an error on the VM, the old meaning on the tree-walker | an error, as in Chez, Racket and Guile |
 | A part of a top-level form reads a name as a variable, and a later part makes the name a keyword | the macro object | an error, as in Chez and Guile |
+| A procedure reads or assigns a global, and a later form makes the name a keyword ([#1624]) | reading gives the macro object, and an assignment makes the name a variable again, as in Gauche. The VM still calls a standard procedure of Rust of that name ([#1631]) | an error. Chez and chibi still read the variable |
+| What one macro makes at top level reads a name that means a keyword so far, and further down defines it as a variable ([#1628]) | an error, as in chibi | the new variable, as in Chez and Gauche |
+| A macro introduces a name and defines it inside an expression, below a use outside of that | found, as in Gauche | unbound |
+| A `begin` in an expression at top level uses a keyword, and further down defines one of that name | the old keyword, as in Gauche | the new one. Chez and chibi refuse the definition |
 | A macro binds a variable twice, and an inner macro of it names the first (`sum-from`) | the inner variable: 3 | the one that its text means: 300 |
 | A library's macro adds a definition to a body ([#889]) | hidden by the library's keyword of that name | found |
 | A library macro names something that its library does not bind ([#1598]). `import` is such a name too | means the program's variable or keyword of that name | unbound, as in chibi, Gauche and Chez |
@@ -1758,7 +1812,8 @@ waiting on, #289–#291 were closed by #316 and triage family 41 by #318 and
   marks and substitutions, the model that Chez uses.
 - M. Flatt, "[Binding as Sets of
   Scopes](https://www.cs.utah.edu/plt/scope-sets/)", 2016: the model that
-  Racket uses, and Patina so far.
+  Racket uses. Patina's sets of scopes come from it, and until 2026-12-29 its
+  lookup rule did too.
 
 **Expanders to read.**
 
@@ -1858,6 +1913,7 @@ waiting on, #289–#291 were closed by #316 and triage family 41 by #318 and
 [#1622]: https://github.com/avalonalex/patina/issues/1622
 [#1623]: https://github.com/avalonalex/patina/issues/1623
 [#1624]: https://github.com/avalonalex/patina/issues/1624
+[#1631]: https://github.com/avalonalex/patina/issues/1631
 [#1625]: https://github.com/avalonalex/patina/issues/1625
 [#1626]: https://github.com/avalonalex/patina/issues/1626
 [#1627]: https://github.com/avalonalex/patina/issues/1627
