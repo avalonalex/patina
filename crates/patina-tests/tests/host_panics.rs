@@ -1733,6 +1733,35 @@ fn what_is_left_of_leaving_can_be_resumed() {
             ("(list 'one (again))", "asked"),
             ("(noted)", "(in out asked)"),
         ],
+        // Nor is one around an extent that the call back's jump had entered.
+        &[
+            AGAIN,
+            (
+                "(begin
+                   (define entering #f)
+                   (define into #f)
+                   (define (asking name thunk)
+                     (call/cc (lambda (out)
+                       (with-exception-handler (lambda (e) (note name) (out name)) thunk))))
+                   (define (enter)
+                     (extent-that-does
+                       (lambda () (if entering (call/cc (lambda (c) (set! k c)))) (note 'entered))
+                       (lambda ()
+                         (dynamic-wind (lambda () (if entering (panics)))
+                                       (lambda () (call/cc (lambda (c) (set! into c))))
+                                       (lambda () #f))))))",
+                "#<unspecified>",
+            ),
+            ("(begin (asking 'first enter) (noted))", "(entered)"),
+            ("(set! entering #t)", "#<unspecified>"),
+            (
+                "(asking 'asked (lambda () (list (ends (lambda () (into 1))))))",
+                "(2)",
+            ),
+            ("(noted)", "(entered)"),
+            ("(list 'one (again))", "asked"),
+            ("(noted)", "(entered asked)"),
+        ],
     ]);
 }
 
