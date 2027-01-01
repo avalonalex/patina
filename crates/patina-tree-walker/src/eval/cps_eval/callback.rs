@@ -18,7 +18,7 @@ use crate::eval::error::EvalError;
 use patina_core::{DynamicWindRecord, Environment, Library, TaggedValue};
 use patina_primitives::ApplyContext;
 use patina_runtime::HasDiagnostic;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 pub(crate) struct CallbackContext<'c, 'a, 's> {
@@ -109,19 +109,20 @@ impl<'a> CallbackContext<'_, 'a, '_> {
     /// `body`, a primitive's evaluation or load, which leaves the extents that it had
     /// open when it fails, as a callback does ([`CpsEvaluator::leave_what_failed`]).
     /// The forms of a library's body have passed them on to here.
+    ///
+    /// The run that leaves them is around `body`, so a thunk that jumps back into one of
+    /// those forms is followed there ([`TrampolineGuard::resumes`]).
     fn leaving<T>(&self, body: impl FnOnce() -> Result<T, EvalError>) -> Result<T, EvalError> {
+        if !super::types::on_a_trampoline() {
+            // No primitive asked for it, and each of its runs is the outermost.
+            return body();
+        }
         // The primitive may have kept the error of an earlier call to itself.
         self.cps.declined_in_callback(false);
-        let failed = match catch_unwind(AssertUnwindSafe(body)) {
-            Ok(Ok(value)) => return Ok(value),
-            failed => failed,
-        };
-        match TrampolineGuard::enter(TrampolineKind::Callback, self.cps.evaluator) {
-            Ok(trampoline) => {
-                (self.cps).leave_what_failed(failed, None, &trampoline, self.outside())
-            }
-            // Runs are nested as deep as they may be, so none was made in `body`.
-            Err(_) => failed.unwrap_or_else(|panic| resume_unwind(panic)),
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback, self.cps.evaluator)?;
+        match catch_unwind(AssertUnwindSafe(body)) {
+            Ok(Ok(value)) => Ok(value),
+            failed => (self.cps).leave_what_failed(failed, None, &trampoline, self.outside()),
         }
     }
 

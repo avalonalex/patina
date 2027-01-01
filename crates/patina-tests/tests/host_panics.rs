@@ -1057,6 +1057,17 @@ fn code_that_a_primitive_ran_from_rust_has_left_its_extents() {
         ("breaks", "(extent 'body (lambda () (list (panics))))"),
         ("outer", "(extent 'outer (lambda () (list (loads 'fails))))"),
         ("works", "(extent 'body (lambda () 1))"),
+        // The first thunk that is run goes back into the body, which ends then.
+        (
+            "back",
+            "(let ((again (call/cc (lambda (c) c))))
+               (if (procedure? again)
+                   (dynamic-wind (lambda () #f)
+                                 (lambda () (raise 'x))
+                                 (lambda () (extent 'jumps (lambda () 1)) (again 1)))
+                   (extent 'over (lambda () 1))))",
+        ),
+        ("keeps", "(call/cc (lambda (c) (keep! c) 1))"),
     ] {
         let library = format!(
             "(define-library ({name}) (import (scheme base) (host) (notes)) (export y)
@@ -1065,8 +1076,11 @@ fn code_that_a_primitive_ran_from_rust_has_left_its_extents() {
         std::fs::write(files.path().join(format!("{name}.sld")), library).expect("a file");
     }
     let notes = "
-        (define-library (notes) (import (scheme base)) (export extent noted)
+        (define-library (notes) (import (scheme base)) (export extent noted keep! kept)
           (begin (define log '())
+                 (define k #f)
+                 (define (keep! c) (set! k c))
+                 (define (kept) k)
                  (define (noted) (let ((l (reverse log))) (set! log '()) l))
                  (define (extent name thunk)
                    (dynamic-wind (lambda () #f) thunk (lambda () (set! log (cons name log)))))))";
@@ -1110,6 +1124,8 @@ fn code_that_a_primitive_ran_from_rust_has_left_its_extents() {
             ("(loading 'breaks)", "(2 here (body))"),
             // A load inside a load: the outer one goes on.
             ("(loading 'outer)", "(0 here (body outer))"),
+            // A thunk that jumps back into the body is followed there.
+            ("(loading 'back)", "(1 here (jumps over))"),
             ("(noted)", "(around)"),
             ("(p)", "outer"),
         ],
@@ -1134,6 +1150,15 @@ fn code_that_a_primitive_ran_from_rust_has_left_its_extents() {
                          (k 'jumped)))
                        (noted))",
                 "(jumped (body around body around))",
+            ),
+            // One back into a body that has been loaded in the callback stays in it.
+            (
+                "(let ((first #t))
+                   (list (ends (lambda ()
+                                 (import-in 'keeps)
+                                 (if first (begin (set! first #f) ((kept) 2)))))
+                         'on))",
+                "(0 on)",
             ),
         ],
         // The handler that declined the first error is asked about the second.

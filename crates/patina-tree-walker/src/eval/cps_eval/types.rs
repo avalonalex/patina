@@ -116,14 +116,16 @@ impl TrampolineGuard {
     /// - A callback's place is taken by the run its primitive was called in. The
     ///   call is over, but what is around it may not be: a second callback inside
     ///   it that brings back a first one must not leave it (#1517).
-    /// - A form's is taken by the nearest form, or by the outermost run, which
-    ///   has nothing further out to leave the escape to.
+    /// - A form's is taken by the nearest form, which is a later one of the same file, or
+    ///   else, like a callback's, by the run that the load was asked for in.
+    /// - The outermost run takes what is left: there is nothing further out.
     pub(super) fn resumes(&self, target: &Rc<Trampoline>) -> bool {
         let mut target = target;
         while !self.is_inside(target) {
-            match (target.kind, &target.caller) {
-                (TrampolineKind::Callback, Some(caller)) => target = caller,
-                _ => return self.kind() == TrampolineKind::Form || self.run.caller.is_none(),
+            let forms = target.kind == TrampolineKind::Form && self.kind() == TrampolineKind::Form;
+            match &target.caller {
+                Some(caller) if !forms => target = caller,
+                _ => return forms || self.run.caller.is_none(),
             }
         }
         Rc::ptr_eq(target, &self.run)
