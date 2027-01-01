@@ -3869,7 +3869,9 @@ fn run_bytecode<const TRACED: bool, const TIER: bool>(
             // A procedure that a primitive called has returned, and the
             // primitive has gone; see [`Instruction::RefuseReturn`].
             Instruction::RefuseReturn => {
-                return run.outside(|state, _| Err(super::control::refuse_return(state)));
+                return run.outside(|state, base| {
+                    super::control::refuse_return(state, base).map(|()| None)
+                });
             }
 
             // The handler of a raise has returned. Its stub frame says which

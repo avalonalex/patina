@@ -557,7 +557,9 @@ pub enum Instruction {
 
     /// Refuse the return of a procedure that a Rust primitive called, where the
     /// primitive has returned already: pop the frame and raise an error a program
-    /// can catch. The second instruction of `callback_stub`'s frame, which stands
+    /// can catch, under the handlers of the primitive's call, which the frame holds.
+    /// Extents of the procedure's that are still open are left first, and this runs
+    /// again after each. The second instruction of `callback_stub`'s frame, which stands
     /// for the primitive while the procedure runs. The primitive takes the value
     /// itself while it is there, so only a frame that a continuation brought back
     /// once it was gone gets here. Never emitted by the compiler.

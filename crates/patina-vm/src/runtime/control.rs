@@ -3231,13 +3231,19 @@ impl patina_primitives::ApplyContext for VmApplyContext {
     }
 }
 
-/// The register of the stub frame a procedure called from Rust returns into.
+/// The registers of the stub frame a procedure called from Rust returns into.
 /// See [`callback_stub`].
 pub(super) mod callback_step {
     /// What the procedure returned.
     pub(in crate::runtime) const VALUE: u16 = 0;
+    /// The handlers in effect at the primitive's call, for [`refuse_return`].
+    ///
+    /// [`refuse_return`]: super::refuse_return
+    pub(super) const HANDLERS: u16 = 1;
+    /// How many extents were open there, as a fixnum.
+    pub(super) const WINDS: u16 = 2;
     /// Window size of the stub frame.
-    pub(super) const NUM_REGS: u16 = 1;
+    pub(super) const NUM_REGS: u16 = 3;
     /// Where the frame waits: past the call, at `RefuseReturn`.
     pub(super) const RETURNED_PC: usize = 1;
 }
@@ -3286,21 +3292,40 @@ fn callback_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 
 /// [`Instruction::RefuseReturn`]: the error a procedure's return is, where the
 /// primitive that called it has returned already. The stub frame is popped
-/// first, so the error is raised where the primitive was called.
+/// first, so the error is raised where the primitive was called, under the handlers
+/// there were.
+///
+/// Or what has returned is an `after` thunk, resumed once the call back that it left
+/// was over ([`leaving_on_failure`]). It does so under the handlers of its own
+/// `dynamic-wind`, which the call back may have installed, and may have extents of the
+/// call back's around it. Those are left first, each thunk returning here (#1614).
 ///
 /// # State contract
 ///
-/// Requires `callback_stub`'s frame on top, and a frame under it. Pops it.
+/// Requires `callback_stub`'s frame on top at `base`, and a frame under it. Pops it,
+/// and puts its handlers in effect, or calls a thunk from it. Calls can change all
+/// dynamic state.
 #[cold]
 #[inline(never)]
-pub(super) fn refuse_return(state: &mut VmState) -> VmError {
+pub(super) fn refuse_return(state: &mut VmState, base: usize) -> Result<(), VmError> {
+    let winds = state.reg_at(base, callback_step::WINDS).as_fixnum();
+    if state.execution.winds().len() > winds.expect("a count") as usize
+        && let Some(record) = state.execution.pop_wind()
+    {
+        state.execution.leave_to_environment(&record);
+        state.execution.set_pc(callback_step::RETURNED_PC);
+        call_any(state, record.after, &[], callback_step::VALUE)?;
+        return Ok(());
+    }
+    let handlers = HandlerChain::from_word(state.reg_at(base, callback_step::HANDLERS));
     state.execution.pop_frame();
-    VmError::Runtime {
+    state.execution.set_handlers(handlers);
+    Err(VmError::Runtime {
         message: "a procedure called by a primitive returned after the primitive had: a \
                   continuation captured inside the call was resumed once the call was \
                   over, and its value has no primitive to return to"
             .into(),
-    }
+    })
 }
 
 /// Run `body`, a call into the program that Rust makes, above the frame that
@@ -3321,6 +3346,10 @@ pub(super) fn above_callback_frame<T>(
     let stub = callback_stub(state)?;
     let base = push_stub_frame(state, stub, callback_step::NUM_REGS)?;
     (state.execution).init_arg(base, callback_step::VALUE.into(), TaggedValue::UNSPECIFIED);
+    let handlers = state.execution.handlers().word();
+    (state.execution).init_arg(base, callback_step::HANDLERS.into(), handlers);
+    let winds = TaggedValue::fixnum(state.execution.winds().len() as i64);
+    (state.execution).init_arg(base, callback_step::WINDS.into(), winds);
     state.execution.set_pc(callback_step::RETURNED_PC);
     state.execution.mark_awaiting();
     let waiting = state.execution.depth();

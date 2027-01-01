@@ -1651,6 +1651,60 @@ fn what_is_left_of_leaving_can_be_resumed() {
             ("(list 'one (again))", "handled"),
             ("(noted)", "(in handled)"),
         ],
+        // And none that the call back had installed, which is over (#1614).
+        &[
+            AGAIN,
+            (
+                "(define (own fails)
+                   (list (ends (lambda ()
+                     (call/cc (lambda (out)
+                       (with-exception-handler
+                         (lambda (e) (note 'own) (if (eq? e 'q) 0 (out 0)))
+                         (lambda ()
+                           (extent-that-does
+                             (lambda () (call/cc (lambda (c) (set! k c))) (note 'in))
+                             fails)))))))))",
+                "#<unspecified>",
+            ),
+            ("(own panics)", "(2)"),
+            ("(noted)", "(in)"),
+            (
+                "(list 'one (again))",
+                "error: returned after the primitive had",
+            ),
+            ("(noted)", "(in)"),
+            ("(own (lambda () (raise 'q)))", "(1)"),
+            ("(noted)", "(own in)"),
+            (
+                "(list 'one (again))",
+                "error: returned after the primitive had",
+            ),
+            ("(noted)", "(in)"),
+        ],
+        // All the call back's extents are left by then, and not those around the call.
+        &[
+            AGAIN,
+            LEFT,
+            (
+                "(extent 'around (lambda ()
+                   (guard (e (#t (note 'handled)))
+                     (list (ends (lambda () (extent 'outer (lambda () (left panics)))))))))",
+                "(2)",
+            ),
+            ("(noted)", "(in out outer around)"),
+            ("(list 'one (again))", "handled"),
+            ("(noted)", "(in out outer handled around)"),
+            (
+                "(extent 'around (lambda ()
+                   (guard (e (#t (note 'handled)))
+                     (list (ends (lambda () (extent-that-does panics (lambda () (left panics)))))))))",
+                "(2)",
+            ),
+            ("(noted)", "(in out around)"),
+            ("(list 'one (again))", PANIC),
+            ("(noted)", "(in out around)"),
+            ("(f - 2)", "(f -2)"),
+        ],
     ]);
 }
 

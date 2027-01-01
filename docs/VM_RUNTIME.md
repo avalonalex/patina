@@ -887,14 +887,16 @@ it:
 
 **A procedure that a Rust primitive calls returns into a frame that stands for
 the primitive** (#1066). A primitive has no frame, so `run_apply_proc` pushes one
-for the length of the call: `callback_stub`'s, one register wide, which waits at
+for the length of the call: `callback_stub`'s, which waits at
 its second instruction as if its first had made the call. While the primitive is
 there, the dispatch loop that runs the procedure ends when the stack is back at
 that frame, and Rust pops it and takes the value. A continuation can bring the
 frame back once the primitive has returned. The value goes into the frame's
-register then, and the frame runs on, into `RefuseReturn`: it pops the frame and
+first register then, and the frame runs on, into `RefuseReturn`: it pops the frame and
 raises an error a program can catch, in the frame that had called the primitive
-(#972, #1048). What was left of the procedure has run by then, and one that
+(#972, #1048), and under the handlers there were, which the frame has in a
+register. Where the return is an `after` thunk's, resumed after the callback that it
+left had failed, the callback's other extents are left first (#1614). What was left of the procedure has run by then, and one that
 leaves again before its return, as a `guard` does to raise a condition no clause
 takes, is never refused.
 
