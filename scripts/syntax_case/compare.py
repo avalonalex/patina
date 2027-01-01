@@ -193,7 +193,8 @@ OTHERWISE = {
     'whole_forms': 'Chez takes a `begin` or a splicing form of the program at top level as a whole',
     'old_imports': 'in Chez a procedure keeps to the variable that it named, when the name is defined again after an import or as a keyword',
     'form_by_form': 'Patina takes a library, and what a macro makes at top level, form by form',
-    'macros_as_values': 'in Patina a name that has become a keyword gives the macro as its value'}
+    'macros_as_values': 'in Patina a name that has become a keyword gives the macro as its value',
+    'fixed_calls': "Patina's VM calls a standard procedure whose name has become a keyword (#1631)"}
 NEEDS = {                                   # what has to stand in a program before a rule of Chez is tried
     'one_start': r'\(set! kept', 'other_order': r'\(set! kept', 'plain_names': r'\(generate-temporaries', 'whole_forms': r'(?m)^\((begin|splicing)',
     'old_imports': r'\(show '}
@@ -216,7 +217,8 @@ def explain(system, text, answer, why, got, message):
     if system in ('patina', 'tree-walker'):
         if answer == 'ERR' and 'is defined twice' in why:
             return 'Patina takes the last of two definitions of one name in a body'
-        for switches in (['macros_as_values'], ['form_by_form'], ['form_by_form', 'macros_as_values']):
+        able = ['macros_as_values', 'form_by_form'] + ['fixed_calls'] * (system == 'patina')
+        for switches in [c for n in range(1, 4) for c in itertools.combinations(able, n)]:
             other = otherwise(text, switches)
             if got == other or other == 'ENDLESS' and got in ('ERR', 'KILLED'):
                 return ', and '.join(OTHERWISE[k] for k in switches)

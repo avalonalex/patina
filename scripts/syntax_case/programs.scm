@@ -35,8 +35,8 @@
 
 ;;; two uses of one macro bring two variables
 ;; want: (1 2)
-(define-syntax keep (syntax-rules () ((_ e b) (let ((t e)) (b t)))))
-(write (keep 1 (lambda (p) (keep 2 (lambda (q) (list p q))))))
+(define-syntax with (syntax-rules () ((_ e b ...) (let ((t e)) (b ... t)))))
+(write (with 1 with 2 list))
 
 ;;; a recursive macro's temporaries stay apart
 ;; want: (1 2 3)
@@ -152,10 +152,34 @@
 
 ;;; two introduced keywords of one name
 ;; want: (1 2)
-(define-syntax def (syntax-rules () ((_ get v) (begin (define-syntax k (syntax-rules () ((_) v))) (define (get) (k))))))
+(define-syntax def
+  (syntax-rules () ((_ get v) (begin (define-syntax k (syntax-rules () ((_) v))) (define-syntax get (syntax-rules () ((_) (k))))))))
 (def a 1)
 (def b 2)
 (write (list (a) (b)))
+
+;;; an introduced name is a variable and then a keyword
+;; want: 1
+;; chez: ERR
+;; chibi: ERR
+; As for a name that the program writes: the keyword takes effect at once, the variable when its definition runs.
+(define-syntax def
+  (syntax-rules () ((_ get) (begin (define t 1) (define-syntax t (syntax-rules () ((_) 'keyword))) (define-syntax get (syntax-rules () ((_) t)))))))
+(def get)
+(write (get))
+
+;;; an introduced keyword, and a definition of its name that does not run
+;; want: keyword
+;; chez: ERR
+;; chibi: ERR
+;; patina: ERR
+;; tree-walker: keyword
+;; gauche: ERR
+(define-syntax def
+  (syntax-rules ()
+    ((_ get) (begin (define-syntax t (syntax-rules () ((_) 'keyword))) (if #f (define t 1)) (define-syntax get (syntax-rules () ((_) (t))))))))
+(def get)
+(write (get))
 
 ;;; a macro defines the name that the program gave it
 ;; want: 4
@@ -219,6 +243,52 @@
 (define-syntax k (syntax-rules () ((_) 1)))
 (write (f))
 
+;;; a name that a procedure assigns becomes a keyword
+;; want: ERR
+;; patina: 2
+;; gauche: 2
+; In Patina and Gauche the name is a variable again.
+(define v 1)
+(define (f) (set! v 2))
+(define-syntax v (syntax-rules () ((_) 'keyword)))
+(f)
+(write v)
+
+;;; a standard name that a procedure uses becomes a keyword
+;; want: ERR
+;; chez: 1
+;; chibi: 1
+;; patina: 1
+;; tree-walker: ERR
+;; gauche: 1
+; The VM calls a standard procedure of Rust without looking at the name, until a definition finds it there (#1631).
+(define (f) (car '(1 2)))
+(define-syntax car (syntax-rules () ((_ x) 'keyword)))
+(write (f))
+
+;;; and then a variable
+;; want: mine
+;; chez: 1
+;; chibi: 1
+;; patina: 1
+;; tree-walker: mine
+;; gauche: 1
+(define (f) (car '(1 2)))
+(define-syntax car (syntax-rules () ((_ x) 'keyword)))
+(define (car x) 'mine)
+(write (f))
+
+;;; a name that an import gave another name is defined again
+;; want: (1 mine 3)
+;; chez: (1 1 3)
+;; chibi: (1 1 3)
+;; gauche: (1 1 3)
+(import (rename (only (scheme base) car) (car first)))
+(define (f) (first '(1 2)))
+(define before (f))
+(define (first x) 'mine)
+(write (list before (f) (car '(3))))
+
 ;;; a part of a form reads a name that a later part makes a keyword
 ;; want: ERR
 ;; chibi: (5)
@@ -243,6 +313,14 @@
 ;; chibi: ERR
 ; The keyword takes effect at once, the variable when its definition runs.
 (begin (define k 1) (define-syntax k (syntax-rules () ((_) 'keyword))))
+(write k)
+
+;;; and so does what one macro makes
+;; want: 1
+;; chez: ERR
+;; chibi: ERR
+(define-syntax def (syntax-rules () ((_ k) (begin (define k 1) (define-syntax k (syntax-rules () ((_) 'keyword)))))))
+(def k)
 (write k)
 
 ;;; a procedure finds what the program defines later under a standard name
@@ -310,6 +388,54 @@
 ;; chibi: ERR
 ; Decision 12 of the plan.
 (if #t (define x 1))
+(write x)
+
+;;; a macro in an expression makes two procedures that use each other
+;; want: #f
+;; chez: ERR
+;; chibi: ERR
+; What one macro makes is taken whole there too.
+(define-syntax def
+  (syntax-rules ()
+    ((_ even)
+     (begin (define (even n) (if (= n 0) #t (odd (- n 1)))) (define (odd n) (if (= n 0) #f (even (- n 1))))))))
+(if #t (def e))
+(write (e 5))
+
+;;; a macro in an expression makes a procedure and then a keyword that it uses
+;; want: (new new)
+;; chez: ERR
+;; chibi: ERR
+;; patina: (old new)
+;; gauche: (old new)
+(define-syntax k (syntax-rules () ((_) 'old)))
+(define-syntax def (syntax-rules () ((_ f k) (begin (define (f) (k)) (define-syntax k (syntax-rules () ((_) 'new)))))))
+(if #t (def f k))
+(write (list (f) (k)))
+
+;;; while a `begin` that the program wrote there goes part by part
+;; want: (old new)
+;; chez: ERR
+;; chibi: ERR
+(define-syntax k (syntax-rules () ((_) 'old)))
+(if #t (begin (define (f) (k)) (define-syntax k (syntax-rules () ((_) 'new)))))
+(write (list (f) (k)))
+
+;;; an introduced name that is defined in an expression below its use
+;; want: ERR
+;; patina: 1
+;; gauche: 1
+; Step 2 does not look into expressions, so the use is a reference by name to a global.
+(define-syntax def (syntax-rules () ((_ get) (begin (define (get) t) (if #t (define t 1))))))
+(def get)
+(write (get))
+
+;;; an import in an expression
+;; want: ERR
+;; chibi: 1
+;; gauche: 1
+(define-library (a) (export x) (import (scheme base)) (begin (define x 1)))
+(if #t (import (a)))
 (write x)
 
 ;;; a `begin` that the program wrote goes part by part
@@ -409,6 +535,12 @@
 ;; gauche: #t
 ; It counts as an expression, whose value is unspecified.
 (write (eqv? (let () 5 (begin)) 5))
+
+;;; a body that ends with an empty splicing form
+;; want: #f
+;; chez: ERR
+;; chibi: ERR
+(write (eqv? (let () 5 (splicing-let-syntax ())) 5))
 
 ;;; a definition in an operand
 ;; want: ERR
@@ -534,6 +666,10 @@
 ;; want: (7)
 (write (let ((else #f)) (list (or (cond (else 1) (#f 2) (#t 7))))))
 
+;;; `else` bound by the use in the last clause of `cond`
+;; want: #f
+(write (let ((else #f)) (eqv? 2 (cond (#f 1) (else 2)))))
+
 ;;; `else` bound by the use in `cond`
 ;; want: fell
 (write (let ((else #f)) (cond (#f 1) (else 2) (#t 'fell))))
@@ -654,7 +790,7 @@
 (def l ---)
 (write (l 1 2))
 
-;;; an ellipsis that a macro chooses for the macro it writes, beside a variable of that spelling
+;;; an ellipsis that the program chooses for what a macro writes, beside a variable of that spelling
 ;; want: (5 1)
 ;; chez: ERR
 ;; patina: 1
@@ -1089,7 +1225,7 @@
 ;;; and one that a macro introduces
 ;; want: ERR
 (define-library (a) (export m) (import (scheme base) (rnrs syntax-case))
-  (begin (define-syntax both (syntax-rules () ((_ m) (begin (define-syntax m (lambda (s) (help s))) (define (help x) #'1))))) (both m)))
+  (begin (define-syntax both (syntax-rules () ((_ m) (begin (define (help x) #'1) (define-syntax m (lambda (s) (help s))))))) (both m)))
 (import (a))
 (write (m))
 
@@ -1101,7 +1237,7 @@
 (import (a))
 (write (m 1))
 
-;;; a library's forms are expanded one by one, each after the one before has run
+;;; what waits in a library is expanded one by one, each after the one before has run
 ;; want: ran
 ;; chez: not-yet
 ; Chez expands all of a library first.
@@ -1133,9 +1269,16 @@
 ; The name is filed first, so `when` has no transformer yet. In Chez it still means what it did outside.
 (write (let () (define-syntax when (lambda (s) (syntax-case s () ((_ a b) (when #t #'(list a b)))))) (when 1 2)))
 
+;;; and at top level
+;; want: ERR
+;; chez: outer
+(define-syntax k (syntax-rules () ((_) 'outer)))
+(define-syntax k (let ((v (k))) (lambda (s) (datum->syntax #'here (list 'quote v)))))
+(write (k))
+
 ;;; a transformer walks its operands with `null?`
 ;; want: (3 2 1)
-; What is neither symbol, pair nor vector is never wrapped.
+; What is neither symbol, pair nor vector stays as it is where it stands in a form.
 (define-syntax rev
   (lambda (s)
     (syntax-case s ()
@@ -1147,7 +1290,7 @@
 ;;; and adds them up as they are
 ;; want: 6
 ;; chez: ERR
-; Chez wraps a number, and the draft leaves that open.
+; Chez wraps numbers, strings and the like, and the draft leaves that open.
 (define-syntax total (lambda (s) (syntax-case s () ((_ n ...) (datum->syntax #'here (apply + #'(n ...)))))))
 (write (total 1 2 3))
 
@@ -1193,6 +1336,48 @@
 (define-property apple color 'red)
 (define-syntax color-of (lambda (s) (syntax-case s () ((_ x) (datum->syntax #'x (list 'quote (identifier-property #'x #'color)))))))
 (write (list (color-of apple) (color-of pear)))
+
+;;; a property that follows two definitions of its name in one form
+;; want: (2 red)
+;; chez: ERR
+; A definition takes the properties along that its name was given after it.
+(define-syntax color (syntax-rules ()))
+(define-syntax color-of (lambda (s) (syntax-case s () ((_ x) (datum->syntax #'x (list 'quote (identifier-property #'x #'color)))))))
+(begin (define x 1) (define x 2) (define-property x color 'red))
+(write (list x (color-of x)))
+
+;;; a definition takes the properties of its name away, also of one that a macro introduced
+;; want: (#f #f)
+;; chez: ERR
+(define-syntax color (syntax-rules ()))
+(define-syntax color-of (lambda (s) (syntax-case s () ((_ x) (datum->syntax #'x (list 'quote (identifier-property #'x #'color)))))))
+(define-syntax def
+  (syntax-rules ()
+    ((_ get x)
+     (begin (define t 1) (define-property t color 'red) (define t 2) (define x 1) (define-property x color 'red) (define x 2)
+            (define-syntax get (syntax-rules () ((_) (list (color-of t) (color-of x)))))))))
+(def get x)
+(write (get))
+
+;;; a library is imported again after the program gave its name another property
+;; want: (red blue red)
+;; chez: ERR
+; Both imports bring the same value, so they do not clash.
+(define-library (a) (export x color) (import (scheme base) (r7rs-drafts syntax))
+  (begin (define-syntax color (syntax-rules ())) (define x 1) (define-property x color 'red)))
+(import (a))
+(define-syntax color-of (lambda (s) (syntax-case s () ((_ x) (datum->syntax #'x (list 'quote (identifier-property #'x #'color)))))))
+(define first (color-of x))
+(define-property x color 'blue)
+(define second (color-of x))
+(import (a))
+(write (list first second (color-of x)))
+
+;;; what runs does not know of a definition that has not run, and a transformer does
+;; want: (#f #t #t #t)
+;; chez: ERR
+(define-syntax bound? (lambda (s) (syntax-case s () ((_ x) (if (identifier-defined? #'x) #'#t #'#f)))))
+(begin (define before (identifier-defined? #'x)) (define x (bound? x)) (write (list before x (bound? x) (identifier-defined? #'x))))
 
 ; ======== After the examples of the draft, by section
 

@@ -517,13 +517,16 @@ def bodies(seed, splicing=False):
 
 SHOW = """(define (show f) (guard (e (#t 'none)) (let ((x (f))) (cond ((procedure? x) 'proc) (else x)))))
 (define-syntax def (syntax-rules () ((_ n x) (define n x))))
-(define-syntax def-syntax (syntax-rules () ((_ n x) (define-syntax n (syntax-rules () ((_) x))))))"""
+(define-syntax def-syntax (syntax-rules () ((_ n x) (define-syntax n (syntax-rules () ((_) x))))))
+(define-syntax defs (syntax-rules () ((_ get n x) (begin (define (get) (vector (show (lambda () n)))) (define n x)))))
+(define-syntax defs-syntax (syntax-rules ()
+  ((_ get n x) (begin (define (get) (vector (show (lambda () (n))))) (define-syntax n (syntax-rules () ((_) x)))))))"""
 
 
 class Again:
     """A program whose names change. `kinds` says what each name is to the expander at the place that is being written."""
     def __init__(self, seed):
-        self.r, self.count, self.readers = random.Random(seed), 0, []
+        self.r, self.count, self.readers, self.writers = random.Random(seed), 0, [], []
         self.kinds = {'x': 'unbound', 'y': 'unbound', 'car': 'variable', 'list': 'variable', 'when': 'standard keyword'}
         self.valued = {'car', 'list'}       # the names whose value can be read at that place
         self.loose = self.r.random() < .25  # definitions in expressions, which Chez refuses
@@ -534,13 +537,15 @@ class Again:
 
     def reference(self, name):
         kind = self.kinds[name]
+        if kind == 'variable' and name in ('car', 'list') and self.r.random() < .5:
+            return f"({name} '({self.new('q')}))"
         return f'({name})' if kind == 'keyword' else f"({name} #t '{self.new('q')})" if kind == 'standard keyword' else name
 
     def shown(self):
         return f'(show (lambda () {self.reference(self.r.choice(sorted(self.kinds)))}))'
 
     def form(self, depth):
-        kind, name = self.r.randrange(13 if depth else 10), self.r.choice(sorted(self.kinds))
+        kind, name = self.r.randrange(16 if depth else 10), self.r.choice(sorted(self.kinds))
         value = f"'{self.new('q')}"
         if kind < 4:
             if name in self.valued and self.r.random() < .3:    # the right side still finds the old value
@@ -563,8 +568,22 @@ class Again:
             self.kinds[name] = 'variable'
             self.valued.add(name)
             return f'(if #t (define {name} {value}))'
+        if kind == 13:                      # a macro makes a procedure, and below it the name that the procedure uses
+            self.readers.append(self.new('reader'))
+            variable = self.r.random() < .5
+            self.kinds[name] = 'variable' if variable else 'keyword'
+            (self.valued.add if variable else self.valued.discard)(name)
+            form = f"({'defs' if variable else 'defs-syntax'} {self.readers[-1]} {name} {value})"
+            return f'(if #t {form})' if self.loose and self.r.random() < .5 else form
+        if kind == 14:
+            own = sorted({'x', 'y'} & self.valued)
+            if own:
+                self.writers.append(self.new('writer'))
+                return f"(define ({self.writers[-1]}) (set! {self.r.choice(own)} {value}) 'wrote)"
+        if kind == 15 and self.writers:
+            return f'(write (show (lambda () ({self.r.choice(self.writers)}))))'
         parts = ' '.join(self.form(0) for _ in range(self.r.choice([2, 3, 4])))
-        return f'(begin {parts})' if kind == 10 else f"(splicing-let-syntax ((here (syntax-rules () ((_) {value})))) {parts})"
+        return f'(begin {parts})' if kind % 2 == 0 else f"(splicing-let-syntax ((here (syntax-rules () ((_) {value})))) {parts})"
 
 
 def again(seed):

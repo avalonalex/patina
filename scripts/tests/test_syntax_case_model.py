@@ -66,7 +66,7 @@ def form_by_form(self, forms, at):
     rib, place, waiting, code = model.Scope("rib"), at.but(definitions="body"), [], []
     mine = set()
     for x in forms:
-        for w in self.scan([x.changed(rib)], place, mine):
+        for w in self.scan([model.changed(x, rib)], place, mine):
             waiting.append(w)
             code.append(self.finish(*w))
     for w in waiting:
@@ -84,15 +84,15 @@ def library_form_by_form(self, forms, at, mine=None):
 
 def public(self, x, at, mine, macro=None):
     """A definition at top level is filed under its bare name, also when a macro introduced it."""
-    return file_definition(self, model.Syntax(x.datum, (), x.home) if at.definitions == "top" else x, at, mine, macro)
+    return file_definition(self, x if at.definitions == "body" else model.Syntax(x.datum, (), x.home), at, mine, macro)
 
 
 def at_once(self, x, at, mine, macro=None):
     """A definition at top level takes effect when it is expanded, whether it runs or not."""
-    variable = file_definition(self, x, at, mine, macro)
-    if at.definitions == "top" and not macro and not variable.private:
-        at.home.names[x.datum] = variable
-    return variable
+    made = file_definition(self, x, at, mine, macro)
+    if isinstance(made, model.Definition):
+        made.variable.home.names[made.variable.name] = made.variable
+    return made
 
 
 def run_each(expander, x, at):
@@ -103,6 +103,19 @@ def run_each(expander, x, at):
             run_each(expander, y, at)
     else:
         run_form(expander, x, at)
+
+
+class OnceForAll(model.Namespace):
+    """The properties belong to the name, and a definition leaves them as they are."""
+    def define(self, definition):
+        definition.properties = {**self.properties.get(definition.variable.name, {}), **definition.properties}
+        super().define(definition)
+
+
+def in_parts(self, x, at):
+    """In an expression the parts of what one macro made are expanded one by one."""
+    what, y = self.head(x, at)
+    return self.begin(y, at) if what == "begin" else expression(self, y, at)
 
 
 class Open(model.Namespace):
@@ -129,6 +142,7 @@ def wraps_all(self, x):
     return x.changed(*self.pending) if isinstance(x, model.Syntax) else model.Syntax(x, self.scopes, self.home, self.pending)
 
 
+expression = model.Expander.expression
 resolve, address, run_form, is_core = model.resolve, model.address, model.run_form, model.is_core
 is_dots, but = model.Dots.__call__, model.Place.but
 scan, file_definition, library = model.Expander.scan, model.Expander.file_definition, model.Expander.library
@@ -155,6 +169,9 @@ WRONG = {
     "a library's transformers use its variables": ((model, "Namespace", Open), []),
     "an ellipsis by its spelling": ((model, "is_core", dots_by_spelling), []),
     "a chosen ellipsis by its spelling": ((model.Dots, "__call__", chosen_by_spelling), []),
+    "what runs knows what has not run": ((model.World, "execute", lambda self, code: model.run(code)), []),
+    "a definition keeps the properties of its name": ((model, "Namespace", OnceForAll), []),
+    "what a macro makes in an expression goes part by part": ((model.Expander, "expression", in_parts), ["again"]),
     "numbers and () are wrapped": ((model.Syntax, "part", wraps_all), []),
 }
 SEEDS = range(1, 31)
@@ -168,7 +185,7 @@ def answer(text, native=True):
 class SmallPrograms(unittest.TestCase):
     def test_each_gets_its_answer_in_both_ways(self):
         programs = compare.small_programs()
-        self.assertGreaterEqual(len(programs), 210)
+        self.assertGreaterEqual(len(programs), 230)
         self.assertEqual(len({name for name, _, _ in programs}), len(programs), "two programs of one name")
         for name, fields, text in programs:
             with self.subTest(name):
