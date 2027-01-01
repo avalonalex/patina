@@ -4,8 +4,11 @@
 //! reported to the caller belong here; constructing or catching an error must
 //! not emit a record. The separate stream cannot confuse Scheme output with
 //! interpreter diagnostics. These categories describe failure causes for
-//! tools; they do not determine Scheme condition types or catchability.
+//! tools, not Scheme condition types or whether an error can be caught. What a
+//! program finds if it asks the condition is beside them
+//! ([`Diagnostic::condition`]), and no tool sees it.
 
+use patina_core::ExceptionKind;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::fs::File;
@@ -45,6 +48,18 @@ pub struct Diagnostic {
     /// ([`crate::abandoned_form`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub while_leaving: Vec<String>,
+    /// The kind of the condition that the error raises, if the error is no more
+    /// than a message: a read error for text that cannot be read, a file error
+    /// for a file that cannot be opened, read whole or deleted. Whoever reads the
+    /// text or opens the file says so, and the message plays no part (#1626).
+    /// Apart from `kind`, which is what a tool files the failure under: an import
+    /// set of the wrong shape is a `Parse` too, and no read error.
+    #[serde(skip, default = "ordinary")]
+    pub condition: ExceptionKind,
+}
+
+fn ordinary() -> ExceptionKind {
+    ExceptionKind::Error
 }
 
 impl Diagnostic {
@@ -57,7 +72,14 @@ impl Diagnostic {
             identifier: None,
             extension: None,
             while_leaving: Vec::new(),
+            condition: ordinary(),
         }
+    }
+
+    /// The same, of an error that raises a condition of this kind.
+    pub fn raising(mut self, condition: ExceptionKind) -> Self {
+        self.condition = condition;
+        self
     }
 
     pub fn at_path(mut self, path: impl Into<String>) -> Self {

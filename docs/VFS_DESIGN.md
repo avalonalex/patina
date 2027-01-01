@@ -31,8 +31,8 @@ interpreter's configured filesystem.
 | `(file-regular? path)` | Returns whether the filesystem reports a file, excluding directories. |
 
 I/O failures from listing, creating, deleting, or getting/changing the current
-directory raise catchable error objects. These extensions do not consistently
-classify errors with `file-error?`; use `guard` to handle failures. The predicates
+directory raise catchable error objects, for which `file-error?` answers `#t`
+(#1626). The predicates
 return booleans and do not expose the reason a path could not be classified.
 `create-directory` does not create parents recursively, and `delete-directory`
 does not remove contents.

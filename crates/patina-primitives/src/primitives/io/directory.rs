@@ -47,7 +47,7 @@ fn one_path<'gc>(who: &str, cx: &Cx<'gc>, args: &[Value<'gc>]) -> Result<String,
 }
 
 fn io_error(who: &str, path: &str, e: std::io::Error) -> EvalError {
-    EvalError::IOError(format!("{who}: {path}: {e}"))
+    EvalError::file(format!("{who}: {path}: {e}"))
 }
 
 /// `(directory-files dir)` — entry names in `dir`.

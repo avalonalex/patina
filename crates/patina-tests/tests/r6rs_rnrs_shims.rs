@@ -179,3 +179,22 @@ fn every_rnrs_library_can_be_called_into() {
         assert!(!result.is_empty(), "{library} produced no value");
     }
 }
+
+/// A library that takes `guard` from `(rnrs exceptions)` has its literals from
+/// there too, as in Chez (#1621).
+#[test]
+fn guard_comes_with_its_literals() {
+    for exceptions in ["rnrs", "r6rs"] {
+        let answer = common::eval_program(&format!(
+            "(define-library (l)
+               (export f g)
+               (import ({exceptions} exceptions) (only (rnrs base) define quote lambda))
+               (begin
+                 (define (f x) (guard (e (else 'caught)) (raise x)))
+                 (define (g x) (guard (e (#f 1) (e => (lambda (y) y))) (raise x)))))
+             (import (rnrs base) (l))
+             (list (f 1) (g 2))"
+        ));
+        assert_eq!(answer, "(caught 2)", "({exceptions} exceptions)");
+    }
+}

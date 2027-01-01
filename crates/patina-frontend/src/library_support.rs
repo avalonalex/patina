@@ -151,6 +151,28 @@ fn read_error(error: &std::io::Error, message: String) -> LibraryError {
     }
 }
 
+/// A file that a library includes twice, or that includes itself: the library is
+/// wrong, and not the file.
+fn included_twice(form: &str, included: &Path, library: &Path) -> LibraryError {
+    let message = format!(
+        "Circular {form} detected: {} already included",
+        included.display()
+    );
+    malformed(library, patina_runtime::DiagnosticKind::Load, message)
+}
+
+/// A library file, or a form, that can be read but is no library Patina can
+/// load: no read error.
+fn malformed(file: &Path, kind: patina_runtime::DiagnosticKind, message: String) -> LibraryError {
+    let file = file.display().to_string();
+    LibraryError::ProcessingError {
+        diagnostic: Box::new(patina_runtime::Diagnostic::new(kind, &message).at_path(&file)),
+        file,
+        message,
+        location: None,
+    }
+}
+
 impl SchemeLibraryLoader {
     /// Parse an inline `(define-library ...)` form into a `ParsedLibrary`.
     ///
@@ -183,15 +205,16 @@ impl SchemeLibraryLoader {
     /// existing wording, which is what `context` is for — the
     /// `include-library-declarations` path prefixes its own.
     fn library_error_from_parse(file: &Path, context: &str, e: ParseError) -> LibraryError {
-        let file = file.display().to_string();
         match e {
             ParseError::NativeExtensionRequired(extension) => {
+                let file = file.display().to_string();
                 LibraryError::NativeExtensionRequired { file, extension }
             }
-            other => LibraryError::ParseError {
+            other => malformed(
                 file,
-                message: format!("{context}{other}"),
-            },
+                patina_runtime::DiagnosticKind::Parse,
+                format!("{context}{other}"),
+            ),
         }
     }
 
@@ -327,14 +350,13 @@ impl SchemeLibraryLoader {
 
         // Verify the library name matches
         if lib_def.name != name {
-            return Err(LibraryError::ParseError {
-                file: path.display().to_string(),
-                message: format!(
-                    "Library name mismatch: expected ({}), got ({})",
-                    name.join(" "),
-                    lib_def.name.join(" ")
-                ),
-            });
+            let message = format!(
+                "Library name mismatch: expected ({}), got ({})",
+                name.join(" "),
+                lib_def.name.join(" ")
+            );
+            let kind = patina_runtime::DiagnosticKind::Parse;
+            return Err(malformed(&path, kind, message));
         }
 
         // Includes resolve against the directory containing the .sld file.
@@ -398,10 +420,7 @@ impl SchemeLibraryLoader {
                         })?;
 
                         if !included_files.insert(canonical.clone()) {
-                            return Err(LibraryError::IoError(format!(
-                                "Circular include detected: {} already included",
-                                file_path.display()
-                            )));
+                            return Err(included_twice("include", &file_path, source_file));
                         }
 
                         // Parse included file directly as TaggedValues on shared heap
@@ -436,10 +455,11 @@ impl SchemeLibraryLoader {
                         })?;
 
                         if !included_files.insert(canonical.clone()) {
-                            return Err(LibraryError::IoError(format!(
-                                "Circular include-library-declarations detected: {} already included",
-                                file_path.display()
-                            )));
+                            return Err(included_twice(
+                                "include-library-declarations",
+                                &file_path,
+                                source_file,
+                            ));
                         }
 
                         // Parse included declarations and process them recursively

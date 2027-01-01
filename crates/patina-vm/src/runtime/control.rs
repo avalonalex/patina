@@ -1021,31 +1021,13 @@ pub(super) fn classify_error(err: &VmError) -> (patina_core::ExceptionKind, Stri
         VmError::NoMatchingPrompt => (ExceptionKind::Error, "no matching prompt tag".to_string()),
         VmError::DivideByZero => (ExceptionKind::Error, "Division by zero".to_string()),
         VmError::Runtime { message } => {
-            // Classify sub-errors by message content (matches tree-walker behavior)
-            // Read before file: the file tests match a bare "file", which any
-            // path can contain, and `load` puts the path it was given into
-            // its parse errors. Asking the narrower question first is what
-            // keeps `(read-error? e)` from depending on where a file lives.
-            let kind = if message.contains("read:") || message.contains("parse") {
-                ExceptionKind::ReadError
-            } else if message.contains("Cannot open")
-                || message.contains("Cannot delete")
-                || message.contains("Cannot read")
-                || message.contains("Cannot write")
-                || message.contains("No such file")
-                || message.contains("file")
-            {
-                ExceptionKind::FileError
-            } else {
-                ExceptionKind::Error
-            };
             // Strip "Type error: " prefix if present (primitive errors come
             // through here via e.to_string() which includes the prefix)
             let msg = message
                 .strip_prefix("Type error: ")
                 .unwrap_or(message)
                 .to_string();
-            (kind, msg)
+            (ExceptionKind::Error, msg)
         }
         VmError::Primitive(e) => e.to_exception(),
         VmError::SchemeException { message } => (ExceptionKind::Error, message.clone()),
@@ -1055,10 +1037,13 @@ pub(super) fn classify_error(err: &VmError) -> (patina_core::ExceptionKind, Stri
         VmError::StackExhausted { .. } => {
             (ExceptionKind::StackExhausted, "stack exhausted".to_string())
         }
-        // Unwrap location wrapper and classify the inner error.
-        VmError::WithLocation { error, .. } | VmError::WithDiagnostic { error, .. } => {
-            classify_error(error)
-        }
+        VmError::WithLocation { error, .. } => classify_error(error),
+        // An ordinary error's kind is what its diagnostic says, as in
+        // `EvalError::to_exception`, never what the message does (#1626).
+        VmError::WithDiagnostic { error, diagnostic } => match classify_error(error) {
+            (ExceptionKind::Error, message) => (diagnostic.condition.clone(), message),
+            condition => condition,
+        },
         // Non-catchable (shouldn't reach here due to is_catchable check)
         VmError::StackOverflow { .. } | VmError::Compile(_) | VmError::ContinuationEscape => {
             (ExceptionKind::Error, err.to_string())

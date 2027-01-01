@@ -3909,7 +3909,8 @@ impl<'a> Desugarer<'a> {
                         patina_runtime::DiagnosticKind::Io,
                         e.to_string(),
                     )
-                    .at_path(path.display().to_string()),
+                    .at_path(path.display().to_string())
+                    .raising(patina_core::ExceptionKind::FileError),
                 )
         })?;
 
@@ -3925,7 +3926,8 @@ impl<'a> Desugarer<'a> {
                     patina_runtime::DiagnosticKind::Parse,
                     e.to_string(),
                 )
-                .at_path(path.display().to_string()),
+                .at_path(path.display().to_string())
+                .raising(patina_core::ExceptionKind::ReadError),
             )
         };
         let forms: Rc<[Value<'gc>]> =

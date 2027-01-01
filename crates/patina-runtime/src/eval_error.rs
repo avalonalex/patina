@@ -158,6 +158,22 @@ impl EvalError {
         }
     }
 
+    /// Text that cannot be read as data, for which `read-error?` answers `#t`.
+    pub fn read(message: String) -> Self {
+        Self::InvalidSyntax(message).raising(ExceptionKind::ReadError)
+    }
+
+    /// A file that cannot be opened, listed, made or deleted, for which
+    /// `file-error?` answers `#t`.
+    pub fn file(message: String) -> Self {
+        Self::IOError(message).raising(ExceptionKind::FileError)
+    }
+
+    fn raising(self, condition: ExceptionKind) -> Self {
+        let diagnostic = crate::HasDiagnostic::diagnostic(&self).raising(condition);
+        self.with_diagnostic(diagnostic)
+    }
+
     pub fn with_diagnostic(self, diagnostic: crate::Diagnostic) -> Self {
         if self.to_error_kind() == ErrorKind::ControlFlow {
             return self;
@@ -294,11 +310,28 @@ impl EvalError {
 
     /// The condition this error raises in Scheme: its kind, and the message
     /// `error-object-message` answers, with no display prefix. Both machines
-    /// raise an error through it (#744): the kind comes from the variant, so
-    /// a type error is never a file error however its message reads, and
-    /// only an I/O error's message is searched for a file's, and a syntax
-    /// error's for a parse's.
+    /// raise an error through it (#744). The kind comes from the variant, and
+    /// for an ordinary error from its diagnostic
+    /// ([`crate::Diagnostic::condition`]), never from the message (#1626).
     pub fn to_exception(&self) -> (ExceptionKind, String) {
+        let (kind, message) = self.to_condition();
+        match (kind, self.diagnosed_condition()) {
+            (ExceptionKind::Error, Some(condition)) => (condition, message),
+            (kind, _) => (kind, message),
+        }
+    }
+
+    /// The condition that the diagnostic of this error names, if it has one.
+    fn diagnosed_condition(&self) -> Option<ExceptionKind> {
+        match self {
+            Self::WithDiagnostic { diagnostic, .. } => Some(diagnostic.condition.clone()),
+            Self::WithLocation { error, .. } => error.diagnosed_condition(),
+            _ => None,
+        }
+    }
+
+    /// [`Self::to_exception`] by the variant alone.
+    fn to_condition(&self) -> (ExceptionKind, String) {
         match self.without_diagnostic() {
             // Lookup errors
             EvalError::UndefinedVariable(name) => (
@@ -329,31 +362,12 @@ impl EvalError {
             // Bounds errors
             EvalError::IndexOutOfBounds(msg) => (ExceptionKind::Error, msg.clone()),
 
-            // I/O errors - classify as file-error when appropriate
-            EvalError::IOError(msg) => {
-                let kind = if msg.contains("Cannot open")
-                    || msg.contains("Cannot delete")
-                    || msg.contains("Cannot read")
-                    || msg.contains("Cannot write")
-                    || msg.contains("No such file")
-                    || msg.contains("file")
-                {
-                    ExceptionKind::FileError
-                } else {
-                    ExceptionKind::Error
-                };
-                (kind, msg.clone())
-            }
+            // A port's, as a closed one's: no file error. One about a file, made
+            // by `Self::file`, has a diagnostic that says so.
+            EvalError::IOError(msg) => (ExceptionKind::Error, msg.clone()),
 
-            // Syntax/read errors
-            EvalError::InvalidSyntax(msg) => {
-                let kind = if msg.contains("read:") || msg.contains("parse") {
-                    ExceptionKind::ReadError
-                } else {
-                    ExceptionKind::Error
-                };
-                (kind, msg.clone())
-            }
+            // A read error's diagnostic says so, by `Self::read`.
+            EvalError::InvalidSyntax(msg) => (ExceptionKind::Error, msg.clone()),
 
             // A posted interrupt, raised at a poll (#701)
             EvalError::Interrupt => (ExceptionKind::Interrupt, "interrupted".to_string()),
@@ -376,9 +390,9 @@ impl EvalError {
 
             // Located error: include location in exception message
             EvalError::WithLocation { error, location } => {
-                let detail = error.to_error_detail();
-                let msg = format!("{} at {}", detail.message, location);
-                (detail.kind.to_exception_kind(), msg)
+                let (kind, _) = error.to_exception();
+                let msg = format!("{} at {}", error.to_error_detail().message, location);
+                (kind, msg)
             }
 
             // Not catchable on the tree-walker, which never asks; the VM catches

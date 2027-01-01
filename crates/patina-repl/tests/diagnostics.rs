@@ -131,6 +131,77 @@ fn error_categories_and_payloads_survive_both_backends_and_library_boundaries() 
     }
 }
 
+/// What a program finds if it asks the condition is not what a tool files the
+/// failure under (#1626): a library of the wrong shape is a `Parse` and no read
+/// error, and one that opens a file in vain is a `Load` and a file error.
+#[test]
+fn a_librarys_condition_is_apart_from_its_category() {
+    for backend in BOTH_BACKENDS {
+        for (library, kind, condition) in [
+            ("(define-library (l) (include \"gone\"))", K::Load, "file"),
+            (
+                "(define-library (l) (include-library-declarations \"gone\"))",
+                K::Load,
+                "file",
+            ),
+            (
+                "(define-library (l) (import (scheme base) (scheme file))
+                   (begin (define p (open-input-file \"gone\"))))",
+                K::Load,
+                "file",
+            ),
+            ("(define-library (l) (include \"cut\"))", K::Parse, "read"),
+            ("(define-library (l)", K::Parse, "read"),
+            (
+                "(define-library (l) (import (scheme base) (scheme read))
+                   (begin (define p (read (open-input-string \"(1\")))))",
+                K::Load,
+                "read",
+            ),
+            (
+                "(define-library (l) (include \"once\" \"once\"))",
+                K::Load,
+                "error",
+            ),
+            ("(define-library (l) (export 5))", K::Parse, "error"),
+            ("(define-library (l) (import (only)))", K::Parse, "error"),
+            ("(define-library (other))", K::Parse, "error"),
+            ("(define x 1)", K::Parse, "error"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+            write("cut", "(define a 1)\n(define b");
+            write("once", "(define a 1)");
+            write("l.sld", library);
+            write("program.scm", "(import (l))");
+            let (ds, _, stderr, ok) = run(dir.path(), backend, &["program.scm"], None);
+            assert!(!ok, "{backend:?}: {library}");
+            let kinds: Vec<_> = ds.iter().map(|d| d.kind).collect();
+            assert_eq!(kinds, [kind], "{backend:?}: {library}: {stderr}");
+
+            for load in [
+                "(eval '(import (l)) (interaction-environment))",
+                "(environment '(l))",
+            ] {
+                write(
+                    "program.scm",
+                    &format!(
+                        "(import (scheme base) (scheme eval) (scheme repl) (scheme write))
+                         (display (guard (e ((read-error? e) 'read) ((file-error? e) 'file)
+                                            (#t 'error))
+                                    {load}))"
+                    ),
+                );
+                let (_, stdout, stderr, _) = run(dir.path(), backend, &["program.scm"], None);
+                assert_eq!(
+                    stdout, condition,
+                    "{backend:?}: {load}: {library}: {stderr}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn keep_going_records_each_uncaught_error_and_cannot_be_hidden_by_exit_zero() {
     let dir = tempfile::tempdir().unwrap();

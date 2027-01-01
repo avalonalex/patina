@@ -14,7 +14,7 @@ use crate::registry::{
     library_name_value,
 };
 use patina_core::port::out_of_descriptors;
-use patina_core::{CollectKind, Cx, NamespaceView, Value};
+use patina_core::{CollectKind, Cx, ExceptionKind, NamespaceView, Value};
 use patina_frontend::library_parser::ImportSet;
 use patina_frontend::{Desugarer, LibraryDefinition};
 use patina_runtime::Arity;
@@ -848,8 +848,11 @@ fn load_forms<'gc>(
     content: std::io::Result<String>,
 ) -> Result<Step<'gc>, EvalError> {
     let content = content.map_err(|e| {
-        EvalError::IOError(format!("load: cannot open '{}': {}", filename, e))
-            .with_diagnostic(Diagnostic::new(DiagnosticKind::Io, e.to_string()).at_path(&filename))
+        EvalError::IOError(format!("load: cannot open '{}': {}", filename, e)).with_diagnostic(
+            Diagnostic::new(DiagnosticKind::Io, e.to_string())
+                .at_path(&filename)
+                .raising(ExceptionKind::FileError),
+        )
     })?;
 
     let parse_error = |e: &patina_frontend::ParseError| {
@@ -861,7 +864,9 @@ fn load_forms<'gc>(
     let mut parser =
         patina_frontend::Parser::new_program(&content, &filename, false).map_err(|e| {
             EvalError::InvalidSyntax(parse_error(&e)).with_diagnostic(
-                Diagnostic::new(DiagnosticKind::Parse, e.to_string()).at_path(&filename),
+                Diagnostic::new(DiagnosticKind::Parse, e.to_string())
+                    .at_path(&filename)
+                    .raising(ExceptionKind::ReadError),
             )
         })?;
     let mut forms = Vec::new();
@@ -924,7 +929,9 @@ fn load_next<'gc>(cx: &mut Cx<'gc>, state: Value<'gc>) -> Result<Step<'gc>, Eval
         let path = cx
             .get_string_contents(cx.vector_ref(state, load_state::PATH))
             .unwrap();
-        let diagnostic = Diagnostic::new(DiagnosticKind::Parse, &message).at_path(path);
+        let diagnostic = Diagnostic::new(DiagnosticKind::Parse, &message)
+            .at_path(path)
+            .raising(ExceptionKind::ReadError);
         return Err(EvalError::InvalidSyntax(message).with_diagnostic(diagnostic));
     }
     Ok(Step::Done(Value::UNSPECIFIED))
