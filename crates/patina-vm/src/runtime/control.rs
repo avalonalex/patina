@@ -1038,10 +1038,10 @@ pub(super) fn classify_error(err: &VmError) -> (patina_core::ExceptionKind, Stri
             (ExceptionKind::StackExhausted, "stack exhausted".to_string())
         }
         VmError::WithLocation { error, .. } => classify_error(error),
-        // An ordinary error's kind is its cause's, as `EvalError::to_exception`
-        // has it: never what the message says (#1626).
+        // An ordinary error's kind is what its diagnostic says, as in
+        // `EvalError::to_exception`, never what the message does (#1626).
         VmError::WithDiagnostic { error, diagnostic } => match classify_error(error) {
-            (ExceptionKind::Error, message) => (diagnostic.kind.condition(), message),
+            (ExceptionKind::Error, message) => (diagnostic.condition.clone(), message),
             condition => condition,
         },
         // Non-catchable (shouldn't reach here due to is_catchable check)

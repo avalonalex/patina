@@ -160,15 +160,18 @@ impl EvalError {
 
     /// Text that cannot be read as data, for which `read-error?` answers `#t`.
     pub fn read(message: String) -> Self {
-        let cause = crate::Diagnostic::new(crate::DiagnosticKind::Parse, &message);
-        Self::InvalidSyntax(message).with_diagnostic(cause)
+        Self::InvalidSyntax(message).raising(ExceptionKind::ReadError)
     }
 
     /// A file that cannot be opened, listed, made or deleted, for which
     /// `file-error?` answers `#t`.
-    pub fn file(path: &str, message: String) -> Self {
-        let cause = crate::Diagnostic::new(crate::DiagnosticKind::Io, &message).at_path(path);
-        Self::IOError(message).with_diagnostic(cause)
+    pub fn file(message: String) -> Self {
+        Self::IOError(message).raising(ExceptionKind::FileError)
+    }
+
+    fn raising(self, condition: ExceptionKind) -> Self {
+        let diagnostic = crate::HasDiagnostic::diagnostic(&self).raising(condition);
+        self.with_diagnostic(diagnostic)
     }
 
     pub fn with_diagnostic(self, diagnostic: crate::Diagnostic) -> Self {
@@ -308,21 +311,21 @@ impl EvalError {
     /// The condition this error raises in Scheme: its kind, and the message
     /// `error-object-message` answers, with no display prefix. Both machines
     /// raise an error through it (#744). The kind comes from the variant, and
-    /// for an ordinary error from the cause that its diagnostic names
-    /// ([`crate::DiagnosticKind::condition`]), never from the message (#1626).
+    /// for an ordinary error from its diagnostic
+    /// ([`crate::Diagnostic::condition`]), never from the message (#1626).
     pub fn to_exception(&self) -> (ExceptionKind, String) {
         let (kind, message) = self.to_condition();
-        match (kind, self.diagnostic_kind()) {
-            (ExceptionKind::Error, Some(cause)) => (cause.condition(), message),
+        match (kind, self.diagnosed_condition()) {
+            (ExceptionKind::Error, Some(condition)) => (condition, message),
             (kind, _) => (kind, message),
         }
     }
 
-    /// What the diagnostic of this error names as its cause, if it has one.
-    fn diagnostic_kind(&self) -> Option<crate::DiagnosticKind> {
+    /// The condition that the diagnostic of this error names, if it has one.
+    fn diagnosed_condition(&self) -> Option<ExceptionKind> {
         match self {
-            Self::WithDiagnostic { diagnostic, .. } => Some(diagnostic.kind),
-            Self::WithLocation { error, .. } => error.diagnostic_kind(),
+            Self::WithDiagnostic { diagnostic, .. } => Some(diagnostic.condition.clone()),
+            Self::WithLocation { error, .. } => error.diagnosed_condition(),
             _ => None,
         }
     }

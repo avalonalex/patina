@@ -1050,7 +1050,7 @@ in a `quote`; and more than 255 pattern variables.
 **Violations.** Today a syntax error is a Rust value that holds text, and a
 handler sees no irritants. Until 2027-01-01 its kind was even guessed from that
 text: a wrong use of a macro called `parse-it` answered `#t` to `read-error?`
-([#1626]). Now it comes from the cause that the error's diagnostic names. A
+([#1626]). Now whoever read the text or opened the file says it. A
 violation becomes an error object that keeps the form and the subform, each `#f`
 where nothing useful is known. `syntax-error` keeps its message and its irritants apart, the
 irritants as syntax objects, and takes only a string as message. A program reads

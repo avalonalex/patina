@@ -4,8 +4,9 @@
 //! reported to the caller belong here; constructing or catching an error must
 //! not emit a record. The separate stream cannot confuse Scheme output with
 //! interpreter diagnostics. These categories describe failure causes for
-//! tools. Two of them also say what a program finds if it asks the condition
-//! ([`DiagnosticKind::condition`]). None says what can be caught.
+//! tools, not Scheme condition types or whether an error can be caught. What a
+//! program finds if it asks the condition is beside them
+//! ([`Diagnostic::condition`]), and no tool sees it.
 
 use patina_core::ExceptionKind;
 use serde::{Deserialize, Serialize};
@@ -29,20 +30,6 @@ pub enum DiagnosticKind {
     Interrupt,
 }
 
-impl DiagnosticKind {
-    /// The kind of the condition that an error of this cause raises, if the
-    /// error is no more than a message: `read-error?` is for text that cannot be
-    /// read and `file-error?` for a file that cannot be opened, read whole or
-    /// deleted. What the message says plays no part (#1626).
-    pub fn condition(self) -> ExceptionKind {
-        match self {
-            Self::Parse => ExceptionKind::ReadError,
-            Self::Io => ExceptionKind::FileError,
-            _ => ExceptionKind::Error,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
     pub kind: DiagnosticKind,
@@ -61,6 +48,18 @@ pub struct Diagnostic {
     /// ([`crate::abandoned_form`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub while_leaving: Vec<String>,
+    /// The kind of the condition that the error raises, if the error is no more
+    /// than a message: a read error for text that cannot be read, a file error
+    /// for a file that cannot be opened, read whole or deleted. Whoever reads the
+    /// text or opens the file says so, and the message plays no part (#1626).
+    /// Apart from `kind`, which is what a tool files the failure under: an import
+    /// set of the wrong shape is a `Parse` too, and no read error.
+    #[serde(skip, default = "ordinary")]
+    pub condition: ExceptionKind,
+}
+
+fn ordinary() -> ExceptionKind {
+    ExceptionKind::Error
 }
 
 impl Diagnostic {
@@ -73,7 +72,14 @@ impl Diagnostic {
             identifier: None,
             extension: None,
             while_leaving: Vec::new(),
+            condition: ordinary(),
         }
+    }
+
+    /// The same, of an error that raises a condition of this kind.
+    pub fn raising(mut self, condition: ExceptionKind) -> Self {
+        self.condition = condition;
+        self
     }
 
     pub fn at_path(mut self, path: impl Into<String>) -> Self {

@@ -225,8 +225,8 @@ fn test_load_of_a_cut_short_file_raises_a_read_error_whatever_the_path() {
 
 /// What kind of error a form in a file makes is what went wrong, and not a word of
 /// its message (#1626). The VM took the first for a read error and the second for
-/// a file error, neither backend took the third for one, and the tree-walker not
-/// the fourth either. chibi has each as it is here.
+/// a file error, and neither backend took the third for one. chibi has each as it
+/// is here. What a library in a file makes is in `patina-repl`'s `diagnostics.rs`.
 #[test]
 fn test_the_kind_of_an_error_is_its_cause() {
     let folder = std::env::temp_dir().join(format!("patina_error_kinds_{}", std::process::id()));
@@ -242,12 +242,6 @@ fn test_the_kind_of_an_error_is_its_cause() {
     };
     let cut = file("cut.scm", "(define a 1)\n(define b");
     let missing = folder.join("missing.scm").display().to_string();
-    let once = file("once.scm", "(define a 1)");
-    let library = |parts: &str| {
-        format!(
-            "(eval '(begin (define-library (a) {parts}) (import (a))) (interaction-environment))"
-        )
-    };
     for (form, kind) in [
         (wrong_use("parse-it"), "error"),
         (wrong_use("file-it"), "error"),
@@ -255,18 +249,18 @@ fn test_the_kind_of_an_error_is_its_cause() {
             format!("(eval '(include \"{missing}\") (environment '(scheme base)))"),
             "file",
         ),
-        (library(&format!("(include \"{missing}\")")), "file"),
         (
             format!("(eval '(include \"{cut}\") (environment '(scheme base)))"),
             "read",
         ),
         (format!("(load \"{cut}\")"), "read"),
         (format!("(load \"{missing}\")"), "file"),
-        (library(&format!("(include \"{cut}\")")), "read"),
+        // A datum of the wrong shape was read well.
         (
-            library(&format!("(include \"{once}\" \"{once}\")")),
+            "(eval '(import (only)) (interaction-environment))".into(),
             "error",
         ),
+        ("(environment '(prefix (scheme base) 7))".into(), "error"),
     ] {
         let code = format!(
             r#"

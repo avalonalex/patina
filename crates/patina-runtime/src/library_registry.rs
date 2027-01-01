@@ -113,7 +113,8 @@ pub enum LibraryError {
     /// #783).
     OutOfDescriptors(String),
 
-    /// Parse error in library file
+    /// Text in a library file that cannot be read as data. A datum that can, but
+    /// is no library, is a [`LibraryError::ProcessingError`].
     ParseError { file: String, message: String },
 
     /// A post-reader failure with its original machine-readable category.
@@ -780,15 +781,18 @@ impl LibraryRegistry {
 impl crate::HasDiagnostic for LibraryError {
     fn diagnostic(&self) -> crate::Diagnostic {
         use crate::{Diagnostic, DiagnosticKind as K};
+        use patina_core::ExceptionKind;
         match self {
             Self::NotFound { name, .. } => {
                 let mut d = Diagnostic::new(K::MissingLibrary, self.to_string());
                 d.library = Some(name.clone());
                 d
             }
-            Self::ParseError { file, message } => Diagnostic::new(K::Parse, message).at_path(file),
-            Self::IoError(message) | Self::OutOfDescriptors(message) => {
-                Diagnostic::new(K::Io, message)
+            Self::ParseError { file, message } => Diagnostic::new(K::Parse, message)
+                .at_path(file)
+                .raising(ExceptionKind::ReadError),
+            Self::IoError(_) | Self::OutOfDescriptors(_) => {
+                Diagnostic::new(K::Load, self.to_string()).raising(ExceptionKind::FileError)
             }
             Self::ProcessingError { diagnostic, .. } => (**diagnostic).clone(),
             Self::EvaluationError { file, error } => error
