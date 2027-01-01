@@ -1067,6 +1067,25 @@ fn code_that_a_primitive_ran_from_rust_has_left_its_extents() {
                                  (lambda () (extent 'jumps (lambda () 1)) (again 1)))
                    (extent 'over (lambda () 1))))",
         ),
+        // From a callback of its own, which the jump leaves.
+        (
+            "back-from-a-call",
+            "(let ((again (call/cc (lambda (c) c))))
+               (if (procedure? again)
+                   (dynamic-wind (lambda () #f)
+                                 (lambda () (raise 'x))
+                                 (lambda ()
+                                   (ends (lambda () (again 1)))
+                                   (extent 'wrong (lambda () 1))))
+                   (extent 'over (lambda () 1))))",
+        ),
+        // A later form of the body to an earlier one.
+        (
+            "forms",
+            "(call/cc (lambda (c) (keep! c) 1)))
+             (define z (if (kept) (let ((k (kept))) (keep! #f) (extent 'jumps (lambda () (k 2)))) 3))
+             (define w (extent 'last (lambda () 1))",
+        ),
         ("keeps", "(call/cc (lambda (c) (keep! c) 1))"),
     ] {
         let library = format!(
@@ -1108,6 +1127,8 @@ fn code_that_a_primitive_ran_from_rust_has_left_its_extents() {
             // While it is expanded.
             ("(runs '(begin (import (fails)) 1))", "(1 outer (body))"),
             ("(runs '(begin (import (breaks)) 1))", "(2 outer (body))"),
+            ("(runs '(import (fails)))", "(1 outer (body))"),
+            ("(runs '(import (breaks)))", "(2 outer (body))"),
             ("(noted)", "(around)"),
         ],
         &[
@@ -1126,6 +1147,8 @@ fn code_that_a_primitive_ran_from_rust_has_left_its_extents() {
             ("(loading 'outer)", "(0 here (body outer))"),
             // A thunk that jumps back into the body is followed there.
             ("(loading 'back)", "(1 here (jumps over))"),
+            ("(loading 'back-from-a-call)", "(1 here (over))"),
+            ("(loading 'forms)", "(0 here (jumps last))"),
             ("(noted)", "(around)"),
             ("(p)", "outer"),
         ],
