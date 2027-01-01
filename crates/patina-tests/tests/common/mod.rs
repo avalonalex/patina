@@ -1882,13 +1882,10 @@ macro_rules! gc_shared_tests {
         /// readings and the collections the run made.
         ///
         /// The readings allocate nothing that survives: the first
-        /// `(gc-stats)` interns the keys' symbols before either reading,
-        /// `0.0` has its one box made there too, which `mmu-10ms` is once a
-        /// slow machine's pauses fill 10 ms, and made at a later reading
-        /// showed as one more object (5f.5, #1058),
-        /// and each reading writes fixnums into one vector made before the
-        /// first (a vector made at each would show at the second as one
-        /// more object and 112 bytes). Each reading's `(gc) (gc)` is
+        /// `(gc-stats)` interns the keys' symbols before either reading, and
+        /// makes the one box of `0.0` (#1613), and each reading writes
+        /// fixnums into one vector made before the first (a vector made at
+        /// each would show at the second as one more object and 112 bytes). Each reading's `(gc) (gc)` is
         /// written where it runs, outside `keys!`. `live-objects` and
         /// `live-bytes` are the second collection's, so what `keys!`
         /// allocates is in neither (5a.0.8b, #1053). They move only at a
@@ -1916,7 +1913,7 @@ macro_rules! gc_shared_tests {
                 r#"(import (scheme base) (patina debug))
                    {prelude}
                    {BLOCKS}
-                   (gc-stats) (blocks) (* 1.0 0.0)
+                   (gc-stats) (blocks)
                    (define r (make-vector 32 0))
                    (define (keys! at)
                      (let ((s (gc-stats)))

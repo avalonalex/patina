@@ -72,3 +72,25 @@ fn a_running_vm_program_makes_no_more_immortal_objects() {
 fn a_running_tree_walker_program_makes_no_more_immortal_objects() {
     repeats_make_no_more(tree_walker_interpreter());
 }
+
+/// `(gc-stats)` answers `0.0` for `mmu-10ms` once a pause was 10 ms long, and
+/// the box of that flonum is immortal: the first reading makes it, so that no
+/// later one adds to what the next collection finds live (#1613).
+fn the_first_reading_makes_the_box_of_zero<B: Backend>(interp: Interpreter<B>) {
+    interp
+        .eval_program("(import (scheme base) (patina debug)) (gc-stats)")
+        .unwrap();
+    let read = immortals(&interp);
+    interp.eval_program("(* 1.0 0.0)").unwrap();
+    assert_eq!(immortals(&interp), read);
+}
+
+#[test]
+fn the_first_gc_stats_makes_the_box_of_zero_on_the_vm() {
+    the_first_reading_makes_the_box_of_zero(vm_interpreter());
+}
+
+#[test]
+fn the_first_gc_stats_makes_the_box_of_zero_on_the_tree_walker() {
+    the_first_reading_makes_the_box_of_zero(tree_walker_interpreter());
+}
