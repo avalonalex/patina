@@ -124,7 +124,7 @@ const SUITE: &[(&str, i64)] = &[
     ("expansion/core-forms.scm", 28),
     ("expansion/define-values.scm", 14),
     ("expansion/derived-forms.scm", 58),
-    ("expansion/ellipsis.scm", 16),
+    ("expansion/ellipsis.scm", 19),
     ("expansion/ellipsis-containers.scm", 27),
     ("expansion/hygiene.scm", 44),
     ("expansion/import-modifiers.scm", 12),

@@ -1005,16 +1005,16 @@ has no such lookup, so the tree-walker will refuse it, as the VM has since
 
 ### Repairs of the pattern and template engine
 
-Today's engine breaks some rules of 4.2, 4.3 and 5, partly without an error, and
-the new forms would inherit that. The engine stays, so these can be repaired at
-any time, and at the latest before stage 4:
+Today's engine breaks a rule of 4.2, 4.3 and 5, and the new forms would inherit
+that. The engine stays, so it can be repaired at any time, and at the latest
+before stage 4: variables of different depth in one template, by [decision
+5](#decisions-for-the-owner).
 
-- no ellipsis at the start of a list or vector, and rule patterns that begin with
-  an identifier;
-- variables of different depth in one template, by [decision
-  5](#decisions-for-the-owner).
-
-The first is [#1627]. [#1388] did the others on 2026-12-31: any number of
+The other rules hold. Since 2027-01-01 an ellipsis has to follow a pattern, and
+the pattern of a rule has to begin with an identifier, [#1627]. An ellipsis
+behind the keyword, as in `(_ ... x)`, is refused too, as in chibi and Gauche.
+Chez and the draft's own definition of `syntax-rules` take it. [#1388] did these
+on 2026-12-31: any number of
 ellipses after a subtemplate; an error for a template with more of them than
 each of its variables has, and for lengths that differ under `... ...`; one
 ellipsis at most in a vector or dotted pattern; a dotted list inside `(... …)`
@@ -1164,10 +1164,10 @@ this plan had listed without one:
 
 Not in the table, because programs cannot see them: an identifier with a *home*
 can be put anywhere, which a transformer needs, and the backends lose their own
-lookups by scope in stage 2. Two more of the nine belong to other parts: one of
-the engine's last two [repairs](#repairs-of-the-pattern-and-template-engine) is
-[#1627], and the guess at the kind of a syntax error is [#1626], which stage 3
-ends. Both can be done today. The other repair, extra ellipses, waits for
+lookups by scope in stage 2. One more of the nine belongs to another part: the
+guess at the kind of a syntax error, [#1626], which stage 3 ends. It can be done
+today. The last of the engine's
+[repairs](#repairs-of-the-pattern-and-template-engine), extra ellipses, waits for
 [decision 5](#decisions-for-the-owner). The random programs also found a fault of
 the VM that has nothing to do with the new expander: it went on calling a
 standard procedure whose name had become a keyword, also after the name was
@@ -1192,7 +1192,8 @@ without rules [#1286], most of the engine's repairs [#1388], where a definition
 may stand, [#855] and [#885], and a name that a library's macro writes and its
 library does not bind, [#1598]. Since 2027-01-01 what a literal means, [#1621],
 `...` and `_`, [#1623], and a name that a body or a `let-syntax` binds twice,
-[#1629]. Their tests hold for the new expander too.
+[#1629], and where a pattern can have an ellipsis, [#1627]. Their tests hold for
+the new expander too.
 
 ### Other tracks and risks
 

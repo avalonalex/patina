@@ -29,10 +29,13 @@ impl<'gc> Compiler<'_, 'gc> {
     ) -> Result<Pattern, MacroError> {
         if form.is_pair() {
             let (items, tail) = self.collect_list_items(cx, form)?;
-            if items.is_empty() {
-                return Err(MacroError::InvalidSyntax(
-                    "Pattern must have at least a macro keyword".to_string(),
-                ));
+            // R7RS 4.3.2: "a list whose first element is an identifier"
+            // (#1627; chibi and Gauche take anything there, and Chez does not).
+            if self.identifier_key(cx, items[0]).is_none() {
+                return Err(MacroError::InvalidSyntax(format!(
+                    "the pattern of a syntax-rules rule has to begin with an identifier: {}",
+                    cx.format(form)
+                )));
             }
 
             if let Some(tail_value) = tail {
@@ -123,6 +126,17 @@ impl<'gc> Compiler<'_, 'gc> {
             // R7RS: Check literals FIRST (including _ if it's in the literals list)
             if self.is_literal_key(&key) {
                 return Ok(self.make_literal_pattern(form));
+            }
+
+            // An ellipsis that follows a pattern has been read with it, so
+            // this one follows nothing that it could repeat (#1627): it is at
+            // the start of a list or vector, or behind the keyword of a rule,
+            // another ellipsis or a dot.
+            if self.is_ellipsis(cx, form) {
+                return Err(MacroError::InvalidSyntax(format!(
+                    "an ellipsis has to follow a pattern in a syntax-rules pattern: {}",
+                    cx.format(form)
+                )));
             }
 
             // An identifier substituted by an outer expansion gets no special
