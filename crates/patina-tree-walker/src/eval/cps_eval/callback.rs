@@ -265,7 +265,7 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
                           call, and its literals' pool, which roots itself; its loads run as \
                           `load_scheme_library`'s below do"
             )]
-            return self.leaving(|| self.eval_import(&core_expr, &literals, env));
+            return self.eval_import(&core_expr, &literals, env);
         }
 
         // On a run of its own that ends as `apply_proc`'s does: the primitive
