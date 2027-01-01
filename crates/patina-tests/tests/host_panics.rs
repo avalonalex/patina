@@ -1636,6 +1636,21 @@ fn what_is_left_of_leaving_can_be_resumed() {
             ("(noted)", "(in out)"),
             ("(f - 2)", "(f -2)"),
         ],
+        // The handlers there were at the primitive's call are asked about that.
+        &[
+            AGAIN,
+            (
+                "(guard (e (#t (note 'handled)))
+                   (list (ends (lambda ()
+                     (extent-that-does
+                       (lambda () (call/cc (lambda (c) (set! k c))) (note 'in))
+                       panics)))))",
+                "(2)",
+            ),
+            ("(noted)", "(in)"),
+            ("(list 'one (again))", "handled"),
+            ("(noted)", "(in handled)"),
+        ],
     ]);
 }
 

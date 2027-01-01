@@ -211,6 +211,9 @@ pub(super) fn take_unhandled_in_callback() -> bool {
 pub(super) struct Outside<'s> {
     pub prompts: &'s [PromptFrame],
     pub winds: &'s [DynamicWindRecord],
+    /// A callback that is over when what is left of leaving it is resumed has no
+    /// primitive to return to, and these are asked about that, as of any callback.
+    pub handlers: HandlerChain,
 }
 
 impl Outside<'_> {
@@ -218,6 +221,7 @@ impl Outside<'_> {
     pub(super) const NOTHING: Self = Outside {
         prompts: &[],
         winds: &[],
+        handlers: HandlerChain::EMPTY,
     };
 }
 

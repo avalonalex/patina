@@ -242,7 +242,7 @@ impl<'a> CpsEvaluator<'a> {
             super::types::current_trampoline(),
             false,
             outside.winds,
-            HandlerChain::EMPTY,
+            outside.handlers,
             &[],
         );
         self.jump_to_continuation(

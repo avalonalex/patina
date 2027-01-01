@@ -138,6 +138,7 @@ impl<'a> CallbackContext<'_, 'a, '_> {
         Outside {
             prompts: self.prompt_stack,
             winds: self.dynamic_winds,
+            handlers: self.exception_handlers,
         }
     }
 
