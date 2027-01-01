@@ -1188,6 +1188,12 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   or `--historical` for seed 285's capture witness. See the supported grammar,
   budgets and measured results in
   [Track H's archived PRD](../PRD/ARCHIVE/completed_planning/TRACK_H_HYGIENE_ASSURANCE_PRD.md#h3--differential-generation-and-shrinking-manual-or-scheduled-lane).
+- `scripts/syntax_case/` (not a Rust target) — a model in Python of the expander
+  that `PRD/macro/SYNTAX_CASE_DESIGN.md` plans, with random programs of eight
+  kinds and some 190 small ones (#1620). `compare.py patina,tree-walker rules 1 500`
+  compares Patina with it, `compare.py chez,patina small` runs the small ones,
+  and a difference without a known reason fails. It is run by hand. CI runs only
+  the model, in `scripts/tests/test_syntax_case_model.py`
 - `escape_from_primitive.rs` — escaping out of a Rust primitive's callback,
   on both backends, and re-entering continuations captured around an open
   that ran out of descriptors, collected and retried (#607), or in a

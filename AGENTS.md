@@ -172,7 +172,9 @@ issues and the archive before filing**, for the same reason.
 - `PRD/JIT_PRD.md` — design and plan for what follows the GC redesign: a faster interpreter, then a Cranelift JIT, which is in the VM (#1441) and on by default in the `patina` command since 2026-12-28 (D8; tracking issue #1207; each stage starts on the owner's word)
 - `PRD/study/` — research records; `PRD/study/gc/` is the GC redesign study behind `PRD/GC_PRD.md`, `PRD/study/jit/` the one behind `PRD/JIT_PRD.md`
 - `PRD/macro/SYNTAX_CASE_DESIGN.md` — syntax-case design, and the
-  resolve-once-before-the-backends decision recorded for that rewrite
+  resolve-once-before-the-backends decision recorded for that rewrite. Its model
+  and random programs are in `scripts/syntax_case/`: run `compare.py` there
+  before and after a change to what a name in a macro means
 - `PRD/PROOF_PRD.md` — plan for `(patina proof)`, a small prover in portable Scheme that works like Lean 4;
   `docs/PROOF_LIBRARY.md` is its manual and a course on how Lean 4 works. Before a change to `lib/patina/proof/`
   read its chapter 19, which names the scripts to run (`scripts/proof/`)
