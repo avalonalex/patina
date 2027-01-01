@@ -249,12 +249,13 @@ jobs:
         path: ${{ runner.temp }}/soak
         retention-days: 30
 
-  # The compiled tier's random programs and bodies (#1441), which have to answer
-  # as the interpreter's do: eight times as many as in a pull request, from seeds
-  # of the day. A failure names its seed. PATINA_RANDOM=<n>x8, with the step's
-  # <n>, runs the same again.
+  # Random programs, from seeds of the day. Those of the compiled tier (#1441)
+  # have to answer as the interpreter's do. Those around a host's primitives
+  # (#1615) have to be answered alike by both backends, with the VM interpreting
+  # and with every procedure compiled. A failure names its seed.
+  # PATINA_RANDOM=<n>x8, with the job's <n>, runs the same again.
   random-programs:
-    name: Random programs, compiled (${{ matrix.os }})
+    name: Random programs (${{ matrix.os }})
     # A pull request in a GitHub stack runs this job only at the stack's bottom
     # (its lowest unmerged pull request) and at its top, whose diff against
     # the stack's base holds every change below it. Pushes, schedules and pull
@@ -276,8 +277,17 @@ jobs:
     - name: Install Rust
       run: rustup show
     - uses: Swatinem/rust-cache@v2
-    - name: Random programs, from seeds of the day
-      run: |
-        export PATINA_RANDOM="$(($(date +%s) / 86400))x8"
-        echo "PATINA_RANDOM=$PATINA_RANDOM"
-        cargo test --release -p patina-vm --features jit --lib -- compiled_tests
+    - name: Take the seeds of the day
+      run: echo "PATINA_RANDOM=$(($(date +%s) / 86400))x8" | tee -a "$GITHUB_ENV"
+    - name: The compiled tier's
+      run: cargo test --release -p patina-vm --features jit --lib -- compiled_tests
+    - name: Around a host's primitives, interpreted
+      if: ${{ !cancelled() }}
+      run: >-
+        PATINA_JIT=off cargo test --release -p patina-tests -p patina-vm
+        --features patina-vm/jit --test host_panics -- random::
+    - name: Around a host's primitives, compiled
+      if: ${{ !cancelled() }}
+      run: >-
+        PATINA_JIT=eager cargo test --release -p patina-tests -p patina-vm
+        --features patina-vm/jit --test host_panics -- random::

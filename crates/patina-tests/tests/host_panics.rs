@@ -11,6 +11,8 @@
 //! and the form goes on (#1607). The callback has left its extents then (#1608).
 
 mod common;
+#[path = "host_panics/random.rs"]
+mod random;
 
 use common::{tree_walker_interpreter, vm_interpreter};
 use patina_core::{Cx, Value};
