@@ -1144,7 +1144,9 @@ intercepted at call dispatch time.
   twice and left `guard` with no raise point to return to — Track L triage
   families 22 and 28, fixed 2026-09-01
 - Error classification: `classify_error()` maps `VmError` →
-  `ExceptionKind` (FileError, ReadError, etc.)
+  `ExceptionKind` (FileError, ReadError, etc.). An ordinary error is a read or a
+  file error if its diagnostic names that cause (`DiagnosticKind::condition`), as
+  on the tree-walker, and never by its message (#1626)
 - `&heap-exhausted` (5e.9, #1057) is raised by `poll_slow`, right after a
   collection that found the heap full (`Heap::exhausted`), as an interrupt is
   there; and by a capture that has no room for its copy of the stack

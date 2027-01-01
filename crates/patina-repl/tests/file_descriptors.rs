@@ -627,7 +627,8 @@ fn the_loader_collects_and_reads_again_when_descriptors_ran_out() {
 /// expansion, under the same guard, in a program and in a library's body,
 /// and raises as before, a limit decision 7 on #782 recommends keeping.
 /// chibi loads the first three; Gauche raises a system error, or for
-/// `environment` a file error, and loads the library-body row.
+/// `environment` a file error, as the tree-walker does since #1626, and loads the
+/// library-body row.
 #[test]
 fn where_a_load_cannot_collect_the_loader_s_first_emfile_raises() {
     let begin = format!(
@@ -653,7 +654,7 @@ fn where_a_load_cannot_collect_the_loader_s_first_emfile_raises() {
             let expected = if backend.is_empty() {
                 "(loaded 0)"
             } else {
-                "(error 1)"
+                "(file-error 1)"
             };
             assert_eq!(
                 run(backend, 64, envs, &environment, &LOADER_LIBRARIES),

@@ -1048,8 +1048,9 @@ in a `quote`; and more than 255 pattern variables.
 ### Violations and positions
 
 **Violations.** Today a syntax error is a Rust value that holds text, and a
-handler sees no irritants. Its kind is even guessed from that text: a wrong use
-of a macro called `parse-it` answers `#t` to `read-error?` ([#1626]). A
+handler sees no irritants. Until 2027-01-01 its kind was even guessed from that
+text: a wrong use of a macro called `parse-it` answered `#t` to `read-error?`
+([#1626]). Now it comes from the cause that the error's diagnostic names. A
 violation becomes an error object that keeps the form and the subform, each `#f`
 where nothing useful is known. `syntax-error` keeps its message and its irritants apart, the
 irritants as syntax objects, and takes only a string as message. A program reads
@@ -1164,19 +1165,15 @@ this plan had listed without one:
 
 Not in the table, because programs cannot see them: an identifier with a *home*
 can be put anywhere, which a transformer needs, and the backends lose their own
-lookups by scope in stage 2. One more of the nine belongs to another part: the
-guess at the kind of a syntax error, [#1626], which stage 3 ends. It can be done
-today. The last of the engine's
+lookups by scope in stage 2. The last of the engine's
 [repairs](#repairs-of-the-pattern-and-template-engine), extra ellipses, waits for
 [decision 5](#decisions-for-the-owner). The random programs also found a fault of
 the VM that has nothing to do with the new expander: it went on calling a
 standard procedure whose name had become a keyword, also after the name was
 defined again. That was repaired on 2027-01-01 ([#1631]).
 
-**What to build first.** The last three rows above and these two, as small pull
-requests in today's expander. Each changes an answer, so each has to come before
-the two expanders are compared. Then the syntax object with its scopes, *home*
-and pending changes, and the binder table with filing and lookup, as a part of
+**What to build first.** The syntax object with its scopes, *home* and pending
+changes, and the binder table with filing and lookup, as a part of
 `patina-core` that nothing uses yet. It is small, everything else in the stage
 stands on it, and it decides whether [#667] is won: a step must not copy what is
 below it. Two checks can judge it at once. It has to give the model's answer for
@@ -1191,9 +1188,10 @@ the same as over a flat one. The expander's walk comes after that.
 without rules [#1286], most of the engine's repairs [#1388], where a definition
 may stand, [#855] and [#885], and a name that a library's macro writes and its
 library does not bind, [#1598]. Since 2027-01-01 what a literal means, [#1621],
-`...` and `_`, [#1623], and a name that a body or a `let-syntax` binds twice,
-[#1629], and where a pattern can have an ellipsis, [#1627]. Their tests hold for
-the new expander too.
+`...` and `_`, [#1623], a name that a body or a `let-syntax` binds twice,
+[#1629], where a pattern can have an ellipsis, [#1627], and the kind of a syntax
+error, [#1626]. These five answer as the new expander will, which is why they came
+first: the two are to be compared. The tests of all of them hold for it too.
 
 ### Other tracks and risks
 

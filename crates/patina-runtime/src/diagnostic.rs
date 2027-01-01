@@ -4,8 +4,10 @@
 //! reported to the caller belong here; constructing or catching an error must
 //! not emit a record. The separate stream cannot confuse Scheme output with
 //! interpreter diagnostics. These categories describe failure causes for
-//! tools; they do not determine Scheme condition types or catchability.
+//! tools. Two of them also say what a program finds if it asks the condition
+//! ([`DiagnosticKind::condition`]). None says what can be caught.
 
+use patina_core::ExceptionKind;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::fs::File;
@@ -25,6 +27,20 @@ pub enum DiagnosticKind {
     Io,
     /// A posted interrupt, Ctrl-C's, that nothing handled (#701).
     Interrupt,
+}
+
+impl DiagnosticKind {
+    /// The kind of the condition that an error of this cause raises, if the
+    /// error is no more than a message: `read-error?` is for text that cannot be
+    /// read and `file-error?` for a file that cannot be opened, read whole or
+    /// deleted. What the message says plays no part (#1626).
+    pub fn condition(self) -> ExceptionKind {
+        match self {
+            Self::Parse => ExceptionKind::ReadError,
+            Self::Io => ExceptionKind::FileError,
+            _ => ExceptionKind::Error,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

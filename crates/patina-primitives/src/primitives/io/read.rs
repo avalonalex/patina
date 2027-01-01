@@ -50,5 +50,5 @@ fn read_error(e: &patina_frontend::ParseError, name: &str, port: &patina_core::P
         },
         _ => e.to_string(),
     };
-    EvalError::InvalidSyntax(format!("read: {name}:{}:{}: {message}", at.0, at.1))
+    EvalError::read(format!("read: {name}:{}:{}: {message}", at.0, at.1))
 }

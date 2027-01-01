@@ -122,15 +122,10 @@ fn open_again<'gc>(
     Ok(cx.alloc_port(port))
 }
 
-/// The file error for an open that failed. `file-error?` recognises it by
-/// its "Cannot open".
+/// The file error for an open that failed.
 fn open_error(mode: OpenMode, path: &str, e: std::io::Error) -> EvalError {
-    EvalError::IOError(format!(
-        "Cannot open '{}' for {}: {}",
-        path,
-        mode.purpose(),
-        e
-    ))
+    let message = format!("Cannot open '{}' for {}: {}", path, mode.purpose(), e);
+    EvalError::file(path, message)
 }
 
 /// A full collection at the call, after which the open is tried again with
@@ -273,7 +268,7 @@ pub(super) fn delete_file<'gc>(
             cx.instance()
                 .fs()
                 .remove_file(std::path::Path::new(&path))
-                .map_err(|e| EvalError::IOError(format!("Cannot delete '{}': {}", path, e)))?;
+                .map_err(|e| EvalError::file(&path, format!("Cannot delete '{path}': {e}")))?;
             Ok(Value::UNSPECIFIED)
         }
         None => Err(EvalError::TypeError(

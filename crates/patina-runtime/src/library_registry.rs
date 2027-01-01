@@ -787,6 +787,9 @@ impl crate::HasDiagnostic for LibraryError {
                 d
             }
             Self::ParseError { file, message } => Diagnostic::new(K::Parse, message).at_path(file),
+            Self::IoError(message) | Self::OutOfDescriptors(message) => {
+                Diagnostic::new(K::Io, message)
+            }
             Self::ProcessingError { diagnostic, .. } => (**diagnostic).clone(),
             Self::EvaluationError { file, error } => error
                 .diagnostic()

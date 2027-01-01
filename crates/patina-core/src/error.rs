@@ -26,10 +26,10 @@ use crate::tagged_value::TaggedValue;
 pub enum ExceptionKind {
     /// Generic error created by `(error message irritant ...)`
     Error,
-    /// File I/O error (maps from EvalError::IOError)
+    /// A file cannot be opened, listed, made or deleted (`EvalError::file`)
     /// Satisfies `file-error?` predicate
     FileError,
-    /// Read/parse error (maps from parse errors)
+    /// Text cannot be read as data (`EvalError::read`)
     /// Satisfies `read-error?` predicate
     ReadError,
     /// A posted interrupt, Ctrl-C's (#701): raised non-continuably at a

@@ -536,6 +536,17 @@
              (lambda () (open-output-file 'x))
              (lambda () (load 5)))))
 
+;; Nor is a wrong use of a macro a read error or a file error because the macro
+;; has such a name (#1626). Each answered by the words of its message before.
+(test-equal "the kind of a syntax error does not come from a macro's name"
+  '(error error error)
+  (map (lambda (form)
+         (guard (ex ((read-error? ex) 'read-error) ((file-error? ex) 'file-error) (else 'error))
+           (eval form (environment '(scheme base)))))
+       '((let-syntax ((parse-it (syntax-rules () ((_ x) x)))) (parse-it))
+         (let-syntax ((read: (syntax-rules () ((_ x) x)))) (read:))
+         (let-syntax ((file-it (syntax-rules () ((_ x) x)))) (file-it)))))
+
 ;; **Scoped to Patina, because its premise is.** The text of a runtime error
 ;; message is ours to choose — R7RS says nothing about it — so this row pins our
 ;; wording rather than a portable claim, and elsewhere reports a skip rather

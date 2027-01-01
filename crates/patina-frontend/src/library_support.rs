@@ -151,6 +151,24 @@ fn read_error(error: &std::io::Error, message: String) -> LibraryError {
     }
 }
 
+/// A file that a library includes twice, or that includes itself: the library is
+/// wrong, and not the file.
+fn included_twice(form: &str, included: &Path, library: &Path) -> LibraryError {
+    let message = format!(
+        "Circular {form} detected: {} already included",
+        included.display()
+    );
+    LibraryError::ProcessingError {
+        file: library.display().to_string(),
+        diagnostic: Box::new(patina_runtime::Diagnostic::new(
+            patina_runtime::DiagnosticKind::Syntax,
+            &message,
+        )),
+        message,
+        location: None,
+    }
+}
+
 impl SchemeLibraryLoader {
     /// Parse an inline `(define-library ...)` form into a `ParsedLibrary`.
     ///
@@ -398,10 +416,7 @@ impl SchemeLibraryLoader {
                         })?;
 
                         if !included_files.insert(canonical.clone()) {
-                            return Err(LibraryError::IoError(format!(
-                                "Circular include detected: {} already included",
-                                file_path.display()
-                            )));
+                            return Err(included_twice("include", &file_path, source_file));
                         }
 
                         // Parse included file directly as TaggedValues on shared heap
@@ -436,10 +451,11 @@ impl SchemeLibraryLoader {
                         })?;
 
                         if !included_files.insert(canonical.clone()) {
-                            return Err(LibraryError::IoError(format!(
-                                "Circular include-library-declarations detected: {} already included",
-                                file_path.display()
-                            )));
+                            return Err(included_twice(
+                                "include-library-declarations",
+                                &file_path,
+                                source_file,
+                            ));
                         }
 
                         // Parse included declarations and process them recursively
