@@ -126,52 +126,6 @@ impl<'a> CallbackContext<'_, 'a, '_> {
         }
     }
 
-    /// [`ApplyContext::eval_expr`], short of leaving what a library had open that the
-    /// datum imports.
-    fn evaluate(&self, expr: TaggedValue, env: &Rc<Environment>) -> Result<TaggedValue, EvalError> {
-        let evaluator = self.cps.evaluator;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "[holds-nothing][cx] holds nothing of its own: the datum moves into the \
-                      expansion, whose imports load beneath the context the expansion runs in"
-        )]
-        let (core_expr, literals) = expand_for_eval(evaluator, expr, env, self)?;
-
-        if let patina_core::CoreExprKind::Import { .. } = &core_expr.kind {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "[holds-nothing][no-driver] holds the expanded datum, not read after the \
-                          call, and its literals' pool, which roots itself; its loads run as \
-                          `load_scheme_library`'s below do"
-            )]
-            return self.eval_import(&core_expr, &literals, env);
-        }
-
-        // On a run of its own that ends as `apply_proc`'s does: the primitive
-        // waits for the value in Rust.
-        let tree = patina_ir::CpsTransformer::new(&literals).transform(&core_expr, &EVAL_K.into());
-        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback, self.cps.evaluator)?;
-        let initial = StepResult::Continue {
-            expr: Rc::new(tree),
-            env: Rc::clone(env),
-            param: None,
-            cont_env: ContEnv::new().insert(EVAL_K.into(), trampoline.return_to_rust()),
-            prompt_stack: self.prompt_stack.to_vec(),
-            dynamic_winds: self.dynamic_winds.to_vec(),
-            exception_handlers: self.exception_handlers,
-        };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "[holds-nothing][no-driver] holds the expanded datum, not read after the \
-                      call, and its literals' pool, which roots itself: the tree and copies of the \
-                      step's stacks move into the run, a `Callback` trampoline as `apply_proc`'s \
-                      is, which takes no driver and opens a `NoGcScope` (`run_steps`)"
-        )]
-        let value = (self.cps).run_trampoline(initial, None, trampoline, self.outside());
-        drop(literals);
-        unhandled_is_final(value)
-    }
-
     /// What is open around a run that is made in this context.
     fn outside(&self) -> Outside<'_> {
         Outside {
@@ -295,7 +249,48 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         expr: TaggedValue,
         env: &Rc<Environment>,
     ) -> Result<TaggedValue, EvalError> {
-        self.leaving(|| self.evaluate(expr, env))
+        // One after the other, as on the VM: what the expansion loads, and the run.
+        let evaluator = self.cps.evaluator;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "[holds-nothing][cx] holds nothing of its own: the datum moves into the \
+                      expansion, whose imports load beneath the context the expansion runs in"
+        )]
+        let (core_expr, literals) = self.leaving(|| expand_for_eval(evaluator, expr, env, self))?;
+
+        if let patina_core::CoreExprKind::Import { .. } = &core_expr.kind {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "[holds-nothing][no-driver] holds the expanded datum, not read after the \
+                          call, and its literals' pool, which roots itself; its loads run as \
+                          `load_scheme_library`'s below do"
+            )]
+            return self.leaving(|| self.eval_import(&core_expr, &literals, env));
+        }
+
+        // On a run of its own that ends as `apply_proc`'s does: the primitive
+        // waits for the value in Rust.
+        let tree = patina_ir::CpsTransformer::new(&literals).transform(&core_expr, &EVAL_K.into());
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback, self.cps.evaluator)?;
+        let initial = StepResult::Continue {
+            expr: Rc::new(tree),
+            env: Rc::clone(env),
+            param: None,
+            cont_env: ContEnv::new().insert(EVAL_K.into(), trampoline.return_to_rust()),
+            prompt_stack: self.prompt_stack.to_vec(),
+            dynamic_winds: self.dynamic_winds.to_vec(),
+            exception_handlers: self.exception_handlers,
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "[holds-nothing][no-driver] holds the expanded datum, not read after the \
+                      call, and its literals' pool, which roots itself: the tree and copies of the \
+                      step's stacks move into the run, a `Callback` trampoline as `apply_proc`'s \
+                      is, which takes no driver and opens a `NoGcScope` (`run_steps`)"
+        )]
+        let value = (self.cps).run_trampoline(initial, None, trampoline, self.outside());
+        drop(literals);
+        unhandled_is_final(value)
     }
 
     #[expect(
