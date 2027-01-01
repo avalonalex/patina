@@ -281,7 +281,7 @@ fn reported(form: AbandonedForm<EvalError>) -> EvalError {
 /// landing (`apply_exit`): a travel something abandoned is no longer on any
 /// chain, and a continuation captured inside one of its thunks carries the jump
 /// back when it is re-entered. It is the tree-walker's answer to the VM's
-/// frame scan (`exit_in_progress` in `patina-vm`), for a continuation that is a
+/// frame scan (`interrupted_exit` in `patina-vm`), for a continuation that is a
 /// chain rather than a stack. The rest of a `Local` is named in its
 /// continuation environment, the rest of a prompt body waits on the prompt
 /// stack, and a jump runs on into its target, so the walk follows all three,
