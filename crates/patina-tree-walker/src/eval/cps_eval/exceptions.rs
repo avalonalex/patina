@@ -220,14 +220,23 @@ impl<'a> CpsEvaluator<'a> {
 
     /// The step that leaves the extents `winds` down to those `outside`, innermost
     /// first, and ends the run of `trampoline`.
+    ///
+    /// A thunk can capture what is left of this, and a later form resume it. Where the
+    /// run was the form's own, that form ends there. Where it was a callback's, its
+    /// primitive is not there to return to.
     fn leave_extents(
         &self,
         winds: Vec<DynamicWindRecord>,
         trampoline: &TrampolineGuard,
         outside: Outside<'_>,
     ) -> Result<StepResult, EvalError> {
+        let end = if trampoline.is_outermost() {
+            ContValue::Halt
+        } else {
+            trampoline.return_to_rust()
+        };
         let end = self.capture(
-            &trampoline.return_to_rust(),
+            &end,
             &ContEnv::new(),
             None,
             super::types::current_trampoline(),

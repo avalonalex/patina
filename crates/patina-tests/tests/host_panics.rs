@@ -1580,6 +1580,65 @@ fn a_callbacks_jump_that_fails_leaves_each_extent_once() {
     ]);
 }
 
+/// A continuation that a thunk captured while a form was left ends the form that
+/// resumes it. One that was captured while a callback was left has no primitive to
+/// return to.
+#[test]
+fn what_is_left_of_leaving_can_be_resumed() {
+    const AGAIN: (&str, &str) = (
+        "(define (again) (let ((c k)) (set! k #f) (if c (c 1) 'spent)))",
+        "#<unspecified>",
+    );
+    const LEFT: (&str, &str) = (
+        "(define (left fails)
+           (extent-that-does (lambda () (note 'out))
+             (lambda ()
+               (extent-that-does
+                 (lambda () (call/cc (lambda (c) (set! k c))) (note 'in))
+                 (lambda () (list (fails)))))))",
+        "#<unspecified>",
+    );
+    holds_on_both(&[
+        &[
+            AGAIN,
+            LEFT,
+            ("(left (lambda () (car 1)))", "error: car expects a pair"),
+            ("(noted)", "(in out)"),
+            ("(list 'one (again))", "#<unspecified>"),
+            ("(noted)", "(in out)"),
+            ("(list 'two (again))", "(two spent)"),
+            ("(left panics)", PANIC),
+            ("(noted)", "(in out)"),
+            ("(list 'one (again))", "#<unspecified>"),
+            ("(noted)", "(in out)"),
+            ("(f - 2)", "(f -2)"),
+        ],
+        &[
+            AGAIN,
+            LEFT,
+            (
+                "(list (ends (lambda () (left (lambda () (car 1))))) (noted))",
+                "(1 (in out))",
+            ),
+            (
+                "(list 'one (again))",
+                "error: returned after the primitive had",
+            ),
+            ("(noted)", "(in out)"),
+            (
+                "(list (ends (lambda () (left panics))) (noted))",
+                "(2 (in out))",
+            ),
+            (
+                "(list 'one (again))",
+                "error: returned after the primitive had",
+            ),
+            ("(noted)", "(in out)"),
+            ("(f - 2)", "(f -2)"),
+        ],
+    ]);
+}
+
 /// A callback's prompts are gone with its frames, also those outside the extents that
 /// are left (#1608).
 #[test]
