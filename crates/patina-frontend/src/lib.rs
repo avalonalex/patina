@@ -21,6 +21,7 @@ pub mod cond_expand;
 pub mod desugarer;
 pub mod dialect;
 pub mod error;
+mod expander;
 pub mod lexer;
 pub mod library_parser;
 pub mod library_support;

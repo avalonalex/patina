@@ -25,6 +25,7 @@
 
 pub mod error;
 pub mod macro_expander;
+pub mod syntax_rules;
 pub mod tracer;
 
 // Re-export main types at crate level
