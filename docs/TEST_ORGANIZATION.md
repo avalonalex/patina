@@ -1595,8 +1595,10 @@ data read in the interpreter's context. The script runs the consumer with no
 `Backend::call_owned`, on both backends (#839).
 `patina-tests/tests/host_panics.rs` holds what a panic of a host's primitive leaves
 behind, which is nothing (#1459), and what a primitive that goes on after its
-callback's error or panic finds (#1607): each row is a session on both backends,
-whose later forms answer as if the panic had not been.
+callback's error or panic finds (#1607): the callback's extents left, as by `guard`
+(#1608), whether it was called, evaluated or loaded. Each row is a session on both
+backends, whose later forms answer as if the panic had not been. An `exit` ends the
+process, so one of the tests runs itself again in a process of its own.
 `include_syntax.rs`'s `a_programs_relative_include_resolves_beside_the_program`
 holds the source map an entry passes to `Backend::eval_in`: it alone names
 the program's file, so a relative `include` that resolves beside the program

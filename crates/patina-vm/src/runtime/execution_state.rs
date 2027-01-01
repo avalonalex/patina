@@ -362,6 +362,10 @@ impl ExecutionState {
     pub(super) fn handlers(&self) -> HandlerChain {
         self.handlers
     }
+    /// Put `handlers` in effect in place of those there are.
+    pub(super) fn set_handlers(&mut self, handlers: HandlerChain) {
+        self.handlers = handlers;
+    }
 
     /// How deep the register stack is: the one reading of its depth (#903).
     /// Prompts and delimited captures record it, and the dispatch
@@ -941,22 +945,20 @@ impl ExecutionState {
         self.mark_awaiting();
     }
 
-    /// Drop the frames above `depth` with the handlers, prompts and extents opened
-    /// above it, running no wind: a callback's, where the primitive that made it
-    /// has gone on from its failure (`PrimitiveCall`, #1607).
-    pub(super) fn restore_heights(
-        &mut self,
-        depth: Depth,
-        handlers: HandlerChain,
-        prompts: usize,
-        winds: usize,
-    ) {
+    /// Drop the frames above `depth` with the handlers and prompts opened above it,
+    /// and keep the wind records: a callback's that failed, whose extents are still
+    /// to be left (`PrimitiveCall`, #1607).
+    pub(super) fn restore_heights(&mut self, depth: Depth, handlers: HandlerChain, prompts: usize) {
         debug_assert!(depth <= self.depth());
         self.stack.truncate(depth.bytes());
         self.handlers = handlers;
         self.prompt_stack.truncate(prompts);
-        self.dynamic_winds.truncate(winds);
         self.mark_awaiting();
+    }
+
+    /// Drop the wind records past the first `winds`, running none of their thunks.
+    pub(super) fn drop_winds(&mut self, winds: usize) {
+        self.dynamic_winds.truncate(winds);
     }
 
     pub(super) fn push_abort_stub(

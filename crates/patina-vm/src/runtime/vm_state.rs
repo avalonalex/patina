@@ -14,7 +14,7 @@ pub(crate) use gc_roots::collect_with_a_frame_at_an_unmapped_pc;
 use gc_roots::switches;
 pub(crate) use lent::LentDriver;
 pub(super) use lent::lend_for_load;
-pub(super) use primitive_call::PrimitiveCall;
+pub(super) use primitive_call::leaving_on_failure;
 use running::{Running, Step};
 
 use super::control::{
@@ -2124,10 +2124,11 @@ pub(super) fn vm_eval_expr(
     state: &mut VmState,
     expr: TaggedValue,
     env: &Rc<Environment>,
-) -> Result<TaggedValue, VmError> {
+) -> Result<std::thread::Result<TaggedValue>, VmError> {
     // Two boundaries, one after the other: the libraries that the expansion
     // imports run their bodies in the first, and a form of theirs that is
-    // brought back in the second is not `expr` returning.
+    // brought back in the second is not `expr` returning. What failed in either
+    // leaves its extents there.
     let outside = state.execution.depth();
     #[expect(
         clippy::disallowed_methods,
@@ -2138,8 +2139,13 @@ pub(super) fn vm_eval_expr(
                   machine never reaches; a host's higher-order primitive that calls it holds \
                   values of its context, beneath which nothing collects"
     )]
-    let compiled = across_reentry(state, outside, |s| compile_for_eval(s, expr, env));
-    let (top, nested, literals) = compiled.map_err(Reentry::into_vm_error)?;
+    let compiled = across_reentry(state, outside, |s| {
+        leaving_on_failure(s, |s| compile_for_eval(s, expr, env))
+    });
+    let (top, nested, literals) = match compiled.map_err(Reentry::into_vm_error)? {
+        Ok(compiled) => compiled,
+        Err(panic) => return Ok(Err(panic)),
+    };
 
     // Execute in the main state, which keeps continuations and code objects
     // valid. This holds nothing of its own across the run, wherever it is
@@ -2156,7 +2162,7 @@ pub(super) fn vm_eval_expr(
                   and its one caller, `VmApplyContext::eval_expr`, runs beneath a primitive's `Cx`"
     )]
     let result = across_reentry(state, outside, |s| {
-        execute_nested(s, unit, callback_step::VALUE)
+        leaving_on_failure(s, |s| execute_nested(s, unit, callback_step::VALUE))
     })
     .map_err(Reentry::into_vm_error);
     state.release_unit_if_unescaped(top_id);
@@ -2474,10 +2480,8 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
             Ok(Err(error)) => {
                 // The runner that reports the error must still end the process
                 // if it interrupted an `exit`, which the frames say.
-                if let Some(status) = super::control::exit_in_progress(state) {
-                    patina_runtime::exit_status::note_interrupted_exit(status);
-                }
-                AbandonedForm::record(&mut abandoned, error).stopped()
+                let exit = super::control::interrupted_exit(state, 0);
+                AbandonedForm::record(&mut abandoned, error, exit).stopped()
             }
             Err(panic) => {
                 let again = panicked.is_some();
@@ -2512,9 +2516,10 @@ fn run_top_frame(state: &mut VmState) -> Result<TaggedValue, VmError> {
 /// One run of [`run_top_frame`]: of the form, or of what is left to run once an
 /// error or a panic has abandoned it. The outer `Err` is a panic's payload.
 ///
-/// This is the one place that catches a panic, so everything inside it may leave
-/// the machine as the panic found it: what a nested loop, a load or a callback
-/// would have put back on its way out goes here with the frames.
+/// A panic is caught here and where it leaves a primitive's call back
+/// ([`leaving_on_failure`]), so everything inside the two may leave the machine as the
+/// panic found it: what a nested loop or a load would have put back on its way out
+/// goes there with the frames.
 fn run_to_empty_stack(state: &mut VmState) -> std::thread::Result<Result<TaggedValue, VmError>> {
     // The driver entry (#702): the run takes the carrier's driver and may
     // collect, unless a run further out holds it, beneath which it is nested.

@@ -42,9 +42,11 @@ pub trait ApplyContext {
     /// runs on a nested loop, which cannot collect. A machine brands the word
     /// the call answers.
     ///
-    /// An error is one that no handler took. The primitive answers it in turn, or
-    /// goes on without the call, and then the call's extents are not left: a
-    /// `parameterize` that it was in stays in effect (#1608).
+    /// An error is one that no handler took. The call has left what it had open by
+    /// then, as `guard` leaves it in a program: the `after` thunks have run, and a
+    /// `parameterize` is undone (#1608). The same goes for a panic. So the primitive
+    /// answers the error in turn, or goes on without the call. An error that a thunk
+    /// raised comes with the first, for its report.
     /// [`EvalError::ContinuationEscape`] says that the program has jumped out of the
     /// primitive, which must answer it at once.
     ///

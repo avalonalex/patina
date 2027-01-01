@@ -169,7 +169,8 @@ pub fn exit_if_interrupted() {
     }
 }
 
-fn take_interrupted_exit() -> Option<i32> {
+/// The noted interrupted exit, which is noted no longer.
+pub fn take_interrupted_exit() -> Option<i32> {
     let status = INTERRUPTED_EXIT.swap(NO_EXIT, Ordering::Relaxed);
     (status != NO_EXIT).then_some(status as i32)
 }

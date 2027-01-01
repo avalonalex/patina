@@ -22,8 +22,17 @@
 //!   goes on to the host once the extents are left (#1459). No handler is offered
 //!   it, and the host gets it whatever errors came before or after. A second panic
 //!   stops all of this: the thunks that are left do not run.
+//!
+//! What a host's primitive calls from Rust, evaluates or loads is left by the same
+//! rules when an error or a panic leaves it, before the primitive gets either (#1608).
+//! The primitive may keep it to itself and go on, as a program does after `guard`, and
+//! the two agree: a thunk that invokes a continuation from outside the call goes there,
+//! and the error is gone, and an `exit` in one ends the process with nothing reported.
+//! Where the primitive answers the error, the form is left in its turn, and the report
+//! has the errors of both in the order they came in. Interrupts are counted for each
+//! by itself.
 
-use crate::{Diagnostic, DiagnosticKind, HasDiagnostic};
+use crate::{Diagnostic, DiagnosticKind, HasDiagnostic, exit_status};
 use patina_core::error::HasSourceLocation;
 
 /// The errors kept in full after the first. The rest are counted.
@@ -36,25 +45,29 @@ pub struct AbandonedForm<E> {
     /// How many of `later`'s errors were not kept.
     more: usize,
     interrupts: usize,
+    /// The status of the last `exit` that one of them interrupted.
+    exit: Option<i32>,
 }
 
 impl<E: HasDiagnostic + HasSourceLocation + std::fmt::Display> AbandonedForm<E> {
     /// Record `error`, which nothing handled: the one that abandons the form, or
-    /// a later one.
-    pub fn record(form: &mut Option<Self>, error: E) -> &mut Self {
-        let interrupts = usize::from(error.diagnostic().kind == DiagnosticKind::Interrupt);
-        match form {
+    /// a later one. It brings those that were raised since in a call that it has
+    /// left already.
+    ///
+    /// `exit` is the status of the `exit` that it interrupted. It is noted again for
+    /// whoever reports the error ([`Self::into_report`]), and not before, so that
+    /// nothing that a thunk does until then can forget it.
+    pub fn record(form: &mut Option<Self>, error: E, exit: Option<i32>) -> &mut Self {
+        let diagnostic = error.diagnostic();
+        let interrupts = usize::from(diagnostic.kind == DiagnosticKind::Interrupt);
+        let form = match form {
             Some(form) => {
                 form.interrupts += interrupts;
-                if form.later.len() < KEPT {
-                    let message = error.message_without_location();
-                    form.later.push(match error.source_location() {
-                        Some(location) => format!("{message}\n  at {location}"),
-                        None => message,
-                    });
-                } else {
-                    form.more += 1;
-                }
+                let message = error.message_without_location();
+                form.keep(match error.source_location() {
+                    Some(location) => format!("{message}\n  at {location}"),
+                    None => message,
+                });
                 form
             }
             None => form.insert(Self {
@@ -62,7 +75,21 @@ impl<E: HasDiagnostic + HasSourceLocation + std::fmt::Display> AbandonedForm<E> 
                 later: Vec::new(),
                 more: 0,
                 interrupts,
+                exit: None,
             }),
+        };
+        form.exit = exit.or(form.exit);
+        for error in diagnostic.while_leaving {
+            form.keep(error);
+        }
+        form
+    }
+
+    fn keep(&mut self, later: String) {
+        if self.later.len() < KEPT {
+            self.later.push(later);
+        } else {
+            self.more += 1;
         }
     }
 
@@ -74,8 +101,14 @@ impl<E: HasDiagnostic + HasSourceLocation + std::fmt::Display> AbandonedForm<E> 
 
     /// The first error, and, where there were others, its diagnostic with them.
     /// The kind is an interrupt's if any was one, which is what ends a program
-    /// ([`crate::exit_status::note_if_interrupt`]).
+    /// ([`crate::exit_status::note_if_interrupt`]). An `exit` that an error
+    /// interrupted is noted, unless a later one has been.
     pub fn into_report(mut self) -> (E, Option<Diagnostic>) {
+        if let Some(status) = self.exit
+            && !exit_status::exit_interrupted()
+        {
+            exit_status::note_interrupted_exit(status);
+        }
         if self.later.is_empty() {
             return (self.error, None);
         }
@@ -108,7 +141,7 @@ mod tests {
     fn recorded(errors: impl IntoIterator<Item = EvalError>) -> AbandonedForm<EvalError> {
         let mut form = None;
         for error in errors {
-            AbandonedForm::record(&mut form, error);
+            AbandonedForm::record(&mut form, error, None);
         }
         form.expect("an error")
     }
@@ -135,6 +168,25 @@ mod tests {
         assert_eq!(later[KEPT], "and 3 more");
     }
 
+    /// An error that has left a call with others since, and is passed on, brings them,
+    /// and shows each once.
+    #[test]
+    fn an_error_brings_those_of_the_call_it_left() {
+        let call = |names: [&str; 2]| {
+            let (error, diagnostic) = recorded(names.map(unbound)).into_report();
+            error.with_diagnostic(diagnostic.expect("a later error"))
+        };
+        let (error, diagnostic) =
+            recorded([call(["a", "b"]), call(["c", "d"]), unbound("e")]).into_report();
+        let report = error
+            .with_diagnostic(diagnostic.expect("later errors"))
+            .to_string();
+        let names: Vec<_> = (report.lines())
+            .filter_map(|line| Some(line.rsplit_once("variable: ")?.1))
+            .collect();
+        assert_eq!(names, ["a", "b", "c", "d", "e"], "{report}");
+    }
+
     /// The first interrupt is an error like any other, and gives the report its
     /// kind wherever it came. The second stops the thunks.
     #[test]
@@ -142,7 +194,7 @@ mod tests {
         let mut form = recorded([unbound("x"), EvalError::Interrupt]);
         assert!(!form.stopped());
         let mut both = Some(form);
-        assert!(AbandonedForm::record(&mut both, EvalError::Interrupt).stopped());
+        assert!(AbandonedForm::record(&mut both, EvalError::Interrupt, None).stopped());
         form = both.expect("it was put there");
         let (_, diagnostic) = form.into_report();
         assert_eq!(

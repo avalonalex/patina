@@ -163,8 +163,21 @@ impl EvalError {
             return self;
         }
         Self::WithDiagnostic {
-            error: Box::new(self),
+            error: Box::new(self.drop_diagnostic()),
             diagnostic: Box::new(diagnostic),
+        }
+    }
+
+    /// This error with no diagnostic of its own, for one that takes its place: each
+    /// shows the errors that it holds.
+    fn drop_diagnostic(self) -> Self {
+        match self {
+            Self::WithDiagnostic { error, .. } => error.drop_diagnostic(),
+            Self::WithLocation { error, location } => Self::WithLocation {
+                error: Box::new(error.drop_diagnostic()),
+                location,
+            },
+            error => error,
         }
     }
 

@@ -961,7 +961,7 @@ impl<'a> CpsEvaluator<'a> {
 
         match prim_result {
             Err(err) if declined_by_every_handler => {
-                self.abandon_outside(&cont, &cont_env, &prompt_stack);
+                self.pass_on(&cont, &cont_env, &prompt_stack, dynamic_winds);
                 Err(err)
             }
             Ok(result_tagged) => {
@@ -1244,7 +1244,7 @@ impl<'a> CpsEvaluator<'a> {
                         exception_handlers,
                     }),
                     Err(err) if declined => {
-                        self.abandon_outside(&cont, &cont_env, &prompt_stack);
+                        self.pass_on(&cont, &cont_env, &prompt_stack, dynamic_winds);
                         Err(err)
                     }
                     Err(err) => self.maybe_route_error_through_cps(
@@ -1258,7 +1258,7 @@ impl<'a> CpsEvaluator<'a> {
                 }
             }
             Err(err) if declined_by_every_handler => {
-                self.abandon_outside(&cont, &cont_env, &prompt_stack);
+                self.pass_on(&cont, &cont_env, &prompt_stack, dynamic_winds);
                 Err(err)
             }
             Err(err) => self.maybe_route_error_through_cps(

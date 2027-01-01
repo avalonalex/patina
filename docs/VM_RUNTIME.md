@@ -1531,7 +1531,7 @@ Notes on the cells that are not a plain yes:
   exit, one that calls `exit` starts a new travel from where the first had got
   to, and an error nothing handles while the travel's stub frames are still on
   the stack is reported, once the extents still open have been left, and still
-  ends the process: the exit is found in the frames (`exit_in_progress`) and
+  ends the process: the exit is found in the frames (`interrupted_exit`) and
   noted for the runner.
 - **An escape out of a callback is told by the continuation, not by the
   frames.** Every Rust primitive that calls back into the VM does it across
@@ -1555,10 +1555,9 @@ Notes on the cells that are not a plain yes:
   matter of depths, so a callback that was over could answer for the one it was
   invoked in. The forms of one library load are inside
   one boundary, the load's, and an earlier form's return is the later one's, as
-  it is in chibi and Gauche for a file that is loaded. An error that leaves a
-  callback leaves its frames, which say where it was raised; where the primitive
-  goes on all the same, or caught a panic, they are dropped with what the callback
-  had put in effect (`PrimitiveCall`, #1607). No continuation carries a
+  it is in chibi and Gauche for a file that is loaded. What an error or a
+  panic ends in there leaves its extents before the primitive gets either (below,
+  #1608). No continuation carries a
   Rust frame. So the procedures that call back into the program are Scheme
   (#471; `member`, `assoc`, `call-with-port` and the file variants, beside
   `map` and `for-each`) or, on the VM, run the callee as a frame of the
@@ -1620,20 +1619,33 @@ Notes on the cells that are not a plain yes:
   raises starts another travel over what is left, and joins the first in the
   answer. A thunk that escapes is followed, and an `exit` in one leaves the rest
   and is noted for the runner. `patina_runtime::abandoned_form` states the rules,
-  which the tree-walker shares (`leave_abandoned`), and
+  which the tree-walker shares (`leave_what_failed`), and
   `patina-repl/tests/uncaught_error_unwinds.rs` holds the oracle table. Gauche
   and Chez run the thunks too; chibi runs none, and puts only its parameters
   back. Until then the winds were dropped.
 - **A panic leaves its form in the same way** (#1459). A host can catch the panic
   of its own primitive and evaluate again, so the machine has to be whole by then.
-  `run_to_empty_stack` is the one place that catches one. It drops what a nested
-  loop, a callback or a load would have put back (the collector's driver, the
+  `run_to_empty_stack` catches it. It drops what a nested
+  loop or a load would have put back (the collector's driver, the
   re-entry boundaries), and `run_top_frame` leaves the extents as for an error and
   lets the panic go on. Before that the frames stayed, and the next form returned
   into them. The tree-walker's stacks are Rust locals, which the panic drops, so
   there the context of each primitive's call notes the open extents as it unwinds
   (`CallbackContext`'s `Drop`). `patina-tests/tests/host_panics.rs` holds both
   backends to it.
+- **So does what a host's primitive calls from Rust, evaluates or loads** (#1608),
+  before the primitive gets the error or the panic, since it may keep either to itself
+  and go on. Each `ApplyContext` method runs its work above `callback_stub`'s frame in
+  `leaving_on_failure`, which notes the machine there (`PrimitiveCall`), and if the
+  work fails drops its frames, prompts and handlers and runs the `after` thunks that it
+  had open, innermost first, from Rust: each is a call like the one that failed, in the
+  same re-entry boundary. So a thunk that jumps back into the callback is followed, and
+  one that jumps out of it takes the primitive along. An error that every handler
+  declined leaves none in effect, so that it is not offered to them again if the
+  primitive answers it; they are back once the primitive goes on. On the tree-walker
+  the callback's own run leaves the extents, by the jump that the outermost run makes
+  for the form. Until then the records were dropped with the frames, and a
+  `parameterize` stayed in effect.
 
 #### What the reference implementations answer
 
