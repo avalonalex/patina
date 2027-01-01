@@ -1558,8 +1558,9 @@ Notes on the cells that are not a plain yes:
   it is in chibi and Gauche for a file that is loaded. An error that leaves a
   callback leaves its frames, which say where it was raised; where the primitive
   goes on all the same, or caught a panic, they are dropped with what the callback
-  had put in effect (`PrimitiveCall`, #1607). No continuation carries a
-  Rust frame. So the procedures that call back into the program are Scheme
+  had put in effect (`PrimitiveCall`, #1607), and the prompts and extents that the
+  callback's jump had left before it failed are in effect again (#1610). No
+  continuation carries a Rust frame. So the procedures that call back into the program are Scheme
   (#471; `member`, `assoc`, `call-with-port` and the file variants, beside
   `map` and `for-each`) or, on the VM, run the callee as a frame of the
   machine (`force`, a control primitive with a stub since #476; a parameter's

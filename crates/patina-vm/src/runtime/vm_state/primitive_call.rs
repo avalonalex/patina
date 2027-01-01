@@ -2,8 +2,9 @@
 
 use super::VmState;
 use crate::types::Depth;
+use crate::types::continuation::{DynamicWindRecord, PromptFrame};
 use patina_core::handler_chain::HandlerChain;
-use patina_core::{GcDriver, TaggedValue};
+use patina_core::{GcDeferGuard, GcDriver, TaggedValue};
 
 /// The machine where a primitive that calls back from Rust was called.
 ///
@@ -13,17 +14,23 @@ use patina_core::{GcDriver, TaggedValue};
 /// itself. Then its answer is for the frame that called it, and nothing of the
 /// callback is left to run.
 ///
-/// The two words among these are held only here, beneath the primitive's context,
-/// where nothing collects.
+/// The prompts and the extents are kept themselves, and not how many there were: a
+/// callback that jumps past the primitive leaves the ones on its way first, and may
+/// fail in the `after` thunk of one (#1610). The frames under it stay until the jump
+/// arrives.
+///
+/// The words among these are held only here, beneath the primitive's context, where
+/// nothing collects, as the guard says.
 pub(in crate::runtime) struct PrimitiveCall {
     depth: Depth,
     handlers: HandlerChain,
-    prompts: usize,
-    winds: usize,
+    prompts: Vec<PromptFrame>,
+    winds: Vec<DynamicWindRecord>,
     boundaries: usize,
     running: TaggedValue,
     /// Whether the dispatching loop has the collector's driver.
     drives: bool,
+    _holding: GcDeferGuard,
 }
 
 impl PrimitiveCall {
@@ -32,11 +39,12 @@ impl PrimitiveCall {
         PrimitiveCall {
             depth: execution.depth(),
             handlers: execution.handlers(),
-            prompts: execution.prompts().len(),
-            winds: execution.winds().len(),
+            prompts: execution.prompts().to_vec(),
+            winds: execution.winds().to_vec(),
             boundaries: state.reentry.len(),
             running: execution.running(),
             drives: state.driver.is_some(),
+            _holding: GcDeferGuard::holding(&state.heap),
         }
     }
 
@@ -63,7 +71,7 @@ impl PrimitiveCall {
             state.driver = GcDriver::acquire(&state.heap);
         }
         state.execution.set_running(self.running);
-        (state.execution).restore_heights(self.depth, self.handlers, self.prompts, self.winds);
+        (state.execution).go_back_to(self.depth, self.handlers, &self.prompts, &self.winds);
     }
 }
 
