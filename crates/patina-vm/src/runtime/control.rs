@@ -125,8 +125,8 @@ use super::execution_state::{ReturnFrame, push_abort_stub};
 use super::vm_state::gc_roots::switches;
 use super::vm_state::{
     Boundary, CaptureFrames, EvalCallee, LoopDriver, PrimitiveCall, VmState, eval_closure,
-    lend_for_load, load_global_cold, loaded_library, poll_in_window, route_error, run_loop_until,
-    vm_eval_expr, vm_load_library,
+    leaving_on_failure, lend_for_load, load_global_cold, loaded_library, poll_in_window,
+    route_error, run_loop_until, vm_eval_expr, vm_load_library,
 };
 use crate::compiler::liveness::destination;
 use crate::error::VmError;
@@ -145,7 +145,8 @@ use patina_core::walk::{MAX_REENTRY_DEPTH, ensure_sufficient_stack};
 use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, Room};
 use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::panic::resume_unwind;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -1362,14 +1363,23 @@ pub(super) fn step_wind_jump_with(
 /// roots it: a read of its object's head in the heap (#945), where a clone of
 /// a weak store's entry was until 4e.5.
 ///
+/// Only the frames above the one whose registers start at `base` are asked, all of
+/// them with 0: an error that leaves a callback has not left the others. It may have
+/// come out of a callback itself, whose frames are gone, and the exit there is noted.
+///
 /// # State contract
 ///
-/// Read-only. Must run before the frames and registers are cleared.
-pub(super) fn exit_in_progress(state: &VmState) -> Option<i32> {
-    let stub = state.wind_jump_code?;
+/// Reads the machine only, and takes the note. Must run before the frames and
+/// registers are cleared.
+pub(super) fn interrupted_exit(state: &VmState, base: usize) -> Option<i32> {
+    let noted = patina_runtime::exit_status::take_interrupted_exit();
+    let Some(stub) = state.wind_jump_code else {
+        return noted;
+    };
     state
         .execution
         .frames()
+        .take_while(|frame| frame.register_base > base)
         .filter(|frame| frame.desc.raw() == stub.raw())
         .find_map(|frame| {
             let target = state
@@ -1378,6 +1388,7 @@ pub(super) fn exit_in_progress(state: &VmState) -> Option<i32> {
                 .get(frame.register_base + wind_step::TARGET as usize)?;
             state.full_continuation(target)?.exit_status
         })
+        .or(noted)
 }
 
 /// A continuation outside every extent, with no frame and inside no re-entry
@@ -2887,9 +2898,19 @@ pub(super) fn resume_force(state: &mut VmState, base: usize) -> Result<(), VmErr
 /// across threads.
 struct VmApplyContext {
     state: *mut VmState,
-    /// The machine at the primitive's first call back, if it has made one, which
-    /// few do. Boxed, since every resumable primitive's call makes this struct.
+    /// What was in effect at the primitive's first call back, if it has made one,
+    /// which few do. Boxed, since every resumable primitive's call makes this struct.
     called_back: OnceCell<Box<PrimitiveCall>>,
+    /// How the last call back failed. Until the primitive goes on from it, what it
+    /// left is in effect ([`leaving_on_failure`]).
+    failed: Cell<Option<CallBackFailed>>,
+}
+
+/// What a primitive has had from a call back in place of a value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallBackFailed {
+    Error,
+    Panic,
 }
 
 impl VmApplyContext {
@@ -2897,32 +2918,58 @@ impl VmApplyContext {
         VmApplyContext {
             state,
             called_back: OnceCell::new(),
+            failed: Cell::new(None),
         }
     }
 
-    /// The machine, for a call back into it. The primitive may have gone on from an
-    /// earlier one that did not return, of which this one finds nothing.
-    #[expect(clippy::mut_from_ref, reason = "what the struct's comment says")]
-    fn calling_back(&self) -> &mut VmState {
+    /// Make a call back into the program, whose extents are left if it fails, before
+    /// the primitive sees the error or the panic (#1608). `across` runs it in a
+    /// re-entry boundary or two, with [`leaving_on_failure`] inside each.
+    fn call_back<T>(
+        &self,
+        across: impl FnOnce(&mut VmState, &PrimitiveCall) -> Result<std::thread::Result<T>, Reentry>,
+    ) -> Result<T, patina_primitives::EvalError> {
         // SAFETY: we have exclusive access (see struct doc comment).
         let state = unsafe { &mut *self.state };
+        self.goes_on(state, true);
         let call = (self.called_back).get_or_init(|| Box::new(PrimitiveCall::of(state)));
-        call.settle(state, true);
-        state
+        match across(state, call) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(panic)) => {
+                self.failed.set(Some(CallBackFailed::Panic));
+                resume_unwind(panic)
+            }
+            Err(reentry) => {
+                if matches!(reentry, Reentry::Failed(_)) {
+                    self.failed.set(Some(CallBackFailed::Error));
+                }
+                Err(reentry.into_eval_error())
+            }
+        }
     }
 
-    /// The primitive has answered, a value or a step if it `answered` and an error
-    /// if not. It may have gone on from a callback that did not return, and what
-    /// that left on the machine goes here ([`PrimitiveCall`]).
+    /// The primitive has gone on from a call back that failed, if one did: it has
+    /// `answered`, a value or a step, or calls back again. One that answers an error
+    /// may be passing on the call back's, unless that was a panic, which it has caught.
+    #[inline(always)]
+    fn goes_on(&self, state: &mut VmState, answered: bool) {
+        if let Some(failed) = self.failed.take()
+            && (answered || failed == CallBackFailed::Panic)
+            && let Some(call) = self.called_back.get()
+        {
+            call.goes_on(state);
+        }
+    }
+
+    /// The primitive is over, and has `answered`, or answers an error
+    /// ([`Self::goes_on`]).
     ///
     /// Said where a resumable primitive is started or resumed, which is what a host's
     /// own that calls back is. The built-in higher-order ones answer a callback's
     /// error with the error, and never catch a panic.
     #[inline(always)]
     fn over(self, state: &mut VmState, answered: bool) {
-        if let Some(call) = self.called_back.get() {
-            call.settle(state, answered);
-        }
+        self.goes_on(state, answered);
     }
 }
 
@@ -3071,10 +3118,14 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         proc: TaggedValue,
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, patina_primitives::EvalError> {
-        let state = self.calling_back();
-        let outside = state.execution.depth();
-        across_reentry(state, outside, |s| run_apply_proc(s, proc, &args))
-            .map_err(Reentry::into_eval_error)
+        self.call_back(|state, call| {
+            let outside = state.execution.depth();
+            across_reentry(state, outside, |s| {
+                above_callback_frame(s, |s| {
+                    leaving_on_failure(s, call, |s| run_apply_proc(s, proc, &args))
+                })
+            })
+        })
     }
 
     fn eval_expr(
@@ -3082,13 +3133,12 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         expr: TaggedValue,
         env: &Rc<patina_core::environment::Environment>,
     ) -> Result<TaggedValue, patina_primitives::EvalError> {
-        let state = self.calling_back();
-        above_callback_frame(state, |s| vm_eval_expr(s, expr, env)).map_err(|e| {
-            match e {
+        self.call_back(|state, call| {
+            // Across two boundaries of its own.
+            above_callback_frame(state, |s| vm_eval_expr(s, call, expr, env)).map_err(|e| match e {
                 VmError::ContinuationEscape => Reentry::Escaped,
                 e => Reentry::Failed(e),
-            }
-            .into_eval_error()
+            })
         })
     }
 
@@ -3106,20 +3156,23 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         _cx: &mut patina_core::Cx<'_>,
         name: &[String],
     ) -> Result<Rc<patina_core::library::Library>, patina_primitives::EvalError> {
-        let state = self.calling_back();
         // A library is not a `TaggedValue`; an escape out of a load resumes
         // with whatever the continuation carried, not with the library.
-        let depth_before = state.execution.depth();
-        across_reentry(state, depth_before, |s| {
+        let load = |s: &mut VmState| {
             vm_load_library(s, name, None).map_err(|e| {
                 VmError::Runtime {
                     message: e.to_string(),
                 }
                 .with_diagnostic(e.diagnostic())
             })
+        };
+        self.call_back(|state, call| {
+            let outside = state.execution.depth();
+            across_reentry(state, outside, |s| {
+                above_callback_frame(s, |s| leaving_on_failure(s, call, load))
+            })
         })
         .map(Rc::new)
-        .map_err(Reentry::into_eval_error)
     }
 
     /// The program's environment, during a library's load as after it, as
@@ -3178,13 +3231,21 @@ impl patina_primitives::ApplyContext for VmApplyContext {
     }
 }
 
-/// The register of the stub frame a procedure called from Rust returns into.
+/// The registers of the stub frame a procedure called from Rust returns into.
 /// See [`callback_stub`].
 pub(super) mod callback_step {
     /// What the procedure returned.
     pub(in crate::runtime) const VALUE: u16 = 0;
+    /// While the call back is left after it failed, the handlers that the `after`
+    /// thunk running has and the primitive's call had not: how many, as a fixnum, or
+    /// the chain of the call, where the thunk's is no extension of it. A delimited
+    /// continuation moves the frame under other handlers, so it is a count if it can
+    /// be. 0 until then.
+    pub(super) const HANDLERS: u16 = 1;
+    /// How many extents are to be left after that thunk's, as a fixnum.
+    pub(super) const WINDS: u16 = 2;
     /// Window size of the stub frame.
-    pub(super) const NUM_REGS: u16 = 1;
+    pub(super) const NUM_REGS: u16 = 3;
     /// Where the frame waits: past the call, at `RefuseReturn`.
     pub(super) const RETURNED_PC: usize = 1;
 }
@@ -3233,21 +3294,79 @@ fn callback_stub(state: &mut VmState) -> Result<CodeRef, VmError> {
 
 /// [`Instruction::RefuseReturn`]: the error a procedure's return is, where the
 /// primitive that called it has returned already. The stub frame is popped
-/// first, so the error is raised where the primitive was called.
+/// first, so the error is raised where the primitive was called, under the handlers
+/// there were.
+///
+/// Or what has returned is an `after` thunk, resumed once the call back that it left
+/// was over ([`leave_extent`]). It does so under the handlers of its own
+/// `dynamic-wind`, which the call back may have installed, and may have extents of the
+/// call back's around it. Those are left first, each thunk returning here (#1614).
 ///
 /// # State contract
 ///
-/// Requires `callback_stub`'s frame on top, and a frame under it. Pops it.
+/// Requires `callback_stub`'s frame on top at `base`, and a frame under it. Pops it,
+/// and puts its handlers in effect, or calls a thunk from it. Calls can change all
+/// dynamic state.
 #[cold]
 #[inline(never)]
-pub(super) fn refuse_return(state: &mut VmState) -> VmError {
+pub(super) fn refuse_return(state: &mut VmState, base: usize) -> Result<(), VmError> {
+    let noted = state.reg_at(base, callback_step::HANDLERS);
+    let handlers = match noted.as_fixnum() {
+        Some(own) => {
+            let (heap, running) = (&state.heap().borrow(), state.execution.handlers());
+            running.oldest(heap, running.len(heap) - own as usize)
+        }
+        None => HandlerChain::from_word(noted),
+    };
+    let winds = state.reg_at(base, callback_step::WINDS).as_fixnum();
+    let winds = winds.expect("a count") as usize;
+    if winds > 0 {
+        let thunk = leave_extent(state, base, handlers, winds - 1);
+        state.execution.set_pc(callback_step::RETURNED_PC);
+        call_any(state, thunk, &[], callback_step::VALUE)?;
+        return Ok(());
+    }
     state.execution.pop_frame();
-    VmError::Runtime {
+    state.execution.set_handlers(handlers);
+    Err(VmError::Runtime {
         message: "a procedure called by a primitive returned after the primitive had: a \
                   continuation captured inside the call was resumed once the call was \
                   over, and its value has no primitive to return to"
             .into(),
-    }
+    })
+}
+
+/// Leave the innermost extent, one of a call back's that has failed, with `left` of its
+/// others around it: put the environment of its `dynamic-wind` in effect, and answer
+/// the `after` thunk, to be called from the frame at `base`, which stands for the
+/// primitive. `outside` are the handlers of the primitive's call.
+///
+/// The thunk may capture a continuation. The frame has a note of what is still to be
+/// done where that is resumed once the call back is over ([`refuse_return`]).
+///
+/// # State contract
+///
+/// Requires `callback_stub`'s frame on top at `base`. Pops a wind record, and changes
+/// the handlers, the prompts and that frame's registers.
+pub(super) fn leave_extent(
+    state: &mut VmState,
+    base: usize,
+    outside: HandlerChain,
+    left: usize,
+) -> TaggedValue {
+    let record = (state.execution.pop_wind()).expect("an extent of the call back's");
+    let own = {
+        let (heap, handlers) = (&state.heap().borrow(), record.handlers);
+        let shared = outside.len(heap);
+        let extends = handlers.len(heap) >= shared && handlers.oldest(heap, shared) == outside;
+        extends.then(|| handlers.len(heap) - shared)
+    };
+    let own = own.map_or(outside.word(), |own| TaggedValue::fixnum(own as i64));
+    (state.execution).note_in_awaiting(base, callback_step::HANDLERS, own);
+    let left = TaggedValue::fixnum(left as i64);
+    (state.execution).note_in_awaiting(base, callback_step::WINDS, left);
+    state.execution.leave_to_environment(&record);
+    record.after
 }
 
 /// Run `body`, a call into the program that Rust makes, above the frame that
@@ -3261,13 +3380,15 @@ pub(super) fn refuse_return(state: &mut VmState) -> VmError {
 /// transfer's, and nothing is popped. A failure leaves the frames it was met in
 /// above the stub, as a failed nested loop does, where they say its location; with
 /// none there, the stub's goes too, with the prompts.
-pub(super) fn above_callback_frame(
+pub(super) fn above_callback_frame<T>(
     state: &mut VmState,
-    body: impl FnOnce(&mut VmState) -> Result<TaggedValue, VmError>,
-) -> Result<TaggedValue, VmError> {
+    body: impl FnOnce(&mut VmState) -> Result<T, VmError>,
+) -> Result<T, VmError> {
     let stub = callback_stub(state)?;
     let base = push_stub_frame(state, stub, callback_step::NUM_REGS)?;
     (state.execution).init_arg(base, callback_step::VALUE.into(), TaggedValue::UNSPECIFIED);
+    (state.execution).init_arg(base, callback_step::HANDLERS.into(), TaggedValue::fixnum(0));
+    (state.execution).init_arg(base, callback_step::WINDS.into(), TaggedValue::fixnum(0));
     state.execution.set_pc(callback_step::RETURNED_PC);
     state.execution.mark_awaiting();
     let waiting = state.execution.depth();
@@ -3298,12 +3419,13 @@ pub(super) fn above_callback_frame(
 }
 
 /// Apply a procedure (a VM closure or a primitive) to args within the VM,
-/// running the execution loop if needed. Used by `VmApplyContext::apply_proc`.
+/// running the execution loop if needed: what `VmApplyContext::apply_proc` calls, and
+/// the `after` thunks of a call back that failed ([`leaving_on_failure`]).
 ///
 /// # State contract
 ///
-/// Requires a live caller under across_reentry. Writes no register of the
-/// caller, and may run a nested loop, changing all dynamic state. Its caller
+/// Requires `callback_stub`'s frame on top ([`above_callback_frame`]), under
+/// across_reentry. May run a nested loop, changing all dynamic state. Its caller
 /// must interpret transfer flags before accepting the returned value.
 #[expect(
     clippy::disallowed_methods,
@@ -3314,31 +3436,29 @@ pub(super) fn above_callback_frame(
               stub frame's load instruction there included, which finds no driver to lend (Q3 on \
               #782, #948)"
 )]
-fn run_apply_proc(
+pub(super) fn run_apply_proc(
     state: &mut VmState,
     proc: TaggedValue,
     args: &[TaggedValue],
 ) -> Result<TaggedValue, VmError> {
-    above_callback_frame(state, |state| {
-        let waiting = state.execution.depth();
-        match call_any(state, proc, args, callback_step::VALUE) {
-            // A primitive answered at once.
-            Ok(Some(value)) => return Ok(value),
-            // A frame was pushed.
-            Ok(None) => {}
-            // Or a primitive was called that calls back in its turn, and a
-            // transfer in *its* callback came out of there and no further: the
-            // loop below takes it.
-            Err(_) if state.escaped_to_here() => {}
-            // A primitive failed. The error is raised in here, as one that a
-            // closure meets is, so that a handler finds what the procedure
-            // opened, and one that aborts to it answers the primitive.
-            Err(e) if state.pending_escape.is_none() => route_error(state, e)?,
-            Err(e) => return Err(e),
-        }
-        // A nested entry: no driver, so it never collects (#702).
-        run_loop_until(state, waiting, LoopDriver::Nested)
-    })
+    let waiting = state.execution.depth();
+    match call_any(state, proc, args, callback_step::VALUE) {
+        // A primitive answered at once.
+        Ok(Some(value)) => return Ok(value),
+        // A frame was pushed.
+        Ok(None) => {}
+        // Or a primitive was called that calls back in its turn, and a
+        // transfer in *its* callback came out of there and no further: the
+        // loop below takes it.
+        Err(_) if state.escaped_to_here() => {}
+        // A primitive failed. The error is raised in here, as one that a
+        // closure meets is, so that a handler finds what the procedure
+        // opened, and one that aborts to it answers the primitive.
+        Err(e) if state.pending_escape.is_none() => route_error(state, e)?,
+        Err(e) => return Err(e),
+    }
+    // A nested entry: no driver, so it never collects (#702).
+    run_loop_until(state, waiting, LoopDriver::Nested)
 }
 
 /// The qualified name of `values`.

@@ -362,6 +362,10 @@ impl ExecutionState {
     pub(super) fn handlers(&self) -> HandlerChain {
         self.handlers
     }
+    /// Put `handlers` in effect in place of those there are.
+    pub(super) fn set_handlers(&mut self, handlers: HandlerChain) {
+        self.handlers = handlers;
+    }
 
     /// How deep the register stack is: the one reading of its depth (#903).
     /// Prompts and delimited captures record it, and the dispatch
@@ -530,6 +534,14 @@ impl ExecutionState {
             wrote_an_awaiting_frame("set_top", reg as usize);
         }
         self.stack.words()[base + reg as usize].set(value);
+    }
+
+    /// [`Self::set_top`] for a register that is not the value's which the frame awaits,
+    /// or is about to: a stub's note of what its callee leaves to be done.
+    pub(super) fn note_in_awaiting(&mut self, base: usize, reg: u16, value: TaggedValue) {
+        self.clear_awaiting();
+        self.set_top(base, reg, value);
+        self.mark_awaiting();
     }
 
     /// A push's initializing write: argument `index` into the window at
@@ -941,23 +953,34 @@ impl ExecutionState {
         self.mark_awaiting();
     }
 
-    /// Drop the frames above `depth`, and have the handlers, prompts and extents
-    /// that were in effect there again, running no wind: a callback's frames, where
-    /// the primitive that made it has gone on from its failure (`PrimitiveCall`,
-    /// #1607).
-    pub(super) fn go_back_to(
+    /// Drop the frames above `depth` with the prompts opened above it, have `handlers`
+    /// in effect, and keep the wind records: a callback's frames that failed, whose
+    /// extents are still to be left (`CallBack`, #1607).
+    pub(super) fn drop_frames_above(&mut self, depth: Depth, handlers: HandlerChain) {
+        debug_assert!(depth <= self.depth());
+        self.stack.truncate(depth.bytes());
+        self.handlers = handlers;
+        self.pop_resolved_prompts();
+        self.mark_awaiting();
+    }
+
+    /// Have the handlers, prompts and extents in effect that were at a primitive's
+    /// call, running no wind: it has gone on from a callback that failed
+    /// (`PrimitiveCall`, #1610).
+    pub(super) fn put_back(
         &mut self,
-        depth: Depth,
         handlers: HandlerChain,
         prompts: &[PromptFrame],
         winds: &[DynamicWindRecord],
     ) {
-        debug_assert!(depth <= self.depth());
-        self.stack.truncate(depth.bytes());
         self.handlers = handlers;
         prompts.clone_into(&mut self.prompt_stack);
         winds.clone_into(&mut self.dynamic_winds);
-        self.mark_awaiting();
+    }
+
+    /// Drop the wind records past the first `winds`, running none of their thunks.
+    pub(super) fn drop_winds(&mut self, winds: usize) {
+        self.dynamic_winds.truncate(winds);
     }
 
     pub(super) fn push_abort_stub(

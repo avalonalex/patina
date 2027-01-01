@@ -91,18 +91,18 @@ pub struct Evaluator {
     /// traces them. A thread-local until #682.
     pub(crate) pending_escape: RefCell<Option<(TaggedValue, Rc<CpsContinuation>)>>,
     /// The extents that were open where an error was raised that nothing
-    /// handled, or where a primitive panicked, from there to the outermost run,
-    /// which leaves them (`CpsEvaluator::leave_abandoned`). The error itself is
-    /// on its way out of the runs as a Rust `Err`, with nothing else that holds
-    /// them.
-    pub(crate) abandoned_winds: RefCell<Vec<patina_core::DynamicWindRecord>>,
+    /// handled, or where a primitive panicked, from there to the run that leaves
+    /// them (`CpsEvaluator::leave_what_failed`). The error itself is on its way out
+    /// of the run as a Rust `Err`, with nothing else that holds them.
+    pub(crate) abandoned_winds: RefCell<Option<Vec<patina_core::DynamicWindRecord>>>,
     /// Whether an error has abandoned the form being run, whose `after` thunks
     /// are now running. An `exit` that ends then leaves the process to whoever
     /// reports the error.
     #[trace(skip, reason = "a flag")]
     pub(crate) form_abandoned: Cell<bool>,
     /// Whether `abandoned_winds` are the extents of a panic on its way out
-    /// ([`cps_eval::callback::CallbackContext`]'s `Drop`).
+    /// ([`cps_eval::callback::CallbackContext`]'s `Drop`), or of an error that the
+    /// primitive which has it may turn into one.
     #[trace(skip, reason = "a flag")]
     pub(crate) panic_noted: Cell<bool>,
     /// Registry of library loaders (Rust, Scheme, etc.)
@@ -215,7 +215,7 @@ impl Evaluator {
             library_registry,
             library_roots,
             pending_escape: RefCell::new(None),
-            abandoned_winds: RefCell::new(Vec::new()),
+            abandoned_winds: RefCell::new(None),
             form_abandoned: Cell::new(false),
             panic_noted: Cell::new(false),
             loader_registry,

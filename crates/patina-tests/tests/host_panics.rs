@@ -8,16 +8,18 @@
 //! answers what it would have answered without it.
 //!
 //! Or the host's primitive keeps the panic of its callback to itself, or an error,
-//! and the form goes on (#1607).
+//! and the form goes on (#1607). The callback has left its extents then (#1608).
 
 mod common;
 
 use common::{tree_walker_interpreter, vm_interpreter};
 use patina_core::{Cx, Value};
 use patina_interpreter::{
-    ApplyContext, Arity, Backend, EvalError, HostPrimitives, Interpreter, PrimClass, PrimSpec, Step,
+    ApplyContext, Arity, Backend, EvalError, HeapConfig, HostPrimitives, Interpreter,
+    InterruptHandle, PrimClass, PrimSpec, Step, event,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
 
 const PANIC: &str = "panic: a host's own";
 
@@ -73,6 +75,65 @@ fn ends<'gc>(
     }
 }
 
+/// `(passes-on f)` calls `f` from Rust, and answers 0 or the call's error.
+fn passes_on<'gc>(
+    cx: &mut Cx<'gc>,
+    context: &dyn ApplyContext,
+    args: &[Value<'gc>],
+) -> Result<Step<'gc>, EvalError> {
+    context.apply_in(cx, args[0], &[])?;
+    Ok(Step::Done(Value::fixnum(0)))
+}
+
+/// What a call from Rust that is no callback's came to, as `ends` says it.
+fn ending<'gc, T>(call: impl FnOnce() -> Result<T, EvalError>) -> Result<Step<'gc>, EvalError> {
+    Ok(Step::Done(Value::fixnum(
+        match catch_unwind(AssertUnwindSafe(call)) {
+            Ok(Ok(_)) => 0,
+            Ok(Err(EvalError::ContinuationEscape)) => return Err(EvalError::ContinuationEscape),
+            Ok(Err(_)) => 1,
+            Err(_) => 2,
+        },
+    )))
+}
+
+/// `(evaluates datum environment)`, as `(ends f)`.
+fn evaluates_from_rust<'gc>(
+    cx: &mut Cx<'gc>,
+    context: &dyn ApplyContext,
+    args: &[Value<'gc>],
+) -> Result<Step<'gc>, EvalError> {
+    let (env, _) = cx
+        .get_environment_specifier(args[1])
+        .expect("an environment");
+    ending(|| context.eval_expr(args[0].tagged(), &env))
+}
+
+/// `(loads 'name)`, as `(ends f)`, for the library `(name)`.
+fn loads_from_rust<'gc>(
+    cx: &mut Cx<'gc>,
+    context: &dyn ApplyContext,
+    args: &[Value<'gc>],
+) -> Result<Step<'gc>, EvalError> {
+    let name = [cx.get_symbol_name(args[0]).expect("a name").to_string()];
+    ending(|| context.load_scheme_library(cx, &name))
+}
+
+/// `(calls-then-loads f 'name)` calls `f`, keeps to itself how that ended, and answers
+/// 0 or the load's error. With a third argument it panics for the error.
+fn calls_then_loads<'gc>(
+    cx: &mut Cx<'gc>,
+    context: &dyn ApplyContext,
+    args: &[Value<'gc>],
+) -> Result<Step<'gc>, EvalError> {
+    ending(|| context.apply_in(cx, args[0], &[]))?;
+    let name = [cx.get_symbol_name(args[1]).expect("a name").to_string()];
+    let loaded = context.load_scheme_library(cx, &name);
+    assert!(loaded.is_ok() || args.len() == 2, "a host's own");
+    loaded?;
+    Ok(Step::Done(Value::fixnum(0)))
+}
+
 fn never_resumed<'gc>(
     _: &mut Cx<'gc>,
     _: &dyn ApplyContext,
@@ -81,6 +142,9 @@ fn never_resumed<'gc>(
 ) -> Result<Step<'gc>, EvalError> {
     unreachable!("it asks for nothing")
 }
+
+type StepStart =
+    for<'gc> fn(&mut Cx<'gc>, &dyn ApplyContext, &[Value<'gc>]) -> Result<Step<'gc>, EvalError>;
 
 const SESSION: &str = "
     (import (scheme base) (scheme eval) (scheme lazy) (scheme process-context)
@@ -115,6 +179,23 @@ fn session<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) -> Interpret
         .unwrap();
     interp
         .register_resumable(&["host"], "ends", Arity::Range(1, 3), ends, never_resumed)
+        .unwrap();
+    for (name, arity, start) in [
+        ("passes-on", 1, passes_on as StepStart),
+        ("evaluates", 2, evaluates_from_rust),
+        ("loads", 1, loads_from_rust),
+    ] {
+        (interp.register_resumable(&["host"], name, Arity::Exact(arity), start, never_resumed))
+            .unwrap();
+    }
+    interp
+        .register_resumable(
+            &["host"],
+            "calls-then-loads",
+            Arity::Range(2, 3),
+            calls_then_loads,
+            never_resumed,
+        )
         .unwrap();
     interp.eval_program(SESSION).unwrap();
     interp
@@ -327,7 +408,7 @@ fn its_extents_are_left_as_an_errors_are() {
             ("(noted)", "(inner outer)"),
             ("(p)", "outer"),
         ],
-        // Of two such calls, the one that it lets go: the first was kept.
+        // Of two such calls, each as it ends.
         &[
             (
                 "(define (second first then)
@@ -338,15 +419,15 @@ fn its_extents_are_left_as_an_errors_are() {
             ),
             ("(define (fails) (list (raise 'x)))", "#<unspecified>"),
             ("(second panics panics)", PANIC),
-            ("(noted)", "(second outer)"),
+            ("(noted)", "(first second outer)"),
             ("(second fails panics)", PANIC),
-            ("(noted)", "(second outer)"),
+            ("(noted)", "(first second outer)"),
             ("(second panics fails)", PANIC),
-            ("(noted)", "(second outer)"),
+            ("(noted)", "(first second outer)"),
             ("(second fails fails)", PANIC),
-            ("(noted)", "(second outer)"),
+            ("(noted)", "(first second outer)"),
             ("(second panics list)", "(0)"),
-            ("(noted)", "(second outer)"),
+            ("(noted)", "(first second outer)"),
         ],
         // An extent that is being entered is not one that is open.
         &[
@@ -639,13 +720,14 @@ fn a_primitive_may_keep_its_callbacks_failure() {
                 "#<unspecified>",
             ),
             ("(kept breaks)", "(2 (outer y))"),
+            ("(noted)", "(in)"),
             (
                 "(list (extent 'around (lambda () (list (ends (lambda () (extent 'in breaks))) 'on))) (noted))",
-                "((2 on) (around))",
+                "((2 on) (in around))",
             ),
             (
                 "(list (extent 'around (lambda () (list (ends (lambda () (extent 'in fails))) 'on))) (noted))",
-                "((1 on) (around))",
+                "((1 on) (in around))",
             ),
             (
                 "(begin (ends (lambda () (call-with-continuation-prompt fails)))
@@ -672,8 +754,8 @@ fn a_primitive_may_keep_its_callbacks_failure() {
                          (noted)))",
                 "#<unspecified>",
             ),
-            ("(next breaks)", "(1 1 0 (in))"),
-            ("(next fails)", "(1 1 0 (in))"),
+            ("(next breaks)", "(1 1 0 (kept in))"),
+            ("(next fails)", "(1 1 0 (kept in))"),
         ],
         // An error of its own is raised where it was called.
         &[
@@ -705,21 +787,585 @@ fn a_primitive_may_keep_its_callbacks_failure() {
                 "#t",
             ),
         ],
-        // A panic that comes after one that was kept leaves its own extents.
+        // What comes after one that was kept leaves the extents that are open then.
         &[
             DEFINITIONS,
             (
                 "(extent 'out (lambda () (ends (lambda () (extent 'kept breaks))) (list (panics))))",
                 PANIC,
             ),
-            ("(noted)", "(out)"),
+            ("(noted)", "(kept out)"),
             (
                 "(extent 'out (lambda () (ends (lambda () (extent 'kept breaks))) (list (raise 'x))))",
                 "error: unhandled exception: x",
             ),
-            ("(noted)", "(out)"),
+            ("(noted)", "(kept out)"),
         ],
     ]);
+}
+
+/// The extents that a callback had opened are left when an error or a panic leaves
+/// it, before the primitive sees either, as `guard` leaves them (#1608).
+#[test]
+fn a_callback_that_failed_has_left_its_extents() {
+    const DEFINITIONS: (&str, &str) = (
+        "(begin (define (fails) (list (raise 'x)))
+                (define (breaks) (list (panics)))
+                (define (notes) (list (note 'next)))
+                (define (error-note e) (note (if (error-object? e) 'error e))))",
+        "#<unspecified>",
+    );
+    holds_on_both(&[
+        // The issue's.
+        &[
+            (
+                "(list (ends (lambda () (parameterize ((p 'inner)) (list (raise 'x))))) (p))",
+                "(1 outer)",
+            ),
+            (
+                "(list (ends (lambda () (parameterize ((p 'inner)) (list (panics))))) (p))",
+                "(2 outer)",
+            ),
+        ],
+        // Innermost first, each once, before the primitive's next call and before
+        // it goes on.
+        &[
+            DEFINITIONS,
+            (
+                "(define (both fails)
+                   (list (ends (lambda () (extent 'a (lambda () (list (extent 'b fails)))))
+                               'and
+                               notes)
+                         (noted)))",
+                "#<unspecified>",
+            ),
+            ("(both fails)", "(0 (b a next))"),
+            ("(both breaks)", "(0 (b a next))"),
+            ("(both panics)", "(0 (b a next))"),
+            // One that is being entered, or has been left, is not open.
+            (
+                "(list (ends (lambda () (dynamic-wind fails list (lambda () (note 'wrong))))) (noted))",
+                "(1 ())",
+            ),
+            (
+                "(list (ends (lambda () (extent 'over list) (fails))) (noted))",
+                "(1 (over))",
+            ),
+        ],
+        // A call inside a call leaves its own, and the outer one the rest.
+        &[
+            DEFINITIONS,
+            (
+                "(define (nested fails)
+                   (list (ends (lambda ()
+                                 (extent 'a (lambda ()
+                                   (note (ends (lambda () (extent 'b fails))))
+                                   (extent 'c fails)))))
+                         (noted)))",
+                "#<unspecified>",
+            ),
+            ("(nested fails)", "(1 (b 1 c a))"),
+            ("(nested breaks)", "(2 (b 2 c a))"),
+        ],
+        // In the form's own order when nobody keeps the error.
+        &[
+            DEFINITIONS,
+            (
+                "(extent 'outer (lambda () (list (ends (lambda () (extent 'inner fails)) #t))))",
+                "error: the host's",
+            ),
+            ("(noted)", "(inner outer)"),
+            ("(p)", "outer"),
+        ],
+        // A thunk runs under the handlers of its own `dynamic-wind` call, which the
+        // primitive's answer finds in effect again.
+        &[
+            DEFINITIONS,
+            (
+                "(define (handled fails)
+                   (with-exception-handler (lambda (e) (note (list 'outer e)) 'back)
+                     (lambda ()
+                       (list (ends (lambda ()
+                                     (with-exception-handler (lambda (e) (note 'wrong) 'inner)
+                                       (lambda ()
+                                         (with-exception-handler (lambda (e) (raise 'again))
+                                           (lambda () (fails)))))
+                                     1))
+                             (raise-continuable 'y)
+                             (noted)))))",
+                "#<unspecified>",
+            ),
+            ("(handled breaks)", "(2 back ((outer y)))"),
+            (
+                "(with-exception-handler (lambda (e) (error-note e) 'back)
+                   (lambda ()
+                     (list (ends (lambda ()
+                                   (extent-that-does (lambda () (note (raise-continuable 'thunk)))
+                                                     breaks)))
+                           (raise-continuable 'y)
+                           (noted))))",
+                "(2 back (thunk back y))",
+            ),
+            (
+                "(list (ends (lambda ()
+                               (with-exception-handler (lambda (e) (note (list 'its e)) 'own)
+                                 (lambda ()
+                                   (extent-that-does (lambda () (note (raise-continuable 'thunk)))
+                                                     breaks)))))
+                       (noted))",
+                "(2 ((its thunk) own))",
+            ),
+        ],
+        // The first error is the one that the primitive gets.
+        &[
+            DEFINITIONS,
+            (
+                "(extent 'outer (lambda ()
+                   (list (ends (lambda () (extent 'rest (lambda () (extent-that-does fails (lambda () (car 1)))))))
+                         (noted))))",
+                "(1 (rest))",
+            ),
+            ("(noted)", "(outer)"),
+            // A panic comes before an error, whichever was first, and a second one
+            // stops the thunks of the call.
+            (
+                "(list (ends (lambda () (extent 'rest (lambda () (extent-that-does breaks fails)))))
+                       (ends (lambda () (extent 'rest (lambda () (extent-that-does fails breaks)))))
+                       (noted))",
+                "(2 2 (rest rest))",
+            ),
+            (
+                "(extent 'outer (lambda ()
+                   (list (ends (lambda () (extent 'rest (lambda () (extent-that-does breaks breaks)))))
+                         (noted)
+                         (ends notes))))",
+                "(2 () 0)",
+            ),
+            ("(noted)", "(next outer)"),
+        ],
+        // A thunk that jumps goes where it says: out of the call, whose error is
+        // gone as one that `guard` was taking would be, or back into it.
+        &[
+            DEFINITIONS,
+            (
+                "(list (call/cc (lambda (c)
+                         (extent 'around (lambda ()
+                           (ends (lambda ()
+                                   (extent 'rest (lambda ()
+                                     (extent-that-does (lambda () (note 'jumps) (c 'out)) fails)))))))))
+                       (noted)
+                       (ends notes))",
+                "(out (jumps rest around) 0)",
+            ),
+            ("(noted)", "(next)"),
+            (
+                "(list (call/cc (lambda (c) (ends (lambda () (extent-that-does (lambda () (c 'out)) breaks)))))
+                       (raise-continuable 'y))",
+                "error: unhandled exception: y",
+            ),
+            (
+                "(list (call-with-continuation-prompt
+                         (lambda ()
+                           (ends (lambda ()
+                                   (extent-that-does
+                                     (lambda () (abort-current-continuation (default-continuation-prompt-tag) 5))
+                                     fails))))
+                         (default-continuation-prompt-tag)
+                         list))",
+                "((5))",
+            ),
+            (
+                "(define (back fails)
+                   (list (ends (lambda ()
+                                 (let ((again (call/cc (lambda (c) c))))
+                                   (if (procedure? again)
+                                       (extent-that-does (lambda () (note 'jumps) (again 1)) fails)
+                                       (extent 'back (lambda () (note 'over)))))))
+                         (noted)))",
+                "#<unspecified>",
+            ),
+            ("(back fails)", "(1 (jumps over back))"),
+            ("(back breaks)", "(2 (jumps over back))"),
+            ("(f - 2)", "(f -2)"),
+        ],
+    ]);
+}
+
+/// A call that ran out of stack has room for its thunks, and the primitive's answer
+/// has the stack's limit where it was.
+#[test]
+fn a_callback_that_ran_out_of_stack_leaves_its_extents() {
+    const DEEP: (&str, &str) = ("(define (deep) (+ 1 (deep)))", "#<unspecified>");
+    const RUNS_OUT: (&str, &str) = (
+        "(list (ends (lambda () (parameterize ((p 'inner)) (extent 'in (lambda () (deep)))))) (p) (noted))",
+        "(1 outer (in))",
+    );
+    // Of 2 MiB, which the recursion fills at once.
+    let mut vm = session(Interpreter::new_vm_with_config(
+        HeapConfig::new().max_stack(2 << 20),
+    ));
+    holds(
+        "VM",
+        &mut vm,
+        &[
+            DEEP,
+            RUNS_OUT,
+            RUNS_OUT,
+            // A thunk that runs out of it in its turn can catch that.
+            (
+                "(list (ends (lambda ()
+                               (extent-that-does
+                                 (lambda () (note (guard (e (#t 'caught)) (deep))))
+                                 deep)))
+                       (noted))",
+                "(1 (caught))",
+            ),
+            ("(guard (e (#t (list 'caught))) (deep))", "(caught)"),
+        ],
+    );
+}
+
+/// An error that the primitive passes on is reported as one that no primitive was in
+/// the way of: first, with those of the thunks since, in order.
+#[test]
+fn an_error_that_is_passed_on_keeps_what_came_after_it() {
+    fn on<B: Backend + HostPrimitives>(backend: &str, interp: Interpreter<B>) {
+        let mut interp = session(interp);
+        for through in ["passes-on", "(lambda (f) (f))"] {
+            let report = evaluates(
+                &mut interp,
+                &format!(
+                    "(extent-that-does (lambda () (raise 'fourth))
+                       (lambda ()
+                         (list ({through} (lambda ()
+                           (extent-that-does (lambda () (raise 'third))
+                             (lambda ()
+                               (extent-that-does (lambda () (raise 'second))
+                                 (lambda () (list (raise 'first)))))))))))"
+                ),
+            );
+            let lines: Vec<_> = (report.lines())
+                .filter_map(|line| Some(line.split_once("unhandled exception: ")?.1))
+                .collect();
+            assert_eq!(
+                lines,
+                ["first", "second", "third", "fourth"],
+                "on the {backend}, through {through}: {report}"
+            );
+        }
+    }
+    on("VM", vm_interpreter());
+    on("tree-walker", tree_walker_interpreter());
+}
+
+/// What a primitive evaluates from Rust, or loads, is left like what it calls.
+#[test]
+fn code_that_a_primitive_ran_from_rust_has_left_its_extents() {
+    let files = tempfile::tempdir().expect("a directory");
+    for (name, body) in [
+        ("fails", "(extent 'body (lambda () (raise 'x)))"),
+        ("breaks", "(extent 'body (lambda () (list (panics))))"),
+        ("outer", "(extent 'outer (lambda () (list (loads 'fails))))"),
+        ("works", "(extent 'body (lambda () 1))"),
+        // The first thunk that is run goes back into the body, which ends then.
+        (
+            "back",
+            "(let ((again (call/cc (lambda (c) c))))
+               (if (procedure? again)
+                   (dynamic-wind (lambda () #f)
+                                 (lambda () (raise 'x))
+                                 (lambda () (extent 'jumps (lambda () 1)) (again 1)))
+                   (extent 'over (lambda () 1))))",
+        ),
+        // From a callback of its own, which the jump leaves.
+        (
+            "back-from-a-call",
+            "(let ((again (call/cc (lambda (c) c))))
+               (if (procedure? again)
+                   (dynamic-wind (lambda () #f)
+                                 (lambda () (raise 'x))
+                                 (lambda ()
+                                   (ends (lambda () (again 1)))
+                                   (extent 'wrong (lambda () 1))))
+                   (extent 'over (lambda () 1))))",
+        ),
+        // A later form of the body to an earlier one.
+        (
+            "forms",
+            "(call/cc (lambda (c) (keep! c) 1)))
+             (define z (if (kept) (let ((k (kept))) (keep! #f) (extent 'jumps (lambda () (k 2)))) 3))
+             (define w (extent 'last (lambda () 1))",
+        ),
+        ("keeps", "(call/cc (lambda (c) (keep! c) 1))"),
+    ] {
+        let library = format!(
+            "(define-library ({name}) (import (scheme base) (host) (notes)) (export y)
+               (begin (define y {body})))"
+        );
+        std::fs::write(files.path().join(format!("{name}.sld")), library).expect("a file");
+    }
+    let notes = "
+        (define-library (notes) (import (scheme base)) (export extent noted keep! kept)
+          (begin (define log '())
+                 (define k #f)
+                 (define (keep! c) (set! k c))
+                 (define (kept) k)
+                 (define (noted) (let ((l (reverse log))) (set! log '()) l))
+                 (define (extent name thunk)
+                   (dynamic-wind (lambda () #f) thunk (lambda () (set! log (cons name log)))))))";
+    std::fs::write(files.path().join("notes.sld"), notes).expect("a file");
+    const IMPORT: (&str, &str) = ("(import (notes))", "#<unspecified>");
+    let sessions: &[Session] = &[
+        &[
+            IMPORT,
+            (
+                "(define (runs datum)
+                   (noted)
+                   (extent 'around (lambda ()
+                     (list (evaluates datum (interaction-environment)) (p) (noted)))))",
+                "#<unspecified>",
+            ),
+            ("(runs '(extent 'in (lambda () 1)))", "(0 outer (in))"),
+            (
+                "(runs '(parameterize ((p 'inner)) (extent 'in (lambda () (list (raise 'x))))))",
+                "(1 outer (in))",
+            ),
+            (
+                "(runs '(parameterize ((p 'inner)) (extent 'in (lambda () (list (panics))))))",
+                "(2 outer (in))",
+            ),
+            // While it is expanded.
+            ("(runs '(begin (import (fails)) 1))", "(1 outer (body))"),
+            ("(runs '(begin (import (breaks)) 1))", "(2 outer (body))"),
+            ("(runs '(import (fails)))", "(1 outer (body))"),
+            ("(runs '(import (breaks)))", "(2 outer (body))"),
+            ("(noted)", "(around)"),
+        ],
+        &[
+            IMPORT,
+            (
+                "(define (loading name)
+                   (noted)
+                   (extent 'around (lambda ()
+                     (parameterize ((p 'here)) (list (loads name) (p) (noted))))))",
+                "#<unspecified>",
+            ),
+            ("(loading 'works)", "(0 here (body))"),
+            ("(loading 'fails)", "(1 here (body))"),
+            ("(loading 'breaks)", "(2 here (body))"),
+            // A load inside a load: the outer one goes on.
+            ("(loading 'outer)", "(0 here (body outer))"),
+            // A thunk that jumps back into the body is followed there.
+            ("(loading 'back)", "(1 here (jumps over))"),
+            ("(loading 'back-from-a-call)", "(1 here (over))"),
+            ("(loading 'forms)", "(0 here (jumps last))"),
+            ("(noted)", "(around)"),
+            ("(p)", "outer"),
+        ],
+        // `eval` is no such primitive. What its libraries had open is the form's.
+        &[
+            IMPORT,
+            (
+                "(define (import-in name)
+                   (extent 'around (lambda ()
+                     (list (eval (list 'import (list name)) (interaction-environment))))))",
+                "#<unspecified>",
+            ),
+            ("(import-in 'fails)", "error: unhandled exception: x"),
+            ("(noted)", "(body around)"),
+            ("(import-in 'breaks)", PANIC),
+            ("(noted)", "(body around)"),
+            // And in a callback, the callback's. A jump goes where it did before.
+            (
+                "(list (call/cc (lambda (k)
+                         (ends (lambda () (import-in 'breaks)))
+                         (ends (lambda () (import-in 'fails)))
+                         (k 'jumped)))
+                       (noted))",
+                "(jumped (body around body around))",
+            ),
+            // One back into a body that has been loaded in the callback stays in it.
+            (
+                "(let ((first #t))
+                   (list (ends (lambda ()
+                                 (import-in 'keeps)
+                                 (if first (begin (set! first #f) ((kept) 2)))))
+                         'on))",
+                "(0 on)",
+            ),
+        ],
+        // The handler that declined the first error is asked about the second.
+        &[
+            (
+                "(define (after f name)
+                   (call/cc (lambda (k)
+                     (with-exception-handler
+                       (lambda (e) (if (error-object? e) (k '(an error)) (raise-continuable e)))
+                       (lambda () (list (calls-then-loads f name)))))))",
+                "#<unspecified>",
+            ),
+            ("(after (lambda () (raise 'x)) 'missing)", "(an error)"),
+            ("(after panics 'missing)", "(an error)"),
+            ("(after (lambda () (raise 'y)) 'works)", "(0)"),
+            (
+                "(after (lambda () 1) 'fails)",
+                "error: unhandled exception: x",
+            ),
+        ],
+    ];
+    for steps in sessions {
+        let mut vm = session(vm_interpreter());
+        (vm.backend()).add_library_search_path(files.path().to_path_buf());
+        holds("VM", &mut vm, steps);
+        let mut tree_walker = session(tree_walker_interpreter());
+        (tree_walker.backend()).add_library_search_path(files.path().to_path_buf());
+        holds("tree-walker", &mut tree_walker, steps);
+    }
+}
+
+/// Posts an interrupt to the interpreter of [`interrupts_stop_a_call_as_they_stop_a_form`].
+static INTERRUPT: Mutex<Option<InterruptHandle>> = Mutex::new(None);
+
+fn interrupts<'gc>(_: &mut Cx<'gc>, _: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
+    let handle = INTERRUPT.lock().unwrap();
+    assert!(handle.as_ref().expect("a handle").post(event::SIGNAL));
+    Ok(Value::UNSPECIFIED)
+}
+
+/// One interrupt is an error like any other. A second one stops the thunks of the
+/// call, and the form's own are still to run.
+#[test]
+fn interrupts_stop_a_call_as_they_stop_a_form() {
+    fn on<B: Backend + HostPrimitives>(backend: &str, interp: Interpreter<B>) {
+        let mut interp = session(interp);
+        let spec = PrimSpec {
+            f: interrupts,
+            arity: Arity::Exact(0),
+            class: PrimClass::Leaf,
+        };
+        (interp.register_primitive(&["interrupts"], "interrupt", spec)).unwrap();
+        *INTERRUPT.lock().unwrap() = Some(interp.interrupt_handle());
+        holds(
+            backend,
+            &mut interp,
+            &[
+                (
+                    "(begin (import (interrupts))
+                            (define (spin) (spin))
+                            (define (interrupted) (interrupt) (spin))
+                            (define (call last)
+                              (ends (lambda () (extent 'rest (lambda ()
+                                (extent-that-does last interrupted)))))))",
+                    "#<unspecified>",
+                ),
+                (
+                    "(list (call (lambda () (note 'last))) (noted))",
+                    "(1 (last rest))",
+                ),
+                ("(list (call interrupted) (noted))", "(1 ())"),
+                (
+                    "(extent 'outer (lambda () (call interrupted) (list (raise 'x))))",
+                    "error: unhandled exception: x",
+                ),
+                ("(noted)", "(outer)"),
+                ("(guard (e (#t (list 'caught))) (interrupted))", "(caught)"),
+            ],
+        );
+    }
+    on("VM", vm_interpreter());
+    on("tree-walker", tree_walker_interpreter());
+}
+
+/// Set, to a backend, where this test binary runs itself: an `exit` ends the process,
+/// and the record of one that an error interrupted is the process's.
+const EXITS: &str = "PATINA_TEST_HOST_PANICS_EXITS";
+
+/// An `exit` in a thunk of a call that failed ends the process, once the extents
+/// around the call are left too. The primitive has not had the error yet, so nobody
+/// reports it, as nobody does where `guard` was to take it.
+#[test]
+fn an_exit_in_a_calls_thunk_ends_the_process() {
+    const PROGRAM: &str = "
+        (define (say x) (newline) (display x) (newline))
+        (dynamic-wind (lambda () #f)
+          (lambda ()
+            (ends (lambda ()
+                    (dynamic-wind (lambda () #f)
+                      (lambda () (list (raise 'x)))
+                      (lambda () (say '<thunk>) (exit 3)))))
+            (say '<wrong>))
+          (lambda () (say '<outer>)))";
+    /// What errors, and whether the process is to end because it interrupted an
+    /// `exit`.
+    const INTERRUPTED: &[(&str, bool)] = &[
+        ("(stopped)", true),
+        ("(passes-on stopped)", true),
+        ("(begin (ends stopped) (raise 'x))", false),
+        ("(ends stopped #t fails)", false),
+        // What a thunk keeps to itself after that is none of it.
+        ("(extent-that-does keeps stopped)", true),
+        (
+            "(passes-on (lambda () (extent-that-does keeps stopped)))",
+            true,
+        ),
+        (
+            "(extent-that-does keeps (lambda () (passes-on stopped)))",
+            true,
+        ),
+        (
+            "(begin (ends (lambda () (extent-that-does keeps stopped))) (raise 'x))",
+            false,
+        ),
+        // A panic takes the error's place.
+        (
+            "(begin (ends (lambda () (extent-that-does panics stopped))) (raise 'x))",
+            false,
+        ),
+    ];
+    fn exits<B: Backend + HostPrimitives>(interp: Interpreter<B>) {
+        let mut interp = session(interp);
+        interp
+            .eval_program(
+                "(define (fails) (list (raise 'y)))
+                 (define (stopped) (extent-that-does fails (lambda () (exit 4))))
+                 (define (keeps) (ends fails) (ends panics))",
+            )
+            .unwrap();
+        for &(form, interrupted) in INTERRUPTED {
+            let answer = evaluates(&mut interp, form);
+            assert!(answer.starts_with("error"), "{form} answered {answer}");
+            assert_eq!(
+                patina_runtime::exit_status::exit_interrupted(),
+                interrupted,
+                "{form}: {answer}"
+            );
+        }
+        let answer = evaluates(&mut interp, PROGRAM);
+        unreachable!("answered {answer}");
+    }
+    match std::env::var(EXITS).as_deref() {
+        Ok("VM") => exits(vm_interpreter()),
+        Ok(_) => exits(tree_walker_interpreter()),
+        Err(_) => {}
+    }
+    for backend in ["VM", "tree-walker"] {
+        let this = std::env::current_exe().expect("this test binary");
+        let child = std::process::Command::new(this)
+            .env(EXITS, backend)
+            .args([
+                "--exact",
+                "an_exit_in_a_calls_thunk_ends_the_process",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .output()
+            .expect("run this test");
+        let said = String::from_utf8_lossy(&child.stdout);
+        let errors = String::from_utf8_lossy(&child.stderr);
+        assert_eq!(child.status.code(), Some(3), "{backend}: {said}\n{errors}");
+        let said: Vec<_> = said.lines().filter(|line| line.starts_with('<')).collect();
+        assert_eq!(said, ["<thunk>", "<outer>"], "{backend}");
+    }
 }
 
 /// A callback that jumps past the primitive leaves the extents on its way first, and
@@ -804,4 +1450,391 @@ fn a_callbacks_jump_that_fails_has_left_nothing() {
             ),
         ],
     ]);
+}
+
+/// Such a jump has left extents of the primitive's own, which are not left again if the
+/// primitive passes the failure on. What it had entered is the callback's to leave
+/// (#1608).
+#[test]
+fn a_callbacks_jump_that_fails_leaves_each_extent_once() {
+    const DEFINITIONS: (&str, &str) = (
+        "(begin (define (fails) (list (raise 'x)))
+                (define (breaks) (list (panics)))
+                (define (jump through fails)
+                  (extent 'around (lambda ()
+                    (call/cc (lambda (k)
+                      (extent-that-does (lambda () (note 'after) (fails))
+                        (lambda () (extent 'inside (lambda ()
+                          (list (through (lambda () (extent 'own (lambda () (k 1)))))))))))))))
+                (define k #f)
+                (define entering #f)
+                (define (enter)
+                  (extent 'entered (lambda ()
+                    (dynamic-wind (lambda () (if entering (entering)))
+                                  (lambda () (call/cc (lambda (c) (set! k c))))
+                                  (lambda () (note 'wrong))))))
+                (define (enters through fails)
+                  (set! entering #f)
+                  (enter)
+                  (noted)
+                  (set! entering fails)
+                  (dynamic-wind
+                    (lambda () (note 'into))
+                    (lambda ()
+                      (let ((answer (through (lambda () (extent 'own (lambda () (k 1)))))))
+                        (list answer (noted))))
+                    (lambda () (note 'around)))))",
+        "#<unspecified>",
+    );
+    holds_on_both(&[
+        // Passed on, as where no primitive is in the way.
+        &[
+            DEFINITIONS,
+            ("(jump passes-on fails)", "error: unhandled exception: x"),
+            ("(noted)", "(own inside after around)"),
+            ("(jump passes-on breaks)", PANIC),
+            ("(noted)", "(own inside after around)"),
+            (
+                "(jump (lambda (f) (f)) fails)",
+                "error: unhandled exception: x",
+            ),
+            ("(noted)", "(own inside after around)"),
+            ("(p)", "outer"),
+        ],
+        // Or through a call from Rust around that one, which keeps it.
+        &[
+            DEFINITIONS,
+            (
+                "(list (ends (lambda () (jump passes-on fails))) (noted))",
+                "(1 (own inside after around))",
+            ),
+            (
+                "(list (ends (lambda () (jump passes-on breaks))) (noted))",
+                "(2 (own inside after around))",
+            ),
+        ],
+        // Kept: in effect again, and left as they end.
+        &[
+            DEFINITIONS,
+            (
+                "(define (kept fails)
+                   (let ((first #t))
+                     (list (jump ends (lambda () (if first (begin (set! first #f) (fails)))))
+                           (noted))))",
+                "#<unspecified>",
+            ),
+            (
+                "(kept fails)",
+                "((1) (own inside after inside after around))",
+            ),
+            (
+                "(kept breaks)",
+                "((2) (own inside after inside after around))",
+            ),
+        ],
+        // What was entered is left, and what was left for it is in effect again.
+        &[
+            DEFINITIONS,
+            ("(enters ends fails)", "(1 (into own around entered))"),
+            ("(noted)", "(around)"),
+            ("(enters ends breaks)", "(2 (into own around entered))"),
+            ("(noted)", "(around)"),
+            ("(enters passes-on fails)", "error: unhandled exception: x"),
+            ("(noted)", "(into own around entered)"),
+            ("(enters passes-on breaks)", PANIC),
+            ("(noted)", "(into own around entered)"),
+        ],
+        // A panic of the primitive's own for either is the failure passed on.
+        &[
+            DEFINITIONS,
+            ("(jump (lambda (f) (ends f #f)) fails)", PANIC),
+            ("(noted)", "(own inside after around)"),
+            ("(jump (lambda (f) (ends f #f)) breaks)", PANIC),
+            ("(noted)", "(own inside after around)"),
+        ],
+        // What fails later has extents of its own, in the primitive's next call back or
+        // in the same form.
+        &[
+            DEFINITIONS,
+            (
+                "(define (once fails)
+                   (let ((first #t)) (lambda () (if first (begin (set! first #f) (fails))))))",
+                "#<unspecified>",
+            ),
+            (
+                "(jump (lambda (f) (ends f #f (lambda () (extent 'next breaks)))) (once breaks))",
+                PANIC,
+            ),
+            ("(noted)", "(own inside after next inside after around)"),
+            (
+                "(jump (lambda (f) (calls-then-loads f 'nowhere #f)) (once breaks))",
+                PANIC,
+            ),
+            ("(noted)", "(own inside after inside after around)"),
+            (
+                "(begin (jump ends (once breaks)) (noted) (extent 'later (lambda () (list (panics)))))",
+                PANIC,
+            ),
+            ("(noted)", "(later)"),
+        ],
+    ]);
+}
+
+/// A continuation that a thunk captured while a form was left ends the form that
+/// resumes it. One that was captured while a callback was left has no primitive to
+/// return to.
+#[test]
+fn what_is_left_of_leaving_can_be_resumed() {
+    const AGAIN: (&str, &str) = (
+        "(define (again) (let ((c k)) (set! k #f) (if c (c 1) 'spent)))",
+        "#<unspecified>",
+    );
+    const LEFT: (&str, &str) = (
+        "(define (left fails)
+           (extent-that-does (lambda () (note 'out))
+             (lambda ()
+               (extent-that-does
+                 (lambda () (call/cc (lambda (c) (set! k c))) (note 'in))
+                 (lambda () (list (fails)))))))",
+        "#<unspecified>",
+    );
+    holds_on_both(&[
+        &[
+            AGAIN,
+            LEFT,
+            ("(left (lambda () (car 1)))", "error: car expects a pair"),
+            ("(noted)", "(in out)"),
+            ("(list 'one (again))", "#<unspecified>"),
+            ("(noted)", "(in out)"),
+            ("(list 'two (again))", "(two spent)"),
+            ("(left panics)", PANIC),
+            ("(noted)", "(in out)"),
+            ("(list 'one (again))", "#<unspecified>"),
+            ("(noted)", "(in out)"),
+            ("(f - 2)", "(f -2)"),
+        ],
+        &[
+            AGAIN,
+            LEFT,
+            (
+                "(list (ends (lambda () (left (lambda () (car 1))))) (noted))",
+                "(1 (in out))",
+            ),
+            (
+                "(list 'one (again))",
+                "error: returned after the primitive had",
+            ),
+            ("(noted)", "(in out)"),
+            (
+                "(list (ends (lambda () (left panics))) (noted))",
+                "(2 (in out))",
+            ),
+            (
+                "(list 'one (again))",
+                "error: returned after the primitive had",
+            ),
+            ("(noted)", "(in out)"),
+            ("(f - 2)", "(f -2)"),
+        ],
+        // The handlers there were at the primitive's call are asked about that.
+        &[
+            AGAIN,
+            (
+                "(guard (e (#t (note 'handled)))
+                   (list (ends (lambda ()
+                     (extent-that-does
+                       (lambda () (call/cc (lambda (c) (set! k c))) (note 'in))
+                       panics)))))",
+                "(2)",
+            ),
+            ("(noted)", "(in)"),
+            ("(list 'one (again))", "handled"),
+            ("(noted)", "(in handled)"),
+        ],
+        // And none that the call back had installed, which is over (#1614).
+        &[
+            AGAIN,
+            (
+                "(define (own fails)
+                   (list (ends (lambda ()
+                     (call/cc (lambda (out)
+                       (with-exception-handler
+                         (lambda (e) (note 'own) (if (eq? e 'q) 0 (out 0)))
+                         (lambda ()
+                           (extent-that-does
+                             (lambda () (call/cc (lambda (c) (set! k c))) (note 'in))
+                             fails)))))))))",
+                "#<unspecified>",
+            ),
+            ("(own panics)", "(2)"),
+            ("(noted)", "(in)"),
+            (
+                "(list 'one (again))",
+                "error: returned after the primitive had",
+            ),
+            ("(noted)", "(in)"),
+            ("(own (lambda () (raise 'q)))", "(1)"),
+            ("(noted)", "(own in)"),
+            (
+                "(list 'one (again))",
+                "error: returned after the primitive had",
+            ),
+            ("(noted)", "(in)"),
+        ],
+        // All the call back's extents are left by then, and not those around the call.
+        &[
+            AGAIN,
+            LEFT,
+            (
+                "(extent 'around (lambda ()
+                   (guard (e (#t (note 'handled)))
+                     (list (ends (lambda () (extent 'outer (lambda () (left panics)))))))))",
+                "(2)",
+            ),
+            ("(noted)", "(in out outer around)"),
+            ("(list 'one (again))", "handled"),
+            ("(noted)", "(in out outer handled around)"),
+            (
+                "(extent 'around (lambda ()
+                   (guard (e (#t (note 'handled)))
+                     (list (ends (lambda () (extent-that-does panics (lambda () (left panics)))))))))",
+                "(2)",
+            ),
+            ("(noted)", "(in out around)"),
+            ("(list 'one (again))", PANIC),
+            ("(noted)", "(in out around)"),
+            ("(f - 2)", "(f -2)"),
+        ],
+        // A handler is asked after that, and by a thunk only if it is around its extent.
+        &[
+            AGAIN,
+            LEFT,
+            (
+                "(define (asking name thunk)
+                   (call/cc (lambda (out)
+                     (with-exception-handler (lambda (e) (note name) (out name)) thunk))))",
+                "#<unspecified>",
+            ),
+            (
+                "(asking 'asked (lambda () (list (ends (lambda () (left panics))))))",
+                "(2)",
+            ),
+            ("(noted)", "(in out)"),
+            ("(list 'one (again))", "asked"),
+            ("(noted)", "(in out asked)"),
+            (
+                "(asking 'asked (lambda ()
+                   (list (ends (lambda ()
+                     (extent-that-does (lambda () (if k (note 'last) (car 1)))
+                       (lambda () (asking 'own (lambda () (left panics))))))))))",
+                "(2)",
+            ),
+            ("(noted)", "(in out last)"),
+            ("(list 'one (again))", "asked"),
+            ("(noted)", "(in out asked)"),
+        ],
+        // Nor is one around an extent that the call back's jump had entered.
+        &[
+            AGAIN,
+            (
+                "(begin
+                   (define entering #f)
+                   (define into #f)
+                   (define (asking name thunk)
+                     (call/cc (lambda (out)
+                       (with-exception-handler (lambda (e) (note name) (out name)) thunk))))
+                   (define (enter)
+                     (extent-that-does
+                       (lambda () (if entering (call/cc (lambda (c) (set! k c)))) (note 'entered))
+                       (lambda ()
+                         (dynamic-wind (lambda () (if entering (panics)))
+                                       (lambda () (call/cc (lambda (c) (set! into c))))
+                                       (lambda () #f))))))",
+                "#<unspecified>",
+            ),
+            ("(begin (asking 'first enter) (noted))", "(entered)"),
+            ("(set! entering #t)", "#<unspecified>"),
+            (
+                "(asking 'asked (lambda () (list (ends (lambda () (into 1))))))",
+                "(2)",
+            ),
+            ("(noted)", "(entered)"),
+            ("(list 'one (again))", "asked"),
+            ("(noted)", "(entered asked)"),
+        ],
+    ]);
+}
+
+/// The same by a delimited continuation, which brings it under the handlers and into
+/// the extents where it is called (#1614). On the VM: the tree-walker refuses the call
+/// of one that was captured in a call back (`escape_from_primitive.rs`).
+#[test]
+fn what_is_left_of_leaving_can_be_called_elsewhere() {
+    holds(
+        "VM",
+        &mut session(vm_interpreter()),
+        &[
+            (
+                "(begin
+                   (define (again) (let ((c k)) (set! k #f) (c 1)))
+                   (define t (make-continuation-prompt-tag))
+                   (define (delimited f) (call-with-continuation-prompt f t))
+                   (define (grab) (call-with-composable-continuation (lambda (c) (set! k c)) t))
+                   (define (left)
+                     (list (ends (lambda ()
+                       (extent 'outer (lambda ()
+                         (call/cc (lambda (out)
+                           (with-exception-handler (lambda (e) (note 'own) (out 0))
+                             (lambda ()
+                               (extent-that-does (lambda () (grab) (note 'in)) panics)))))))))))
+                   (define (handling f) (guard (e (#t (note 'dead))) (f))))",
+                "#<unspecified>",
+            ),
+            ("(delimited left)", "(2)"),
+            ("(noted)", "(in outer)"),
+            (
+                "(extent 'around (lambda ()
+                   (call/cc (lambda (out)
+                     (with-exception-handler (lambda (e) (note 'asked) (out 'there)) again)))))",
+                "there",
+            ),
+            ("(noted)", "(in outer asked around)"),
+            ("(handling (lambda () (delimited left)))", "(2)"),
+            ("(noted)", "(in outer)"),
+            (
+                "(extent 'around (lambda ()
+                   (call/cc (lambda (out)
+                     (with-exception-handler (lambda (e) (note 'asked) (out 'there)) again)))))",
+                "there",
+            ),
+            ("(noted)", "(in outer asked around)"),
+            ("(f - 2)", "(f -2)"),
+        ],
+    );
+}
+
+/// A callback's prompts are gone with its frames, also those outside the extents that
+/// are left (#1608).
+#[test]
+fn a_callbacks_prompts_are_gone_in_its_thunks() {
+    holds_on_both(&[&[
+        (
+            "(define (aborts fails)
+               (ends (lambda ()
+                 (call-with-continuation-prompt
+                   (lambda ()
+                     (extent-that-does
+                       (lambda ()
+                         (note 'after)
+                         (abort-current-continuation (default-continuation-prompt-tag)
+                                                     (lambda () (note 'landed))))
+                       (lambda () (list (fails)))))))))",
+            "#<unspecified>",
+        ),
+        (
+            "(list (aborts (lambda () (raise 'x))) (noted))",
+            "(1 (after))",
+        ),
+        ("(list (aborts panics) (noted))", "(2 (after))"),
+    ]]);
 }

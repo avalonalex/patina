@@ -239,13 +239,13 @@ fn every_evaluator_root_is_traced() {
         library_registry,
         library_roots,
         pending_escape: RefCell::new(None),
-        abandoned_winds: RefCell::new(vec![DynamicWindRecord {
+        abandoned_winds: RefCell::new(Some(vec![DynamicWindRecord {
             id: 1,
             before: TaggedValue::NULL,
             after,
             handlers: HandlerChain::EMPTY,
             prompts: 0,
-        }]),
+        }])),
         form_abandoned: std::cell::Cell::new(false),
         panic_noted: std::cell::Cell::new(false),
         loader_registry: Rc::new(RefCell::new(LibraryLoaderRegistry::new())),

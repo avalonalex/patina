@@ -116,14 +116,16 @@ impl TrampolineGuard {
     /// - A callback's place is taken by the run its primitive was called in. The
     ///   call is over, but what is around it may not be: a second callback inside
     ///   it that brings back a first one must not leave it (#1517).
-    /// - A form's is taken by the nearest form, or by the outermost run, which
-    ///   has nothing further out to leave the escape to.
+    /// - A form's is taken by the nearest form, which is a later one of the same file, or
+    ///   else, like a callback's, by the run that the load was asked for in.
+    /// - The outermost run takes what is left: there is nothing further out.
     pub(super) fn resumes(&self, target: &Rc<Trampoline>) -> bool {
         let mut target = target;
         while !self.is_inside(target) {
-            match (target.kind, &target.caller) {
-                (TrampolineKind::Callback, Some(caller)) => target = caller,
-                _ => return self.kind() == TrampolineKind::Form || self.run.caller.is_none(),
+            let forms = target.kind == TrampolineKind::Form && self.kind() == TrampolineKind::Form;
+            match &target.caller {
+                Some(caller) if !forms => target = caller,
+                _ => return forms || self.run.caller.is_none(),
             }
         }
         Rc::ptr_eq(target, &self.run)
@@ -204,10 +206,23 @@ pub(super) fn take_unhandled_in_callback() -> bool {
     UNHANDLED_IN_CALLBACK.with(|flag| flag.replace(false))
 }
 
-/// Whether the mark stands: the primitive now running has had such an error of its
-/// callback's, and has answered nothing since.
-pub(super) fn unhandled_in_callback() -> bool {
-    UNHANDLED_IN_CALLBACK.with(std::cell::Cell::get)
+/// What is open around a run where Rust enters it.
+#[derive(Clone, Copy)]
+pub(super) struct Outside<'s> {
+    pub prompts: &'s [PromptFrame],
+    pub winds: &'s [DynamicWindRecord],
+    /// A callback that is over when what is left of leaving it is resumed has no
+    /// primitive to return to, and these are asked about that, as of any callback.
+    pub handlers: HandlerChain,
+}
+
+impl Outside<'_> {
+    /// Around a top-level form, and around a library's, which leaves no extents.
+    pub(super) const NOTHING: Self = Outside {
+        prompts: &[],
+        winds: &[],
+        handlers: HandlerChain::EMPTY,
+    };
 }
 
 // ==================== Continuation values ====================

@@ -12,12 +12,13 @@
 use super::CpsEvaluator;
 use super::application::EVAL_K;
 use super::types::{
-    ContEnv, HandlerChain, PromptFrame, StepResult, TrampolineGuard, TrampolineKind,
+    ContEnv, HandlerChain, Outside, PromptFrame, StepResult, TrampolineGuard, TrampolineKind,
 };
 use crate::eval::error::EvalError;
 use patina_core::{DynamicWindRecord, Environment, Library, TaggedValue};
 use patina_primitives::ApplyContext;
 use patina_runtime::HasDiagnostic;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 pub(crate) struct CallbackContext<'c, 'a, 's> {
@@ -105,6 +106,42 @@ impl<'a> CallbackContext<'_, 'a, '_> {
         Ok(TaggedValue::UNSPECIFIED)
     }
 
+    /// `body`, a primitive's evaluation or load, which leaves the extents that it had
+    /// open when it fails, as a callback does ([`CpsEvaluator::leave_what_failed`]).
+    /// The forms of a library's body have passed them on to here.
+    ///
+    /// The run that leaves them is around `body`, so a thunk that jumps back into one of
+    /// those forms is followed there ([`TrampolineGuard::resumes`]).
+    fn leaving<T>(&self, body: impl FnOnce() -> Result<T, EvalError>) -> Result<T, EvalError> {
+        if !super::types::on_a_trampoline() {
+            // No primitive asked for it, and each of its runs is the outermost.
+            return body();
+        }
+        self.goes_on();
+        let trampoline = TrampolineGuard::enter(TrampolineKind::Callback, self.cps.evaluator)?;
+        match catch_unwind(AssertUnwindSafe(body)) {
+            Ok(Ok(value)) => Ok(value),
+            failed => (self.cps).leave_what_failed(failed, None, &trampoline, self.outside()),
+        }
+    }
+
+    /// The primitive calls back, so it may have kept to itself how an earlier call
+    /// failed, and nothing noted of that is still on its way out.
+    fn goes_on(&self) {
+        self.cps.declined_in_callback(false);
+        self.cps.evaluator.abandoned_winds.take();
+        self.cps.evaluator.panic_noted.set(false);
+    }
+
+    /// What is open around a run that is made in this context.
+    fn outside(&self) -> Outside<'_> {
+        Outside {
+            prompts: self.prompt_stack,
+            winds: self.dynamic_winds,
+            handlers: self.exception_handlers,
+        }
+    }
+
     /// The context for a call from outside any step: nothing to inherit.
     pub(crate) fn detached(cps: &'a CpsEvaluator<'a>) -> CallbackContext<'a, 'a, 'static> {
         CallbackContext {
@@ -117,24 +154,21 @@ impl<'a> CallbackContext<'_, 'a, '_> {
 }
 
 /// A step makes a context for whatever it runs that is not its own: a primitive,
-/// an expansion, a load. So a panic of a host's primitive unwinds through one, the
-/// innermost first, and here the extents open at the call are noted for the
-/// outermost run to leave ([`CpsEvaluator::leave_after_a_panic`], #1459). They are
-/// the step's Rust locals, which the panic drops.
+/// an expansion, a load. So a panic of a host's primitive unwinds through one, and
+/// here the extents open at the call are noted for the run to leave
+/// ([`CpsEvaluator::leave_what_failed`], #1459). They are the step's Rust locals,
+/// which the panic drops. The innermost notes them, where a library's form passes a
+/// panic on, and a callback's run does where a jump had left some of them.
 ///
-/// A primitive that panics at its callback's error leaves those that are noted, where
-/// the error was raised, which the callback's run has not left.
-///
-/// A context that no panic drops says that the one noted went no further: a
-/// primitive caught it.
+/// A context that no panic drops says that the one noted went no further: a primitive
+/// caught it.
 impl Drop for CallbackContext<'_, '_, '_> {
     fn drop(&mut self) {
         let evaluator = self.cps.evaluator;
         let panicking = std::thread::panicking();
-        if panicking && !evaluator.panic_noted.get() && !super::types::unhandled_in_callback() {
-            (evaluator.abandoned_winds).replace(self.dynamic_winds.to_vec());
+        if !evaluator.panic_noted.replace(panicking) && panicking {
+            (evaluator.abandoned_winds).replace(Some(self.dynamic_winds.to_vec()));
         }
-        evaluator.panic_noted.set(panicking);
     }
 }
 
@@ -210,13 +244,14 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         proc: TaggedValue,
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, EvalError> {
+        // As in `leaving`: the run leaves the extents itself.
+        self.goes_on();
         let trampoline = TrampolineGuard::enter(TrampolineKind::Callback, self.cps.evaluator)?;
         unhandled_is_final(self.cps.apply_from_direct_with(
             trampoline,
             proc,
             args,
-            self.prompt_stack.to_vec(),
-            self.dynamic_winds.to_vec(),
+            self.outside(),
             self.exception_handlers,
         ))
     }
@@ -226,13 +261,14 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         expr: TaggedValue,
         env: &Rc<Environment>,
     ) -> Result<TaggedValue, EvalError> {
+        // One after the other, as on the VM: what the expansion loads, and the run.
         let evaluator = self.cps.evaluator;
         #[expect(
             clippy::disallowed_methods,
             reason = "[holds-nothing][cx] holds nothing of its own: the datum moves into the \
                       expansion, whose imports load beneath the context the expansion runs in"
         )]
-        let (core_expr, literals) = expand_for_eval(evaluator, expr, env, self)?;
+        let (core_expr, literals) = self.leaving(|| expand_for_eval(evaluator, expr, env, self))?;
 
         if let patina_core::CoreExprKind::Import { .. } = &core_expr.kind {
             #[expect(
@@ -264,7 +300,7 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
                       step's stacks move into the run, a `Callback` trampoline as `apply_proc`'s \
                       is, which takes no driver and opens a `NoGcScope` (`run_steps`)"
         )]
-        let value = self.cps.run_trampoline(initial, None, trampoline);
+        let value = (self.cps).run_trampoline(initial, None, trampoline, self.outside());
         drop(literals);
         unhandled_is_final(value)
     }
@@ -284,10 +320,11 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         _cx: &mut patina_core::Cx<'_>,
         name: &[String],
     ) -> Result<Rc<Library>, EvalError> {
-        self.cps
-            .evaluator
-            .load_library_with(name, self)
-            .map_err(patina_runtime::LibraryError::into_eval_error)
+        self.leaving(|| {
+            (self.cps.evaluator)
+                .load_library_with(name, self)
+                .map_err(patina_runtime::LibraryError::into_eval_error)
+        })
     }
 
     fn interaction_environment(&self) -> Rc<Environment> {

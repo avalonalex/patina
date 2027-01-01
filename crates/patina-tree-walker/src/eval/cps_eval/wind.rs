@@ -6,8 +6,8 @@
 
 use super::CpsEvaluator;
 use super::types::{
-    ContEnv, ContValue, HandlerChain, PromptFrame, SharedCont, StepResult, TrampolineGuard,
-    TrampolineKind,
+    ContEnv, ContValue, HandlerChain, Outside, PromptFrame, SharedCont, StepResult,
+    TrampolineGuard, TrampolineKind,
 };
 use crate::eval::error::EvalError;
 use patina_core::continuation::{WindStep, next_wind_step};
@@ -255,8 +255,7 @@ impl<'a> CpsEvaluator<'a> {
             TrampolineGuard::enter(TrampolineKind::Callback, self.evaluator)?,
             proc,
             args,
-            Vec::new(),
-            Vec::new(),
+            Outside::NOTHING,
             HandlerChain::EMPTY,
         )
     }
@@ -287,8 +286,7 @@ impl<'a> CpsEvaluator<'a> {
         trampoline: TrampolineGuard,
         proc: TaggedValue,
         args: Vec<TaggedValue>,
-        prompt_stack: Vec<PromptFrame>,
-        dynamic_winds: Vec<DynamicWindRecord>,
+        outside: Outside<'_>,
         exception_handlers: HandlerChain,
     ) -> Result<TaggedValue, EvalError> {
         let env = self.evaluator.global_env.clone();
@@ -298,10 +296,10 @@ impl<'a> CpsEvaluator<'a> {
             cont: trampoline.return_to_rust(),
             env,
             cont_env: ContEnv::new(),
-            prompt_stack,
-            dynamic_winds,
+            prompt_stack: outside.prompts.to_vec(),
+            dynamic_winds: outside.winds.to_vec(),
             exception_handlers,
         };
-        self.run_trampoline(initial, None, trampoline)
+        self.run_trampoline(initial, None, trampoline, outside)
     }
 }
