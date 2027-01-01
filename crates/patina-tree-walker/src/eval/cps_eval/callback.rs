@@ -117,13 +117,20 @@ impl<'a> CallbackContext<'_, 'a, '_> {
             // No primitive asked for it, and each of its runs is the outermost.
             return body();
         }
-        // The primitive may have kept the error of an earlier call to itself.
-        self.cps.declined_in_callback(false);
+        self.goes_on();
         let trampoline = TrampolineGuard::enter(TrampolineKind::Callback, self.cps.evaluator)?;
         match catch_unwind(AssertUnwindSafe(body)) {
             Ok(Ok(value)) => Ok(value),
             failed => (self.cps).leave_what_failed(failed, None, &trampoline, self.outside()),
         }
+    }
+
+    /// The primitive calls back, so it may have kept to itself how an earlier call
+    /// failed, and nothing noted of that is still on its way out.
+    fn goes_on(&self) {
+        self.cps.declined_in_callback(false);
+        self.cps.evaluator.abandoned_winds.take();
+        self.cps.evaluator.panic_noted.set(false);
     }
 
     /// What is open around a run that is made in this context.
@@ -150,12 +157,16 @@ impl<'a> CallbackContext<'_, 'a, '_> {
 /// here the extents open at the call are noted for the run to leave
 /// ([`CpsEvaluator::leave_what_failed`], #1459). They are the step's Rust locals,
 /// which the panic drops. The innermost notes them, where a library's form passes a
-/// panic on.
+/// panic on, and a callback's run does where a jump had left some of them.
+///
+/// A context that no panic drops says that the one noted went no further: a primitive
+/// caught it.
 impl Drop for CallbackContext<'_, '_, '_> {
     fn drop(&mut self) {
         let evaluator = self.cps.evaluator;
-        if std::thread::panicking() && !evaluator.panic_noted.replace(true) {
-            (evaluator.abandoned_winds).replace(self.dynamic_winds.to_vec());
+        let panicking = std::thread::panicking();
+        if !evaluator.panic_noted.replace(panicking) && panicking {
+            (evaluator.abandoned_winds).replace(Some(self.dynamic_winds.to_vec()));
         }
     }
 }
@@ -233,7 +244,7 @@ impl ApplyContext for CallbackContext<'_, '_, '_> {
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, EvalError> {
         // As in `leaving`: the run leaves the extents itself.
-        self.cps.declined_in_callback(false);
+        self.goes_on();
         let trampoline = TrampolineGuard::enter(TrampolineKind::Callback, self.cps.evaluator)?;
         unhandled_is_final(self.cps.apply_from_direct_with(
             trampoline,

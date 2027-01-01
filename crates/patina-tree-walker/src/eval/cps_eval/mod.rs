@@ -493,7 +493,7 @@ impl<'a> CpsEvaluator<'a> {
         if outermost {
             evaluator.form_abandoned.set(false);
             evaluator.panic_noted.set(false);
-            evaluator.abandoned_winds.borrow_mut().clear();
+            evaluator.abandoned_winds.take();
         } else if trampoline.kind() == types::TrampolineKind::Form {
             let result = run();
             evaluator.release_retired_pool();

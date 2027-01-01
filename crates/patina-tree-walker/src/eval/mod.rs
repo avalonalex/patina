@@ -94,7 +94,7 @@ pub struct Evaluator {
     /// handled, or where a primitive panicked, from there to the run that leaves
     /// them (`CpsEvaluator::leave_what_failed`). The error itself is on its way out
     /// of the run as a Rust `Err`, with nothing else that holds them.
-    pub(crate) abandoned_winds: RefCell<Vec<patina_core::DynamicWindRecord>>,
+    pub(crate) abandoned_winds: RefCell<Option<Vec<patina_core::DynamicWindRecord>>>,
     /// Whether an error has abandoned the form being run, whose `after` thunks
     /// are now running. An `exit` that ends then leaves the process to whoever
     /// reports the error.
@@ -214,7 +214,7 @@ impl Evaluator {
             library_registry,
             library_roots,
             pending_escape: RefCell::new(None),
-            abandoned_winds: RefCell::new(Vec::new()),
+            abandoned_winds: RefCell::new(None),
             form_abandoned: Cell::new(false),
             panic_noted: Cell::new(false),
             loader_registry,

@@ -59,7 +59,7 @@ impl<'a> CpsEvaluator<'a> {
         if let Some((handler, running)) = raised {
             // One that a host's primitive answers after a run of its own failed
             // is caught here, and that run's extents went with it.
-            self.evaluator.abandoned_winds.borrow_mut().clear();
+            self.evaluator.abandoned_winds.take();
             let heap = self.evaluator.heap.borrow();
             let irritants = err.limit_irritants(&heap);
             let exception_tagged = heap.alloc_exception(exception_kind, message, irritants);
@@ -102,15 +102,16 @@ impl<'a> CpsEvaluator<'a> {
         prompt_stack: &[PromptFrame],
         dynamic_winds: Vec<DynamicWindRecord>,
     ) {
-        self.evaluator.abandoned_winds.replace(dynamic_winds);
+        self.evaluator.abandoned_winds.replace(Some(dynamic_winds));
         if let Some(status) = exit_in_progress(cont, cont_env, prompt_stack) {
             patina_runtime::exit_status::note_interrupted_exit(status);
         }
     }
 
     /// [`Self::abandon`] where the error comes from a run inside this step. A callback
-    /// has left its extents, and the step's own are next. A library's form has not
-    /// (`run_trampoline`), and those that are noted were opened in the step's.
+    /// has left its extents, and the step's own are next: those that are noted, where a
+    /// jump of the callback's had left some (#1610). A library's form has not left its
+    /// own (`run_trampoline`), and those that are noted were opened in the step's.
     pub(super) fn pass_on(
         &self,
         cont: &ContValue,
@@ -119,11 +120,7 @@ impl<'a> CpsEvaluator<'a> {
         dynamic_winds: Vec<DynamicWindRecord>,
     ) {
         let noted = self.evaluator.abandoned_winds.take();
-        let winds = if noted.is_empty() {
-            dynamic_winds
-        } else {
-            noted
-        };
+        let winds = noted.unwrap_or(dynamic_winds);
         self.abandon(cont, cont_env, prompt_stack, winds);
     }
 
@@ -134,7 +131,7 @@ impl<'a> CpsEvaluator<'a> {
     pub(super) fn declined_in_callback(&self, failed: bool) -> bool {
         let declined = super::types::take_unhandled_in_callback();
         if declined && !failed {
-            self.evaluator.abandoned_winds.borrow_mut().clear();
+            self.evaluator.abandoned_winds.take();
             patina_runtime::exit_status::forget_interrupted_exit();
         }
         declined
@@ -148,6 +145,11 @@ impl<'a> CpsEvaluator<'a> {
     /// They are left by the jump that an `exit` makes ([`Self::apply_exit`]), on
     /// `trampoline`, the run that failed, so a thunk that jumps back into it is
     /// followed there. One that jumps out of it takes the place of what failed.
+    ///
+    /// A jump that failed may have left some of those outside already, and entered
+    /// others, which are the run's to leave. They are noted where the failure goes on,
+    /// so that they are not left twice. A primitive that keeps it goes on in its own
+    /// step, which has them all (#1610).
     pub(super) fn leave_what_failed<T>(
         &self,
         failed: thread::Result<Result<T, EvalError>>,
@@ -161,6 +163,8 @@ impl<'a> CpsEvaluator<'a> {
         let mut abandoned = None;
         let mut panicked = None;
         let mut ended = failed.map(|answer| answer.map(drop));
+        // How many of those outside the run are still to be left.
+        let mut outer = outside.winds.len();
         loop {
             let stopped = match ended {
                 Ok(Ok(())) => break,
@@ -170,26 +174,39 @@ impl<'a> CpsEvaluator<'a> {
                     AbandonedForm::record(&mut abandoned, error, exit).stopped()
                 }
                 Err(panic) => {
-                    // Where no step was there to note them, they are not known.
                     if !evaluator.panic_noted.take() {
-                        evaluator.abandoned_winds.borrow_mut().clear();
+                        evaluator.abandoned_winds.take();
                     }
                     let again = panicked.is_some();
                     panicked.get_or_insert(panic);
                     again
                 }
             };
-            let winds = evaluator.abandoned_winds.take();
-            if stopped || winds.len() <= outside.winds.len() {
+            // Where no step was there to note them, they are not known.
+            let Some(winds) = evaluator.abandoned_winds.take() else {
+                break;
+            };
+            outer = (winds.iter().zip(outside.winds))
+                .take_while(|(open, outside)| open.id == outside.id)
+                .count();
+            if stopped || winds.len() == outer {
                 break;
             }
             if trampoline.is_outermost() {
                 evaluator.form_abandoned.set(true);
             }
             ended = catch_unwind(AssertUnwindSafe(|| {
+                let outside = Outside {
+                    winds: &outside.winds[..outer],
+                    ..outside
+                };
                 let step = self.leave_extents(winds, trampoline, outside)?;
                 self.run_steps(step, expr, trampoline).map(drop)
             }));
+        }
+        if outer < outside.winds.len() {
+            (evaluator.abandoned_winds).replace(Some(outside.winds[..outer].to_vec()));
+            evaluator.panic_noted.set(panicked.is_some());
         }
         if let Some(panic) = panicked {
             resume_unwind(panic);
