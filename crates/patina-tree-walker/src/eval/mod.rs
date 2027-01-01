@@ -91,15 +91,20 @@ pub struct Evaluator {
     /// traces them. A thread-local until #682.
     pub(crate) pending_escape: RefCell<Option<(TaggedValue, Rc<CpsContinuation>)>>,
     /// The extents that were open where an error was raised that nothing
-    /// handled, from there to the outermost run, which leaves them
-    /// (`CpsEvaluator::leave_abandoned`). The error itself is on its way out of
-    /// the runs as a Rust `Err`, with nothing else that holds them.
+    /// handled, or where a primitive panicked, from there to the outermost run,
+    /// which leaves them (`CpsEvaluator::leave_abandoned`). The error itself is
+    /// on its way out of the runs as a Rust `Err`, with nothing else that holds
+    /// them.
     pub(crate) abandoned_winds: RefCell<Vec<patina_core::DynamicWindRecord>>,
     /// Whether an error has abandoned the form being run, whose `after` thunks
     /// are now running. An `exit` that ends then leaves the process to whoever
     /// reports the error.
     #[trace(skip, reason = "a flag")]
     pub(crate) form_abandoned: Cell<bool>,
+    /// Whether `abandoned_winds` are the extents of a panic on its way out
+    /// ([`cps_eval::callback::CallbackContext`]'s `Drop`).
+    #[trace(skip, reason = "a flag")]
+    pub(crate) panic_noted: Cell<bool>,
     /// Registry of library loaders (Rust, Scheme, etc.)
     #[trace(skip, reason = "loaders, which hold no values")]
     pub(crate) loader_registry: Rc<RefCell<LibraryLoaderRegistry>>,
@@ -212,6 +217,7 @@ impl Evaluator {
             pending_escape: RefCell::new(None),
             abandoned_winds: RefCell::new(Vec::new()),
             form_abandoned: Cell::new(false),
+            panic_noted: Cell::new(false),
             loader_registry,
             primitive_registry,
             fs,

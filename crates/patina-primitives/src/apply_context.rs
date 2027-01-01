@@ -42,6 +42,12 @@ pub trait ApplyContext {
     /// runs on a nested loop, which cannot collect. A machine brands the word
     /// the call answers.
     ///
+    /// An error is one that no handler took. The primitive answers it in turn, or
+    /// goes on without the call, and then the call's extents are not left: a
+    /// `parameterize` that it was in stays in effect (#1608).
+    /// [`EvalError::ContinuationEscape`] says that the program has jumped out of the
+    /// primitive, which must answer it at once.
+    ///
     /// A value of the context outlives the call, then, but a borrow of the
     /// context cannot be held across it, since the call takes the context
     /// (#709). Read from it after the call:

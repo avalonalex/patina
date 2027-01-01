@@ -15,12 +15,14 @@
 use super::CpsEvaluator;
 use super::types::{
     ContEnv, ContValue, HandlerChain, PromptFrame, SharedCont, StepResult, TrampolineGuard,
+    TrampolineKind,
 };
 use crate::eval::error::EvalError;
 use patina_core::error::ErrorKind;
 use patina_core::{DynamicWindRecord, TaggedValue};
 use patina_runtime::abandoned_form::AbandonedForm;
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 impl<'a> CpsEvaluator<'a> {
@@ -152,6 +154,29 @@ impl<'a> CpsEvaluator<'a> {
         if form.stopped() || winds.is_empty() {
             return Err(reported(abandoned.take().expect("just recorded")));
         }
+        self.leave_every_extent(winds)
+    }
+
+    /// Leave the extents a panic was in, before the outermost run lets it go on to
+    /// the host (#1459): by the same jump, on a run of its own, whose errors have
+    /// nobody to be reported to, as the panic is what the host gets. A second panic
+    /// stops it, with the extents that are left.
+    pub(super) fn leave_after_a_panic(&self) {
+        // A primitive that panicked at its callback's error left this.
+        super::types::take_unhandled_in_callback();
+        let winds = self.evaluator.abandoned_winds.take();
+        if !self.evaluator.panic_noted.take() || winds.is_empty() {
+            return;
+        }
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let trampoline = TrampolineGuard::enter(TrampolineKind::Form, self.evaluator)?;
+            let step = self.leave_every_extent(winds)?;
+            self.run_steps(step, None, trampoline)
+        }));
+    }
+
+    /// The step that leaves the extents `winds`, innermost first, and ends the run.
+    fn leave_every_extent(&self, winds: Vec<DynamicWindRecord>) -> Result<StepResult, EvalError> {
         self.evaluator.form_abandoned.set(true);
         let end = self.capture(
             &ContValue::Halt,

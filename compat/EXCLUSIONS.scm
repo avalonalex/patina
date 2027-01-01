@@ -55,14 +55,13 @@
    (note "chibi/xlib.sld:45 (include-shared \"xlib\") — bindings to Xlib"))
   ((slug "independentresearch-xattr") (reason ffi) (expect out-of-scope)
    (note "independentresearch/xattr.sld:9 (include-shared \"xattr\") — POSIX extended attributes"))
-  ;; Retired its own prediction: the note below used to end "the FFI need is
-  ;; real but shadowed", because the package reported (srfi 160 base) missing
-  ;; before it could reach its own include-shared. #383 bundled SRFI 160, the
-  ;; shadow lifted, and it now proves the FFI need directly — so the expected
-  ;; status moves from missing-library to out-of-scope, which is what the
-  ;; drift check asked for.
-  ((slug "chibi-xgboost") (reason ffi) (expect out-of-scope)
-   (note "chibi/xgboost.sld:5 (include-shared \"xgboost/xgboost\") — bindings to libxgboost, reported directly since #383 bundled the (srfi 160 base) that used to shadow it"))
+  ;; Its expected status has moved twice with what stops it first. Until #383
+  ;; bundled SRFI 160 it was missing (srfi 160 base), and then it got as far as
+  ;; its own include-shared. Since the reader refuses `#f32` as a boolean with
+  ;; more behind it, rather than reading `#f` and `32`, its test program is not
+  ;; read at all. What the package is has not changed (#1601).
+  ((slug "chibi-xgboost") (reason ffi) (expect parse-error)
+   (note "chibi/xgboost.sld:5 (include-shared \"xgboost/xgboost\") — bindings to libxgboost; the parse error before it is the uniform vector literal #f32(…) at chibi/xgboost-test.sld:14, which SRFI 160 leaves to the implementation and Patina does not read"))
   ((slug "chibi-net-dns") (reason ffi) (expect out-of-scope)
    (note "needs (chibi net), which is C-backed upstream"))
   ((slug "chibi-net-smtp") (reason ffi) (expect out-of-scope)
@@ -177,6 +176,15 @@
   ;; three header lines with an R7RS import - the README's third admitted
   ;; shape, and the one that stretches furthest - and adds three imports the
   ;; *library* used and never declared.
+
+  ;; One of its 52 tests joins two arrays along axis 0 whose other axes begin at
+  ;; different numbers, 2 and 0. SRFI 231 asks for domains that differ at most in
+  ;; the joined axis, so this is an error there. chibi's array-append moves every
+  ;; axis to 0, which is what the test expects. Patina's is chibi's, corrected in
+  ;; #1544 to keep the bounds of the other axes, so its answer begins at 2. The
+  ;; other 51 tests pass.
+  ((slug "chibi-math-linalg") (reason upstream-test-defect) (expect wrong-result)
+   (note "chibi/math/linalg-test.sld:25 joins arrays over [2, 4) × [2, 4) and [0, 2) × [0, 2) along axis 0, which is an error in SRFI 231, whose array-append takes domains that differ at most in the joined axis; the test expects chibi's answer, with both axes moved to 0"))
   ((slug "chibi-voting") (reason upstream-test-defect) (expect wrong-result)
    (note "instant-runoff-rank's expectation depends on hash-table iteration order, which no standard specifies; chibi, Gauche and Patina each produce a different ranking and Gauche fails the suite as we do"))
   ((slug "srfi-197") (reason upstream-test-defect) (expect runtime-error)

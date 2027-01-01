@@ -386,7 +386,8 @@ fn a_helper_calls_a_primitive_once() {
 }
 
 /// A panic of a primitive's comes out of the evaluation as the interpreter's
-/// does, and not through compiled code, which could not let it by.
+/// does, and not through compiled code, which could not let it by. The next
+/// evaluation finds nothing of it (#1459).
 #[test]
 fn a_panic_in_a_helper_is_the_evaluations() {
     fn panics<'gc>(_: &mut Cx<'gc>, args: &[Value<'gc>]) -> Result<Value<'gc>, EvalError> {
@@ -412,6 +413,7 @@ fn a_panic_in_a_helper_is_the_evaluations() {
         let panic = result.expect_err("no answer");
         let message = panic.downcast_ref::<String>().expect("a message");
         assert_eq!(message, "a host's own, of Some(1)");
+        assert_eq!(evaluate(&interpreter, "(list (f - 2))"), "((1 . -2))");
     }
 }
 

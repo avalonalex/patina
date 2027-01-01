@@ -124,9 +124,9 @@
 use super::execution_state::{ReturnFrame, push_abort_stub};
 use super::vm_state::gc_roots::switches;
 use super::vm_state::{
-    Boundary, CaptureFrames, EvalCallee, LoopDriver, VmState, eval_closure, lend_for_load,
-    load_global_cold, loaded_library, poll_in_window, route_error, run_loop_until, vm_eval_expr,
-    vm_load_library,
+    Boundary, CaptureFrames, EvalCallee, LoopDriver, PrimitiveCall, VmState, eval_closure,
+    lend_for_load, load_global_cold, loaded_library, poll_in_window, route_error, run_loop_until,
+    vm_eval_expr, vm_load_library,
 };
 use crate::compiler::liveness::destination;
 use crate::error::VmError;
@@ -145,6 +145,7 @@ use patina_core::walk::{MAX_REENTRY_DEPTH, ensure_sufficient_stack};
 use patina_core::{AssertNoGc, AtCall, CollectKind, GC_CHECK, LinkIdx, LinkTable, Room};
 use patina_primitives::{TaggedBuiltinStep, TaggedCallArgs, TaggedStep};
 use patina_runtime::HasDiagnostic;
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -2333,10 +2334,10 @@ fn start_resumable(
     dst: u16,
 ) -> Result<(), VmError> {
     let registry = Rc::clone(state.primitive_registry());
-    let ctx = VmApplyContext {
-        state: state as *mut VmState,
-    };
-    match vm_step(state, registry.start(index, args, &ctx))? {
+    let ctx = VmApplyContext::new(state);
+    let step = registry.start(index, args, &ctx);
+    ctx.over(state, step.is_ok());
+    match vm_step(state, step)? {
         VmStep::Done(value) => state.execution.return_into(ReturnFrame::Top, dst, value),
         VmStep::Suspend(suspension) => push_resume_frame(state, index, suspension, dst)?,
     }
@@ -2361,12 +2362,12 @@ fn tail_start_resumable(
     exit_depth: Depth,
 ) -> Result<Option<TaggedValue>, VmError> {
     let registry = Rc::clone(state.primitive_registry());
-    let ctx = VmApplyContext {
-        state: state as *mut VmState,
-    };
+    let ctx = VmApplyContext::new(state);
     // Taken, `Step::Eval`'s expansion included, before the frame is popped:
     // the expander can load a library, which runs code of its own.
-    let step = vm_step(state, registry.start(index, args, &ctx))?;
+    let step = registry.start(index, args, &ctx);
+    ctx.over(state, step.is_ok());
+    let step = vm_step(state, step)?;
     let frame = state.execution.pop_frame();
     let return_reg = frame.return_reg;
 
@@ -2468,9 +2469,7 @@ pub(super) fn resume_primitive(state: &mut VmState, base: usize) -> Result<(), V
         None => state.reg_at(base, resume_step::RESULT),
     };
     let registry = Rc::clone(state.primitive_registry());
-    let ctx = VmApplyContext {
-        state: state as *mut VmState,
-    };
+    let ctx = VmApplyContext::new(state);
     // The stub awaits the primitive's answer, which may come after nested
     // loops ran above it (#904).
     state.execution.mark_awaiting();
@@ -2478,6 +2477,7 @@ pub(super) fn resume_primitive(state: &mut VmState, base: usize) -> Result<(), V
         Some(outcome) => registry.resume_loaded(index, kept, outcome, &ctx),
         None => registry.resume(index, kept, result, &ctx),
     };
+    ctx.over(state, step.is_ok());
     take_step(state, base, step)?;
     Ok(())
 }
@@ -2656,9 +2656,7 @@ pub(super) fn load_at_call(state: &mut VmState, base: usize) -> Result<(), VmErr
             })? as usize;
         let kept = kept_in(resume_step::STATE);
         let registry = Rc::clone(state.primitive_registry());
-        let ctx = VmApplyContext {
-            state: state as *mut VmState,
-        };
+        let ctx = VmApplyContext::new(state);
         let step = registry
             .resume_loaded(index, kept, Err(error), &ctx)
             .map_err(eval_to_vm_error)?;
@@ -2889,6 +2887,42 @@ pub(super) fn resume_force(state: &mut VmState, base: usize) -> Result<(), VmErr
 /// across threads.
 struct VmApplyContext {
     state: *mut VmState,
+    /// The machine at the primitive's first call back, if it has made one.
+    called_back: OnceCell<PrimitiveCall>,
+}
+
+impl VmApplyContext {
+    fn new(state: &mut VmState) -> Self {
+        VmApplyContext {
+            state,
+            called_back: OnceCell::new(),
+        }
+    }
+
+    /// The machine, for a call back into it. The primitive may have gone on from an
+    /// earlier one that did not return, of which this one finds nothing.
+    #[expect(clippy::mut_from_ref, reason = "what the struct's comment says")]
+    fn calling_back(&self) -> &mut VmState {
+        // SAFETY: we have exclusive access (see struct doc comment).
+        let state = unsafe { &mut *self.state };
+        let call = self.called_back.get_or_init(|| PrimitiveCall::of(state));
+        call.settle(state, true);
+        state
+    }
+
+    /// The primitive has answered, a value or a step if it `answered` and an error
+    /// if not. It may have gone on from a callback that did not return, and what
+    /// that left on the machine goes here ([`PrimitiveCall`]).
+    ///
+    /// Said where a resumable primitive is started or resumed, which is what a host's
+    /// own that calls back is. The built-in higher-order ones answer a callback's
+    /// error with the error, and never catch a panic.
+    #[inline(always)]
+    fn over(self, state: &mut VmState, answered: bool) {
+        if let Some(call) = self.called_back.get() {
+            call.settle(state, answered);
+        }
+    }
 }
 
 /// How a re-entry into the VM ended, when it did not end normally.
@@ -3036,8 +3070,7 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         proc: TaggedValue,
         args: Vec<TaggedValue>,
     ) -> Result<TaggedValue, patina_primitives::EvalError> {
-        // SAFETY: we have exclusive access (see struct doc comment).
-        let state = unsafe { &mut *self.state };
+        let state = self.calling_back();
         let outside = state.execution.depth();
         across_reentry(state, outside, |s| run_apply_proc(s, proc, &args))
             .map_err(Reentry::into_eval_error)
@@ -3048,8 +3081,7 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         expr: TaggedValue,
         env: &Rc<patina_core::environment::Environment>,
     ) -> Result<TaggedValue, patina_primitives::EvalError> {
-        // SAFETY: we have exclusive access (see struct doc comment).
-        let state = unsafe { &mut *self.state };
+        let state = self.calling_back();
         above_callback_frame(state, |s| vm_eval_expr(s, expr, env)).map_err(|e| {
             match e {
                 VmError::ContinuationEscape => Reentry::Escaped,
@@ -3073,8 +3105,7 @@ impl patina_primitives::ApplyContext for VmApplyContext {
         _cx: &mut patina_core::Cx<'_>,
         name: &[String],
     ) -> Result<Rc<patina_core::library::Library>, patina_primitives::EvalError> {
-        // SAFETY: we have exclusive access (see struct doc comment).
-        let state = unsafe { &mut *self.state };
+        let state = self.calling_back();
         // A library is not a `TaggedValue`; an escape out of a load resumes
         // with whatever the continuation carried, not with the library.
         let depth_before = state.execution.depth();
@@ -4768,14 +4799,14 @@ pub(super) fn exec_call_primitive_direct(
         };
     }
     let registry = Rc::clone(state.primitive_registry());
-    let ctx = VmApplyContext {
-        state: state as *mut VmState,
-    };
+    let ctx = VmApplyContext::new(state);
     // The calling frame awaits the primitive's value, which may come after
     // a callback's frames ran above it (#904).
     state.execution.await_destination(base, dst);
     state.execution.mark_awaiting();
-    let step = vm_step(state, registry.start(index, arg_vals, &ctx))?;
+    let step = registry.start(index, arg_vals, &ctx);
+    ctx.over(state, step.is_ok());
+    let step = vm_step(state, step)?;
     // No frame check here: a continuation escaping out of a re-entrant
     // primitive is signalled at the boundary (`across_reentry`) and unwinds
     // through the `?` above, so by this point the frames are the ones this
@@ -4837,9 +4868,7 @@ pub(super) fn cx_call_failed(
             other => unreachable!("a primitive is called by {other:?}"),
         }
     };
-    let ctx = VmApplyContext {
-        state: state as *mut VmState,
-    };
+    let ctx = VmApplyContext::new(state);
     // The calling frame awaits the value, as below (#904).
     state.execution.await_destination(base, dst);
     state.execution.mark_awaiting();
@@ -4870,9 +4899,7 @@ fn call_primitive_proc(
         registry_index,
         ..
     } = proc;
-    let ctx = VmApplyContext {
-        state: state as *mut VmState,
-    };
+    let ctx = VmApplyContext::new(state);
     state
         .primitive_registry()
         .apply_cached(qualified_name, registry_index, args, &ctx)

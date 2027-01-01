@@ -941,6 +941,24 @@ impl ExecutionState {
         self.mark_awaiting();
     }
 
+    /// Drop the frames above `depth` with the handlers, prompts and extents opened
+    /// above it, running no wind: a callback's, where the primitive that made it
+    /// has gone on from its failure (`PrimitiveCall`, #1607).
+    pub(super) fn restore_heights(
+        &mut self,
+        depth: Depth,
+        handlers: HandlerChain,
+        prompts: usize,
+        winds: usize,
+    ) {
+        debug_assert!(depth <= self.depth());
+        self.stack.truncate(depth.bytes());
+        self.handlers = handlers;
+        self.prompt_stack.truncate(prompts);
+        self.dynamic_winds.truncate(winds);
+        self.mark_awaiting();
+    }
+
     pub(super) fn push_abort_stub(
         &mut self,
         code: CodeRef,

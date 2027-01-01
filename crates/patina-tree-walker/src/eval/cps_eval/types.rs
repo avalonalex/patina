@@ -204,6 +204,12 @@ pub(super) fn take_unhandled_in_callback() -> bool {
     UNHANDLED_IN_CALLBACK.with(|flag| flag.replace(false))
 }
 
+/// Whether the mark stands: the primitive now running has had such an error of its
+/// callback's, and has answered nothing since.
+pub(super) fn unhandled_in_callback() -> bool {
+    UNHANDLED_IN_CALLBACK.with(std::cell::Cell::get)
+}
+
 // ==================== Continuation values ====================
 //
 // Defined in patina-core because `CpsContinuation` stores a `ContEnv`; see the

@@ -1229,6 +1229,7 @@ impl<'a> CpsEvaluator<'a> {
                               so)"
                 )]
                 let evaluated = self.eval_step(expr, &env, &context);
+                drop(context);
                 let declined = self.declined_in_callback(evaluated.is_err());
                 match evaluated {
                     // On this trampoline, under a continuation environment
