@@ -2365,7 +2365,7 @@ impl Environment {
             Some(slot) => {
                 let record = Record::from_word(self.bindings.borrow().read_slot(slot));
                 let cell = record.cell(heap);
-                self.tell_of_keyword(heap, record, value);
+                self.tell_of_rebinding(heap, record, value);
                 if cell.owned_by(heap, self.env_id) {
                     cell.bind(heap, value, Site::EnvDefine);
                 } else {
@@ -2420,17 +2420,18 @@ impl Environment {
         }
     }
 
-    /// Before `record`, this namespace's for a name, is given `value`: where
-    /// that makes a keyword of a name that compiled code may take to hold its
-    /// primitive, the machine has to tell that code (#1624,
-    /// [`Heap::take_hidden_primitives`]). It tells it of any other definition
-    /// itself, and this one the expander makes.
-    fn tell_of_keyword(&self, heap: &Heap, record: Record, value: TaggedValue) {
-        if heap.is_keyword(value) {
-            let old = record.value(heap);
-            if heap.is_primitive(old) && record.may_be_relied_on(heap, self.env_id) {
-                heap.note_hidden_primitive(old);
-            }
+    /// Before `record`, this namespace's for a name, is bound to `value`, by a
+    /// definition, an import or a macro's: where compiled code may take the
+    /// name to hold the primitive that it holds now, the machine has to tell
+    /// that code ([`Heap::take_hidden_primitives`]). Noted here, since the
+    /// expander makes such a binding too, and not the machine alone (#1624,
+    /// #1642). One to what the name holds already takes nothing.
+    fn tell_of_rebinding(&self, heap: &Heap, record: Record, value: TaggedValue) {
+        if let Some(old) = record.relied_on_value(heap, self.env_id)
+            && old != value
+            && heap.is_primitive(old)
+        {
+            heap.note_hidden_primitive(old);
         }
     }
 
@@ -2889,6 +2890,7 @@ impl Environment {
                 if old == cell {
                     return;
                 }
+                self.tell_of_rebinding(heap, record, cell.value(heap));
                 if old.owned_by(heap, self.env_id) {
                     self.count_cell_let_go();
                 }

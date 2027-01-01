@@ -282,14 +282,15 @@ impl Record {
         heap.set_record_flags(self.0, TaggedValue::fixnum(RELIED_ON));
     }
 
-    /// Whether a definition or an import that gives this record of the
-    /// namespace `env_id` another value may take the one it has from code
+    /// What this record of the namespace `env_id` is bound to, if a definition
+    /// or an import that binds it to something else may take that from code
     /// compiled before: where code relies on the record, or where the record
     /// is over a cell of the namespace's own, which a definition stores into
     /// and an importer's record may name too.
-    pub(crate) fn may_be_relied_on(self, heap: &Heap, env_id: u64) -> bool {
-        heap.record_flags(self.0) == TaggedValue::fixnum(RELIED_ON)
-            || self.cell(heap).owned_by(heap, env_id)
+    pub(crate) fn relied_on_value(self, heap: &Heap, env_id: u64) -> Option<TaggedValue> {
+        let relied_on = heap.record_flags(self.0) == TaggedValue::fixnum(RELIED_ON)
+            || self.cell(heap).owned_by(heap, env_id);
+        relied_on.then(|| self.value(heap))
     }
 
     /// The record a namespace's slot or scoped entry holds as `word`.

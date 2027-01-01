@@ -256,7 +256,7 @@ pub enum Instruction {
     /// re-pointed without a write, or to a relinked operand
     /// (`resolve_primitive_calls`); and a top-level `define-syntax` over the
     /// name, which the expander makes, is reported before the program runs
-    /// again (`VmState::tell_of_keywords`), and the call then reads the
+    /// again (`VmState::mark_hidden_primitives`), and the call then reads the
     /// operator and raises (#1624).
     JumpUnlessShadowed { form: ControlForm, target: usize },
 

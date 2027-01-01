@@ -157,6 +157,31 @@ fn a_definition_after_a_keyword_reaches_a_control_form() {
     );
 }
 
+/// An import behind a definition in one form, which the expander makes by way
+/// of a staging environment (#1642): of a procedure, for a list operation and a
+/// form of control, from a form of the program's, an `eval` and a macro.
+#[test]
+fn an_import_behind_a_definition_deoptimizes() {
+    let library = "(define-library (mine) (export car call-with-values) \
+                     (import (except (scheme base) car call-with-values)) \
+                     (begin (define (car p) 'mine) (define (call-with-values p c) 'own))) \
+                   (define (f) (car '(1 2))) \
+                   (define (g) (call-with-values (lambda () 1) list)) \
+                   (define before (list (f) (g)))";
+    let form = "(begin (define z 1) (import (only (mine) car call-with-values)))";
+    for import in [
+        form.to_string(),
+        format!("(import (scheme eval) (scheme repl)) (eval '{form} (interaction-environment))"),
+        format!("(define-syntax bring (syntax-rules () ((_) {form}))) (bring)"),
+    ] {
+        assert_eq!(
+            eval(&format!("{library} {import} (list before (f) (g))")),
+            "((1 (1)) mine own)",
+            "{import}"
+        );
+    }
+}
+
 /// A library's code keeps the built-in a program defines a name of its own
 /// over, however often either has run.
 #[test]
@@ -228,8 +253,9 @@ fn control_forms_set_after_use_deoptimize() {
 /// A host's definition deoptimizes as a program's does (#673). Through
 /// `Interpreter::define`, over `Backend::define_in` (#839), code compiled while the name was a
 /// primitive's calls the new value, as on the tree-walker, which looks the
-/// name up at each call. `Environment::define` and `set` write the binding
-/// and nothing else, and left that code calling the primitive on the VM.
+/// name up at each call. `Environment::set` writes the binding and nothing
+/// else, and leaves that code calling the primitive on the VM, and so did
+/// `Environment::define` until #1642, of which the VM learns with the next form.
 fn host_definitions<B: Backend>(interp: Interpreter<B>) -> Vec<String> {
     interp
         .eval_program(
@@ -248,6 +274,18 @@ fn host_definitions<B: Backend>(interp: Interpreter<B>) -> Vec<String> {
         .into_iter()
         .map(|form| interp.display_tagged(interp.eval_str(form).unwrap()))
         .collect()
+}
+
+/// The raw definition of an environment, beneath the interpreter's methods.
+#[test]
+fn an_environments_own_definition_is_seen_by_the_next_form() {
+    let interp = common::vm_interpreter();
+    (interp.eval_program("(define (f) (car '(1 2)))")).unwrap();
+    let heap = interp.backend().heap();
+    common::global_env(&interp).define(heap, "car", patina_core::TaggedValue::fixnum(5));
+    let form = "(guard (e (#t 'no-procedure)) (f))";
+    let answer = interp.eval_str(form).unwrap();
+    assert_eq!(interp.display_tagged(answer), "no-procedure");
 }
 
 #[test]

@@ -579,10 +579,10 @@ pub struct Heap {
     /// name ([`Heap::shared_primitive`]).
     shared_primitives: HeapTable<rustc_hash::FxHashMap<Rc<str>, TaggedValue>>,
 
-    /// The primitives that a name held until a macro took it, and that code
-    /// compiled before may still take it to hold, each once (#1624). The VM
-    /// takes them to tell that code. The tree-walker, which has none, leaves them
-    /// here. They are immortal, so nothing traces them.
+    /// The primitives that a name held until it was bound to something else,
+    /// and that code compiled before may still take it to hold, each once
+    /// (#1624). The VM takes them to tell that code. The tree-walker, which has
+    /// none, leaves them here. They are immortal, so nothing traces them.
     hidden_primitives: HeapTable<Vec<TaggedValue>>,
 
     /// Bytes allocated, reclaimed and found live (`heap/account.rs`, #606):

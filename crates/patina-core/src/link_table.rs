@@ -21,10 +21,10 @@
 //! its names alone.
 //!
 //! A linked table is read through [`LinkTable::get`], two loads and a test
-//! for `UNBOUND`, which answers every own and imported binding; a
-//! placeholder, a read-through record and the by-name record answer
-//! `UNBOUND` there and are read by [`LinkTable::read_cold`], which reads a
-//! read-through record's parent and otherwise the name, as
+//! for `UNBOUND`, which answers every own and imported variable; a
+//! placeholder, a read-through record, the by-name record and a keyword's
+//! (#1624) answer `UNBOUND` there and are read by [`LinkTable::read_cold`],
+//! which reads a read-through record's parent and otherwise the name, as
 //! `Environment::get` does. A store resolves its cell the same way
 //! ([`LinkTable::assignee`]), and a definition goes by name in the table's
 //! namespace. So the VM's reads and writes of a global key on the binding a
@@ -315,9 +315,10 @@ impl LinkTable {
     /// `link[k] → record → cell → value`, two loads and a test, with `heap`
     /// borrowed (#836). `None` where that cell holds `UNBOUND`: a
     /// placeholder, a host namespace's read-through record, whose own cell
-    /// names no binding, and the by-name record, each of which
-    /// [`LinkTable::read_cold`] reads. Every binding of the namespace's own
-    /// and every import answers here. `UNBOUND` is never a program's value,
+    /// names no binding, the by-name record, and the record of a name that is a
+    /// keyword (#1624), each of which [`LinkTable::read_cold`] reads. Every
+    /// variable of the namespace's own and every import of one answers here.
+    /// `UNBOUND` is never a program's value,
     /// so the test cannot take a binding for a miss.
     ///
     /// The table must be linked: an unlinked entry is no record.

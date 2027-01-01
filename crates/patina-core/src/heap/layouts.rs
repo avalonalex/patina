@@ -433,9 +433,9 @@ patina_gc::declare_layouts! {
 // reads back, and nothing writes one after its allocation. A symbol's hash
 // and its name's bytes are no reference, and a long one's `name` is its
 // payload's id; `Heap::make_symbol` writes them, and nothing one after. A
-// global cell's `name` and `owner` and a record's `flags` are fixnums, and
-// their other fields `value`, a record's `parent` fixnum 0 where it has
-// none. A cell's one field, a promise's and a box's `value` are `value`, and
+// global cell's `owner` and a record's `flags` are fixnums, and their other
+// fields `value`, a global cell's `keyword` `#f` and a record's `parent`
+// fixnum 0 where it has none. A cell's one field, a promise's and a box's `value` are `value`, and
 // a box's `done` a fixnum, whose stores `heap/block_boxes.rs` alone makes; a
 // prompt tag's `id` is a fixnum and its `name` a `value`, a placeholder's
 // label is no reference and a marker's `form` a fixnum, and their

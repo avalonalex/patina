@@ -549,7 +549,7 @@ fn compiled_code_sees_a_keyword() {
     let define = |state: &mut VmState, name: &str| {
         let env = Rc::clone(state.global_env());
         env.define(&state.heap, name, keyword);
-        state.tell_of_keywords();
+        state.mark_hidden_primitives();
     };
     let args = [fixnum(0); REGS as usize];
     let link = NAMES.iter().position(|&n| n == "a-global").unwrap() as LinkIdx;

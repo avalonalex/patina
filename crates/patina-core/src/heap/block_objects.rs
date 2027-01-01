@@ -566,8 +566,8 @@ impl Heap {
         shared
     }
 
-    /// A macro has taken a name from `primitive`, which compiled code may take
-    /// it to hold still.
+    /// A name that compiled code may take to hold `primitive` still is bound to
+    /// something else.
     pub(crate) fn note_hidden_primitive(&self, primitive: TaggedValue) {
         self.hidden_primitives.with_mut(|hidden| {
             if !hidden.contains(&primitive) {
@@ -576,9 +576,9 @@ impl Heap {
         });
     }
 
-    /// The primitives that macros have taken names from since this was last
-    /// asked, for the VM to tell the code that stands on them (#1624): none,
-    /// nearly always.
+    /// The primitives that definitions, imports and macros have taken names
+    /// from since this was last asked, for the VM to tell the code that stands
+    /// on them (#1624): none, nearly always.
     pub fn take_hidden_primitives(&self) -> Vec<TaggedValue> {
         self.hidden_primitives.with_mut(std::mem::take)
     }

@@ -232,13 +232,15 @@ refuses a link in any other namespace than the one the unit was compiled in.
 
 `LoadGlobal` follows `link[k] → record → cell → value` under one shared
 borrow of the heap, with one compare against `UNBOUND` (`LinkTable::get`):
-every own and imported binding answers there. A placeholder, a read-through
-record and the by-name record hold `UNBOUND` in their own cell and take the
+every own and imported variable answers there. A placeholder, a read-through
+record, the by-name record and that of a name which has become a keyword hold
+`UNBOUND` in their own cell and take the
 cold read (`LinkTable::read_cold`), which answers a read-through record's
 parent unless the host namespace now reaches the name by a visible scoped
 definition, and otherwise reads the name in the table's
 namespace, as `Environment::get` does; nothing binding it is the
-unbound-variable error, and a miss is not remembered. `StoreGlobal` resolves
+unbound-variable error, a keyword is an error that names it (#1624), and
+neither is remembered. `StoreGlobal` resolves
 the cell the same way (`LinkTable::assignee`: the record's own cell when it
 holds a binding, or a read-through record's parent's), marks the primitive
 the store replaces (§4.5) and then stores (#852's order); anything else, a
@@ -408,15 +410,17 @@ definition through `Backend::define_in`, or the deprecated `define` (#673,
 code compiled before may stand on, and
 every fast path tests its bit (one load+mask) before firing. A definition
 marks by the environment's own binding, the only one a fast path compiled
-there stands on (`define_global`). A definition over an import, or an import,
+there stands on (`define_global`), and the namespace notes on the heap which
+primitive that is. A definition over an import, or an import,
 leaves the exporter's cell as it is and gives only this namespace's record
 another, so it marks where code compiled in the namespace relies on the record,
 which the compiler notes in it when it gives a call a fast path (`rely_on`,
 #1482). So a program that defines a `car` of its own before it uses the name
-marks nothing, and its libraries' `car` stays fast. A `define-syntax` over the
-name is made by the expander, which notes the primitive on the heap, and the
-machine marks it before the program runs again (`VmState::tell_of_keywords`).
-The calls compiled before then read the name, and are errors while it is a
+marks nothing, and its libraries' `car` stays fast. The expander binds names
+too, by a `define-syntax` and by an import that stands behind a definition in
+one form (#1642). The namespace notes those in the same way, and the machine
+marks them before the program runs again (`VmState::mark_hidden_primitives`).
+A call compiled before then reads the name, and is an error while that is a
 keyword (#1624).
 What is written into a cell
 marks always, since other namespaces' records may name the cell. A set bit routes

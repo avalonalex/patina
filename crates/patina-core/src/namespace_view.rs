@@ -143,13 +143,13 @@ impl<'e> NamespaceView<'e> {
     }
 
     /// What `name` holds here, if a definition or an import of it may take
-    /// that from code compiled before, which would have to be told (#1482).
-    /// `None` where no such code can stand on the name: it has no binding of
-    /// this namespace's own, or it has an import that no code compiled here
-    /// relies on.
+    /// that from code compiled before, which would have to be told (#1482,
+    /// [`Heap::take_hidden_primitives`]). `None` where no such code can stand
+    /// on the name: it has no binding of this namespace's own, or it has an
+    /// import that no code compiled here relies on. For tests.
+    #[doc(hidden)]
     pub fn relied_on_value(self, heap: &Heap, name: &str) -> Option<TaggedValue> {
-        let record = self.env.local_record(name)?;
-        (record.may_be_relied_on(heap, self.env.env_id())).then(|| record.value(heap))
+        (self.env.local_record(name)?).relied_on_value(heap, self.env.env_id())
     }
 
     /// [`slot_value`](Self::slot_value) with the heap already borrowed
@@ -530,10 +530,12 @@ mod tests {
         assert_recounted(&heap, &namespace);
     }
 
-    /// The primitives the machine has to be told of (#1624): what a keyword
-    /// takes a name from, where compiled code may stand on it, once each.
+    /// The primitives the machine has to be told of (#1624): what a macro, a
+    /// definition or an import takes a name from, where compiled code may stand
+    /// on it, once each. An import is told of where its binding arrives by way
+    /// of a staging frame too (#1642).
     #[test]
-    fn a_keyword_over_a_primitive_is_told() {
+    fn a_name_taken_from_a_primitive_is_told() {
         let heap = new_shared_heap();
         let (library, namespace) = library_and_namespace(&heap);
         let view = NamespaceView::of(&namespace);
@@ -547,10 +549,13 @@ mod tests {
         assert_eq!(told(), [], "no primitive was there");
         for name in ["own", "fresh"] {
             view.define(&heap, name, first);
-            view.define(&heap, name, second);
             view.define(&heap, name, first);
         }
-        assert_eq!(told(), [], "a definition is the machine's own");
+        assert_eq!(told(), [], "the same one again");
+        view.define(&heap, "own", second);
+        assert_eq!(told(), [first]);
+        view.define(&heap, "own", first);
+        assert_eq!(told(), [second]);
         for name in ["own", "fresh", "fresh"] {
             view.define(&heap, name, keyword);
         }
@@ -572,6 +577,15 @@ mod tests {
             Some(first),
             "the library's own"
         );
+
+        let staging = Rc::new(Environment::child_frame(Rc::clone(&namespace)));
+        staging.import_cell(&heap, "own", count);
+        for (held, expected) in [(second, vec![second]), (first, vec![]), (n(1), vec![])] {
+            view.define(&heap, "own", held);
+            told();
+            view.copy_binding(&heap, "own", &staging, "own");
+            assert_eq!(told(), expected, "{held:?}");
+        }
     }
 
     #[test]

@@ -127,7 +127,7 @@ TARGETS=(
     "owned_handles 101 118852 14 9"
     "raise_site_matrix 3 168060 117312 7"
     "rooted_loading 3 2031 22 9"
-    "vm_callprimitive 13 31838 3 29"
+    "vm_callprimitive 13 31838 3 31"
     "scheme_suite:rest 32749 45488 3684 13"
     "scheme_suite:typed 32749 78977 10361 13"
 )

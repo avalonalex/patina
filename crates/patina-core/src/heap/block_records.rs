@@ -76,8 +76,7 @@ fn not_the_kind(word: TaggedValue, kind: &str, header: u64) -> ! {
 impl Heap {
     /// Whether `value` is what a keyword is bound to: a macro, or the marker of
     /// a form of the language. A program never has one as a value (#1624). One
-    /// load, and for an object with a header alone: the tree-walker asks it of
-    /// each variable it reads.
+    /// load, and for an object with a header alone.
     #[inline]
     pub fn is_keyword(&self, value: TaggedValue) -> bool {
         self.headered(value)

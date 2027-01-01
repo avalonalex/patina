@@ -322,6 +322,36 @@ fn a_keyword_of_a_form_that_failed_is_one() {
     );
 }
 
+/// A macro that an import brings, before a definition in the same form and
+/// behind one, where the expander makes the import by another way (#1642).
+#[test]
+fn a_name_that_an_import_makes_a_keyword_has_no_value() {
+    for form in [
+        "(begin (import (only (macros) car k)) (define z 1))",
+        "(begin (define z 1) (import (only (macros) car k)))",
+    ] {
+        assert_tries(
+            &format!(
+                "(define-library (macros)
+                   (export car k)
+                   (import (except (scheme base) car))
+                   (begin
+                     (define-syntax car (syntax-rules () ((_ x) 'expanded)))
+                     (define-syntax k (syntax-rules () ((_) 'expanded)))))
+                 (define k 1)
+                 (define (f) (car '(1 2)))
+                 (define (g) k)
+                 (define before (list (f) (g)))
+                 {form}
+                 (list before (try (f)) (try (g)) (car 1) (k))"
+            ),
+            &format!(
+                "((1 1) \"invalid use of syntax as a value: `car` is a macro\" {K_IS_A_MACRO} expanded expanded)"
+            ),
+        );
+    }
+}
+
 /// In a library, whose importers see the name as it is now.
 #[test]
 fn a_librarys_name_that_becomes_a_keyword_has_no_value() {
