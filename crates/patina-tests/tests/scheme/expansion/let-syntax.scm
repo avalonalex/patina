@@ -574,6 +574,21 @@
     (define if 3)
     (list (m #t) if)))
 
+;; Chez refuses it. chibi takes the last one and Gauche the first, and Patina did
+;; as chibi until #1629.
+(test-error "one form cannot bind a keyword twice" #t
+  (eval '(let-syntax ((k (syntax-rules () ((_) 1))) (k (syntax-rules () ((_) 2)))) (k))
+        (environment '(scheme base))))
+(test-error "nor can letrec-syntax" #t
+  (eval '(letrec-syntax ((k (syntax-rules () ((_) 1))) (k (syntax-rules () ((_) 2)))) (k))
+        (environment '(scheme base))))
+(define-syntax bind-two
+  (syntax-rules ()
+    ((_ k) (let-syntax ((k (syntax-rules () ((_) 1))) (j (syntax-rules () ((_) 2))))
+             (list (k) (j))))))
+(test-equal "two keywords of one spelling are two" '(1 2)
+  (bind-two j))
+
 ;; Evaluated, since chibi refuses it before the program runs.
 (test-equal "a body may define a keyword of its form again" 2
   (eval '(let-syntax ((m (syntax-rules () ((_) 1))))

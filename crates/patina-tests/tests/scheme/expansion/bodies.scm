@@ -21,18 +21,19 @@
 ;; above a definition, which R7RS does not allow and Gauche refuses, is in
 ;; `core_syntax_bindings.rs`.
 ;;
-;; ── Measured 2026-12-29 (chibi 0.12, Gauche 0.9.15, Chez 10.4.1) ────────────
+;; ── Measured 2026-12-29, and the last three 2027-01-01 (chibi 0.12, Gauche 0.9.15, Chez 10.4.1)
 ;;
-;;   patina VM / tree-walker   35 pass; 5 of the first 23 passed before #889,
+;;   patina VM / tree-walker   all pass; 5 of the first 23 passed before #889,
 ;;                             and 1 of the next 7 before #1464 (2 on the
 ;;                             tree-walker); the next 3, on the tree-walker
-;;                             alone, since #1539; the last but one since #885
-;;   chibi                     30: DIVERGENCES.tsv has the other five
-;;   Gauche                    34, and one is skipped
-;;   Chez, by hand             25 of the first 30. It refuses the programs of the other five: a
-;;                             definition in a `let-syntax` that is an operand,
-;;                             a body with no expression, `cond-expand`, and
-;;                             R7RS's record form
+;;                             alone, since #1539; the 34th since #885, and the
+;;                             36th since #1629
+;;   chibi                     32: DIVERGENCES.tsv has the other six
+;;   Gauche                    36, and two are skipped
+;;   Chez, by hand             25 of the first 30. It refuses the programs of
+;;                             the other five: a definition in a `let-syntax`
+;;                             that is an operand, a body with no expression,
+;;                             `cond-expand`, and R7RS's record form
 
 (import (scheme base) (scheme eval) (srfi 64))
 
@@ -436,5 +437,47 @@
   (list (if #t (let () (define x 1) x))
         (if #t (begin (let-syntax () (define x 2) x)))
         ((lambda () (begin (begin (define x 3))) x))))
+
+;; ── One name defined twice (#1629) ──────────────────────────────────────────
+
+(define (refused? form)
+  (call-with-current-continuation
+   (lambda (k)
+     (with-exception-handler
+      (lambda (e) (k #t))
+      (lambda () (eval form (environment '(scheme base))) #f)))))
+
+;; "It is an error to define the same identifier more than once in the same
+;; <body>" (R7RS 5.3.2). Chez, Gauche, Racket and Guile say so, and Patina did
+;; what chibi does until 2027-01-01: the last one counted. Gauche's error is one
+;; that no handler sees.
+(cond-expand (gauche (test-skip 1)) (else))
+(test-equal "a body cannot define a name twice"
+  '(#t #t #t #t #t)
+  (map refused?
+       '((let () (define x 1) (define x 2) x)
+         ((lambda () (define (x) 1) (define-syntax x (syntax-rules () ((_) 2))) (x)))
+         (let () (define-values (x y) (values 1 2)) (begin (define x 3)) x)
+         (let ()
+           (define-syntax def (syntax-rules () ((_ n) (define n 2))))
+           (define x 1)
+           (def x)
+           x)
+         (let-syntax () (define x 1) (define x 2) x))))
+
+;; Controls. Two names of one spelling are two, and so are a body's and those of
+;; the body around it. A library and a program may define a name again.
+(define-syntax def-own
+  (syntax-rules () ((_ get v) (begin (define x v) (define (get) x)))))
+(test-equal "two names of one spelling are two definitions"
+  '(1 2 3 4)
+  (let ((x 0))
+    (define x 1)
+    (def-own two 2)
+    (def-own three 3)
+    (list x (two) (three) (let () (define x 4) x))))
+(define again 1)
+(define again 2)
+(test-equal "a program may define a name again" 2 again)
 
 (test-end "bodies")

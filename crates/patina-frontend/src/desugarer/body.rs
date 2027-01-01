@@ -27,6 +27,7 @@
 //! and a procedure did not see a macro that the body defines after it (#1515).
 
 use super::*;
+use std::collections::HashSet;
 
 /// A form of a body that has been read: its head is no macro.
 struct Waiting<'a, 'gc> {
@@ -50,6 +51,8 @@ enum Kind {
 /// What reading a body has come to so far.
 struct Reading<'a, 'gc> {
     waiting: Vec<Waiting<'a, 'gc>>,
+    /// The names that it defines, each as it is bound.
+    defined: HashSet<IdentifierKey>,
     /// Whether the body has been read, and this is one of its expressions, read
     /// again.
     late: bool,
@@ -114,6 +117,7 @@ impl<'a> Desugarer<'a> {
     ) -> Result<Vec<CoreExpr>> {
         let mut reading = Reading {
             waiting: Vec::with_capacity(forms.len()),
+            defined: HashSet::new(),
             late: false,
         };
         self.read_forms(forms, &Place::default(), cx, &mut reading)?;
@@ -256,10 +260,19 @@ impl<'a> Desugarer<'a> {
                     .at_opt(use_at));
                 }
                 CoreForm::Define => {
-                    here.bind_defined_name(args, cx);
+                    if let Some(name) = here.defined_once(args, cx, reading)? {
+                        // As a variable of the body.
+                        cx.define_with_scopes_in_frame(
+                            NamespaceView::of(&here.env),
+                            name.name.to_string(),
+                            name.scopes,
+                            Value::UNSPECIFIED,
+                        );
+                    }
                     Kind::Definition
                 }
                 CoreForm::DefineSyntax => {
+                    here.defined_once(args, cx, reading)?;
                     here.desugar_define_syntax_tagged(args, cx)?;
                     Kind::Nothing
                 }
@@ -359,31 +372,30 @@ impl<'a> Desugarer<'a> {
         self.identifier_of(name, cx)
     }
 
-    /// Bind the name that `(define . args)` defines, as a variable of the body.
-    /// A definition with no name in it is refused as it is desugared.
-    fn bind_defined_name<'gc>(&self, args: Value<'gc>, cx: &mut FormCx<'_, 'gc>) {
+    /// The name that `(define . args)` or `(define-syntax . args)` defines in a
+    /// body, as it is bound there. It is an error if the body has defined it
+    /// before (#1629; decision 7 of `PRD/macro/SYNTAX_CASE_DESIGN.md`). R7RS
+    /// 5.3.2 calls it an error, and Chez, Gauche, Racket and Guile refuse it.
+    /// chibi takes the last one. A definition with no name in it is refused as
+    /// it is desugared.
+    fn defined_once<'gc>(
+        &self,
+        args: Value<'gc>,
+        cx: &FormCx<'_, 'gc>,
+        reading: &mut Reading<'a, 'gc>,
+    ) -> Result<Option<IdentifierKey>> {
         let Some((name, as_written)) = self.defined_name(args, cx) else {
-            return;
+            return Ok(None);
         };
-        let current_scopes = match &self.splicing {
-            Some(context) => &context.scopes,
-            None => &self.current_scopes,
-        };
-        // A name that the program wrote stands in the scopes of the body. One
-        // that a macro wrote has its own: those of the template and, newest, of
-        // the expansion, which every reference beside it has too. If the whole
-        // body came out of that expansion, the newest is the body's.
-        let scopes = self.spliced_definition_scopes(as_written);
-        let scopes = if scopes.is_empty() {
-            current_scopes.clone()
-        } else {
-            scopes
-        };
-        cx.define_with_scopes_in_frame(
-            NamespaceView::of(&self.env),
-            name.to_string(),
-            scopes,
-            Value::UNSPECIFIED,
-        );
+        let scopes = self.definition_scopes(as_written.clone());
+        let key = IdentifierKey::new(name, scopes);
+        if reading.defined.insert(key.clone()) {
+            return Ok(Some(key));
+        }
+        let written = self.written_spelling(&key.name, &as_written);
+        Err(DesugarError::InvalidSyntax(format!(
+            "a body cannot define `{}` twice",
+            written.as_ref().unwrap_or(&key.name)
+        )))
     }
 }

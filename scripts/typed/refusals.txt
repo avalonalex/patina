@@ -400,7 +400,7 @@ known.scm: a continuation can come back to a form that has defined
 known.scm: a continuation can come back to the form that has defined th
     gallery a-form-that-is-over-comes-back
 known.scm: this body defines it already, and it can do that only once
-    gallery one-body-defines-a-name-twice
+    systems
 known.scm: a typed form that has not come to its end defines
     gallery it-was-running-when-another-one-kept-a-continuation
 known.scm: a typed form that has not come to its end defines #2

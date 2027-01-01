@@ -87,6 +87,11 @@ def public(self, x, at, mine, macro=None):
     return file_definition(self, x if at.definitions == "body" else model.Syntax(x.datum, (), x.home), at, mine, macro)
 
 
+def again_and_again(self, x, at, mine, macro=None):
+    """A body may define a name twice."""
+    return file_definition(self, x, at, set() if at.definitions == "body" else mine, macro)
+
+
 def at_once(self, x, at, mine, macro=None):
     """A definition at top level takes effect when it is expanded, whether it runs or not."""
     made = file_definition(self, x, at, mine, macro)
@@ -163,6 +168,7 @@ WRONG = {
     "introduced definitions are public": ((model.Expander, "file_definition", public), ["define", "libraries"]),
     "literals are compared by name": ((model, "free_equal", lambda world, a, b: a.datum == b.datum), ["rules"]),
     "a literal bound in one place matches": ((model, "free_equal", one_side_will_do), ["literals"]),
+    "a body takes the last of two definitions": ((model.Expander, "file_definition", again_and_again), ["once"]),
     "one start for all steps": ((model.Otherwise, "one_start", True), ["kept"]),
     "the parts of a form in Chez's order": ((model.Otherwise, "other_order", True), ["kept"]),
     "a program's `begin` is taken whole": ((model.Otherwise, "whole_forms", True), ["again"]),
@@ -181,6 +187,8 @@ WRONG = {
     "numbers and () are wrapped": ((model.Syntax, "part", wraps_all), []),
 }
 SEEDS = range(1, 31)
+# The kinds that have errors on purpose, and how many programs answer at least.
+ERRORS = {"once": .5}
 
 
 def answer(text, native=True):
@@ -204,7 +212,7 @@ class RandomPrograms(unittest.TestCase):
             with self.subTest(kind):
                 answers = [compare.ask_model(generate.program(kind, seed).text())[0] for seed in SEEDS]
                 self.assertNotIn("MODES DIFFER", answers)
-                self.assertGreater(len([a for a in answers if a not in ("ERR", "TOO LONG")]), .7 * len(answers))
+                self.assertGreater(len([a for a in answers if a not in ("ERR", "TOO LONG")]), ERRORS.get(kind, .7) * len(answers))
 
     def test_a_program_that_never_ends_is_given_up(self):
         for text in ("(define (f) (f) (f)) (f)",

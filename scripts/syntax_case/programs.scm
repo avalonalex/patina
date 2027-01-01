@@ -527,8 +527,7 @@
 ;;; one name defined twice in a body
 ;; want: ERR
 ;; chibi: 2
-;; patina: 2
-; Decision 7 of the plan. Stage 1 brings it.
+; Decision 7 of the plan.
 (write (let () (define x 1) (define x 2) x))
 
 ;;; one name defined in a body once by the program and once by a macro
@@ -610,7 +609,6 @@
 
 ;;; one keyword twice in one `let-syntax`
 ;; want: ERR
-;; patina: 2
 ;; chibi: 2
 ;; gauche: 1
 (write (let-syntax ((k (syntax-rules () ((_) 1))) (k (syntax-rules () ((_) 2)))) (k)))
