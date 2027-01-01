@@ -467,7 +467,7 @@ mod tests {
     fn a_cell_keeps_its_keyword() {
         let mut heap = Heap::new();
         let mut made = Sentinels::new(&heap);
-        let literal = made.pair(&mut heap, "GlobalCell.keyword: its macro's literal");
+        let literal = made.pair(&heap, "GlobalCell.keyword: its macro's literal");
         let keyword = heap.alloc_macro(compiled_macro(None), vec![literal]);
         let cell = heap.alloc_global_cell(n(0), n(0));
         heap.bind_cell(cell, keyword, Site::EnvDefine);

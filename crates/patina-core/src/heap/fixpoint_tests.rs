@@ -627,9 +627,10 @@ fn the_heaps_own_roots_and_tables_mark_the_same() {
 }
 
 /// A binding record keeps its cell, the record it reads through and what
-/// each cell holds, and a dead one keeps nothing (5c.8, #1055): the
-/// sentinel of `trace_block_object`'s lines for the two, which fails with
-/// one deleted, as `block_records`' own is of the layout's roles.
+/// each cell holds, a value or a keyword, and a dead one keeps nothing
+/// (5c.8, #1055; #1624): the sentinel of `trace_block_object`'s lines for the
+/// two, which fails with one deleted, as `block_records`' own is of the
+/// layout's roles.
 #[test]
 fn records_and_cells_mark_the_same() {
     let (outcome, ..) = compare(|heap| {
@@ -640,8 +641,15 @@ fn records_and_cells_mark_the_same() {
         let parent = heap.alloc_binding_record(inherited_cell, None, zero);
         let record = heap.alloc_binding_record(own_cell, Some(parent), zero);
         let dead_record = heap.alloc_binding_record(dead_cell, Some(parent), zero);
+        // A cell whose name is a keyword (#1624), kept and dead.
+        let [(kept, keyword), (other, dead_keyword)] = [(), ()].map(|()| {
+            let body = super::host_payloads::tests::compiled_macro(None);
+            let keyword = heap.alloc_macro(body, vec![]);
+            let cell = heap.alloc_global_cell(keyword, zero);
+            (heap.alloc_binding_record(cell, None, zero), keyword)
+        });
         Shape {
-            roots: vec![record],
+            roots: vec![record, kept],
             made: vec![
                 record,
                 own_cell,
@@ -652,13 +660,18 @@ fn records_and_cells_mark_the_same() {
                 dead_record,
                 dead_cell,
                 dead,
+                keyword,
+                other,
+                dead_keyword,
             ],
             ..Shape::default()
         }
     });
     assert_eq!(
         outcome.marked,
-        [true, true, true, true, true, true, false, false, false],
+        [
+            true, true, true, true, true, true, false, false, false, true, false, false
+        ],
         "what the record reaches, and nothing of the dead one's"
     );
 }
