@@ -457,6 +457,11 @@ fn gc_stats<'gc>(cx: &mut Cx<'gc>, _args: &[Value<'gc>]) -> Result<Value<'gc>, E
     let bytes = |n: u64| Value::fixnum(n as i64);
     let wait = cx.wait_high_water();
     let deferral = cx.deferral_high_water();
+    // It is `0.0` from the first pause of 10 ms on, and that flonum's one box
+    // is immortal and made on first use. So it is made at the first reading,
+    // whatever the pauses were: made at a later one, it was 16 bytes more in
+    // the next collection's `live-bytes`, on a busy machine only (#1613).
+    cx.alloc_real(0.0);
     let mmu = cx.mmu(10).unwrap_or(1.0);
     let work = cx.last_work();
     let mut values = vec![
