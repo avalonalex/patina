@@ -310,11 +310,11 @@ impl SyntaxRef<'_> {
     }
 }
 
-/// What a name means to a macro's environment, where a namespace here
-/// imports that very location: the location, and the link to the record the
-/// macro's environment finds for the name, pooled in this form's pool
-/// (`Desugarer::import_of`, #837).
-type ImportOf = Option<(patina_core::BindingLocation, Link)>;
+/// What a name that a library's macro wrote is linked to where it is
+/// referenced: the link, pooled in this form's pool, and what the scope trace
+/// says of it. `None` where the library's binding is one that no link names, a
+/// frame's own variable (`Desugarer::library_link`).
+type LibraryLink = Option<(Link, patina_core::scope_trace::Outcome)>;
 
 /// What early binding (#438, `Desugarer::early_bound`) has to remember across
 /// one top-level form. Shared, not cloned, with the child desugarers made for
@@ -327,22 +327,17 @@ struct EarlyBinding {
     /// Whether this form linked a reference early, which is what tells
     /// settling it has something to take back.
     linked: Cell<bool>,
-    /// Per macro environment, then name: the location the name means there
-    /// and the link to its record there, where a namespace here imports that
-    /// location, or `None` where it is not an import to bind. Pool indices
-    /// and locations, never a handle: each `Link` is an entry of the pool of
-    /// the form that made it, which `finish_form` forgets with the form; the
-    /// memo is also emptied mid-form wherever a top-level variable is
-    /// declared or an import runs, so one record may be pooled twice in a
-    /// form, which is one operand still: the backends key a linked operand
-    /// by its record, not by its entry. Two levels so that a hit is looked
+    /// Per macro environment, then name: what a reference of that macro's
+    /// template to the name is linked to (`Desugarer::library_link`). Pool
+    /// indices, never a handle: each `Link` is an entry of the pool of the
+    /// form that made it, which `finish_form` forgets with the form. What a
+    /// form declares or imports changes none of it, since a macro's
+    /// environment is asked only for another library's or program's, which
+    /// this form does not define in. Two levels so that a hit is looked
     /// up by `&str`, without minting a key — this is asked once per reference
     /// a library macro makes, and with the default hasher and a cloned key it
-    /// was most of what early binding cost. Not keyed by the namespace here
-    /// as well: every desugarer that shares this one desugars one form in one
-    /// environment, or a frame made under it, so all hang from the same
-    /// nearest namespace (#835).
-    imports: RefCell<FxHashMap<u64, FxHashMap<Rc<str>, ImportOf>>>,
+    /// was most of what early binding cost.
+    library_links: RefCell<FxHashMap<u64, FxHashMap<Rc<str>, LibraryLink>>>,
     /// The definitions this form's expansions introduced: name, and scopes.
     introduced: RefCell<Vec<(Rc<str>, ScopeSet)>>,
     /// The identifiers this form's expansions relinked (#837): the scope of
@@ -422,7 +417,7 @@ impl EarlyBinding {
     fn is_idle(&self) -> bool {
         self.foreign.borrow().is_empty()
             && !self.linked.get()
-            && self.imports.borrow().is_empty()
+            && self.library_links.borrow().is_empty()
             && self.introduced.borrow().is_empty()
             && self.relinked.borrow().is_empty()
             && !self.any_relinked.get()
@@ -432,7 +427,7 @@ impl EarlyBinding {
     /// Forget the form, handing back what settling it needs.
     fn finish_form(&self) -> FinishedForm {
         self.foreign.borrow_mut().clear();
-        self.imports.borrow_mut().clear();
+        self.library_links.borrow_mut().clear();
         self.relinked.borrow_mut().clear();
         self.any_relinked.set(false);
         FinishedForm {
@@ -508,7 +503,8 @@ type CompiledTransformer<'gc> = (
 enum Reached {
     /// A binding whose scopes select it.
     Scoped,
-    /// Its spelling, in the environment.
+    /// Its spelling, in the environment: in this one, or, for a name that
+    /// another library's macro wrote, in that library's (#1598, #1604).
     ByName,
     /// The record an expansion of this form relinked it to (#837), pooled.
     Relinked(Link),
@@ -964,6 +960,14 @@ impl<'a> Desugarer<'a> {
     /// the reference. A keyword's record answers its macro or its
     /// core-syntax marker, as a binding would.
     ///
+    /// Last of all the spelling, and of a name that another library's macro
+    /// wrote, in that library (`written_in`): it means what the library binds
+    /// it to, and nothing where the library does not bind it (#1598). What
+    /// this environment has under the spelling is somebody else's, be it a
+    /// variable, a macro or `if`: relinking has seen to that where it differs
+    /// when the macro is used, but not to what a program defines after a
+    /// library's macro has made it a macro of its own (#1604).
+    ///
     /// [`resolve_syntax`]: Self::resolve_syntax
     fn resolve_reference<'gc>(
         &self,
@@ -999,6 +1003,8 @@ impl<'a> Desugarer<'a> {
             // and its record is live beneath the form's context.
             value = cx.linked_value(cx.linkable(cx.literals, link));
             reached = Reached::Relinked(link);
+        } else if !selected && let Some(library) = self.written_in(own) {
+            (value, _) = cx.resolve_with_scopes(&library, name, &ScopeSet::new());
         }
         let Some(tv) = value else {
             return (None, reached);
@@ -1008,6 +1014,24 @@ impl<'a> Desugarer<'a> {
         }
         let mac = cx.get_macro(tv).map(|body| SyntaxRef::Macro(tv, body));
         (mac, reached)
+    }
+
+    /// The environment of the macro whose template wrote an identifier with
+    /// `scopes`, where that is a macro of another program or library
+    /// (`EarlyBinding::foreign`). `None` for what the program here wrote,
+    /// whether outside its macros or in one.
+    ///
+    /// The **oldest** such expansion says so. An expansion takes its scope
+    /// off again from what it was handed, so what has the scope was in the
+    /// template. A younger one on the same identifier is that of a macro
+    /// which the older one generated, in a third library, with the
+    /// identifier in its own template.
+    fn written_in(&self, scopes: &ScopeSet) -> Option<Rc<Environment>> {
+        let foreign = self.early.foreign.borrow();
+        if foreign.is_empty() {
+            return None;
+        }
+        scopes.iter().find_map(|scope| foreign.get(scope)).cloned()
     }
 
     /// The spelling a template wrote for the identifier `name` at `scopes`,
@@ -1562,12 +1586,22 @@ impl<'a> Desugarer<'a> {
                 // The target's record (#837), asked of the real definition
                 // environment, never of its declarations view: a
                 // declaration's cell is a location of this form's
-                // desugaring, not the cell the definition will have.
+                // desugaring, not the cell the definition will have. By name,
+                // it is asked where the mention was written. That is this
+                // macro's environment, and for a macro that a third library's
+                // macro generated, with the mention in its template, the third
+                // library's: the macro's own environment has the spelling for
+                // something else, if that library does not bind it (#1598).
+                // Then there is no record, and `early_bound` says so.
                 let (kind, linkable) = match &alias_to {
-                    None => (
-                        RelinkKind::ByName,
-                        cx.relink_link(NamespaceView::of(def_env), name, RelinkTarget::ByName),
-                    ),
+                    None => {
+                        let writer = self.written_in(identity);
+                        let home = NamespaceView::of(writer.as_ref().unwrap_or(def_env));
+                        (
+                            RelinkKind::ByName,
+                            cx.relink_link(home, name, RelinkTarget::ByName),
+                        )
+                    }
                     Some((home, found)) => (
                         RelinkKind::Introduced,
                         cx.relink_link(
@@ -1672,20 +1706,23 @@ impl<'a> Desugarer<'a> {
         Some(spelling)
     }
 
-    /// The use site's own name for the *location* a template's variable
-    /// reference means, where the use site imported it — so that the reference
-    /// goes on meaning that location whatever the spelling later comes to
-    /// mean there (#438). `None` leaves the reference as it was written.
+    /// The link of a variable reference that another library's macro wrote:
+    /// to the binding the library has for the name, whatever the spelling
+    /// means here, now or later (#438, #1604), and to nothing where the
+    /// library has none (#1598). `None` leaves the reference as it was
+    /// written.
     ///
-    /// When the use site and the definition site reach one binding by a name,
-    /// relinking has nothing to correct, and the template's reference used to
-    /// stay the bare name. That is right when it is decided and can be made
+    /// Relinking has nothing to correct where the use site and the library
+    /// reach one binding by a name, and the template's reference used to stay
+    /// the bare name. That is right when it is decided and can be made
     /// wrong afterwards: a global name is looked up when it *runs*, and a
     /// program that then defines the spelling itself — `count`, or `car` —
     /// gets a binding of its own under it (`Environment::define`), which the
     /// template's reference then read and assigned. chibi and Gauche bind a
     /// template's reference when it is expanded, and both keep it the
-    /// library's.
+    /// library's. Nor does relinking correct a name that the library does not
+    /// bind, and a macro that a library's macro defined here is one of this
+    /// environment's, for which it has nothing to do at all.
     ///
     /// **Called where a reference or an assignment is emitted, and nowhere
     /// else.** A first version renamed the identifier in the expansion's
@@ -1702,8 +1739,7 @@ impl<'a> Desugarer<'a> {
     ///
     /// The conditions, each of which leaves the reference alone when it fails:
     ///
-    /// - It carries the scope of an expansion of a macro from **another**
-    ///   program or library (`EarlyBinding::foreign`, which relinking fills).
+    /// - A macro of **another** program or library wrote it (`written_in`).
     ///   A macro of the use site's own is not bound early: chibi and Gauche
     ///   *disagree* about it (chibi keeps the import, Gauche follows the
     ///   definition), and what Patina already answers is Gauche's.
@@ -1711,11 +1747,11 @@ impl<'a> Desugarer<'a> {
     ///   definition a macro introduced — so it is headed for the by-name view.
     ///   (`by_name`: the resolution that refused syntax as a value already
     ///   knows, and a second one per reference was a measurable cost.)
-    /// - By name it reaches, from here and from the namespace above it
-    ///   that imports it (`import_of`), the very location the macro's own
-    ///   environment
-    ///   reaches: an import of the use site's that is the binding the
-    ///   template meant.
+    /// - What the library binds is not a frame's own variable, which no link
+    ///   names (`library_link`).
+    ///
+    /// Until #1604 the use site also had to import the very binding, which a
+    /// program's own definition of the name undoes.
     ///
     /// No name is left out for its spelling. Five were until 2026-09-23,
     /// because some part of Patina decided what a call meant from the name on
@@ -1728,8 +1764,7 @@ impl<'a> Desugarer<'a> {
     /// on the VM `primitive_calls` asks a linked callee's record (#837).
     ///
     /// The answer is a link (#837): the reference keeps its spelling and its
-    /// scopes, and carries the binding record the macro's environment finds
-    /// for the name (`Cx::early_link`, the owner's ruling E1), which both
+    /// scopes, and carries a binding record, which both
     /// backends read and write in place of the spelling — the VM through a
     /// pinned link-table entry, the tree-walker through the record its
     /// `CpsExpr` carries. Until 4b.10 it was an alias, a second record over
@@ -1738,14 +1773,6 @@ impl<'a> Desugarer<'a> {
     /// code compiled before (#837's question 3). The reference keeps its
     /// scopes, which is what lets `settle_early_bindings` take a decision
     /// back, and which a linked node must have (C4).
-    ///
-    /// Cost, measured 2026-09-19 against `main`, best of 9 interleaved: 2–4% on
-    /// 12,000 expansions of templates that each call a dozen imported
-    /// procedures — the worst case, since this runs once per such reference —
-    /// 1–2% on a 16-library start-up and on chibi's suite, and nothing at run
-    /// time. It was 6–8% before the one resolution was shared with the
-    /// syntax-as-value check, the per-name part memoised under a fast hasher,
-    /// and internal recursion taken off the entry point's bookkeeping.
     fn early_bound(
         &self,
         name: &Rc<str>,
@@ -1754,97 +1781,62 @@ impl<'a> Desugarer<'a> {
         op: patina_core::scope_trace::Op,
         cx: &mut FormCx<'_, '_>,
     ) -> Option<Link> {
-        if !by_name || scopes.is_empty() {
+        if !by_name {
             return None;
         }
-        let def_env = {
-            let foreign = self.early.foreign.borrow();
-            if foreign.is_empty() {
-                return None;
-            }
-            // The expansion that put it here is the latest one it carries.
-            let latest = scopes
-                .iter()
-                .filter(|scope| foreign.contains_key(scope))
-                .max_by_key(|scope| scope.0)?;
-            Rc::clone(&foreign[latest])
-        };
-        // What the *name* means to the macro's environment and to the
-        // namespaces here is the same for every reference in a form, so it is
-        // asked once per name. What is asked per reference is only whether a
-        // frame in between has the spelling — in which case it is somebody's
-        // variable.
-        let macro_env = def_env.env_id();
+        let library = self.written_in(scopes)?;
+        // The same for every reference in a form, so it is asked once per name.
         let known = self
             .early
-            .imports
+            .library_links
             .borrow()
-            .get(&macro_env)
-            .and_then(|names| names.get(&**name).cloned());
-        let import = known.unwrap_or_else(|| {
-            let import = self.import_of(name, &def_env, cx);
+            .get(&library.env_id())
+            .and_then(|names| names.get(&**name).copied());
+        let link = known.unwrap_or_else(|| {
+            let link = Self::library_link(name, &library, cx);
             self.early
-                .imports
+                .library_links
                 .borrow_mut()
-                .entry(macro_env)
+                .entry(library.env_id())
                 .or_default()
-                .insert(Rc::clone(name), import.clone());
-            import
+                .insert(Rc::clone(name), link);
+            link
         });
-        let (location, link) = import?;
-        if cx
-            .binding_location(NamespaceView::of(&self.env), name)
-            .as_ref()
-            != Some(&location)
-        {
-            return None;
-        }
+        let (link, outcome) = link?;
         self.early.linked.set(true);
         // After this neither backend resolves the reference, so this is
         // where the trace says how it was bound — unless settling takes the
         // link back at the form's end, when the backend's own record follows
         // this one (`settle_early_bindings`).
-        patina_core::scope_trace::resolve(
-            name,
-            scopes,
-            0,
-            None,
-            op,
-            patina_core::scope_trace::Outcome::EarlyLink,
-        );
+        patina_core::scope_trace::resolve(name, scopes, 0, None, op, outcome);
         Some(link)
     }
 
-    /// The location `name` means to `def_env`, with a link to the record
-    /// `def_env`'s walk finds for it (`Cx::early_link`, the owner's ruling
-    /// E1), pooled in this form's pool, when a namespace here imports that
-    /// very location (`Cx::imports_location`): the nearest namespace
-    /// (`Environment::namespace_root`), else each namespace above it in
-    /// turn. For a host form that is its host namespace, then the global
-    /// namespace (the owner's ruling (c) of 2026-11-07 on #835's question
-    /// 3): a library macro used in a host namespace that imported the
-    /// location keeps it past a later host definition of the name (#851),
-    /// and one the host does not import is bound early by the global
-    /// namespace's import, as before. Anywhere else the nearest namespace is
-    /// the root, which has no parent. Nothing is installed in any of them
-    /// (#837): each is only asked.
-    fn import_of(
-        &self,
-        name: &Rc<str>,
-        def_env: &Rc<Environment>,
-        cx: &mut FormCx<'_, '_>,
-    ) -> ImportOf {
-        let (location, linkable) = cx.early_link(NamespaceView::of(def_env), name)?;
-        let mut target_env = self.env.namespace_root();
-        loop {
-            if cx.imports_location(NamespaceView::of(&target_env), name, &location) {
-                // Pooled beneath the context that found it, which is what
-                // its brand allows: the pool roots the record from here.
-                return Some((location, cx.literals.add_link(linkable)));
-            }
-            let next = target_env.parent()?.namespace_root();
-            target_env = next;
+    /// What a reference to `name` in a template of `library`'s is linked to,
+    /// pooled in this form's pool:
+    ///
+    /// - The record `library`'s walk finds for the name (`Cx::early_link`,
+    ///   the owner's ruling E1), its own binding's or an import's.
+    /// - A record that holds nothing (`Cx::unbound_link`), where the library
+    ///   does not bind the name (#1598): both backends then say that `name` is
+    ///   unbound, at a read and at a `set!`. The library has been loaded and
+    ///   defines nothing more, so it stays so. One a name, since a backend
+    ///   keys a linked operand by its record and names it in the error.
+    ///
+    /// `None` for a frame's own variable, which has no record.
+    fn library_link(name: &str, library: &Rc<Environment>, cx: &FormCx<'_, '_>) -> LibraryLink {
+        use patina_core::scope_trace::Outcome;
+        let there = NamespaceView::of(library);
+        // Each pooled beneath the context that found it, which is what its
+        // brand allows: the pool roots the record from here.
+        if let Some((_, linkable)) = cx.early_link(there, name) {
+            return Some((cx.literals.add_link(linkable), Outcome::EarlyLink));
         }
+        if cx.binding_location(there, name).is_some() {
+            return None;
+        }
+        let link = cx.literals.add_link(cx.unbound_link());
+        Some((link, Outcome::Nowhere))
     }
 
     /// A definition whose name carries scopes, for `settle_early_bindings`.
@@ -2888,15 +2880,21 @@ impl<'a> Desugarer<'a> {
     /// `apply` still is it, and anything else of that spelling is not.
     fn head_is_the_apply_primitive(&self, name: &str, scopes: &ScopeSet, cx: &Cx<'_>) -> bool {
         // As `resolve_reference` does: a head written in source stands in the
-        // scopes the desugarer has accumulated, so a local `apply` is seen.
-        let scopes = if scopes.is_empty() {
+        // scopes the desugarer has accumulated, so a local `apply` is seen,
+        // and one that another library's macro wrote is looked up in that
+        // library, which may not bind it (#1598).
+        let own = scopes;
+        let scopes = if own.is_empty() {
             &self.current_scopes
         } else {
-            scopes
+            own
         };
-        let (Some(value), _) =
-            cx.resolve_with_scopes(&self.expansion_env(&self.env, cx), name, scopes)
-        else {
+        let (mut value, selected) =
+            cx.resolve_with_scopes(&self.expansion_env(&self.env, cx), name, scopes);
+        if !selected && let Some(library) = self.written_in(own) {
+            (value, _) = cx.resolve_with_scopes(&library, name, &ScopeSet::new());
+        }
+        let Some(value) = value else {
             return false;
         };
         cx.get_procedure(value).is_some_and(|procedure| {
@@ -3126,9 +3124,6 @@ impl<'a> Desugarer<'a> {
                     })?;
                 import(&set, &self.env, cx)?;
             }
-            // A later macro reference may now reach a different imported
-            // location. Keep the links already emitted, but refresh lookups.
-            self.early.imports.borrow_mut().clear();
             return Ok(CoreExpr::new(CoreExprKind::Literal(Lit::UNSPECIFIED)));
         }
         Ok(CoreExpr::new(CoreExprKind::Import {

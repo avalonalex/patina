@@ -3246,7 +3246,8 @@ fn bundled_libraries(state: &VmState) -> Option<PathBuf> {
 /// `LoadGlobal`'s read of operand `k` where the linked read found `UNBOUND`
 /// (#836): a placeholder, a host namespace's read-through record, or the
 /// by-name record, which [`LinkTable::read_cold`] reads as
-/// `Environment::get` reads the name; and a shadowed primitive's
+/// `Environment::get` reads the name; a pinned entry's of a name its library
+/// does not bind, which is unbound (#1598); and a shadowed primitive's
 /// deoptimization's, for the same entries. Out of line, so the linked read
 /// stays two loads and a test in the dispatch loop, and the one frame of a
 /// cold read: `read_cold` is inlined here.
@@ -3277,8 +3278,9 @@ pub(super) fn load_global_cold(
 /// A pinned operand (#837), one the desugarer linked, is never stored by
 /// name: its spelling in the namespace may be another binding than the one
 /// it links, and writing that would be #438's capture. Its record's cell
-/// holds `UNBOUND` to be here, which no linked record's does, and the store
-/// is refused as unbound.
+/// holds `UNBOUND` to be here, as that of a name does which a library's macro
+/// wrote and the library does not bind (#1598), and the store is refused as
+/// unbound.
 #[cold]
 #[inline(never)]
 fn store_global_cold(
@@ -5220,8 +5222,9 @@ mod tests {
     /// run in a namespace that binds `f`, each answer an unbound `f` and
     /// leave the namespace's `f` alone, where an operand that fell back to
     /// its spelling would write or read it (#438's capture). The store
-    /// reaches `store_global_cold`'s refusal, which nothing else tests; the
-    /// read `read_cold`'s, through `load_global_cold`.
+    /// reaches `store_global_cold`'s refusal, the read `read_cold`'s, through
+    /// `load_global_cold`. A library's macro that writes a name its library
+    /// does not bind makes such an operand (#1598).
     #[test]
     fn a_pinned_operand_over_an_unbound_cell_never_falls_back_to_its_spelling() {
         use patina_core::core_expr::{CoreExpr, CoreExprKind};
@@ -5235,7 +5238,7 @@ mod tests {
         let run = |state: &mut VmState, make: &dyn Fn(patina_core::Link) -> CoreExpr| {
             let literals = patina_core::LiteralPool::new(&state.heap.borrow());
             let link = patina_core::NoGcScope::with_cx(&state.heap, |cx| {
-                literals.add_link(cx.unbound_link_for_tests())
+                literals.add_link(cx.unbound_link())
             });
             let (top, nested) = compile_with_qq_resolving(
                 &make(link),

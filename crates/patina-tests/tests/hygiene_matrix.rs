@@ -2015,6 +2015,14 @@ const EARLY_TRACE_PROGRAMS: &[(&str, &str, &str)] = &[
         "(3 3)",
     ),
     ("settled", "(def-and-use get)\n(get)", "(2 introduced)"),
+    (
+        "nowhere",
+        "(define-library (hm nowhere)\n  (import (scheme base))\n  (export ask)\n  (begin\n    \
+         (define-syntax ask\n      \
+         (syntax-rules () ((_) (guard (e (#t 'unbound)) (slen \"abc\")))))))\n\
+         (import (hm nowhere))\n(define (f) (ask))\n(define (slen s) 'mine)\n(f)",
+        "unbound",
+    ),
 ];
 
 /// What `PATINA_SCOPE_TRACE` says of a reference the desugarer bound early
@@ -2030,6 +2038,8 @@ const EARLY_TRACE_PROGRAMS: &[(&str, &str, &str)] = &[
 ///   own resolution of the reference, `via=scoped`, since settling took the
 ///   link back at the form's end — `phase=compile` on the VM, `phase=run` on
 ///   the tree-walker.
+/// - **nowhere** (`ask`'s reference, whose library binds no `slen`, #1598): as
+///   *linked*, but for `via=nowhere`.
 ///
 /// The trace's sink is read once per process, so each program and backend
 /// runs in a child process, as in
@@ -2080,10 +2090,15 @@ fn the_trace_says_how_an_early_bound_reference_ended() {
                 let start = line.find(&format!(" {key}=")).expect(key) + key.len() + 2;
                 line[start..].split(' ').next().unwrap_or("").to_string()
             };
+            let via = if program == "nowhere" {
+                " via=nowhere op=get"
+            } else {
+                " via=early-link op=get"
+            };
             let linked: Vec<usize> = (0..resolves.len())
-                .filter(|&i| resolves[i].ends_with(" via=early-link op=get"))
+                .filter(|&i| resolves[i].ends_with(via))
                 .collect();
-            assert_eq!(linked.len(), 1, "{what}: one early link: {resolves:#?}");
+            assert_eq!(linked.len(), 1, "{what}: one link: {resolves:#?}");
             let at = linked[0];
             assert_eq!(field(resolves[at], "phase"), "desugar", "{what}");
             let reference = field(resolves[at], "ref");
@@ -2094,12 +2109,12 @@ fn the_trace_says_how_an_early_bound_reference_ended() {
                 .collect();
             let phase = if backend == "vm" { "compile" } else { "run" };
             match program {
-                "linked" => assert!(after.is_empty(), "{what}: resolved again: {after:#?}"),
-                _ => {
+                "settled" => {
                     assert_eq!(after.len(), 1, "{what}: {resolves:#?}");
                     assert_eq!(field(after[0], "phase"), phase, "{what}: {after:?}");
                     assert_eq!(field(after[0], "via"), "scoped", "{what}: {after:?}");
                 }
+                _ => assert!(after.is_empty(), "{what}: resolved again: {after:#?}"),
             }
         }
     }

@@ -231,6 +231,13 @@ pub enum Outcome {
     /// settling takes the link back, as for [`Outcome::EarlyLink`].
     /// `phase=desugar` only, with `cands=0`.
     Relink,
+    /// The desugarer emitted a reference, or an assignment, whose name a
+    /// library's macro wrote and that library does not bind (#1598). It is
+    /// linked to a record that holds nothing, so both backends say it is
+    /// unbound, whatever the use site has under the name. Settling may take
+    /// the link back, as for [`Outcome::EarlyLink`]. `phase=desugar` only,
+    /// with `cands=0`.
+    Nowhere,
 }
 
 impl Outcome {
@@ -241,6 +248,7 @@ impl Outcome {
             Outcome::Unbound => "unbound",
             Outcome::EarlyLink => "early-link",
             Outcome::Relink => "relink",
+            Outcome::Nowhere => "nowhere",
         }
     }
 }
@@ -570,6 +578,19 @@ mod tests {
             ),
             "RESOLVE phase=desugar name=\"f\" ref={S140} cands=0 picked=- via=early-link op=get\n"
         );
+        // One whose name the macro's library does not bind (#1598).
+        assert_eq!(
+            resolve_record(
+                "desugar",
+                "f",
+                &set(&[140]),
+                0,
+                None,
+                Op::Set,
+                Outcome::Nowhere
+            ),
+            "RESOLVE phase=desugar name=\"f\" ref={S140} cands=0 picked=- via=nowhere op=set\n"
+        );
         // A relinked reference, under the spelling its template wrote, and
         // the relinking that linked it (#837).
         assert_eq!(
@@ -637,10 +658,18 @@ mod tests {
                 Outcome::ByName,
                 Outcome::Unbound,
                 Outcome::EarlyLink,
-                Outcome::Relink
+                Outcome::Relink,
+                Outcome::Nowhere
             ]
             .map(Outcome::as_str),
-            ["scoped", "byname", "unbound", "early-link", "relink"]
+            [
+                "scoped",
+                "byname",
+                "unbound",
+                "early-link",
+                "relink",
+                "nowhere"
+            ]
         );
         assert_eq!(
             [

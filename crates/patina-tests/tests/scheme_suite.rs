@@ -136,6 +136,7 @@ const SUITE: &[(&str, i64)] = &[
     ("expansion/splicing-syntax.scm", 52),
     ("expansion/splicing-libraries.scm", 14),
     ("expansion/let-values.scm", 1),
+    ("expansion/names-of-another-library.scm", 21),
     ("expansion/quasiquote.scm", 1),
     ("expansion/quasiquote-templates.scm", 100),
     ("expansion/relinked-names.scm", 90),

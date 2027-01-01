@@ -143,7 +143,6 @@ impl Desugarer<'_> {
             self.declarations
                 .borrow_mut()
                 .declare(env.clone(), name.clone(), scopes.clone(), cx);
-            self.early.imports.borrow_mut().clear();
         }
     }
 

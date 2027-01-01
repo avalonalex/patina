@@ -821,7 +821,8 @@ impl<'gc> Cx<'gc> {
 
     /// What `link`'s record holds now (#837): record → cell → value, as a
     /// linked read reads it. `None` where the cell holds `UNBOUND`, which
-    /// no record a link names does. Raw: names `Linkable`.
+    /// only [`unbound_link`](Self::unbound_link)'s does. Raw: names
+    /// `Linkable`.
     #[inline]
     pub fn linked_value(&self, link: crate::Linkable<'gc>) -> Option<Value<'gc>> {
         let value = link.link().value(self.heap())?;
@@ -840,32 +841,17 @@ impl<'gc> Cx<'gc> {
     }
 
     /// A record over a fresh free cell holding `UNBOUND`, branded by this
-    /// context, for a backend's tests (#837): a pinned operand over it is
-    /// one no early link makes, and reaches the cold paths that refuse to
-    /// read or write a pinned entry by name (the VM's `store_global_cold`),
-    /// which no record a program can link reaches. Pool it as
-    /// [`early_link`](Self::early_link)'s. Only with `test-support`.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn unbound_link_for_tests(&self) -> crate::Linkable<'gc> {
+    /// context, of [`LinkKind::Early`]: what a reference links that a
+    /// library's macro wrote with a name the library does not bind (#1598).
+    /// It is in no slot and no store, so nothing ever adopts it or stores
+    /// into its cell, and a read or a `set!` through it is an unbound
+    /// variable's for good. Pool it as [`early_link`](Self::early_link)'s.
+    /// Raw: names `Linkable`.
+    pub fn unbound_link(&self) -> crate::Linkable<'gc> {
         let heap = self.heap();
         let cell = crate::BindingCell::free(heap, TaggedValue::UNBOUND);
         let record = crate::binding_record::Record::new(heap, cell);
         crate::Linkable::new(crate::BindingLink::new(record), LinkKind::Early)
-    }
-
-    /// Whether `name` is `ns`'s import of `location` (#837;
-    /// `Environment::imports_location`): a slot of its own over a cell it
-    /// does not own, at `location`. `false` for a frame. Raw: names
-    /// `NamespaceView`.
-    #[inline]
-    pub fn imports_location(
-        &self,
-        ns: NamespaceView<'_>,
-        name: &str,
-        location: &BindingLocation,
-    ) -> bool {
-        ns.env().imports_location(self.heap, name, location)
     }
 
     /// Import `library`'s `export` into `ns` as `name`

@@ -1119,7 +1119,7 @@ mod tests {
             let (_, linkable) = cx
                 .early_link(NamespaceView::of(&library), "f")
                 .expect("a record");
-            let unbound = cx.unbound_link_for_tests();
+            let unbound = cx.unbound_link();
             (literals.add_link(linkable), literals.add_link(unbound))
         });
         let (link, unbound) = (literals.link(link), literals.link(unbound));
