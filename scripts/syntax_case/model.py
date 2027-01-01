@@ -207,7 +207,8 @@ class Otherwise:
                                 # its own definition the name of an imported variable has no value
     macros_as_values = False    # Patina: a name that has become a keyword gives the macro as its value, and an assignment makes it a variable
     fixed_calls = False         # Patina's VM: a call of a standard procedure reaches it, until a definition has found it under its name (#1631)
-    form_by_form = False        # Patina: a library, and what a macro makes at top level, goes part by part, as a program does
+    form_by_form = False        # Patina: a library, what a macro makes at top level, and a `begin` in an expression go part by part, as a program
+                                # does. In an expression a keyword stays one until the definition of its name runs
 
 
 def put(scopes, change):
@@ -362,7 +363,7 @@ class Namespace:
 
     def known(self, name):
         """Its definition that has not run, for who may know of it."""
-        return None if self.world.executing else self.waiting.get(name)
+        return self.waiting.get(name) if self.world.expansion is self else None
 
     def meaning(self, name):
         """What it means to the expander, or to the procedures on identifiers."""
@@ -396,7 +397,7 @@ class World:
     def __init__(self, base=None):
         self.base = base                    # the world of the prelude, whose binders stay
         self.running = self                 # the world whose binders count while a macro of this one is used: a program's, for the prelude
-        self.executing = False              # does the program's code run, or is a form expanded?
+        self.expansion = None               # the namespace whose form is being expanded, if the program's code does not run
         self.binders = {}                   # (scope, name, marks) -> binding
         self.introduced = {}                # (scope, name, marks) -> the namespace that has it, for a name that a macro introduced at top level
         self.bound = set(base.bound) if base else set()     # the names in both: most names are in neither
@@ -424,9 +425,9 @@ class World:
 
     def execute(self, code):
         """Run a part of the program, which does not know of the definitions that have not run."""
-        before, self.executing = self.executing, True
+        before, self.expansion = self.expansion, None
         run(code)
-        self.executing = before
+        self.expansion = before
 
 
 def address(x, definition=False):
@@ -796,7 +797,7 @@ class Expander:
                 todo += [(y, at) for y in reversed(inner)]
                 if not inner:
                     waiting.append((None, None, at))
-            elif what in ('splicing-let-syntax', 'splicing-letrec-syntax'):
+            elif what in ('splicing-let-syntax', 'splicing-letrec-syntax') and at.definitions != 'loose':
                 inner = self.splice(x, at, what == 'splicing-letrec-syntax')
                 todo += [(y, at) for y in reversed(inner)]
                 if not inner:
@@ -845,8 +846,10 @@ class Expander:
             home.bind(key, macro)
             return macro
         old = home.waiting[key].variable if key in home.waiting else home.names.get(key)
-        home.waiting[key] = Definition(old if isinstance(old, Global) and old.home is home else Global(key, home))
-        return home.waiting[key]
+        definition = Definition(old if isinstance(old, Global) and old.home is home else Global(key, home))
+        if not (Otherwise.form_by_form and at.definitions == 'loose' and isinstance(home.meaning(key), (Macro, Core))):
+            home.waiting[key] = definition
+        return definition
 
     def file_property(self, x, key, value, at):
         """Where a definition of the name would go, but no further out than the name's own binder."""
@@ -943,11 +946,11 @@ class Expander:
         written = x
         what, x = self.head(x, at)
         form = FORMS.get(what)
-        if what == 'begin' and x is not written and at.definitions == 'loose':
-            if Otherwise.form_by_form:
+        if what == 'begin' and at.definitions == 'loose':
+            if not Otherwise.form_by_form:
+                form = Expander.definition      # it is taken whole here
+            elif x is not written:
                 self.ahead(x, at)
-            else:
-                form = Expander.definition      # what a macro made is taken whole here too
         if not form:
             raise Violation(f'{what} is no expression')
         return form(self, x, at)
@@ -1451,7 +1454,7 @@ def load_library(world, form):
             forms += from_list(d.cdr)
         else:
             raise Violation(f'no declaration: {write(d)}')
-    expander, at = Expander(world), Place(home)
+    expander, at, before, world.expansion = Expander(world), Place(home), world.expansion, home
     forms = [Syntax(x, (), home) for x in forms]
     if Otherwise.form_by_form:
         for x in forms:
@@ -1459,7 +1462,7 @@ def load_library(world, form):
     else:
         for code in expander.library(forms, at):
             world.execute(code)
-    home.expanding, out = False, {}
+    home.expanding, world.expansion, out = False, before, {}
     for e in exports:
         inner, outer = from_list(e)[1:] if isinstance(e, Pair) else (e, e)
         if inner not in home.names:
@@ -1484,6 +1487,7 @@ World.bring = bring
 
 def run_form(expander, x, at):
     """A form of a program: all of it is expanded, and then it runs. A definition that did not run leaves nothing behind."""
+    expander.world.expansion = at.home
     codes = expander.program(x, at)
     for call in expander.fixed:             # `Otherwise.fixed_calls`
         g = call[3].find(call[2])

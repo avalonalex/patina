@@ -583,6 +583,8 @@ class Again:
         if kind == 15 and self.writers:
             return f'(write (show (lambda () ({self.r.choice(self.writers)}))))'
         parts = ' '.join(self.form(0) for _ in range(self.r.choice([2, 3, 4])))
+        if kind % 2 == 0 and self.loose and self.r.random() < .3:
+            return f'(if #t (begin {parts}))'
         return f'(begin {parts})' if kind % 2 == 0 else f"(splicing-let-syntax ((here (syntax-rules () ((_) {value})))) {parts})"
 
 

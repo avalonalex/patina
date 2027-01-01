@@ -192,7 +192,7 @@ OTHERWISE = {
     'plain_names': 'a generated identifier has no mark of its own in Chez',
     'whole_forms': 'Chez takes a `begin` or a splicing form of the program at top level as a whole',
     'old_imports': 'in Chez a procedure keeps to the variable that it named, when the name is defined again after an import or as a keyword',
-    'form_by_form': 'Patina takes a library, and what a macro makes at top level, form by form',
+    'form_by_form': 'Patina takes a library, what a macro makes at top level, and a `begin` in an expression form by form',
     'macros_as_values': 'in Patina a name that has become a keyword gives the macro as its value',
     'fixed_calls': "Patina's VM calls a standard procedure whose name has become a keyword (#1631)"}
 NEEDS = {                                   # what has to stand in a program before a rule of Chez is tried

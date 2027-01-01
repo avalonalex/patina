@@ -394,7 +394,7 @@
 ;; want: #f
 ;; chez: ERR
 ;; chibi: ERR
-; What one macro makes is taken whole there too.
+; A `begin` in an expression is taken whole.
 (define-syntax def
   (syntax-rules ()
     ((_ even)
@@ -413,13 +413,23 @@
 (if #t (def f k))
 (write (list (f) (k)))
 
-;;; while a `begin` that the program wrote there goes part by part
-;; want: (old new)
+;;; and so does a `begin` that the program wrote there
+;; want: (new new)
 ;; chez: ERR
 ;; chibi: ERR
+;; patina: (old new)
+;; gauche: (old new)
 (define-syntax k (syntax-rules () ((_) 'old)))
 (if #t (begin (define (f) (k)) (define-syntax k (syntax-rules () ((_) 'new)))))
 (write (list (f) (k)))
+
+;;; a splicing form in an expression has a body of its own
+;; want: (new old)
+;; chez: ERR
+; Also where a macro puts it into a `begin`.
+(define x 'old)
+(define-syntax m (syntax-rules () ((_ n) (begin (splicing-let-syntax () (define n 'new) n)))))
+(write (list (m x) x))
 
 ;;; an introduced name that is defined in an expression below its use
 ;; want: ERR

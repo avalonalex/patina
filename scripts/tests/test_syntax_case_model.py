@@ -113,7 +113,7 @@ class OnceForAll(model.Namespace):
 
 
 def in_parts(self, x, at):
-    """In an expression the parts of what one macro made are expanded one by one."""
+    """In an expression the parts of a `begin` are expanded one by one."""
     what, y = self.head(x, at)
     return self.begin(y, at) if what == "begin" else expression(self, y, at)
 
@@ -171,7 +171,7 @@ WRONG = {
     "a chosen ellipsis by its spelling": ((model.Dots, "__call__", chosen_by_spelling), []),
     "what runs knows what has not run": ((model.World, "execute", lambda self, code: model.run(code)), []),
     "a definition keeps the properties of its name": ((model, "Namespace", OnceForAll), []),
-    "what a macro makes in an expression goes part by part": ((model.Expander, "expression", in_parts), ["again"]),
+    "a `begin` in an expression goes part by part": ((model.Expander, "expression", in_parts), ["again"]),
     "numbers and () are wrapped": ((model.Syntax, "part", wraps_all), []),
 }
 SEEDS = range(1, 31)
