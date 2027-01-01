@@ -101,6 +101,62 @@ fn define_after_use_deoptimizes_in_one_form_and_through_a_macro() {
     );
 }
 
+/// A keyword between the built-in and the definition hides neither from the
+/// other (#1631): `define-syntax` tells the calls compiled before nothing,
+/// and they keep the built-in until a definition or an import takes the name
+/// from the keyword. What they do while it is a keyword is #1624's question.
+#[test]
+fn a_definition_after_a_keyword_deoptimizes() {
+    let keyword = "(define-syntax car (syntax-rules () ((_ p) 'keyword)))";
+    let f = "(define (f) (car '(1 2)))";
+    assert_eq!(
+        eval(&format!("{f} {keyword} (define (car p) 'mine) (f)")),
+        "mine"
+    );
+    assert_eq!(
+        eval(&format!(
+            "{f} {keyword} {keyword} (define (car p) 'mine) (f)"
+        )),
+        "mine",
+        "a keyword over the keyword"
+    );
+    assert_eq!(
+        eval(&format!(
+            "{f} {keyword} (import (rename (only (scheme base) cdr) (cdr car))) (f)"
+        )),
+        "(2)",
+        "an import takes the name"
+    );
+    assert_eq!(
+        eval(&format!("{f} (begin {keyword} (define (car p) 'mine)) (f)")),
+        "mine",
+        "both in one form"
+    );
+    assert_eq!(
+        eval(
+            "(define head car) (define (f) (head '(1 2))) \
+             (define-syntax head (syntax-rules () ((_ p) 'keyword))) \
+             (define (head p) 'mine) (list (f) (car '(3)))"
+        ),
+        "(mine 3)",
+        "a variable of the program's own that holds the built-in"
+    );
+}
+
+/// The same for `call-with-values`, whose calls are compiled to a sequence of
+/// their own behind another mark (#442).
+#[test]
+fn a_definition_after_a_keyword_reaches_a_control_form() {
+    assert_eq!(
+        eval(
+            "(define (f) (call-with-values (lambda () (values 1 2)) list)) \
+             (define-syntax call-with-values (syntax-rules () ((_ . x) 'keyword))) \
+             (define (call-with-values producer consumer) 'mine) (f)"
+        ),
+        "mine"
+    );
+}
+
 /// A library's code keeps the built-in a program defines a name of its own
 /// over, however often either has run.
 #[test]

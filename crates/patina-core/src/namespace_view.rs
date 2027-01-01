@@ -147,9 +147,18 @@ impl<'e> NamespaceView<'e> {
     /// `None` where no such code can stand on the name: it has no binding of
     /// this namespace's own, or it has an import that no code compiled here
     /// relies on.
+    ///
+    /// Where the name is a keyword that took it from a primitive, that is the
+    /// primitive: `define-syntax` tells the code nothing, so it stands on the
+    /// primitive until a definition or an import takes the name from the
+    /// keyword (#1631).
     pub fn relied_on_value(self, heap: &Heap, name: &str) -> Option<TaggedValue> {
         let record = self.env.local_record(name)?;
-        (record.may_be_relied_on(heap, self.env.env_id())).then(|| record.value(heap))
+        if !record.may_be_relied_on(heap, self.env.env_id()) {
+            return None;
+        }
+        let under = self.env.under_keyword(name);
+        Some(under.unwrap_or_else(|| record.value(heap)))
     }
 
     /// [`slot_value`](Self::slot_value) with the heap already borrowed
@@ -368,7 +377,9 @@ impl<'e> NamespaceView<'e> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compiled_macro::CompiledMacro;
     use crate::heap::new_shared_heap;
+    use std::collections::{HashMap, HashSet};
 
     fn n(i: i64) -> TaggedValue {
         TaggedValue::fixnum(i)
@@ -469,6 +480,56 @@ mod tests {
             another.cell_of(&heap, "another").unwrap(),
         );
         assert_eq!(value(&namespace, "imported"), Some(n(9)));
+    }
+
+    /// A keyword over a primitive that code may rely on keeps the primitive
+    /// for the definition or the import that takes the name next (#1631), and
+    /// no longer; one over anything else keeps nothing.
+    #[test]
+    fn a_keyword_keeps_the_primitive_it_took_the_name_from() {
+        let heap = new_shared_heap();
+        let (library, namespace) = library_and_namespace(&heap);
+        let view = NamespaceView::of(&namespace);
+        let keyword = {
+            let compiled = CompiledMacro {
+                name: Rc::from("own"),
+                rules: vec![],
+                max_pvars: 0,
+                definition_scopes: ScopeSet::new(),
+                template_symbols: HashSet::new(),
+                inherited_identifiers: HashMap::new(),
+                definition_env: None,
+                foreign_expansions: vec![],
+            };
+            heap.borrow_mut().alloc_macro(Rc::new(compiled), vec![])
+        };
+        let primitive = (heap.borrow()).shared_primitive("own", Arity::Exact(1), "test/own", None);
+        let relied_on = |name| view.relied_on_value(&heap.borrow(), name);
+        let charged = || namespace.charged_bytes().unwrap();
+
+        view.define(&heap, "own", keyword);
+        assert_eq!(relied_on("own"), Some(keyword), "it took no primitive");
+
+        view.define(&heap, "own", primitive);
+        let before = charged();
+        view.define(&heap, "own", keyword);
+        assert!(charged() > before, "the table is charged");
+        assert_eq!(view.get(&heap, "own"), Some(keyword));
+        assert_eq!(relied_on("own"), Some(primitive));
+        view.define(&heap, "own", keyword);
+        assert_eq!(relied_on("own"), Some(primitive), "a keyword over it");
+        view.define(&heap, "own", n(3));
+        assert_eq!(relied_on("own"), Some(n(3)));
+        view.define(&heap, "own", keyword);
+        assert_eq!(relied_on("own"), Some(keyword), "it was forgotten");
+
+        view.define(&heap, "own", primitive);
+        view.define(&heap, "own", keyword);
+        let count = NamespaceView::of(&library).cell_of(&heap, "count").unwrap();
+        view.import_cell(&heap, "own", count);
+        assert_eq!(relied_on("own"), None, "an import no code relies on");
+        view.rely_on(&heap.borrow(), "own");
+        assert_eq!(relied_on("own"), Some(n(1)));
     }
 
     #[test]

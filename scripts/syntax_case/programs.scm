@@ -261,7 +261,7 @@
 ;; patina: 1
 ;; tree-walker: ERR
 ;; gauche: 1
-; The VM calls a standard procedure of Rust without looking at the name, until a definition finds it there (#1631).
+; The VM calls a standard procedure of Rust without looking at the name, until a definition or an import takes it (#1624).
 (define (f) (car '(1 2)))
 (define-syntax car (syntax-rules () ((_ x) 'keyword)))
 (write (f))
@@ -270,8 +270,6 @@
 ;; want: mine
 ;; chez: 1
 ;; chibi: 1
-;; patina: 1
-;; tree-walker: mine
 ;; gauche: 1
 (define (f) (car '(1 2)))
 (define-syntax car (syntax-rules () ((_ x) 'keyword)))

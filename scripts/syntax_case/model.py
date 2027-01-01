@@ -206,7 +206,7 @@ class Otherwise:
     old_imports = False         # a reference keeps to the variable that its name was imported for, and to the program's own behind a keyword. In
                                 # its own definition the name of an imported variable has no value
     macros_as_values = False    # Patina: a name that has become a keyword gives the macro as its value, and an assignment makes it a variable
-    fixed_calls = False         # Patina's VM: a call of a standard procedure reaches it, until a definition has found it under its name (#1631)
+    fixed_calls = False         # Patina's VM: a call of a standard procedure reaches it while its name is a keyword, until a definition has taken the name (#1624)
     form_by_form = False        # Patina: a library, what a macro makes at top level, and a `begin` in an expression go part by part, as a program
                                 # does. In an expression a keyword stays one until the definition of its name runs
 
@@ -379,9 +379,7 @@ class Namespace:
         """A definition runs. One of the same name that stands below it still waits."""
         variable, later = definition.variable, self.waiting.get(definition.variable.name)
         self.slots[variable.name] = variable
-        old = self.find(variable.name)
-        if isinstance(old, Global) and old.home is self.base:
-            self.replaced.add(variable.name)
+        self.replaced.add(variable.name)
         if not (Otherwise.whole_forms and not later and isinstance(self.names.get(variable.name), Macro)):
             self.bind(variable.name, variable, definition.properties)
             if later and later is not definition:

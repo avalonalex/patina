@@ -631,7 +631,22 @@ struct RareTables {
         reason = "weak (R1, R7, #836): a link table marks an entry, and the sweep's pass drops each it did not"
     )]
     placeholders: OnceCell<PlaceholderHandle>,
+    /// A namespace's: for each name that is a keyword now and held a
+    /// primitive before, that primitive (#1631). Code compiled before the
+    /// `define-syntax` may take the name to hold it still, and a definition
+    /// or an import that takes the name from the keyword has to tell that
+    /// code ([`NamespaceView::relied_on_value`]), where the name's value is
+    /// the macro alone. Made for the first such keyword.
+    #[trace(
+        skip,
+        reason = "primitives, which are immortal: no collection takes one"
+    )]
+    under_keywords: OnceCell<Box<UnderKeywords>>,
 }
+
+/// The primitives that keywords took a namespace's names from
+/// ([`RareTables::under_keywords`]).
+type UnderKeywords = RefCell<FxHashMap<Rc<str>, TaggedValue>>;
 
 /// A host namespace's read-through records (#835): for each name its parent
 /// binds in a slot that a linker asked for ([`Environment::link_record`]),
@@ -2116,9 +2131,12 @@ impl Environment {
                 read_through,
                 // A namespace's; empty in a frame.
                 placeholders: _,
+                // A namespace's; empty in a frame.
+                under_keywords,
             } = &**rare;
             debug_assert!(introduced_global_names.borrow().is_empty());
             debug_assert!(read_through.get().is_none());
+            debug_assert!(under_keywords.get().is_none());
             debug_assert!(namespace.is_none());
             let scoped_index = scoped_index.borrow();
             bytes += size_of::<RareTables>()
@@ -2188,6 +2206,7 @@ impl Environment {
                 // The weak entries' store charges itself, through the same
                 // account (#836).
                 placeholders: _,
+                under_keywords,
             } = &**rare;
             bytes += size_of::<RareTables>()
                 // Its two tables and the renamed globals' names (5c.9); the
@@ -2203,6 +2222,12 @@ impl Environment {
                 + read_through.get().map_or(0, |table| {
                     size_of::<RefCell<ReadThrough>>()
                         + hash_table_bytes::<Rc<str>, Record>(table.borrow().records.capacity())
+                })
+                // The box and the table's buffer (#1631). Its keys are slot
+                // names, shared, and its values immortal objects.
+                + under_keywords.get().map_or(0, |table| {
+                    size_of::<UnderKeywords>()
+                        + hash_table_bytes::<Rc<str>, TaggedValue>(table.borrow().capacity())
                 });
         }
         bytes
@@ -2350,6 +2375,7 @@ impl Environment {
             Some(slot) => {
                 let record = Record::from_word(self.bindings.borrow().read_slot(slot));
                 let cell = record.cell(heap);
+                self.note_under_keyword(heap, &name, record, value);
                 if cell.owned_by(heap, self.env_id) {
                     cell.store(heap, value, Site::EnvDefine);
                 } else {
@@ -2402,6 +2428,39 @@ impl Environment {
                 }
             }
         }
+    }
+
+    /// Before `record`, this namespace's for `name`, is given `value`: keep
+    /// the primitive that a keyword takes the name from, where compiled code
+    /// may rely on it, until the name is no keyword any more (#1631,
+    /// [`RareTables::under_keywords`]).
+    fn note_under_keyword(&self, heap: &Heap, name: &Rc<str>, record: Record, value: TaggedValue) {
+        if !heap.is_macro(value) {
+            self.forget_under_keyword(name);
+            return;
+        }
+        let old = record.value(heap);
+        if !(heap.is_primitive(old) && record.may_be_relied_on(heap, self.env_id)) {
+            return;
+        }
+        let (rare, _) = self.rare_or_init();
+        let table = rare.under_keywords.get_or_init(Box::default);
+        table.borrow_mut().insert(Rc::clone(name), old);
+        self.recharge();
+    }
+
+    /// `name` is given something else than a keyword here.
+    fn forget_under_keyword(&self, name: &str) {
+        if let Some(table) = self.rare.get().and_then(|rare| rare.under_keywords.get()) {
+            table.borrow_mut().remove(name);
+        }
+    }
+
+    /// The primitive `name` held here before it became the keyword it is now,
+    /// if compiled code may still rely on it (#1631).
+    pub(crate) fn under_keyword(&self, name: &str) -> Option<TaggedValue> {
+        let table = self.rare.get()?.under_keywords.get()?;
+        table.borrow().get(name).copied()
     }
 
     /// A slot for `name`, which has none here, holding `word`: a namespace's
@@ -2862,6 +2921,7 @@ impl Environment {
                 if old.owned_by(heap, self.env_id) {
                     self.count_cell_let_go();
                 }
+                self.forget_under_keyword(&name);
                 record.repoint(heap, cell);
             }
             None => {
@@ -9296,6 +9356,8 @@ mod gc_edge_tests {
                 read_through: OnceCell::new(),
                 // Weak, never traced (#836): a namespace's alone.
                 placeholders: OnceCell::new(),
+                // Immortal, never traced (#1631): a namespace's alone.
+                under_keywords: OnceCell::new(),
             }))),
             parent: Some(parent),
         };
