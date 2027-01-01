@@ -14,6 +14,7 @@ sys.path.insert(0, str(TOOLS))
 import compare    # noqa: E402
 import generate   # noqa: E402
 import model      # noqa: E402
+import objects    # noqa: E402
 
 sys.path.remove(str(TOOLS))
 
@@ -245,6 +246,20 @@ class RandomPrograms(unittest.TestCase):
     def test_a_seed_makes_one_program(self):
         for kind in generate.KINDS:
             self.assertEqual(generate.program(kind, 7).text(), generate.program(kind, 7).text())
+
+
+class Objects(unittest.TestCase):
+    """The random sequences that patina-core's syntax objects are compared on (#1640)."""
+    def test_the_file_in_the_crate_has_the_models_answers(self):
+        lines = (TOOLS.parents[1] / "crates/patina-core/src/heap/cx/syntax/sequences.txt").read_text().splitlines()
+        self.assertEqual(list(objects.check(lines)), [])
+        self.assertGreater(lines.count("sequence"), 20)
+        wrong = [line for line in lines if line.startswith("means ") and line.endswith("nothing")]
+        at = lines.index(wrong[0])
+        self.assertEqual(len(list(objects.check(lines[:at] + [wrong[0] + "!"]))), 1)
+
+    def test_a_seed_makes_one_sequence(self):
+        self.assertEqual(objects.Writer("1 7").write(90), objects.Writer("1 7").write(90))
 
 
 class WrongRules(unittest.TestCase):

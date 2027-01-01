@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25, read against `main` at `4ce66894`, which is what *today* means here. The status, [Evidence](#evidence), [what stage 1 still gains](#what-stage-1-still-gains) and the lists of issues are of 2027-01-01 |
-| Status | **The model is built, stage 1 is not started.** The model of the two sections that matter most is in `scripts/syntax_case/` since 2027-01-01, and the rules held. Stage 1 waits for the owner's word. GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
+| Status | **The model and the first piece of stage 1 are built.** The model of the two sections that matter most is in `scripts/syntax_case/` since 2027-01-01, and the rules held. On that day the owner asked for the first piece, the syntax objects and the binder table, and it is in `patina-core`, where nothing uses it yet ([#1640]). The rest of stage 1 waits for their word. GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
 | Specification | [The Macrological Fascicle](https://r7rs.org/large/fascicles/macro/1/), Public Draft #1 of 2 October 2024, called "the draft" here. Its [unstable version](https://florida.moe/r7rs/docbook/macrological-fascicle/unofficial-draft/) of 23 July 2026 was read beside it and settles one open point, the condition type of a violation. [The Procedural Fascicle](https://r7rs.org/large/fascicles/proc/1/), Public Draft #1 of 20 May 2026, is named where it says more about bodies |
 | Work items | [#1620] tracks the stages. [#580] asks for a review of every fascicle. This is the one for macros, so #580 stays open. [#667] is the time that macros take in deep code. The stages get issues of their own when they start |
 | Decisions | Twelve of fifteen were made on 2026-12-27. Three are open, 3, 5 and 10, and none of them holds up stage 1: [Decisions for the Owner](#decisions-for-the-owner) |
@@ -465,9 +465,8 @@ object of its own type. It generalises today's identifier object.
 | `pending` | Changes still to be made to wrapped parts inside `datum`. This is a scope set's id too: "add these ribs, and put these marks on". Where a start is already there, putting its end on takes it off |
 | `source` | The location, an id in the table of documents |
 
-An identifier has no parts and needs no `pending`, so it fits the 32 bytes of
-today's object, whose fourth word is unused. A wrapped list needs one word more,
-which makes it 48 bytes, since sizes are rounded up to 16. Nothing here needs
+The object has 32 bytes, as today's identifier has, for a list as for a name: the
+three ids fit in one word and what its header has left. Nothing here needs
 `Drop`, no reference is written after the object is made, and marking reports
 the ids to their tables. That is what `PRD/GC_PRD.md` §6 asks of syntax objects.
 
@@ -499,8 +498,8 @@ no walk.
 
 **Three things are new for the collector.**
 
-- An entry of the scope-set table names two others, the rest and the marks,
-  where today it names none. Marking follows them, in a loop, because the chain
+- An entry of the table of sets names two others, the rest and the marks, where
+  one of today's scope-set table names none. Marking follows them, in a loop, because the chain
   is as long as the code is deep.
 - An entry of the binder table names a set of marks. That keeps the set and its
   number, but it does not count as a use of the marks. Otherwise a definition
@@ -1161,7 +1160,7 @@ this plan had listed without one:
 | A library is one body, and so are what one macro makes at top level and a `begin` in an expression there | [#1628] | 42% of the random libraries, 20% of the programs whose macros define things at top level | no: it expands a form and runs it before it looks at the next one |
 | A step of a macro costs the same at every depth | [#667] | `cond` with 3,000 clauses takes 3 to 13 s, by what its tests are, 1,000 nested `let` 2 s, 2,000 of them 7 s. chibi takes at most 0.4 s. In October it was 42 s for the `cond`. A step of a long `cond` still copies the list of the clauses that are left, so both points of the issue are measured | partly, and in the new one again |
 | An import in the middle of a form stops the expander, and the load can collect | [#826] | 290 MiB for one library then. The VM's side needs the stop. The tree-walker's window stays, as the issue allows | no |
-| A name is resolved once, and a local variable has an identity in place of a name | [#1622], [#1624], [#1625] | a program reads `t__#0`. A procedure gets a macro object as a value. The backends differ on a name that is read before its definition | [#1625] perhaps. [#1624] is known and pinned by a test, since checking each read of a global would cost time in the VM's hottest instruction. R7RS allows both answers |
+| A name is resolved once, and a local variable has an identity in place of a name | [#1622], [#1624], [#1625] | a program reads `t__#0`. A procedure gets a macro object as a value. The backends differ on a name that is read before its definition | [#1625] perhaps. for [#1624] the owner decided on 2027-01-01 on an error that names the keyword, on both backends, if it costs the VM no time that can be measured |
 
 Not in the table, because programs cannot see them: an identifier with a *home*
 can be put anywhere, which a transformer needs, and the backends lose their own
@@ -1172,13 +1171,27 @@ the VM that has nothing to do with the new expander: it went on calling a
 standard procedure whose name had become a keyword, also after the name was
 defined again. That was repaired on 2027-01-01 ([#1631]).
 
-**What to build first.** The syntax object with its scopes, *home* and pending
-changes, and the binder table with filing and lookup, as a part of
-`patina-core` that nothing uses yet. It is small, everything else in the stage
-stands on it, and it decides whether [#667] is won: a step must not copy what is
-below it. Two checks can judge it at once. It has to give the model's answer for
-any sequence of ribs, starts and ends, and a step over a deep form has to cost
-the same as over a flat one. The expander's walk comes after that.
+**What is built.** The syntax object with its scopes, *home* and pending changes,
+and the binder table with filing and lookup, as a part of `patina-core` that
+nothing uses yet ([#1640]; `docs/GC_DESIGN.md` §9.11 has what the collector does
+with them). It is small, everything else in the stage stands on it, and it
+decides whether [#667] is won: a step must not copy what is below it. Both checks
+of it passed on 2027-01-01:
+
+- It gives the model's answer on 20,000 random sequences of ribs, starts, ends,
+  parts, binders, lookups and collections (`scripts/syntax_case/objects.py`).
+- A step costs the same at every depth: a `let` in a `let` takes 0.8 µs a level
+  at 300, 3,000 and 30,000 levels, in a release build on an M4 Pro. That is the
+  work on syntax objects and binders alone, without the matching of patterns and
+  what the expander makes of the result.
+
+One thing for the matcher to know. A macro such as `cond`, whose pattern ends in
+`clause ...`, makes an object for each clause that is left, at each step, if the
+clauses are taken one by one. That is 70 ns a clause, 0.3 s for 3,000 of them. If
+the last ellipsis of a pattern takes the rest of the list as one thing, where the
+template only hands it on, a step costs the same however many there are.
+
+The expander's walk comes next.
 
 **Closed since 2026-12-26, in today's expander:** [#1285], [#1295], [#887],
 [#1394], [#1508], [#1406], [#1380], [#1421], [#1426], the lookup rule [#1447] with
@@ -1920,6 +1933,7 @@ waiting on, #289–#291 were closed by #316 and triage family 41 by #318 and
 [#1623]: https://github.com/avalonalex/patina/issues/1623
 [#1624]: https://github.com/avalonalex/patina/issues/1624
 [#1631]: https://github.com/avalonalex/patina/issues/1631
+[#1640]: https://github.com/avalonalex/patina/issues/1640
 [#1625]: https://github.com/avalonalex/patina/issues/1625
 [#1626]: https://github.com/avalonalex/patina/issues/1626
 [#1627]: https://github.com/avalonalex/patina/issues/1627

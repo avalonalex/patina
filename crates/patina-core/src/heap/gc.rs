@@ -149,6 +149,11 @@ pub(crate) struct MarkBits {
     /// set of each identifier marking traces. The sweep frees the entries
     /// whose bit is clear (`heap/scope_sets.rs`).
     pub(crate) scope_sets: BitSet,
+    /// The same for the sets that syntax objects name (#1640,
+    /// `heap/syntax_sets.rs`), which the walk state holds while a marking
+    /// runs, as it does these others. A marked set's rest and marks are
+    /// marked with it, and so are the marks that a binder is filed with.
+    pub(crate) syntax_sets: BitSet,
     /// One bit per entry of the heap's document tables (#791): set for the
     /// entry of each identifier marking traces, and for entry 0, which is
     /// no entry, by an identifier with no location. The sweep frees the
@@ -204,12 +209,15 @@ impl MarkBits {
         let mut scope_sets = BitSet::new(heap.scope_sets.with(|table| table.entries()));
         // The empty set, id 0, is never given up.
         scope_sets.set(0);
+        let mut syntax_sets = BitSet::new(heap.syntax.with(|tables| tables.sets.entries()));
+        syntax_sets.set(0);
         Self {
             judge: Judge::Dead,
             objects: 0,
             bytes: 0,
             code_bytes: 0,
             scope_sets,
+            syntax_sets,
             sources: BitSet::new(heap.documents.with(|table| table.entries())),
             #[cfg(test)]
             live_payload: 0,
@@ -1645,6 +1653,9 @@ pub(crate) trait ObjectEdges: patina_gc::SlotVisitor<CoreModel> {
     /// (#788, #789).
     fn scope_set(&mut self, index: usize);
 
+    /// The index of a set of scopes that a syntax object names (#1640).
+    fn syntax_set(&mut self, index: usize);
+
     /// The index of a document entry the object names, which the sweep
     /// keeps (#791).
     fn source(&mut self, index: usize);
@@ -1816,6 +1827,36 @@ impl Heap {
         }
     }
 
+    /// The start of each object of `kind`, whose headers end in `code`, that
+    /// the marking `marks` came from kept.
+    fn each_survivor(
+        &self,
+        marks: &MarkBits,
+        kind: patina_gc::layout::KindId,
+        #[cfg_attr(not(test), expect(unused_variables, reason = "the reference marker's"))]
+        code: u64,
+        each: &mut dyn FnMut(patina_gc::Address),
+    ) {
+        match &marks.judge {
+            Judge::Region => self
+                .region
+                .as_ref()
+                .expect("the heap's collector, back after its major")
+                .each_marked(kind, each),
+            #[cfg(test)]
+            Judge::Reference(set) => {
+                for &start in set {
+                    let start = patina_gc::Address::new(start);
+                    let header = self.regions().word_slot(start).load().raw();
+                    if header & super::block_objects::HEADER_CODE == code {
+                        each(start);
+                    }
+                }
+            }
+            Judge::Dead => {}
+        }
+    }
+
     /// The passes of [`Self::sweep`] that a major runs in its epilogue
     /// instead, in contract order (`CoreSteps` in `heap/major.rs`, §9.9's
     /// steps 6 and 8): the
@@ -1871,6 +1912,7 @@ impl Heap {
         let Some(mut watch) = marks.watch.take() else {
             return;
         };
+        self.release_binders(marks, &watch);
         let mut released = Vec::new();
         for namespace in watch.take_homes() {
             namespace.release_introduced(
@@ -1880,6 +1922,35 @@ impl Heap {
             );
         }
         marks.released = released;
+    }
+
+    /// Drop each binder of a syntax object's name whose scope nothing live
+    /// carries (#1640, `heap/binders.rs`), before the sweep of the sets, which
+    /// has to leave those that the other binders' marks are. A check build
+    /// asserts that the marking kept what each of them is bound to.
+    fn release_binders(&self, marks: &mut MarkBits, watch: &super::walks::ScopeWatch) {
+        self.syntax
+            .with_mut(|super::SyntaxTables { sets, binders }| {
+                let kept = &mut marks.syntax_sets;
+                binders.release(
+                    |scope| watch.is_carried(scope),
+                    |binder_marks| {
+                        for (set, _) in sets.newest_first(binder_marks) {
+                            if !kept.set(set.index()) {
+                                break;
+                            }
+                        }
+                    },
+                );
+                if GC_CHECK {
+                    for (scope, binding) in binders.iter() {
+                        assert!(
+                            self.survives(marks, binding) || self.is_immortal(binding),
+                            "a binder at {scope} lives, and what it is bound to died (#1640)"
+                        );
+                    }
+                }
+            });
     }
 
     /// A check build's second opinion on [`Self::release_introduced`]: no
@@ -1931,6 +2002,7 @@ impl Heap {
         // Provenance is not a root. The scope sets (#788): every set no
         // marked identifier carries is freed, and its id reused.
         self.scope_sets.get_mut().sweep(&marks.scope_sets);
+        (self.syntax.get_mut().sets).sweep(&marks.syntax_sets);
         if GC_CHECK {
             self.check_released_scopes(&marks.released);
         }
@@ -1959,25 +2031,12 @@ impl Heap {
         // that freed an entry below a live one, which a collection that
         // read, expanded or evaluated nothing since the last does not.
         if let Some(renumbering) = renumbering {
-            self.renumber_sources(&renumbering, |each| match &marks.judge {
-                Judge::Region => self
-                    .region
-                    .as_ref()
-                    .expect("the heap's collector, back after its major")
-                    .each_marked(super::layouts::Identifier::KIND, each),
-                #[cfg(test)]
-                Judge::Reference(set) => {
-                    for &start in set {
-                        let start = patina_gc::Address::new(start);
-                        let header = self.regions().word_slot(start).load().raw();
-                        if header & super::block_objects::HEADER_CODE
-                            == super::block_objects::IDENTIFIER
-                        {
-                            each(start);
-                        }
-                    }
-                }
-                Judge::Dead => {}
+            use super::{block_objects as code, layouts};
+            self.renumber_sources(&renumbering, |each| {
+                self.each_survivor(marks, layouts::Identifier::KIND, code::IDENTIFIER, each);
+            });
+            self.renumber_syntax_sources(&renumbering, |each| {
+                self.each_survivor(marks, layouts::Syntax::KIND, code::SYNTAX, each);
             });
         }
         // A check build's part: every plain port's entry left in the table
@@ -2096,6 +2155,8 @@ impl Heap {
         self.instance.reset_current_ports();
         self.intern_table.get_mut().clear();
         self.core_syntax_table.get_mut().clear();
+        // No marking comes before the sweep below, to say which binders go.
+        (self.syntax.get_mut().binders).release(|_| false, |_| {});
         self.default_prompt_tag.set(None);
         self.handles = self.handles.after_teardown();
         // A collection no backend finished is counted now, as the next

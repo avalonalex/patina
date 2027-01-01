@@ -191,6 +191,10 @@ impl ObjectEdges for ReferenceMarker<'_> {
         self.walks.note_scope_set(index);
     }
 
+    fn syntax_set(&mut self, index: usize) {
+        self.walks.note_syntax_set(index);
+    }
+
     fn source(&mut self, index: usize) {
         self.walks.note_source(index);
     }

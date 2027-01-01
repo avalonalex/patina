@@ -42,6 +42,7 @@ pub(crate) fn header_name(code: u64) -> &'static str {
         k::VALUES => "Values",
         k::VM_CONTINUATION => "VmContinuation",
         k::VM_DELIMITED_CONTINUATION => "VmDelimitedContinuation",
+        k::SYNTAX => "Syntax",
         crate::census::ANY_NUMBER => "AnyNumber",
         crate::census::ANY_OBJECT => "AnyObject",
         _ => "Unnamed",
