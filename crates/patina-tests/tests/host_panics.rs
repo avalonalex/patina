@@ -1705,6 +1705,34 @@ fn what_is_left_of_leaving_can_be_resumed() {
             ("(noted)", "(in out around)"),
             ("(f - 2)", "(f -2)"),
         ],
+        // A handler is asked after that, and by a thunk only if it is around its extent.
+        &[
+            AGAIN,
+            LEFT,
+            (
+                "(define (asking name thunk)
+                   (call/cc (lambda (out)
+                     (with-exception-handler (lambda (e) (note name) (out name)) thunk))))",
+                "#<unspecified>",
+            ),
+            (
+                "(asking 'asked (lambda () (list (ends (lambda () (left panics))))))",
+                "(2)",
+            ),
+            ("(noted)", "(in out)"),
+            ("(list 'one (again))", "asked"),
+            ("(noted)", "(in out asked)"),
+            (
+                "(asking 'asked (lambda ()
+                   (list (ends (lambda ()
+                     (extent-that-does (lambda () (if k (note 'last) (car 1)))
+                       (lambda () (asking 'own (lambda () (left panics))))))))))",
+                "(2)",
+            ),
+            ("(noted)", "(in out last)"),
+            ("(list 'one (again))", "asked"),
+            ("(noted)", "(in out asked)"),
+        ],
     ]);
 }
 
