@@ -1,6 +1,7 @@
-//! Shared bounded greedy reduction for H1 and H3. The caller admits a candidate
-//! only when it preserves that lane's failure signature; source is re-emitted
-//! from the binding graph after every change.
+//! Shared bounded greedy reduction for H1 and H3, and for the programs of
+//! `host_panics/random.rs`. The caller admits a candidate only when it preserves
+//! that lane's failure signature; source is re-emitted from the case after every
+//! change.
 use std::time::Instant;
 
 pub fn minimize<C, F>(

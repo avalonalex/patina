@@ -581,7 +581,7 @@ compiled at its first entry:
 
 By night `nightly.yml` adds Larceny's suites under stress, held to the interpreter's tallies; every row of the
 steady-state lane; and the random programs below, eight times as many as in a pull request, from seeds of the day, on both
-processors (`PATINA_RANDOM=<n>x<times>`).
+processors (`PATINA_RANDOM=<n>x<times>`), with those around a host's primitives (`host_panics.rs`).
 
 **The interpreter keeps its lanes** (`PATINA_JIT=off`): the GC differential lanes and zeal, Larceny's suites under stress by
 night, and one run of the chibi suite. So nothing it was tested on before the tier came on by default is lost, and those
@@ -1605,6 +1605,26 @@ callback's error or panic finds (#1607): the callback's extents left, as by `gua
 (#1608), whether it was called, evaluated or loaded. Each row is a session on both
 backends, whose later forms answer as if the panic had not been. An `exit` ends the
 process, so one of the tests runs itself again in a process of its own.
+
+`host_panics/random.rs` writes such sessions at random (#1615): extents, handlers,
+parameters, prompts, and continuations kept for a later form, in calls that a primitive
+makes from Rust. Both backends have to give the same values, the same errors, and the
+host's own panics, and to run the effects in the same order. That is no evidence against
+a fault that both have. Each kind of form has to come up in each kind of call, or the
+test fails. It was tried on seven faults, six of them once real: the fixed set finds six,
+and a night's programs the seventh, #1614's.
+
+- **How many:** 600 in a debug build, as in a pull request, and 3,000 in release. By
+  night eight times 3,000 from seeds of the day, interpreted and then compiled.
+- **A failure** prints its seed and two programs: the one written, and one cut down to
+  what still fails. One that does not end is not cut down. Put the small one into
+  `host_panics.rs` as a row, after the module's `DEFINITIONS`.
+- **The same again:** set `PATINA_RANDOM` to what the night's job printed, and run
+  `cargo test --release -p patina-tests --test host_panics -- random::`. For the compiled
+  half add `-p patina-vm --features patina-vm/jit`, with `PATINA_JIT=eager`.
+- **What it leaves out** is in #1615: composable continuations, libraries loaded from
+  Rust, and runs under GC stress.
+
 `include_syntax.rs`'s `a_programs_relative_include_resolves_beside_the_program`
 holds the source map an entry passes to `Backend::eval_in`: it alone names
 the program's file, so a relative `include` that resolves beside the program
