@@ -14,13 +14,19 @@
 ;; both bind when the macro is used, and `imported-names-in-templates.scm` those
 ;; on a definition that comes after a use of a library's own macro.
 ;;
-;; **Thirteen of the twenty-one rows failed before**, on both backends, with the
-;; answer that each comment gives. The other eight are controls, and say so:
+;; **Thirteen of the first twenty-one rows failed before**, on both backends, with
+;; the answer that each comment gives. The other eight are controls, and say so:
 ;; what was right and has to stay so.
+;;
+;; **#1621 added five rows**, those under "Literals": a literal means its binding
+;; too, so a name that one side binds is not the other's. Four failed before it,
+;; on both backends. chibi, run as below, answers all five as asserted. Gauche
+;; matches a name that is bound on one side only, and is registered for the two
+;; rows on that.
 ;;
 ;; ── The other systems ───────────────────────────────────────────────────────
 ;;
-;; Gauche 0.9.15 runs the file and answers every row as asserted. chibi 0.12
+;; Gauche 0.9.15 runs the file and answers every row but two as asserted. chibi 0.12
 ;; does not take `define-library` in a script (`template-references.scm` has the
 ;; measurement) and is registered `*` / `incomplete` in `DIVERGENCES.tsv`. With
 ;; the libraries as `.sld` files and the rest of this file as the program it
@@ -268,6 +274,63 @@
 (test-equal "a macro of the program's own finds a later definition"
   'the-programs
   (call-read-later))
+
+;; ─── Literals (#1621) ───────────────────────────────────────────────────────
+
+(define-library (probe literal)
+  (import (scheme base))
+  (export times make-times held held?)
+  (begin
+    ;; This library binds no `by`.
+    (define-syntax times (syntax-rules (by) ((_ a by b) (* a b)) ((_ . x) 'no)))
+    (define-syntax make-times
+      (syntax-rules ()
+        ((_ name) (define-syntax name (syntax-rules (by) ((_ a by b) (* a b)) ((_ . x) 'no))))))
+    (define held 1)
+    (define-syntax held? (syntax-rules (held) ((_ held) 'yes) ((_ x) 'no)))))
+
+(define-library (probe literal user)
+  (import (scheme base) (probe literal))
+  (export eight)
+  (begin (define-syntax eight (syntax-rules () ((_) (times 2 by 4))))))
+
+(define-library (probe no else)
+  (import (only (scheme base) define cond))
+  (export second-clause)
+  (begin (define (second-clause) (cond (#f 1) (else 2)))))
+
+(import (probe literal) (probe literal user) (probe no else))
+(define held-before (held? held))
+(define by 1)
+(define held 1)
+(make-times made-times)
+
+;; Was 8: a name bound on one side matched.
+(test-equal "a literal that its library does not bind is not the program's variable"
+  'no
+  (times 2 by 4))
+
+;; Was 8.
+(test-equal "nor is the literal of a macro that the library's macro makes"
+  'no
+  (made-times 2 by 4))
+
+;; A control: neither library binds `by`, so they mean one by it.
+(test-equal "two libraries that do not bind a name mean one by it"
+  8
+  (eight))
+
+;; Was `(yes yes no)`: two variables matched as long as they held one value.
+(test-equal "two variables that hold one value are two"
+  '(yes no no)
+  (let ((same (held? held)))
+    (set! held 2)
+    (list held-before same (held? held))))
+
+;; Was 2: `cond` took the name for its own.
+(test-equal "a library that does not import `else` has none"
+  'unbound
+  (or-unbound (second-clause)))
 
 ;; ─── A name that the library binds, in a macro made in the program (#1604) ──
 ;;

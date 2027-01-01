@@ -61,8 +61,7 @@
 ;; - "a relinked name is what its library exports under another name"
 ;;   passed before it too.
 ;; - "a generated macro's literal stays the library's past a later
-;;   definition" is an **expected failure** on both backends. The comment
-;;   there says why.
+;;   definition" was an expected failure on both backends until #1621.
 ;;
 ;; **The rows #1295 added failed before it**, on both backends: the seven
 ;; under "The keywords a generator writes" and the last row of the file. The
@@ -1503,16 +1502,13 @@
 
 ;; A literal that was *not* relinked: when `shared-g` was made, `shared-lit`
 ;; was one binding in the library and in the program. The program defines it
-;; afterwards, and the literal should stay the library's, as chibi and Gauche
-;; have it. Patina follows the name to the program's definition, `(other
-;; matched)`, and does so for a template's reference in such a macro too,
-;; where the macro is used after the definition. The defect is older than
-;; #1285, but the first answer was right by accident before it: both
-;; definitions hold one procedure, and the matcher compared values.
+;; afterwards, and the literal stays the library's, as in chibi and Gauche.
+;; Patina followed the name to the program's definition, `(other matched)`,
+;; until #1621 had a literal looked up in the library that wrote it, as #1604
+;; has a template's reference.
 (def-shared-matcher shared-g)
 (define shared-lit their-shared-lit)
 
-(cond-expand (patina (test-expect-fail 1)) (else))
 (test-equal "a generated macro's literal stays the library's past a later definition"
   '(matched other)
   (list (shared-g their-shared-lit) (shared-g shared-lit)))

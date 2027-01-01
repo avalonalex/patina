@@ -130,6 +130,11 @@ def never_loose(self, **changes):
     return but(self, **{k: "body" if v == "loose" else v for k, v in changes.items()})
 
 
+def one_side_will_do(world, a, b):
+    """A literal that is bound in one of the two places matches by its spelling."""
+    return free_equal(world, a, b) or a.datum == b.datum and (model.resolve(world, a) is None) != (model.resolve(world, b) is None)
+
+
 def dots_by_spelling(world, x, *names):
     return "..." in names and model.is_id(x) and model.unwrap(x).datum == "..." or is_core(world, x, *names)
 
@@ -143,7 +148,7 @@ def wraps_all(self, x):
 
 
 expression = model.Expander.expression
-resolve, address, run_form, is_core = model.resolve, model.address, model.run_form, model.is_core
+resolve, address, run_form, is_core, free_equal = model.resolve, model.address, model.run_form, model.is_core, model.free_equal
 is_dots, but = model.Dots.__call__, model.Place.but
 scan, file_definition, library = model.Expander.scan, model.Expander.file_definition, model.Expander.library
 WRONG = {
@@ -157,6 +162,7 @@ WRONG = {
     "a library form by form": ((model.Expander, "scan", library_form_by_form), ["libraries"]),
     "introduced definitions are public": ((model.Expander, "file_definition", public), ["define", "libraries"]),
     "literals are compared by name": ((model, "free_equal", lambda world, a, b: a.datum == b.datum), ["rules"]),
+    "a literal bound in one place matches": ((model, "free_equal", one_side_will_do), ["literals"]),
     "one start for all steps": ((model.Otherwise, "one_start", True), ["kept"]),
     "the parts of a form in Chez's order": ((model.Otherwise, "other_order", True), ["kept"]),
     "a program's `begin` is taken whole": ((model.Otherwise, "whole_forms", True), ["again"]),

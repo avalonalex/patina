@@ -1820,15 +1820,12 @@ fn a_program_identifier_spelled_as_a_relinked_literal_does_not_match() {
     );
 }
 
-/// A binding with an import's value but its own location still matches the
-/// exporting library's literal (#450). The original fixture exported a
-/// macro-introduced global by its bare name, which #427 deliberately makes
-/// private, and an import was then installed as a copy. No import is a copy
-/// since #834, so a host `define` of the imported value makes that shape
-/// here, preserving the matcher regression without making global privacy
-/// depend on the old fixture.
+/// A host's `define` of an import's value gives the name a location of its
+/// own, and so another variable than the library's literal, as a program's
+/// `define` does (#1621). It matched until then, because both hold one value:
+/// an import could be such a copy before #834, and no import is one now.
 #[test]
-fn an_import_installed_as_a_copy_still_matches_the_librarys_literal() {
+fn a_hosts_definition_of_an_imports_value_is_not_the_librarys_literal() {
     fn check<B: patina_runtime::Backend>(interp: patina_interpreter::Interpreter<B>) {
         interp
             .eval_program(
@@ -1844,16 +1841,20 @@ fn an_import_installed_as_a_copy_still_matches_the_librarys_literal() {
         "#,
             )
             .unwrap();
+        assert_eq!(
+            interp.display_tagged(interp.eval_program("(m kw)").unwrap()),
+            "lit",
+            "the import is the library's"
+        );
         let env = common::global_env(&interp);
         let shared = env.binding_location(interp.backend().heap(), "kw");
         let value = env.get(interp.backend().heap(), "kw").unwrap();
-        // The shape a copied import had: same value, its own location.
+        // The same value, at a location of its own.
         env.define(interp.backend().heap(), "kw", value);
         assert_ne!(env.binding_location(interp.backend().heap(), "kw"), shared);
         assert_eq!(
-            interp.display_tagged(interp.eval_program("(eq? (m kw) 'lit)").unwrap()),
-            "#t",
-            "a copied import must still match the library's literal"
+            interp.display_tagged(interp.eval_program("(m kw)").unwrap()),
+            "var",
         );
     }
     check(common::vm_interpreter());

@@ -725,7 +725,6 @@
 ;;; a library's unbound literal and a global of the program
 ;; want: no
 ;; gauche: 8
-;; patina: 8
 ; Decision 4 of the plan. Chez, chibi, Racket and Guile agree with it.
 (define-library (times) (export times) (import (scheme base))
   (begin (define-syntax times (syntax-rules (by) ((_ a by b) (* a b)) ((_ . x) 'no)))))
@@ -735,8 +734,7 @@
 
 ;;; a library's literal under another name
 ;; want: (yes no)
-;; patina: (yes yes)
-; Patina takes two globals of one name for one while they hold one value (docs/MACRO_SYSTEM.md, "Literal Matching").
+; The two variables hold one value, and are two.
 (define-library (key) (export key m) (import (scheme base))
   (begin (define key 1) (define-syntax m (syntax-rules (key) ((_ key) 'yes) ((_ x) 'no)))))
 (import (rename (key) (key lock)))
@@ -858,7 +856,6 @@
 
 ;;; `else` in a library that does not import it
 ;; want: ERR
-;; patina: 2
 (define-library (a) (export f) (import (only (scheme base) define cond))
   (begin (define (f) (cond (#f 1) (else 2)))))
 (import (a))

@@ -182,7 +182,8 @@ REFUSED = [
     ('attempt to (reference|assign) unbound identifier',
      'Chez refuses a name that nothing binds, used or not, in a library or whole program, and a generated one in a script too'),
     ('definition not permitted', 'Chez refuses to define in one body an identifier that a transformer kept from another'),
-    ('invalid context for definition', 'Chez refuses a definition in an expression')]
+    ('invalid context for definition', 'Chez refuses a definition in an expression'),
+    ('multiple definitions for', 'Chez refuses two definitions of one name in a whole program, and one of an imported name')]
 
 # What a system does by another rule, as the model can do it too. Of Chez's, the draft asks for the plan's rule in the first and the third, and leaves the others
 # open. The last two are what stage 1 of the plan changes in Patina.
@@ -212,6 +213,13 @@ def otherwise(text, switches):
     return 'ENDLESS' if isinstance(error, model.TooLong) else 'ERR' if error else normal(out[:LONG])
 
 
+def definitions_first(text):
+    """A program with its own plain definitions in front of its other forms."""
+    libraries, rest = split_program(text)
+    head, *forms = rest.strip().split('\n')
+    return '\n'.join([libraries + head, *sorted(forms, key=lambda f: not re.match(r'\(define \w', f))])
+
+
 def explain(system, text, answer, why, got, message):
     """Why a system may differ from the model here, or None."""
     if system in ('patina', 'tree-walker'):
@@ -228,6 +236,8 @@ def explain(system, text, answer, why, got, message):
     for pattern, reason in REFUSED:
         if got == 'ERR' and re.search(pattern, message):
             return reason
+    if '(define-library' in text and got == ask_model(definitions_first(text))[0]:
+        return 'Chez takes a program with libraries as one body, so that a definition counts from the start'
     able = [k for k, needs in NEEDS.items() if re.search(needs, text)]
     for derived in (False, True):           # with the same derived forms both have the same tree to expand, and the order of a call's parts is the same
         if derived:

@@ -10,14 +10,15 @@
 
 use crate::macro_expander::Site;
 use patina_core::{Cx, NamespaceView, RelinkTarget, Value};
-use patina_runtime::{ScopeId, ScopeSet};
+use patina_runtime::{Environment, ScopeId, ScopeSet};
+use std::rc::Rc;
 
 /// Does `input` match the pattern literal `lit`?
 ///
 /// Identifiers match when both reach the same local binding, or neither
-/// reaches one and they are spelled alike and not two different globals
-/// ([`distinct_globals`]) — or, spelled differently, when neither is local and
-/// both name one global binding ([`denotes_same_binding`]).
+/// reaches one and both name one global binding, however each is spelled
+/// ([`denotes_same_binding`]), or neither is bound at all and they are spelled
+/// alike ([`is_one_name`]).
 /// A literal that is not an identifier is a datum and compares as one.
 ///
 /// An identifier relinking renamed (#837) is neither kind of global: the
@@ -41,7 +42,7 @@ use patina_runtime::{ScopeId, ScopeSet};
 /// top-level definition that a library's macro introduced. The library's own
 /// literal reaches it by its scopes, and a name from another place by its
 /// record. The two are spelled otherwise, and match by the definition
-/// ([`is_binding`]). The literal can have a record as well, where its
+/// ([`is_introduced`]). The literal can have a record as well, where its
 /// template defines a name that the template's library has too. Its scopes
 /// come first there as they do for a reference.
 ///
@@ -89,6 +90,14 @@ pub fn matches_literal<'gc>(
     // identifier means only where its scopes select no binding.
     let lit_relinked = || relinked_binding(lit, lit_name, definition, cx);
     let input_relinked = || relinked_binding(input, input_name, use_site, cx);
+    // Where each side is looked up as a global: in the library whose macro
+    // wrote it, and otherwise at its site.
+    let (lit_home, input_home) = (
+        written_in(lit, definition, cx),
+        written_in(input, use_site, cx),
+    );
+    let lit_global = at_home(definition, lit_home.as_ref());
+    let input_global = at_home(use_site, input_home.as_ref());
 
     if lit_name == input_name {
         let (lit_local, input_local) = (lit_binding(), input_binding());
@@ -96,10 +105,10 @@ pub fn matches_literal<'gc>(
             return lit_local == input_local;
         }
         return match (lit_relinked(), input_relinked()) {
-            (None, None) => !distinct_globals(lit_name, definition, use_site, cx),
+            (None, None) => is_one_name(lit_name, lit_global, input_global, cx),
             (Some(lit), Some(input)) => one_relinked_binding(&lit, &input, cx),
-            (Some(lit), None) => is_named_by(&lit, input_name, use_site, false, cx),
-            (None, Some(input)) => is_named_by(&input, lit_name, definition, false, cx),
+            (Some(lit), None) => is_named_by(&lit, input_name, input_global, false, cx),
+            (None, Some(input)) => is_named_by(&input, lit_name, lit_global, false, cx),
         };
     }
     // Spelled differently, the two can still be one binding — a global
@@ -110,13 +119,19 @@ pub fn matches_literal<'gc>(
     let input_relinked = input_relinked().filter(|_| input_binding().is_none());
     match (lit_relinked, input_relinked) {
         (None, None) => {
-            denotes_same_binding(lit_name, input_name, definition, use_site, cx)
+            denotes_same_binding(lit_name, input_name, lit_global, input_global, cx)
                 && lit_binding().is_none()
                 && input_binding().is_none()
         }
         (Some(lit), Some(input)) => one_relinked_binding(&lit, &input, cx),
-        (Some(lit), None) => is_binding(&lit, input_name, input_binding(), use_site, cx),
-        (None, Some(input)) => is_binding(&input, lit_name, lit_binding(), definition, cx),
+        (Some(lit), None) => match input_binding() {
+            None => is_named_by(&lit, input_name, input_global, true, cx),
+            Some(scopes) => is_introduced(&lit, input_name, &scopes, use_site, cx),
+        },
+        (None, Some(input)) => match lit_binding() {
+            None => is_named_by(&input, lit_name, lit_global, true, cx),
+            Some(scopes) => is_introduced(&input, lit_name, &scopes, definition, cx),
+        },
     }
 }
 
@@ -148,27 +163,46 @@ fn one_relinked_binding<'gc>(
     lit.0 == input.0 || one_keyword(lit.1, input.1, cx)
 }
 
+/// The library whose macro wrote the identifier `tv`, if it is another than
+/// `site`'s ([`RelinkedNames::written_in`]).
+///
+/// Two libraries that do not bind `by` mean one by it, whatever the program
+/// that uses their macros has under the name (#1621).
+///
+/// [`RelinkedNames::written_in`]: crate::macro_expander::RelinkedNames::written_in
+fn written_in<'gc>(
+    tv: Value<'gc>,
+    site: Option<Site<'_>>,
+    cx: &Cx<'gc>,
+) -> Option<Rc<Environment>> {
+    let names = site?.relinked?;
+    names.written_in(&scopes_of(tv, cx))
+}
+
+/// `site`, or its like in `home`, if there is one.
+fn at_home<'a>(site: Option<Site<'a>>, home: Option<&'a Rc<Environment>>) -> Option<Site<'a>> {
+    let site = site?;
+    let env = home.unwrap_or(site.env);
+    Some(Site { env, ..site })
+}
+
 /// Whether an identifier spelled otherwise than one that was relinked is the
-/// binding `relinked` means. `scopes` is what its own scopes select in
-/// `site`; without that it was not relinked itself, and is what the name
-/// `name` means there.
+/// binding `relinked` means, where its own scopes select the binding at
+/// `scopes` in `site`.
 ///
 /// The library's own mention of a definition that one of its macros
 /// introduced, as in a literal of a macro that the same expansion defines,
 /// reaches the definition by its scopes. A mention of it that comes out of an
 /// expansion somewhere else is relinked to it. So the two are compared by
 /// where the definition is.
-fn is_binding<'gc>(
+fn is_introduced<'gc>(
     relinked: &RelinkedBinding<'gc>,
     name: &str,
-    scopes: Option<ScopeSet>,
+    scopes: &ScopeSet,
     site: Option<Site<'_>>,
     cx: &Cx<'gc>,
 ) -> bool {
-    let Some(scopes) = scopes else {
-        return is_named_by(relinked, name, site, true, cx);
-    };
-    site.and_then(|site| introduced_binding(name, &scopes, site, cx))
+    site.and_then(|site| introduced_binding(name, scopes, site, cx))
         .is_some_and(|introduced| one_relinked_binding(relinked, &introduced, cx))
 }
 
@@ -241,7 +275,8 @@ fn local_binding(
     cx.scoped_binding_of(NamespaceView::of(site.env), name, scopes)
 }
 
-/// Whether `name` is a global on both sides, and a different one on each.
+/// Whether `name`, which reaches no local binding on either side, means the
+/// same on both: one global binding ([`denotes_same_binding`]), or none.
 ///
 /// Neither side reaching a local binding used to settle a pair spelled alike
 /// as a match, whatever the two globals were. So once a program defined over
@@ -252,47 +287,32 @@ fn local_binding(
 /// exporting library's location (#406), so where the two names lead is a
 /// question [`Environment::binding_location`] answers exactly.
 ///
-/// Only two bound names at different locations *holding different values*
-/// are told apart. A name bound on one side and unbound on the other matches
-/// as it did, as does a name with no site to look it up in.
+/// A name bound on one side alone is two names: a library's literal `by` that
+/// the library does not bind is not the program's variable `by`, and a library
+/// that does not import `else` has none for `cond` (#1621, the owner's
+/// decision 4 in `PRD/macro/SYNTAX_CASE_DESIGN.md`; chibi and Chez agree).
+/// Nor do two variables match because they hold one value, so the answer does
+/// not change with an assignment (#1621).
 ///
-/// The value check was for the one import that was not the library's
-/// location: an export with no plain binding to share — a definition a macro
-/// introduced, or one reached through an alias — was installed as a copy, a
-/// location of the importer's own holding what the library's holds. By
-/// location alone a library that exported such a name and used it as its
-/// macro's literal stopped matching its own importer's use of it, where
-/// chibi, Gauche and the matcher before #450 all match. No import is a copy
-/// now: every import is the exporter's cell (#834), #427 refuses an
-/// introduced definition's bare export, and a spelling relinking gave an
-/// identifier is bound nowhere, so it is no export (#846, #837). The check
-/// stays for a binding of the use site's own that holds what the library's
-/// holds,
-/// the copy's shape, as a host's `define` of an import's value makes
-/// (`an_import_installed_as_a_copy_still_matches_the_librarys_literal`). A
-/// program's definition over an import that holds a value of its own is told
-/// apart, which is #450. One that holds the library's value is not: after
-/// `(define n 5)` over a library's `n` that is 5 too, the library's literal
-/// still matches the program's `n`, where chibi and Gauche say no.
+/// A name with no site to look it up in matches by its spelling.
 ///
 /// [`Environment::binding_location`]: patina_runtime::Environment::binding_location
-fn distinct_globals(
+fn is_one_name(
     name: &str,
     definition: Option<Site<'_>>,
     use_site: Option<Site<'_>>,
     cx: &Cx<'_>,
 ) -> bool {
-    let (Some(definition), Some(use_site)) = (definition, use_site) else {
-        return false;
+    let (Some(lit), Some(input)) = (definition, use_site) else {
+        return true;
     };
-    match (
-        cx.binding_location(NamespaceView::of(definition.env), name),
-        cx.binding_location(NamespaceView::of(use_site.env), name),
-    ) {
-        (Some(lit), Some(input)) if lit != input => {
-            cx.lookup(definition.env, name).map(Value::tagged)
-                != cx.lookup(use_site.env, name).map(Value::tagged)
-        }
+    let is_bound = |site: Site<'_>| {
+        cx.binding_location(NamespaceView::of(site.env), name)
+            .is_some()
+    };
+    match (is_bound(lit), is_bound(input)) {
+        (false, false) => true,
+        (true, true) => denotes_same_binding(name, name, definition, use_site, cx),
         _ => false,
     }
 }
@@ -303,8 +323,8 @@ fn scopes_of<'gc>(tv: Value<'gc>, cx: &Cx<'gc>) -> ScopeSet {
         .unwrap_or_default()
 }
 
-/// R7RS §4.3.2's same-binding half for two *differently spelled* names: a
-/// global imported under a rename still matches its own literal.
+/// R7RS §4.3.2's same-binding half for two global names, however each is
+/// spelled: a global imported under a rename still matches its own literal.
 ///
 /// ```scheme
 /// (import (scheme base) (rename (scheme base) (else alt)))
@@ -313,9 +333,8 @@ fn scopes_of<'gc>(tv: Value<'gc>, cx: &Cx<'gc>) -> ScopeSet {
 ///
 /// Each name is resolved in its own environment — the literal's in the one the
 /// macro was defined in, the input's at the use site — which is what the report
-/// specifies. [`matches_literal`] asks only about names spelled differently,
-/// and takes a yes only where neither reaches a local binding; it settles a
-/// pair spelled alike by binding before it gets here.
+/// specifies. [`matches_literal`] takes a yes only where neither reaches a
+/// local binding.
 ///
 /// A variable is its location: an import is the exporter's cell, whatever
 /// name it is given (#834), while a second binding that holds the same
@@ -358,8 +377,6 @@ mod relinked_tests {
     use super::*;
     use crate::macro_expander::{RelinkedNames, test_macro_object};
     use patina_core::{BindingLocation, CoreForm, NoGcScope, TaggedValue};
-    use patina_runtime::Environment;
-    use std::rc::Rc;
 
     /// Each relinked identifier, by spelling and scope, with the name its
     /// binding has in `library`.
@@ -381,6 +398,10 @@ mod relinked_tests {
                 .find(|(spelling, scope, _)| *spelling == name && *scopes == one(*scope))?;
             let location = cx.binding_location(NamespaceView::of(&self.library), bound)?;
             Some((location, cx.lookup(&self.library, bound)))
+        }
+
+        fn written_in(&self, _: &ScopeSet) -> Option<Rc<Environment>> {
+            None
         }
     }
 
@@ -702,6 +723,10 @@ mod relinked_tests {
                 let found = cx.introduced_definition(library, bound, &one(*scope))?;
                 let link = cx.relink_link(library, bound, RelinkTarget::Introduced(&found))?;
                 Some((cx.linked_location(link), cx.linked_value(link)))
+            }
+
+            fn written_in(&self, _: &ScopeSet) -> Option<Rc<Environment>> {
+                None
             }
         }
 

@@ -893,22 +893,20 @@ scope for what it binds.
 
 Two cases compare by something other than which local binding is reached:
 
-- **Globals spelled alike match unless they are two different bindings**
-  (`distinct_globals`, #450): both bound, at different locations
-  (`Environment::binding_location`), holding different values. A program's
+- **Globals spelled alike match where they are one binding, or where neither
+  is bound** (`is_one_name`, #450, #1621). A program's
   `(define else #f)` over the import is therefore not `cond`'s `else`, and a
   library macro's `quote` literal does not match a use site whose `quote` is
-  SRFI 101's — chibi and Gauche agree on both. No import is a copy: each
-  is the exporter's cell (#834). The value check keeps a binding of the use
-  site's own that holds what the library's holds, as a host's `define` of an
-  import's value makes, matching the library's literal, as such a copy did
-  when it was an import's representation. A name bound on one side and
-  unbound on the other still matches, as in Gauche; chibi and Chez say no. A
-  name that a body defines below the use counts as unbound here, as the body
-  has not been read so far.
-- **Globals spelled differently match where they are one binding**
+  SRFI 101's — chibi and Gauche agree on both. A name bound on one side
+  alone does not match: a library that does not bind its literal `by` does not
+  mean the program's variable `by`, and one that does not import `else` has
+  none for `cond`. chibi and Chez say the same, and Gauche matches it. That two
+  variables hold one value does not make them one, a host's `define` of an
+  import's value included. A name that a body defines below the use counts as
+  unbound here, as the body has not been read so far.
+- **Two global names, however spelled, are one binding by what they reach**
   (`denotes_same_binding`, #1285): a keyword is its object, and a variable is
-  its location. The two names match where both hold one and the same keyword,
+  its location. The two match where both hold one and the same keyword,
   a core-syntax marker or a macro object, or where their locations are the
   same (`Environment::binding_location`). An import under another name is the
   exporter's cell, so `(rename (scheme base) (else alt))` matches `else`, and
@@ -918,14 +916,12 @@ Two cases compare by something other than which local binding is reached:
   that means one binding by two names exports it by `rename`, as
   `(scheme r5rs)` does `inexact` under the name `exact->inexact`.
 
-The literal of a *generated* macro is looked up by its name where that macro
-was defined, unless relinking renamed it. So where a program runs a library's
-generator and then gives the literal's name, which was one binding for both
-until then, a new binding, the literal follows the program's; chibi and Gauche
-keep it the library's (an expected failure in `expansion/relinked-names.scm`).
-And where the library does not bind the name, the literal also matches the
-other names of the binding it finds, which chibi and Gauche do not. Both are
-true as well of a name that a template hands to another macro.
+**A name that a library's macro wrote is looked up in that library** (#1621,
+`written_in`), on either side, as a reference is (#1598). So two libraries that
+do not bind `by` mean one by it, whatever the program that uses their macros has
+under the name. And the literal of a macro that a library's macro *generated*
+stays the library's, where the program gives its name a new binding later. The
+generated macro carries what says so (`CompiledMacro::foreign_expansions`).
 
 A program's namespace holds every name of `(scheme base)`, imported or not,
 and a program's own literal finds those too. With `map` imported only as
@@ -953,12 +949,13 @@ rules above are not used:
   top-level definition that a macro introduced. The library that holds the
   definition reaches it so, as in a literal of a macro that the same expansion
   defines, and a mention of it from another place is relinked to it. The two
-  match if they mean the same definition (`is_binding`, #1448). The first can
+  match if they mean the same definition (`is_introduced`, #1448). The first can
   have a record too: a definer whose own library has a binding of the name,
   run in another library, has its names relinked there. Its scopes still come
   first, and the record is not asked.
 
-A site whose form has relinked nothing passes no table, and pays nothing.
+A site whose form has relinked nothing, and has no expansion of another
+library's macro, passes no table, and pays nothing.
 
 It replaced a set of spellings with a veto: the desugarer's `shadowed_names`
 held every name bound around the use site, a literal was refused when the
