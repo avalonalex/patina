@@ -9,8 +9,9 @@
 //! (`heap/block_ephemerons.rs`, 5c.10), an error object
 //! (`heap/block_conditions.rs`, 5c.10), a record type
 //! (`heap/block_record_types.rs`, 5c.10), an identifier
-//! (`heap/block_identifiers.rs`, 5c.10) and a bytevector
-//! (`heap/block_bytevectors.rs`, 5d.3), have modules of their own.
+//! (`heap/block_identifiers.rs`, 5c.10), a bytevector
+//! (`heap/block_bytevectors.rs`, 5d.3) and a syntax object
+//! (`heap/block_syntax.rs`, #1640), have modules of their own.
 //!
 //! **The word.** The object's address with the tag `1111`, and in a check
 //! build its granule's stamp in bits 48–63, as a pair's. A symbol and a
@@ -64,7 +65,8 @@ use super::layouts::{
     Bignum, BindingRecord, Bytevector, Code, Complex, Condition, CoreSyntax, Ephemeron, Flonum,
     GlobalCell, Identifier, LabelPlaceholder, LoneSymbol, LongSymbol, Macro, MutableCell,
     NegativeBignum, Parameter, Port, Primitive, Promise, PromiseBox, PromptTag, Ratnum, RecordType,
-    Specifier, Symbol, TwClosure, TwContinuation, Values, VmContinuation, VmDelimitedContinuation,
+    Specifier, Symbol, Syntax, TwClosure, TwContinuation, Values, VmContinuation,
+    VmDelimitedContinuation,
 };
 use super::{GC_CHECK, Heap, HeapObjectType, PromiseState, check_storable};
 use crate::census::{ANY_OBJECT, header_test};
@@ -114,6 +116,7 @@ pub(super) const RATNUM: u64 = header_code(&Ratnum::LAYOUT);
 pub(super) const VALUES: u64 = header_code(&Values::LAYOUT);
 pub(super) const VM_CONTINUATION: u64 = header_code(&VmContinuation::LAYOUT);
 pub(super) const VM_DELIMITED_CONTINUATION: u64 = header_code(&VmDelimitedContinuation::LAYOUT);
+pub(super) const SYNTAX: u64 = header_code(&Syntax::LAYOUT);
 
 /// A specifier's header payload where its environment may be written.
 const MUTABLE: u64 = 1;
@@ -173,6 +176,8 @@ pub(super) enum BlockObject {
     /// (`heap/block_continuations.rs`, 5d.6).
     VmContinuation,
     VmDelimitedContinuation,
+    /// A syntax object (`heap/block_syntax.rs`, #1640).
+    Syntax,
 }
 
 /// A parameter's header payload where it has a converter; 0 where it has
@@ -293,7 +298,7 @@ impl Heap {
         // this module or of a kind's own (`heap/block_boxes.rs`,
         // `heap/block_numbers.rs`, `heap/block_bignums.rs`, `heap/block_ephemerons.rs`,
         // `heap/block_conditions.rs`, `heap/block_record_types.rs`,
-        // `heap/block_identifiers.rs`) made, which only those modules write, each time with a value of this heap or a
+        // `heap/block_identifiers.rs`, `heap/block_syntax.rs`) made, which only those modules write, each time with a value of this heap or a
         // fixnum, and the marker, with `BWP`, an immediate.
         unsafe { TaggedValue::from_word(word) }
     }
@@ -419,6 +424,7 @@ impl Heap {
             VALUES => Some(BlockObject::Values),
             VM_CONTINUATION => Some(BlockObject::VmContinuation),
             VM_DELIMITED_CONTINUATION => Some(BlockObject::VmDelimitedContinuation),
+            SYNTAX => Some(BlockObject::Syntax),
             _ => None,
         }
     }
@@ -458,6 +464,7 @@ impl Heap {
             Some(BlockObject::Values) => HeapObjectType::Values,
             Some(BlockObject::VmContinuation) => HeapObjectType::VmContinuation,
             Some(BlockObject::VmDelimitedContinuation) => HeapObjectType::VmDelimitedContinuation,
+            Some(BlockObject::Syntax) => HeapObjectType::Syntax,
             None => HeapObjectType::Free,
         }
     }
@@ -1019,6 +1026,25 @@ impl Heap {
                 edges.scope_set(scopes.index());
                 edges.source(source.index());
             }
+            // Its datum and its home's specifier, or an immediate for none;
+            // and its two sets and its location, no values, recorded as an
+            // identifier's are.
+            Some(BlockObject::Syntax) => {
+                let super::block_syntax::SyntaxData {
+                    datum,
+                    home,
+                    scopes,
+                    pending,
+                    source,
+                } = self
+                    .syntax_data(tv)
+                    .expect("a syntax object, by its header");
+                edges.value(datum);
+                edges.value(home);
+                edges.syntax_set(scopes.index());
+                edges.syntax_set(pending.index());
+                edges.source(source.index());
+            }
             // Its literals (#718), a vector or `#f`; the payload edge (#1026),
             // its body and its carried relinks' records (#837); and its
             // template scopes' set, no value, recorded as an identifier's is
@@ -1103,6 +1129,7 @@ impl Heap {
             Some(BlockObject::Condition) => super::block_conditions::CONDITION_BYTES,
             Some(BlockObject::RecordType) => super::block_record_types::RECORD_TYPE_BYTES,
             Some(BlockObject::Identifier) => super::block_identifiers::IDENTIFIER_BYTES,
+            Some(BlockObject::Syntax) => super::block_syntax::SYNTAX_BYTES,
             Some(BlockObject::Port) => super::block_ports::PORT_BYTES,
             Some(BlockObject::Bytevector) => {
                 super::bytevector_bytes(self.bytevector_len(tv).expect("a bytevector"))
@@ -1134,8 +1161,7 @@ impl Heap {
     }
 
     /// Whether `tv` is an immortal object, which is live whatever a marking
-    /// reaches, for the reference walk.
-    #[cfg(test)]
+    /// reaches: the reference marking notes none.
     pub(crate) fn is_immortal(&self, tv: TaggedValue) -> bool {
         tv.is_object() && self.regions().is_immortal(tv.to_word())
     }

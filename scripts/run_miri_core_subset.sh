@@ -72,6 +72,7 @@ SUBSET=(
     heap::mutator::tests::
     heap::cell:: # the heap's cell: its borrows, reaches and the heap whole (5e.2)
     heap::cx::tests::
+    heap::cx::syntax:: # syntax objects: their views' branded words (#1640)
     heap::interrupt::tests::
     heap::handles::tests::
     heap::trace_sentinels::
@@ -101,6 +102,7 @@ SUBSET=(
     heap::block_conditions:: # error objects: theirs (5c.10)
     heap::block_record_types:: # record types: theirs (5c.10)
     heap::block_identifiers:: # identifiers: theirs (5c.10)
+    heap::block_syntax:: # syntax objects: theirs (#1640)
     heap::block_ports:: # ports: theirs (5c.10)
     heap::block_macros:: # macros: theirs (5c.10)
     heap::symbols:: # symbols: their stores, and the names lent from them (5c.6)

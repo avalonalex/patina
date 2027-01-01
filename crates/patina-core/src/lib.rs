@@ -130,7 +130,7 @@ pub use namespace_view::NamespaceView;
 pub use port::{Port, PortData, PortDirection, PortKind, StdioKind, StringPortData};
 pub use procedure::{Arity, Procedure};
 pub use pvref::{MatchEnv, MatchValue, PVRef};
-pub use scope::{ScopeId, ScopeSet};
+pub use scope::{Scope, ScopeId, ScopeSet};
 pub use source_map::SourceMap;
 pub use value_slot::ValueSlot;
 

@@ -14,18 +14,21 @@
 
 use std::rc::Rc;
 
+use super::binders::Address;
+use super::block_syntax::SyntaxData;
 use super::gc::{DynSlotVisitor, MarkBits};
 use super::layouts::CoreModel;
 use super::major::run_major;
 use super::reference_marker::mark_by_rounds;
-use super::{Heap, SharedHeap, new_shared_heap};
+use super::syntax_sets::SetId;
+use super::{Heap, SharedHeap, SyntaxTables, new_shared_heap};
 use crate::ScopeSet;
 use crate::SourceLocation;
 use crate::cps_expr::{CpsExpr, CpsExprKind, LambdaShape};
 use crate::environment::Environment;
 use crate::heap::handles::Owned;
 use crate::link_table::LinkTable;
-use crate::scope::{ScopeId, ScopeSet as Scopes};
+use crate::scope::{Scope, ScopeId, ScopeSet as Scopes};
 use crate::tagged_value::TaggedValue;
 use patina_gc::{RootPass, RootProvider};
 
@@ -64,7 +67,9 @@ struct Outcome {
     broken: Vec<Option<bool>>,
     objects: usize,
     live: usize,
-    tables: [usize; 2],
+    /// The entries kept of the scope-set table, the document tables and the
+    /// table of syntax objects' sets.
+    tables: [usize; 3],
     /// After the collection: the port table's entries, the code store's
     /// entries and pending bodies, and the registry's counts, which the
     /// epilogue's steps 6 to 8 leave, wherever they ran.
@@ -98,7 +103,8 @@ fn outcome(heap: &mut Heap, shape: &Shape, mut marks: MarkBits, finish: Finish) 
         .collect();
     let objects = marks.objects;
     let live = marks.live_bytes();
-    let tables = [marks.scope_sets.count_ones(), marks.sources.count_ones()];
+    let tables =
+        [&marks.scope_sets, &marks.sources, &marks.syntax_sets].map(|set| set.count_ones());
     // Finish the collection, so that the heap is left as one leaves it.
     match finish {
         Finish::Classify => {
@@ -950,7 +956,60 @@ fn identifiers_mark_the_same() {
         "what each reached identifier keeps"
     );
     // The empty set's bit and the kept identifier's, and its location's.
-    assert_eq!(outcome.tables, [2, 1]);
+    assert_eq!(outcome.tables, [2, 1, 1]);
+}
+
+/// Syntax objects and binders mark the same whichever marking reaches them
+/// (#1640), as the tests above: a live object keeps its datum, its home, its
+/// two sets with what these name, and its location's entry; the binder whose
+/// scope it carries keeps what it is bound to, an ephemeron's key, and so the
+/// datum. Of a dead one nothing is left.
+#[test]
+fn syntax_objects_and_binders_mark_the_same() {
+    let (outcome, ..) = compare(|heap| {
+        let (mut made, mut roots) = (Vec::new(), Vec::new());
+        // What is there for good, which no marking marks.
+        let for_good = heap.core_syntax(crate::CoreForm::If);
+        for (keep, column) in [(true, 1), (false, 6)] {
+            let [datum, home, binding, held] = [1, 2, 3, 4].map(|n| pair(heap, n));
+            let scopes = [Scope::rib(), Scope::lone_end(), Scope::rib()];
+            let [scopes, pending] = heap.syntax.with_mut(|SyntaxTables { sets, binders }| {
+                let all = scopes
+                    .iter()
+                    .fold(SetId::EMPTY, |set, &s| sets.with(set, s));
+                let at = Address::of(sets, all, false).unwrap();
+                binders.file("x", at, binding);
+                binders.file("y", at, for_good);
+                [all, sets.with(SetId::EMPTY, scopes[2])]
+            });
+            let source = heap
+                .documents
+                .with_mut(|table| table.intern(&SourceLocation::new("s.scm", 1, column)));
+            let object = heap.alloc_syntax_data(SyntaxData {
+                datum,
+                home,
+                scopes,
+                pending,
+                source,
+            });
+            roots.push(heap.alloc_ephemeron(binding, held));
+            made.extend([object, datum, home, binding, held]);
+            if keep {
+                roots.push(object);
+            }
+        }
+        Shape {
+            roots,
+            made,
+            ..Shape::default()
+        }
+    });
+    let mut expected = vec![true; 5];
+    expected.extend([false; 5]);
+    assert_eq!(outcome.marked, expected, "what each syntax object keeps");
+    // The empty sets' bits, the location's, and the three sets of the kept
+    // object's scopes, their mark's alone and the pending change's.
+    assert_eq!(outcome.tables, [1, 1, 6]);
 }
 
 /// Macros and ports mark the same whichever marking reaches them (5c.10,

@@ -10,9 +10,13 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use super::binders::Address;
+use super::block_syntax::SyntaxData;
+use super::documents::SourceId;
 use super::gc::{DynSlotVisitor, MajorGc, RootPass, RootProvider};
 use super::layouts::CoreModel;
 use super::sentinels::Sentinels;
+use super::syntax_sets::SetId;
 use super::trace::Trace;
 use super::{Heap, PromiseState, SharedHeap, new_shared_heap};
 use crate::compiled_macro::{CompiledMacro, CompiledRule, LiteralId, Pattern, Template};
@@ -22,7 +26,7 @@ use crate::cps_expr::{CpsExpr, CpsExprKind, CpsParam, CpsPrimitive, LambdaShape}
 use crate::environment::Environment;
 use crate::handler_chain::HandlerChain;
 use crate::link_table::LinkTable;
-use crate::scope::{ScopeId, ScopeSet};
+use crate::scope::{Scope, ScopeId, ScopeSet};
 use crate::tagged_value::TaggedValue;
 
 /// A root provider that runs one closure: the structure under test.
@@ -2080,4 +2084,185 @@ fn a_macros_template_scopes_live_with_it() {
         macro_scope_set_id(&heap, bare),
         super::scope_sets::ScopeSetId::EMPTY
     );
+}
+
+/// A syntax object (#1640), every edge: its datum and its home, each a fresh
+/// object only it holds; and the entries of its two sets and its location,
+/// which live, and keep their ids, while it does. Sets made after the
+/// collection take other ids. Fails with any of the five left out of the kind's
+/// layout or of its `note_entries` (#164's rule).
+#[test]
+fn syntax_object_fields_and_entries() {
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&heap);
+    let ribs: Vec<_> = (0..5).map(|_| Scope::rib()).collect();
+    let at = crate::SourceLocation::new("s.scm", 1, 2);
+    let [dead, scopes, pending] = heap.syntax.with_mut(|tables| {
+        [&ribs[..1], &ribs[1..3], &ribs[3..]]
+            .map(|ribs| (ribs.iter()).fold(SetId::EMPTY, |set, &rib| tables.sets.with(set, rib)))
+    });
+    let data = SyntaxData {
+        datum: s.object(&heap, "Syntax.datum"),
+        home: s.object(&heap, "Syntax.home"),
+        scopes,
+        pending,
+        source: heap.documents.with_mut(|table| table.intern(&at)),
+    };
+    let object = heap.alloc_syntax_data(data);
+    // Twice, so that an entry is free through a whole collection: it is on the
+    // list of free ones once.
+    collect_from(&mut heap, &[object]);
+    collect_from(&mut heap, &[object]);
+    s.assert_survived(&heap);
+    assert_eq!(heap.syntax_data(object), Some(data));
+    heap.syntax.with_mut(|super::SyntaxTables { sets, .. }| {
+        assert_eq!(sets.scopes(scopes), ribs[1..3]);
+        assert_eq!(sets.scopes(pending), ribs[3..]);
+        assert_eq!(sets.len(), 4);
+        let newcomers = [Scope::rib(), Scope::rib()].map(|rib| sets.with(SetId::EMPTY, rib));
+        assert_eq!(newcomers[0], dead, "the freed entry is the first used");
+        assert!(![dead, scopes, pending].contains(&newcomers[1]));
+    });
+    assert_eq!(
+        heap.documents.with(|table| table.location(data.source)),
+        Some(at)
+    );
+    assert_eq!(heap.source_entries(), 1);
+}
+
+/// A collection that compacts the document tables gives a live syntax object
+/// its location's new number, and leaves the half of its pending change's that
+/// shares the word (`heap/block_syntax.rs`).
+#[test]
+fn a_compacting_collection_renumbers_the_live_syntax_objects() {
+    let mut heap = Heap::new();
+    let many = if cfg!(miri) { 70 } else { 70_000 };
+    let pending = (0..many).fold(SetId::EMPTY, |_, _| {
+        // One scope each: an id past 16 bits, and the sets below it die.
+        (heap.syntax).with_mut(|tables| tables.sets.with(SetId::EMPTY, Scope::rib()))
+    });
+    let at = |line| crate::SourceLocation::new("s.scm", line, 1);
+    let objects: Vec<_> = (1..=4)
+        .map(|line| {
+            heap.alloc_syntax_data(SyntaxData {
+                datum: heap.intern_symbol("x"),
+                home: TaggedValue::FALSE,
+                scopes: SetId::EMPTY,
+                pending,
+                source: heap.documents.with_mut(|table| table.intern(&at(line))),
+            })
+        })
+        .collect();
+    let live = [objects[1], objects[3]];
+    collect_from(&mut heap, &live);
+    for (object, (source, line)) in live.into_iter().zip([(1, 2), (2, 4)]) {
+        let data = heap.syntax_data(object).unwrap();
+        assert_eq!((data.source.index(), data.pending), (source, pending));
+        assert_eq!(
+            heap.documents.with(|table| table.location(data.source)),
+            Some(at(line))
+        );
+    }
+    assert_eq!(heap.syntax.with(|tables| tables.sets.len()), 1);
+}
+
+/// The set of `scopes` in `heap`'s table of syntax objects' sets.
+fn syntax_set_of(heap: &Heap, scopes: &[Scope]) -> SetId {
+    heap.syntax.with_mut(|tables| {
+        (scopes.iter()).fold(SetId::EMPTY, |set, &scope| tables.sets.with(set, scope))
+    })
+}
+
+/// A syntax object of the name `x` with `scopes`.
+fn syntax_x(heap: &Heap, scopes: &[Scope]) -> TaggedValue {
+    heap.alloc_syntax_data(SyntaxData {
+        datum: heap.intern_symbol("x"),
+        home: TaggedValue::FALSE,
+        scopes: syntax_set_of(heap, scopes),
+        pending: SetId::EMPTY,
+        source: SourceId::NONE,
+    })
+}
+
+/// File a binder of `x` with `scopes` for `binding`.
+fn bind_x(heap: &Heap, scopes: &[Scope], binding: TaggedValue) {
+    let scopes = syntax_set_of(heap, scopes);
+    (heap.syntax).with_mut(|super::SyntaxTables { sets, binders }| {
+        let at = Address::of(sets, scopes, false).expect("a scope");
+        assert_eq!(binders.file("x", at, binding), None);
+    });
+}
+
+/// What `x` with `scopes` is bound to.
+fn meaning_of_x(heap: &Heap, scopes: &[Scope]) -> Option<TaggedValue> {
+    let scopes = syntax_set_of(heap, scopes);
+    (heap.syntax).with(|super::SyntaxTables { sets, binders }| binders.resolve(sets, "x", scopes))
+}
+
+/// A binder of a syntax object's name, and what it is bound to, live while
+/// something live carries its scope (#1640): here an object that only the
+/// binder before holds. A binder whose scope nothing carries goes, with what
+/// it is bound to: one that only its own marks would keep, too.
+#[test]
+fn a_binder_lives_while_its_scope_is_carried() {
+    let mut heap = Heap::new();
+    let mut s = Sentinels::new(&heap);
+    let [first, second, lone] = [Scope::rib(), Scope::rib(), Scope::rib()];
+    let inner = syntax_x(&heap, &[second]);
+    bind_x(&heap, &[first], heap.alloc_pair(inner, TaggedValue::NULL));
+    bind_x(&heap, &[second], s.object(&heap, "the second binder's"));
+    let dead = [lone, Scope::lone_end()].map(|scope| {
+        let word = heap.alloc_pair(TaggedValue::NULL, TaggedValue::NULL);
+        bind_x(&heap, &[scope], word);
+        word
+    });
+    let root = syntax_x(&heap, &[first]);
+    collect_from(&mut heap, &[root]);
+    s.assert_survived(&heap);
+    for word in dead {
+        super::sentinels::assert_freed(&heap, word, "what a dead binder is bound to");
+    }
+    let counts =
+        |heap: &Heap| (heap.syntax).with(|tables| (tables.binders.len(), tables.sets.len()));
+    assert_eq!(counts(&heap), (2, 2));
+    collect_from(&mut heap, &[]);
+    assert_eq!(counts(&heap), (0, 0));
+}
+
+/// A binder keeps the set of its marks, so that no other set takes its number:
+/// a name with other marks would find it, and one with its own marks would not.
+/// That does not keep another binder that is filed under one of these marks.
+#[test]
+fn a_binders_marks_stay_its_own() {
+    let mut heap = Heap::new();
+    let (rib, mark, later) = (Scope::rib(), Scope::lone_end(), Scope::rib());
+    bind_x(&heap, &[mark, later], TaggedValue::TRUE);
+    bind_x(&heap, &[mark], TaggedValue::FALSE);
+    let root = syntax_x(&heap, &[rib, later]);
+    collect_from(&mut heap, &[root]);
+    assert_eq!(heap.syntax.with(|tables| tables.binders.len()), 1);
+    for other in [Scope::lone_end(), Scope::lone_end(), Scope::lone_end()] {
+        let mut scopes = [other, later];
+        scopes.sort_by_key(|scope| scope.id());
+        assert_eq!(meaning_of_x(&heap, &scopes), None);
+    }
+    assert_eq!(meaning_of_x(&heap, &[later]), None);
+    assert_eq!(meaning_of_x(&heap, &[mark, later]), Some(TaggedValue::TRUE));
+}
+
+/// A heap's teardown drops the binders, which no marking comes before, with
+/// what they are bound to: here a specifier whose namespace nothing else holds.
+#[test]
+fn a_teardown_drops_what_a_binder_is_bound_to() {
+    let heap = new_shared_heap();
+    let env = Rc::new(Environment::with_heap(&heap));
+    let weak = Rc::downgrade(&env);
+    {
+        let heap = heap.borrow();
+        let specifier = heap.alloc_environment_specifier(env, true);
+        bind_x(&heap, &[Scope::rib()], specifier);
+    }
+    super::teardown(&heap);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(heap.borrow().syntax.with(|tables| tables.binders.len()), 0);
 }

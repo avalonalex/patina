@@ -90,8 +90,8 @@ granule from the heap's carrier's buffer (`heap/block_pairs.rs`), and the
 blocks are swept lazily, by the allocator (§4.5).
 
 - Beside the spaces the heap keeps:
-  - the intern table (`intern_table`, §9.2), the scope-set table (`scope_sets`, §9.9), the document tables
-    (`documents`), the core-syntax markers (`core_syntax_table`) and the
+  - the intern table (`intern_table`, §9.2), the scope-set table (`scope_sets`, §9.9), the syntax objects'
+    two tables (`syntax`, §9.11), the document tables (`documents`), the core-syntax markers (`core_syntax_table`) and the
     primitives, each behind a `HeapTable` since 5e.2 (#1057, §4.1);
   - the byte account and the trigger (`account`, `gc_threshold`, §6) and
     the telemetry (§6.2);
@@ -367,7 +367,10 @@ kind's; a check build also refuses a stale stamp and a `GC_POISON` word.
   function `note_entries:` names, which sets both bits in the walk state. It
   has no heap to lend there, so a set's scopes, which decide whether an
   introduced definition lives (§9.10), are read by the walk state's drain.
-
+- **Syntax objects** (#1640; `heap/block_syntax.rs`), in the same lane: 32 B, a
+  header, the datum, the home, and a word of ids, an `entry` as an identifier's
+  location is. That word and the header's payload together hold the ids of two
+  sets of scopes and of the location (§9.11). Only the tests make one yet.
 - **Ports** (5c.10; `heap/block_ports.rs`), in the small-object space's apart
   lane, most being string ports a program drops: 16 B, a header and the number
   of the port's entry in the `PortTable` (§4.6), a fixnum no walk follows.
@@ -995,8 +998,8 @@ Notes:
 An object's mark is in the collector's metadata bytes (§6.4). `MarkBits`
 (`heap/gc.rs`) is what else a marking leaves: its counts by kind, which judge
 answers whether an object survived (the region, for a major), and one
-bit-vector each for the scope-set table (#788) and the document tables
-(#791), sized to the table, whose bits an identifier sets for the set and the
+bit-vector each for the scope-set table (#788), the document tables
+(#791) and the syntax objects' sets (§9.11), sized to the table, whose bits an identifier sets for the set and the
 location entry it carries. It is created fresh per collection; the marker's
 walk state (`TreeWalks`, D1 (b) on #1053) owns the dedup sets and queues of
 the structures shared off the heap and the frame account (#991). So there is
@@ -1041,6 +1044,7 @@ The other kinds:
 | a port (5c.10: no arena variant) | leaf: its `PortTable` entry's number (#785) |
 | a prompt tag (5c.10: no arena variant) | `name`, a symbol of the name it was made with (4g.2, #1020), which the intern table does not hold, so this edge alone keeps it and a dead tag's name is swept with it; `id` numbers its written form. Identity is the word, on both backends: a VM prompt holds the tag's word, and so does a tree-walker `PromptFrame`, whose derived trace visits it |
 | an identifier (5c.10: no arena variant) | `name`, its spelling's symbol (§9.1, #790): interned, for every identifier but a relinked one, whose symbol no table holds; either way this edge keeps it, since the table is weak (5c.6, §9.2); and no value besides: `scopes` sets its set's bit in `MarkBits::scope_sets` (§4.2, §9.9, #788) and `source` its location entry's bit (§9.1, #791), which the sweep reads; `written` and `relinked` are flags |
+| a syntax object (#1640) | its datum, and its home, a namespace's specifier or an immediate for none; and no value besides: its two sets' bits in `MarkBits::syntax_sets` and its location's (§9.11), which the sweep reads |
 | a complex number (5c.10: no arena variant, nor has a flonum, a leaf) | its real and imaginary parts |
 | an error object (5c.10: no arena variant) | its message, a string, its irritants, a list, and a custom kind's name, a string or `#f`; which kind it is, in its header, is no value |
 | a record type (5c.10: no arena variant) | its name, a symbol, and the vector of its fields' names, symbols (4g.5, #1023), which these edges keep, the intern table being weak (5c.6); its identity is its word, which `define-record-type`'s generativity needs |
@@ -1270,7 +1274,8 @@ any buffer that holds four times what it uses, and all of them once it holds
 no set but the empty one, and gives back the external bytes it no longer
 holds, before the sweep reads them to set L. Every collection is a major
 today, so every collection recycles; from stage 7 a minor prunes young
-entries only.
+entries only. `SetTable::sweep` does the same for the sets of syntax objects
+(§9.11), whose binders were released before it.
 
 *The passes run in §9.9's order since the switch* (5a.12c, #1053). The
 ports', the placeholders' and the code store's passes are step 6's and step
@@ -5936,6 +5941,49 @@ procedure goes; `the_three_cases_of_relinked_definitions_are_released`, #837's
 three; and `a_definition_run_again_after_a_collection_is_the_binding_its_code_reads`,
 where a continuation runs a form's `define` twice with a collection between.
 `hidden-define` in the steady-state lane holds the counts level.
+
+### 9.11 Syntax objects and their binders (#1640)
+
+The expander that `PRD/macro/SYNTAX_CASE_DESIGN.md` plans works on *syntax
+objects*. Its first piece is in core, and nothing outside the tests makes one
+yet: the object (`heap/block_syntax.rs`), the table of the sets of scopes that
+objects carry (`heap/syntax_sets.rs`), the table of binders
+(`heap/binders.rs`), and the operations on the three, on a context
+(`heap/cx/syntax.rs`). The two tables are one field of the heap, `syntax`,
+behind a `HeapTable`, since a lookup reads both. §9.9's table and §9.10's rule
+are today's expander's, and do not change.
+
+- **A set is its newest scope and the id of the rest**, so that a scope more is
+  one entry more, however deep the code is (#667). An entry names the set of its
+  marks alone too, an entry of the same table. Marking an object sets the bits of
+  its two sets, its scopes and its pending change, in `MarkBits::syntax_sets`, by
+  `note_entries`, and the walk state's drain then follows each set's rest and its
+  marks in a loop (`walks::carry_chain`): a chain is as long as the code is deep.
+- **A binder is an ephemeron whose key is its scope**, as an introduced
+  definition of today's is (§9.10), and the same watch serves both: what a binder
+  is bound to waits for its scope, and is marked when a live object is found to
+  carry it. So a macro that holds the only identifiers with its own scope goes.
+  `Heap::release_binders` drops the binders whose scope no live object carries.
+  It runs with `release_introduced`, before the sets are swept, because a binder
+  that stays keeps the set of its marks. That keeps the number and carries
+  nothing: a definition that a macro introduced is filed under its step's mark,
+  which would keep it for good. A marking has a watch where the heap has a
+  binder, as where it has an introduced definition.
+- **The object's two words of ids**: the header's payload and a word whose role
+  is `entry`, which hold the two sets' ids and the location's. The document
+  tables' renumbering (§4.5) goes over the live syntax objects as well as the
+  identifiers.
+- **Ids stay in core, beneath a context**, as a `ScopeSetId` does. A scope's
+  number is never used again. The low two bits of a `ScopeId` say what it is, and
+  §9.10's odd ones are marks here too.
+- **Names are Rust strings**, since the intern table is weak (§9.2).
+- **Charged** (M3): both tables, as external bytes, as they grow and shrink.
+
+The tests: `syntax_object_fields_and_entries`, `a_binder_lives_while_its_scope_is_carried`
+and `a_binders_marks_stay_its_own` among the sentinels;
+`syntax_objects_and_binders_mark_the_same` holds a major to the marking by
+rounds; and `syntax_sequences_get_the_models_answers` replays random sequences,
+with collections in them, for which a model in Python gave the answers.
 
 ## 10. Staging
 

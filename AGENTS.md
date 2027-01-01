@@ -174,7 +174,8 @@ issues and the archive before filing**, for the same reason.
 - `PRD/macro/SYNTAX_CASE_DESIGN.md` — syntax-case design, and the
   resolve-once-before-the-backends decision recorded for that rewrite. Its model
   and random programs are in `scripts/syntax_case/`: run `compare.py` there
-  before and after a change to what a name in a macro means
+  before and after a change to what a name in a macro means. Its `objects.py` checks the
+  syntax objects of `patina-core`, which nothing uses yet (#1640): `docs/GC_DESIGN.md` §9.11
 - `PRD/PROOF_PRD.md` — plan for `(patina proof)`, a small prover in portable Scheme that works like Lean 4;
   `docs/PROOF_LIBRARY.md` is its manual and a course on how Lean 4 works. Before a change to `lib/patina/proof/`
   read its chapter 19, which names the scripts to run (`scripts/proof/`)

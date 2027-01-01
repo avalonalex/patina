@@ -437,6 +437,10 @@ fn format_leaf_object<'gc>(cx: &Cx<'gc>, tv: Value<'gc>, display_mode: bool, out
             let form = cx.get_core_syntax(tv).expect("a syntactic keyword");
             write!(out, "#<syntax:{}>", form).unwrap()
         }
+        HeapObjectType::Syntax => match cx.syntax_name(tv) {
+            Some(name) => write!(out, "#<syntax {name}>").unwrap(),
+            None => out.push_str("#<syntax>"),
+        },
         HeapObjectType::Values => out.push_str("#<values>"),
         // A procedure per R7RS §4.2.6, named for what it is.
         HeapObjectType::Parameter => out.push_str("#<parameter>"),
