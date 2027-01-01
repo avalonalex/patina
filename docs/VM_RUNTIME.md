@@ -1557,7 +1557,9 @@ Notes on the cells that are not a plain yes:
   one boundary, the load's, and an earlier form's return is the later one's, as
   it is in chibi and Gauche for a file that is loaded. What an error or a
   panic ends in there leaves its extents before the primitive gets either (below,
-  #1608). No continuation carries a
+  #1608). The prompts and extents that a jump of the callback's had left before it
+  failed are in effect again where the primitive goes on (`PrimitiveCall`, #1610).
+  No continuation carries a
   Rust frame. So the procedures that call back into the program are Scheme
   (#471; `member`, `assoc`, `call-with-port` and the file variants, beside
   `map` and `for-each`) or, on the VM, run the callee as a frame of the
@@ -1636,13 +1638,15 @@ Notes on the cells that are not a plain yes:
 - **So does what a host's primitive calls from Rust, evaluates or loads** (#1608),
   before the primitive gets the error or the panic, since it may keep either to itself
   and go on. Each `ApplyContext` method runs its work above `callback_stub`'s frame in
-  `leaving_on_failure`, which notes the machine there (`PrimitiveCall`), and if the
+  `leaving_on_failure`, which notes the machine there (`CallBack`), and if the
   work fails drops its frames, prompts and handlers and runs the `after` thunks that it
   had open, innermost first, from Rust: each is a call like the one that failed, in the
   same re-entry boundary. So a thunk that jumps back into the callback is followed, and
   one that jumps out of it takes the primitive along. An error that every handler
   declined leaves none in effect, so that it is not offered to them again if the
-  primitive answers it; they are back once the primitive goes on. On the tree-walker
+  primitive answers it; they are back once the primitive goes on. So are extents of
+  the primitive's own that a jump of the callback's had left, which are not left
+  twice if the primitive passes the error on. On the tree-walker
   the callback's own run leaves the extents, by the jump that the outermost run makes
   for the form. Until then the records were dropped with the frames, and a
   `parameterize` stayed in effect.

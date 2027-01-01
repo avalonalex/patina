@@ -1357,3 +1357,179 @@ fn an_exit_in_a_calls_thunk_ends_the_process() {
         assert_eq!(said, ["<thunk>", "<outer>"], "{backend}");
     }
 }
+
+/// A callback that jumps past the primitive leaves the extents on its way first, and
+/// the prompts. Where the `after` thunk of one fails and the primitive goes on, the
+/// program is in all of them still (#1610).
+#[test]
+fn a_callbacks_jump_that_fails_has_left_nothing() {
+    const DEFINITIONS: (&str, &str) = (
+        "(begin (define (fails) (list (raise 'x)))
+                (define (breaks) (list (panics)))
+                (define (once fails)
+                  (let ((first #t))
+                    (lambda ()
+                      (note 'after)
+                      (if first (begin (set! first #f) (fails))))))
+                (define (leaving fails body)
+                  (call/cc (lambda (k)
+                    (extent-that-does (once fails) (lambda () (body (lambda () (k 'left)))))))))",
+        "#<unspecified>",
+    );
+    holds_on_both(&[
+        // The extent that ends next is the one the callback jumped out of, and not
+        // the `parameterize` around it.
+        &[
+            DEFINITIONS,
+            (
+                "(define (parameter fails)
+                   (let ((inside (call/cc (lambda (out)
+                                   (parameterize ((p 'inner))
+                                     (let ((ended (leaving fails ends)))
+                                       (out (list ended (p)))))))))
+                     (list inside (p) (noted))))",
+                "#<unspecified>",
+            ),
+            ("(parameter fails)", "((1 inner) outer (after after))"),
+            ("(parameter breaks)", "((2 inner) outer (after after))"),
+        ],
+        &[
+            DEFINITIONS,
+            (
+                "(parameterize ((p 'inner)) (call/cc (lambda (k) (extent-that-does fails (lambda () (ends (lambda () (k 1))))))))",
+                "error: unhandled exception: x",
+            ),
+            ("(p)", "outer"),
+            (
+                "(parameterize ((p 'inner)) (call/cc (lambda (k) (extent-that-does breaks (lambda () (ends (lambda () (k 1))))))))",
+                PANIC,
+            ),
+            ("(p)", "outer"),
+        ],
+        &[
+            DEFINITIONS,
+            (
+                "(define (prompt fails)
+                   (list (leaving fails
+                           (lambda (leave)
+                             (call-with-continuation-prompt
+                               (lambda ()
+                                 (ends leave)
+                                 (abort-current-continuation (default-continuation-prompt-tag)
+                                                             (lambda () 'aborted))))))
+                         (noted)))",
+                "#<unspecified>",
+            ),
+            ("(prompt fails)", "(aborted (after after))"),
+            ("(prompt breaks)", "(aborted (after after))"),
+        ],
+        // What the primitive calls next can make the same jump, and its own error
+        // leaves the extent as any error there does.
+        &[
+            DEFINITIONS,
+            (
+                "(define (again fails)
+                   (list (leaving fails (lambda (leave) (ends leave 'and leave))) (noted)))",
+                "#<unspecified>",
+            ),
+            ("(again fails)", "(left (after after))"),
+            ("(again breaks)", "(left (after after))"),
+            (
+                "(guard (e (#t (list 'caught (noted)))) (leaving breaks (lambda (leave) (ends leave #t))))",
+                "(caught (after after))",
+            ),
+        ],
+    ]);
+}
+
+/// Such a jump has left extents of the primitive's own, which are not left again if the
+/// primitive passes the failure on. What it had entered is the callback's to leave
+/// (#1608).
+#[test]
+fn a_callbacks_jump_that_fails_leaves_each_extent_once() {
+    const DEFINITIONS: (&str, &str) = (
+        "(begin (define (fails) (list (raise 'x)))
+                (define (breaks) (list (panics)))
+                (define (jump through fails)
+                  (extent 'around (lambda ()
+                    (call/cc (lambda (k)
+                      (extent-that-does (lambda () (note 'after) (fails))
+                        (lambda () (extent 'inside (lambda ()
+                          (list (through (lambda () (extent 'own (lambda () (k 1)))))))))))))))
+                (define k #f)
+                (define entering #f)
+                (define (enter)
+                  (extent 'entered (lambda ()
+                    (dynamic-wind (lambda () (if entering (entering)))
+                                  (lambda () (call/cc (lambda (c) (set! k c))))
+                                  (lambda () (note 'wrong))))))
+                (define (enters through fails)
+                  (set! entering #f)
+                  (enter)
+                  (noted)
+                  (set! entering fails)
+                  (extent 'around (lambda ()
+                    (let ((answer (through (lambda () (extent 'own (lambda () (k 1)))))))
+                      (list answer (noted)))))))",
+        "#<unspecified>",
+    );
+    holds_on_both(&[
+        // Passed on, as where no primitive is in the way.
+        &[
+            DEFINITIONS,
+            ("(jump passes-on fails)", "error: unhandled exception: x"),
+            ("(noted)", "(own inside after around)"),
+            ("(jump passes-on breaks)", PANIC),
+            ("(noted)", "(own inside after around)"),
+            (
+                "(jump (lambda (f) (f)) fails)",
+                "error: unhandled exception: x",
+            ),
+            ("(noted)", "(own inside after around)"),
+            ("(p)", "outer"),
+        ],
+        // Or through a call from Rust around that one, which keeps it.
+        &[
+            DEFINITIONS,
+            (
+                "(list (ends (lambda () (jump passes-on fails))) (noted))",
+                "(1 (own inside after around))",
+            ),
+            (
+                "(list (ends (lambda () (jump passes-on breaks))) (noted))",
+                "(2 (own inside after around))",
+            ),
+        ],
+        // Kept: in effect again, and left as they end.
+        &[
+            DEFINITIONS,
+            (
+                "(define (kept fails)
+                   (let ((first #t))
+                     (list (jump ends (lambda () (if first (begin (set! first #f) (fails)))))
+                           (noted))))",
+                "#<unspecified>",
+            ),
+            (
+                "(kept fails)",
+                "((1) (own inside after inside after around))",
+            ),
+            (
+                "(kept breaks)",
+                "((2) (own inside after inside after around))",
+            ),
+        ],
+        // What was entered is left, and what was left for it is in effect again.
+        &[
+            DEFINITIONS,
+            ("(enters ends fails)", "(1 (own around entered))"),
+            ("(noted)", "(around)"),
+            ("(enters ends breaks)", "(2 (own around entered))"),
+            ("(noted)", "(around)"),
+            ("(enters passes-on fails)", "error: unhandled exception: x"),
+            ("(noted)", "(own around entered)"),
+            ("(enters passes-on breaks)", PANIC),
+            ("(noted)", "(own around entered)"),
+        ],
+    ]);
+}

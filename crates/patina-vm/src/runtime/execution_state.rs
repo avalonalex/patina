@@ -945,15 +945,29 @@ impl ExecutionState {
         self.mark_awaiting();
     }
 
-    /// Drop the frames above `depth` with the handlers and prompts opened above it,
-    /// and keep the wind records: a callback's that failed, whose extents are still
-    /// to be left (`PrimitiveCall`, #1607).
-    pub(super) fn restore_heights(&mut self, depth: Depth, handlers: HandlerChain, prompts: usize) {
+    /// Drop the frames above `depth` with the prompts opened above it, have `handlers`
+    /// in effect, and keep the wind records: a callback's frames that failed, whose
+    /// extents are still to be left (`CallBack`, #1607).
+    pub(super) fn drop_frames_above(&mut self, depth: Depth, handlers: HandlerChain) {
         debug_assert!(depth <= self.depth());
         self.stack.truncate(depth.bytes());
         self.handlers = handlers;
-        self.prompt_stack.truncate(prompts);
+        self.pop_resolved_prompts();
         self.mark_awaiting();
+    }
+
+    /// Have the handlers, prompts and extents in effect that were at a primitive's
+    /// call, running no wind: it has gone on from a callback that failed
+    /// (`PrimitiveCall`, #1610).
+    pub(super) fn put_back(
+        &mut self,
+        handlers: HandlerChain,
+        prompts: &[PromptFrame],
+        winds: &[DynamicWindRecord],
+    ) {
+        self.handlers = handlers;
+        prompts.clone_into(&mut self.prompt_stack);
+        winds.clone_into(&mut self.dynamic_winds);
     }
 
     /// Drop the wind records past the first `winds`, running none of their thunks.

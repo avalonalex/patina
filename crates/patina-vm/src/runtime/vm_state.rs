@@ -14,7 +14,7 @@ pub(crate) use gc_roots::collect_with_a_frame_at_an_unmapped_pc;
 use gc_roots::switches;
 pub(crate) use lent::LentDriver;
 pub(super) use lent::lend_for_load;
-pub(super) use primitive_call::leaving_on_failure;
+pub(super) use primitive_call::{PrimitiveCall, leaving_on_failure};
 use running::{Running, Step};
 
 use super::control::{
@@ -2122,6 +2122,7 @@ pub(crate) fn vm_process_import_set(
 /// frame is refused before anything runs ([`compile_for_eval`], #853).
 pub(super) fn vm_eval_expr(
     state: &mut VmState,
+    call: &PrimitiveCall,
     expr: TaggedValue,
     env: &Rc<Environment>,
 ) -> Result<std::thread::Result<TaggedValue>, VmError> {
@@ -2140,7 +2141,7 @@ pub(super) fn vm_eval_expr(
                   values of its context, beneath which nothing collects"
     )]
     let compiled = across_reentry(state, outside, |s| {
-        leaving_on_failure(s, |s| compile_for_eval(s, expr, env))
+        leaving_on_failure(s, call, |s| compile_for_eval(s, expr, env))
     });
     let (top, nested, literals) = match compiled.map_err(Reentry::into_vm_error)? {
         Ok(compiled) => compiled,
@@ -2162,7 +2163,7 @@ pub(super) fn vm_eval_expr(
                   and its one caller, `VmApplyContext::eval_expr`, runs beneath a primitive's `Cx`"
     )]
     let result = across_reentry(state, outside, |s| {
-        leaving_on_failure(s, |s| execute_nested(s, unit, callback_step::VALUE))
+        leaving_on_failure(s, call, |s| execute_nested(s, unit, callback_step::VALUE))
     })
     .map_err(Reentry::into_vm_error);
     state.release_unit_if_unescaped(top_id);
