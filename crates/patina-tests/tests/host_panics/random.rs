@@ -12,12 +12,12 @@
 
 use super::{PANIC, evaluates, session};
 use crate::common::{tree_walker_interpreter, vm_interpreter};
-use patina_interpreter::{Backend, HostPrimitives, Interpreter};
+use patina_interpreter::{Arity, Backend, HostPrimitives, Interpreter, PrimClass, PrimSpec};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::{Once, mpsc};
-use std::thread::JoinHandle;
+use std::sync::{Mutex, Once, mpsc};
+use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 #[path = "../hygiene/shrink.rs"]
@@ -48,6 +48,8 @@ enum Kind {
     /// A parameter's value, noted.
     Reads(u8),
     Panics,
+    /// A panic that is not the host's, which no random program has.
+    Breaks,
     Fails,
     Raises(u8),
     Aborts(u8, u8),
@@ -126,6 +128,7 @@ impl fmt::Display for Form {
             Kind::Note(n) => write!(f, "(note {n})"),
             Kind::Reads(p) => write!(f, "(note (p{p}))"),
             Kind::Panics => write!(f, "(panics)"),
+            Kind::Breaks => write!(f, "(breaks)"),
             Kind::Fails => write!(f, "(car 1)"),
             Kind::Raises(n) => write!(f, "(raise-continuable {n})"),
             Kind::Aborts(t, n) => write!(f, "(abort-current-continuation t{t} {n})"),
@@ -393,6 +396,13 @@ impl Random {
 /// session is like.
 fn answers<B: Backend + HostPrimitives>(interp: Interpreter<B>, forms: &[String]) -> Vec<String> {
     let mut interp = session(interp);
+    let breaks = PrimSpec {
+        f: |_, _| panic!("no panic of a host's"),
+        arity: Arity::Exact(0),
+        class: PrimClass::Leaf,
+    };
+    (interp.register_primitive(&["breaks"], "breaks", breaks)).unwrap();
+    interp.eval_program("(import (breaks))").unwrap();
     let defined = evaluates(&mut interp, DEFINITIONS);
     assert_eq!(defined, "#<unspecified>", "the definitions");
     (forms.iter().map(String::as_str))
@@ -436,7 +446,7 @@ enum Verdict {
         vm: Vec<String>,
         tree_walker: Vec<String>,
     },
-    /// A panic that is not the host's own, whichever backend's.
+    /// Panics that are not the host's own, whichever backend's, caught or not.
     Crash(Vec<String>),
     DoesNotEnd,
 }
@@ -459,6 +469,10 @@ struct Running {
     ended: mpsc::Receiver<[Vec<String>; 2]>,
 }
 
+/// The panics that are not the host's, with the thread of each: a primitive that
+/// catches one answers as it does for the host's own.
+static CRASHES: Mutex<Vec<(ThreadId, String)>> = Mutex::new(Vec::new());
+
 fn start(program: &Program) -> Running {
     static QUIET: Once = Once::new();
     QUIET.call_once(|| {
@@ -467,6 +481,9 @@ fn start(program: &Program) -> Running {
         let report = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic| {
             if !is_the_hosts(panic.payload()) {
+                let crash = format!("panic: {}", message(panic.payload()));
+                let thread = std::thread::current().id();
+                CRASHES.lock().unwrap().push((thread, crash));
                 report(panic);
             }
         }));
@@ -483,29 +500,26 @@ fn start(program: &Program) -> Running {
 }
 
 fn verdict(running: Running) -> Verdict {
-    let [vm, tree_walker] = match running.ended.recv_timeout(PATIENCE) {
-        Ok(answers) => answers,
-        Err(mpsc::RecvTimeoutError::Timeout) => return Verdict::DoesNotEnd,
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            // Not in a form: as a session was made, or dropped.
-            let panic = running.thread.join().expect_err("it sent nothing");
-            return Verdict::Crash(vec![format!("panic: {}", message(&*panic))]);
-        }
-    };
-    compare(vm, tree_walker)
+    let ended = running.ended.recv_timeout(PATIENCE);
+    let thread = running.thread.thread().id();
+    let crashes: Vec<_> = (CRASHES.lock().unwrap().iter())
+        .filter(|(of, _)| *of == thread)
+        .map(|(_, crash)| crash.clone())
+        .collect();
+    match ended {
+        _ if !crashes.is_empty() => Verdict::Crash(crashes),
+        Ok([vm, tree_walker]) => compare(vm, tree_walker),
+        Err(mpsc::RecvTimeoutError::Timeout) => Verdict::DoesNotEnd,
+        // A panic of the host's that left every form.
+        Err(mpsc::RecvTimeoutError::Disconnected) => Verdict::Crash(vec![PANIC.into()]),
+    }
 }
 
 fn compare(vm: Vec<String>, tree_walker: Vec<String>) -> Verdict {
-    let crashed = |answer: &&String| answer.starts_with("panic: ") && *answer != PANIC;
-    let crashes: Vec<_> = (vm.iter().chain(&tree_walker).filter(crashed))
-        .cloned()
-        .collect();
-    if !crashes.is_empty() {
-        Verdict::Crash(crashes)
-    } else if vm != tree_walker {
-        Verdict::Differ { vm, tree_walker }
-    } else {
+    if vm == tree_walker {
         Verdict::Agree(vm)
+    } else {
+        Verdict::Differ { vm, tree_walker }
     }
 }
 
@@ -642,8 +656,7 @@ fn a_program_is_cut_down_to_its_fault() {
     }
 }
 
-/// A panic that is not the host's own is no agreement, and nor are different errors.
-/// The same error in each backend's words is one.
+/// Different errors are no agreement. The same error in each backend's words is one.
 #[test]
 fn only_the_same_answers_agree() {
     let form = |kind, parts| Form { kind, parts };
@@ -667,9 +680,21 @@ fn only_the_same_answers_agree() {
     assert!(matches!(of(tag, returned), Verdict::Differ { .. }));
     assert!(matches!(of("error: 1", "error: 2"), Verdict::Differ { .. }));
     assert!(matches!(of("error: 1", "1"), Verdict::Differ { .. }));
-    let crash = "panic: index out of bounds";
-    assert!(matches!(of(crash, crash), Verdict::Crash(_)));
     assert!(matches!(of(PANIC, PANIC), Verdict::Agree(_)));
+}
+
+/// A panic that is not the host's own is a crash, though a primitive keeps it to itself
+/// and the answers agree.
+#[test]
+fn a_crash_that_is_caught_is_found() {
+    let breaks = Form {
+        kind: Kind::Host(Call::EndsTwice),
+        parts: vec![Form::leaf(Kind::Breaks)],
+    };
+    let crash = String::from("panic: no panic of a host's");
+    // Twice on each backend.
+    let crashes = Verdict::Crash(vec![crash; 4]);
+    assert_eq!(judge(&Program(vec![breaks])), crashes);
 }
 
 /// A jump to an escape that is not around it would be an unbound name on both.
