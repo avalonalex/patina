@@ -6,16 +6,19 @@ Every name comes from a small pool, so names meet often, and every value is made
 of quoted symbols that stand in the program once, so an answer says which binding
 each reference reached. Nearly every program ends soon, and the model gives up on
 one that does not. What the systems are free to do in their own way is kept out:
-the order of operands, a variable that is read before its definition has run,
-and a name whose meaning changes while it is in use.
+the order of operands, and a variable that is read before its definition has run.
+A name whose meaning changes while it is in use is only in the kind `again`.
 
 Kinds (`KINDS`):
-  rules       `syntax-rules` macros in every binding form, bodies, macros that write macros, literals
+  rules       `syntax-rules` macros without ellipses, in most binding forms, bodies, macros that write macros, literals
+  shapes      the same with ellipses, and in the other binding forms: rest parameters, `case-lambda`, `letrec*`, several values
   library     the same, where the macros and half of the code stand in a library
   define      macros that define several names at top level, before and after the references to them
   libraries   one to three libraries, whose procedures use macros that stand anywhere in them
   bodies      the same inside of procedures: a body that defines things in any order, in a program that has names like them
   splicing    the same, with some of the definitions in `splicing-let-syntax` (SRFI 188)
+  again       at top level: names that are defined again, as variables and as keywords, standard ones too, by forms of the program and of
+              macros, in a `begin` or a splicing form or an expression, and what procedures that named them before find then
   procedures  transformers that are procedures: templates in several parts, some of them written by
               procedures of another library or by a macro that is used inside the transformer
   kept        the same, and transformers keep identifiers of their uses for a later call"""
@@ -35,7 +38,7 @@ HEAD = """(define (seq . thunks) (let next ((l thunks)) (cond ((null? l) '()) (e
 """
 DEFINABLE = {'list', 'car', 'values', '=>'}
 LONGEST = 5000
-KINDS = ['rules', 'library', 'define', 'libraries', 'bodies', 'splicing', 'procedures', 'kept']
+KINDS = ['rules', 'shapes', 'library', 'define', 'libraries', 'bodies', 'splicing', 'again', 'procedures', 'kept']
 
 
 class Program:
@@ -292,6 +295,88 @@ class Generator:
         return f"(norm (seq {' '.join(f'(lambda () {self.expr(here, self.r.choice([3, 4]))})' for _ in range(2))}))"
 
 
+class Shapes(Generator):
+    """`rules` with ellipses, and with the binding forms that it leaves out. Nothing is assigned, since several operands stand side by side."""
+    def __init__(self, seed):
+        super().__init__(seed, assigns=False)
+
+    def some(self, here, least, most):
+        """Different names, as many as there are."""
+        names = sorted(set(here.names))
+        return self.r.sample(names, min(len(names), self.r.randint(least, most)))
+
+    def transformer(self, here, d, gives):
+        if gives != 'exp' or here.template or self.chance(.3):      # in a template each of these ellipses would have to be escaped
+            return super().transformer(here, d, gives)
+        n, e, b, r = self.new('n'), self.new('e'), self.new('b'), self.new('r')
+        own, other = self.r.choice(self.pool), self.r.choice(self.pool)
+        inside = Here([own, own, other, b], here.exprs if self.chance(.3) else [], here.macros, True)
+        value, last = self.expr(inside, 1), self.expr(inside, max(d, 1))
+        shown = f'(seq (lambda () {n}) ... (lambda () {b}) (lambda () {last}))'
+        kind = self.r.randrange(6)
+        if kind == 0:
+            template = f'((lambda ({n} ... {own}) {shown}) {e} ... {value})'
+        elif kind == 1:
+            template = f'(let* (({n} {e}) ...) (let (({own} {value})) {shown}))'
+        elif kind == 2:
+            template = f'(let () (define {n} {e}) ... (define {own} {self.late(inside, 1)}) {shown})'
+            return f'(syntax-rules () ((_ {b} ({n} {e}) ...) {template}))', Sort('exp', 'late rows', 1)
+        elif kind == 3:                     # a macro with an ellipsis that a macro writes
+            z, m = self.new('z'), self.new('m')
+            inner = f'(syntax-rules () ((_ {z} (... ...)) (let (({own} {value})) (seq (lambda () {z}) (... ...) (lambda () {n}) ... (lambda () {last})))))'
+            template = f'(let (({n} {e}) ...) (let-syntax (({m} {inner})) ({m} {n} ... {b} {own})))'
+        elif kind == 4:                     # one variable of one name for each operand, as in the draft's example of a fixed order
+            m, t = self.new('m'), self.new('t')
+            template = (f'(letrec-syntax (({m} (syntax-rules () ((_ ({t} (... ...)) {r} . more) (let (({own} {r})) ({m} ({t} (... ...) {own}) . more)))'
+                        f' ((_ ({t} (... ...))) (seq (lambda () {t}) (... ...) (lambda () {last}))))))'
+                        f' (let (({n} {e}) ...) ({m} () {n} ... {b})))')
+        else:
+            last_clause = f'({own} . {other})' if own != other else own
+            template = f'((case-lambda (({n} ...) {shown}) ({last_clause} {last})) {e} ...)'
+        return f'(syntax-rules () ((_ {b} ({n} {e}) ...) {template}))', Sort('exp', 'rows', 1)
+
+    def use(self, here, d, macro):
+        sort = here.macros[macro]
+        if not isinstance(sort.names, str):
+            return super().use(here, d, macro)
+        value = (lambda: self.late(here, 1)) if sort.names == 'late rows' else lambda: self.expr(here, d - 1)
+        rows = [f'({n} {value()})' for n in self.some(here, 0, 3)]
+        return f"({' '.join([macro, self.r.choice(here.names), *rows])})"
+
+    def body(self, here, d):
+        names = self.some(here, 2, 2)
+        if len(names) < 2 or self.chance(.6):
+            return super().body(here, d)
+        values = f'(both {self.late(here, d - 1)} {self.late(here, d - 1)})'
+        return f"(define-values ({names[0]} {self.r.choice(['', '. '])}{names[1]}) {values}) {self.expr(here, d - 1)}"
+
+    def expr(self, here, d):
+        if d <= 0 or not self.chance(.3):
+            return super().expr(here, d)
+        e, names = lambda: self.expr(here, d - 1), self.some(here, 1, 3)
+        kind = self.r.randrange(6)
+        if kind == 0:
+            return f"((lambda {names[0]} {e()}) {e()} {e()})"
+        if kind == 1:
+            return f"((lambda ({' '.join(names[:-1] or ['ignored'])} . {names[-1]}) {self.body(here, d)}) {' '.join(e() for _ in range(3))})"
+        if kind == 2:
+            return f"((case-lambda (({names[0]}) {e()}) (({' '.join(names)} . ignored) {e()}) (ignored {e()})) {' '.join(e() for _ in range(self.r.choice([1, 2, 3])))})"
+        if kind == 3:
+            return f"(letrec* ({' '.join(f'({n} {self.late(here, d - 1)})' for n in names)}) {e()})"
+        if kind == 4 and len(names) > 1:
+            return f"({self.r.choice(['let-values', 'let*-values'])} ((({names[0]} {names[1]}) (both {e()} {e()})) ((other) {e()})) {e()})"
+        return f"(let ({' '.join(f'({n} {e()})' for n in names)}) {self.body(here, d)})"
+
+
+BOTH = '(define (both a b) (call-with-current-continuation (lambda (k) (k a b))))'        # two values, where the program may define `values`
+
+
+def shapes(seed):
+    g = Shapes(f'shapes {seed}')
+    forms, here = g.macros(Here(g.pool), g.r.choice([1, 2, 3]))
+    return Program([], [HEAD, BOTH, *variables(g), *forms, f'(write {g.value(here)})'], ['(scheme case-lambda)'])
+
+
 def variables(g):
     return [f'(define {v} {g.quoted()})' for v in g.pool]
 
@@ -430,6 +515,65 @@ def bodies(seed, splicing=False):
     return Program([], program + [f'(write {body(known, g.r.choice([0, 1, 2]))})'], ['(srfi 188)'] if splicing else [])
 
 
+SHOW = """(define (show f) (guard (e (#t 'none)) (let ((x (f))) (cond ((procedure? x) 'proc) (else x)))))
+(define-syntax def (syntax-rules () ((_ n x) (define n x))))
+(define-syntax def-syntax (syntax-rules () ((_ n x) (define-syntax n (syntax-rules () ((_) x))))))"""
+
+
+class Again:
+    """A program whose names change. `kinds` says what each name is to the expander at the place that is being written."""
+    def __init__(self, seed):
+        self.r, self.count, self.readers = random.Random(seed), 0, []
+        self.kinds = {'x': 'unbound', 'y': 'unbound', 'car': 'variable', 'list': 'variable', 'when': 'standard keyword'}
+        self.valued = {'car', 'list'}       # the names whose value can be read at that place
+        self.loose = self.r.random() < .25  # definitions in expressions, which Chez refuses
+
+    def new(self, prefix):
+        self.count += 1
+        return f'{prefix}{self.count}'
+
+    def reference(self, name):
+        kind = self.kinds[name]
+        return f'({name})' if kind == 'keyword' else f"({name} #t '{self.new('q')})" if kind == 'standard keyword' else name
+
+    def shown(self):
+        return f'(show (lambda () {self.reference(self.r.choice(sorted(self.kinds)))}))'
+
+    def form(self, depth):
+        kind, name = self.r.randrange(13 if depth else 10), self.r.choice(sorted(self.kinds))
+        value = f"'{self.new('q')}"
+        if kind < 4:
+            if name in self.valued and self.r.random() < .3:    # the right side still finds the old value
+                value = f'(vector {value} (show (lambda () {name})))'
+            self.kinds[name] = 'variable'
+            self.valued.add(name)
+            return f"({self.r.choice(['define', 'define', 'def'])} {name} {value})"
+        if kind < 7:
+            self.kinds[name] = 'keyword'
+            self.valued.discard(name)
+            return self.r.choice([f'(define-syntax {name} (syntax-rules () ((_) {value})))', f'(def-syntax {name} {value})'])
+        if kind < 9:
+            self.readers.append(self.new('reader'))
+            return f'(define ({self.readers[-1]}) (vector {self.shown()} {self.shown()}))'
+        if kind == 9:
+            return f'(write {self.shown()})'
+        if kind == 12 and self.loose:
+            if self.r.random() < .5:        # it does not run, and the name keeps its meaning
+                return f'(if #f (define {name} {value}))'
+            self.kinds[name] = 'variable'
+            self.valued.add(name)
+            return f'(if #t (define {name} {value}))'
+        parts = ' '.join(self.form(0) for _ in range(self.r.choice([2, 3, 4])))
+        return f'(begin {parts})' if kind == 10 else f"(splicing-let-syntax ((here (syntax-rules () ((_) {value})))) {parts})"
+
+
+def again(seed):
+    g = Again(f'again {seed}')
+    forms = [g.form(1) for _ in range(g.r.choice([3, 4, 5, 6, 7]))]
+    last = [f'({r})' for r in g.readers] + [f'(show (lambda () {g.reference(n)}))' for n in sorted(g.kinds)]
+    return Program([], [SHOW, *forms, f"(write (vector {' '.join(last)}))"], ['(srfi 188)'] if any('splicing' in f for f in forms) else [])
+
+
 def program(kind, seed):
     """The first of the seed's programs that is not too long."""
     for turn in range(1000):
@@ -437,7 +581,7 @@ def program(kind, seed):
         if kind in ('procedures', 'kept'):
             p = rules(name, .75, kind == 'kept')
         else:
-            p = {'rules': rules, 'library': in_library, 'define': define, 'libraries': libraries, 'bodies': bodies,
+            p = {'rules': rules, 'shapes': shapes, 'again': again, 'library': in_library, 'define': define, 'libraries': libraries, 'bodies': bodies,
                  'splicing': lambda name: bodies(name, True)}[kind](name)
         if len(p.text()) < LONGEST:
             return p

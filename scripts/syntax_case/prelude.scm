@@ -75,6 +75,10 @@
     ((_ "mktmp" (a . b) e0 (arg ...) bindings (tmp ...) body) (let-values "mktmp" b e0 (arg ... x) bindings (tmp ... (a x)) body))
     ((_ "mktmp" a e0 (arg ...) bindings (tmp ...) body)
      (call-with-values (lambda () e0) (lambda (arg ... . x) (let-values "bind" bindings (tmp ... (a x)) body))))))
+(define-syntax let*-values
+  (syntax-rules ()
+    ((_ () body0 body1 ...) (let () body0 body1 ...))
+    ((_ (binding0 binding1 ...) body0 body1 ...) (let-values (binding0) (let*-values (binding1 ...) body0 body1 ...)))))
 (define-syntax define-values
   (syntax-rules ()
     ((_ () expr) (define dummy (call-with-values (lambda () expr) (lambda args #f))))
@@ -89,6 +93,9 @@
      (begin (define var1 (cadr var0))
             (define dummy (set! var0 (cons (car var0) (cddr var0))))
             (define-values "take" var0 (var2 ...))))
+    ((_ (var0 var1 ... . rest) expr)
+     (begin (define-values "all" (var0 var1 ... rest*) (call-with-values (lambda () expr) (lambda (var0 var1 ... . rest) (values var0 var1 ... rest))))
+            (define rest rest*)))
     ((_ var expr) (define var (call-with-values (lambda () expr) list)))))
 
 (define-syntax guard

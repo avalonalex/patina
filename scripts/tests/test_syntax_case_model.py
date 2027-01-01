@@ -87,8 +87,51 @@ def public(self, x, at, mine, macro=None):
     return file_definition(self, model.Syntax(x.datum, (), x.home) if at.definitions == "top" else x, at, mine, macro)
 
 
-resolve, address = model.resolve, model.address
-scan, file_definition = model.Expander.scan, model.Expander.file_definition
+def at_once(self, x, at, mine, macro=None):
+    """A definition at top level takes effect when it is expanded, whether it runs or not."""
+    variable = file_definition(self, x, at, mine, macro)
+    if at.definitions == "top" and not macro and not variable.private:
+        at.home.names[x.datum] = variable
+    return variable
+
+
+def run_each(expander, x, at):
+    """The parts of a program's `begin` run one by one, each before the next is expanded."""
+    d = model.unwrap(x)
+    if isinstance(d, model.Pair) and model.is_core(expander.world, d.car, "begin"):
+        for y in model.parts(x)[1:]:
+            run_each(expander, y, at)
+    else:
+        run_form(expander, x, at)
+
+
+class Open(model.Namespace):
+    """A library whose transformers may use its own variables."""
+    def __init__(self, *args, **more):
+        super().__init__(*args, **more)
+        self.expanding = False
+
+
+def never_loose(self, **changes):
+    """An expression at the top level of a program takes no definition."""
+    return but(self, **{k: "body" if v == "loose" else v for k, v in changes.items()})
+
+
+def dots_by_spelling(world, x, *names):
+    return "..." in names and model.is_id(x) and model.unwrap(x).datum == "..." or is_core(world, x, *names)
+
+
+def chosen_by_spelling(self, x):
+    return model.is_id(x) and model.unwrap(x).datum == self.chosen.datum if self.chosen else is_dots(self, x)
+
+
+def wraps_all(self, x):
+    return x.changed(*self.pending) if isinstance(x, model.Syntax) else model.Syntax(x, self.scopes, self.home, self.pending)
+
+
+resolve, address, run_form, is_core = model.resolve, model.address, model.run_form, model.is_core
+is_dots, but = model.Dots.__call__, model.Place.but
+scan, file_definition, library = model.Expander.scan, model.Expander.file_definition, model.Expander.library
 WRONG = {
     # name: (what is put in the place of what, the kinds of random programs that notice it)
     "a binder with fewer marks will do": ((model, "resolve", fewer_marks), ["procedures"]),
@@ -101,6 +144,18 @@ WRONG = {
     "introduced definitions are public": ((model.Expander, "file_definition", public), ["define", "libraries"]),
     "literals are compared by name": ((model, "free_equal", lambda world, a, b: a.datum == b.datum), ["rules"]),
     "one start for all steps": ((model.Otherwise, "one_start", True), ["kept"]),
+    "the parts of a form in Chez's order": ((model.Otherwise, "other_order", True), ["kept"]),
+    "a program's `begin` is taken whole": ((model.Otherwise, "whole_forms", True), ["again"]),
+    "a reference keeps to its binding": ((model.Otherwise, "old_imports", True), ["again"]),
+    "a keyword is a value": ((model.Otherwise, "macros_as_values", True), ["again"]),
+    "a definition takes effect when it is expanded": ((model.Expander, "file_definition", at_once), ["again"]),
+    "no definition in an expression": ((model.Place, "but", never_loose), ["again"]),
+    "a program's `begin` runs part by part": ((model, "run_form", run_each), []),
+    "a library is expanded before it runs": ((model.Expander, "library", lambda self, forms, at: list(library(self, forms, at))), []),
+    "a library's transformers use its variables": ((model, "Namespace", Open), []),
+    "an ellipsis by its spelling": ((model, "is_core", dots_by_spelling), []),
+    "a chosen ellipsis by its spelling": ((model.Dots, "__call__", chosen_by_spelling), []),
+    "numbers and () are wrapped": ((model.Syntax, "part", wraps_all), []),
 }
 SEEDS = range(1, 31)
 
@@ -113,7 +168,7 @@ def answer(text, native=True):
 class SmallPrograms(unittest.TestCase):
     def test_each_gets_its_answer_in_both_ways(self):
         programs = compare.small_programs()
-        self.assertGreaterEqual(len(programs), 190)
+        self.assertGreaterEqual(len(programs), 210)
         self.assertEqual(len({name for name, _, _ in programs}), len(programs), "two programs of one name")
         for name, fields, text in programs:
             with self.subTest(name):

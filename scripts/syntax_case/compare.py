@@ -10,6 +10,9 @@ The first argument names the systems, with commas: chez, chibi, gauche, patina
 differs from the model's, and prints the first differences, `--show N` of them.
 `--keep DIR` writes each of those programs into a new directory.
 
+Two errors count as the same answer, whatever they say. Where Chez refuses a
+program for a reason that is known, nothing more is asked about it.
+
 Both modes of the model run each program and have to agree. No program goes to
 another system before the model has ended it: a random program may run for ever,
 and one that does can take all the memory of a machine. For the same reason each
@@ -174,17 +177,26 @@ def ask_model(text):
 
 # Where Chez answers otherwise for a reason that is known. Nothing else may differ.
 REFUSED = [
-    ('attempt to (reference|assign) unexported identifier', 'a name that datum->syntax made, which the library does not know it exports'),
-    ('attempt to (reference|assign) unbound identifier', 'a library or whole program may not name what nothing binds, used or not'),
-    ('definition not permitted', 'an identifier that a transformer kept from one body is defined in another')]
+    ('attempt to (reference|assign) unexported identifier',
+     'Chez refuses what a library keeps to itself, if a procedure of the library puts the name into a template and none of its macros does'),
+    ('attempt to (reference|assign) unbound identifier',
+     'Chez refuses a name that nothing binds, used or not, in a library or whole program, and a generated one in a script too'),
+    ('definition not permitted', 'Chez refuses to define in one body an identifier that a transformer kept from another'),
+    ('invalid context for definition', 'Chez refuses a definition in an expression')]
 
-# What Chez does by another rule, as the model can do it too. The draft asks for the plan's rule in the first and the third, and leaves the second open.
-# The last is what stage 1 of the plan changes in Patina.
+# What a system does by another rule, as the model can do it too. Of Chez's, the draft asks for the plan's rule in the first and the third, and leaves the others
+# open. The last two are what stage 1 of the plan changes in Patina.
 OTHERWISE = {
     'one_start': 'Chez has one start for all steps',
     'other_order': 'a transformer keeps something, and Chez expands the parts of a form in another order',
     'plain_names': 'a generated identifier has no mark of its own in Chez',
-    'form_by_form': 'Patina takes a library, and what a macro makes at top level, form by form'}
+    'whole_forms': 'Chez takes a `begin` or a splicing form of the program at top level as a whole',
+    'old_imports': 'in Chez a procedure keeps to the variable that it named, when the name is defined again after an import or as a keyword',
+    'form_by_form': 'Patina takes a library, and what a macro makes at top level, form by form',
+    'macros_as_values': 'in Patina a name that has become a keyword gives the macro as its value'}
+NEEDS = {                                   # what has to stand in a program before a rule of Chez is tried
+    'one_start': r'\(set! kept', 'other_order': r'\(set! kept', 'plain_names': r'\(generate-temporaries', 'whole_forms': r'(?m)^\((begin|splicing)',
+    'old_imports': r'\(show '}
 
 
 def otherwise(text, switches):
@@ -204,14 +216,17 @@ def explain(system, text, answer, why, got, message):
     if system in ('patina', 'tree-walker'):
         if answer == 'ERR' and 'is defined twice' in why:
             return 'Patina takes the last of two definitions of one name in a body'
-        other = otherwise(text, ['form_by_form'])
-        return OTHERWISE['form_by_form'] if got == other or other == 'ENDLESS' and got in ('ERR', 'KILLED') else None
+        for switches in (['macros_as_values'], ['form_by_form'], ['form_by_form', 'macros_as_values']):
+            other = otherwise(text, switches)
+            if got == other or other == 'ENDLESS' and got in ('ERR', 'KILLED'):
+                return ', and '.join(OTHERWISE[k] for k in switches)
+        return None
     if system != 'chez':
         return None
     for pattern, reason in REFUSED:
         if got == 'ERR' and re.search(pattern, message):
             return reason
-    able = [k for k, needs in (('one_start', '(set! kept'), ('other_order', '(set! kept'), ('plain_names', '(generate-temporaries')) if needs in text]
+    able = [k for k, needs in NEEDS.items() if re.search(needs, text)]
     for derived in (False, True):           # with the same derived forms both have the same tree to expand, and the order of a call's parts is the same
         if derived:
             got = run(system, text, True)[0]
