@@ -366,17 +366,17 @@ wrong rules, such as Racket's comparison of sets, and each is noticed.
 
 | What was run on 2027-01-01 | The model and Chez | Patina, both backends, on a part of them |
 |---|---|---|
-| 11,050 random programs with `syntax-rules` macros, 1,750 of them with a library | the same in all | 5,000: 24 differ, all invalid, since they define one name twice in a body ([#1629]) |
+| 11,050 random programs with `syntax-rules` macros, 1,750 of them with a library | the same in all but three, which were given up | 5,000, one given up: 24 differ, all invalid, since they define one name twice in a body ([#1629]) |
 | 6,000 whose macros define several names at top level, before and after the references to them | the same in all | 2,500: 498 differ. What one macro makes is taken form by form ([#1628]) |
 | 2,000 with libraries, whose procedures use macros that stand anywhere in them | the same in all | 2,000: 844 differ. A library is taken form by form ([#1628]) |
 | 6,000 with bodies that define things in any order, half of them with splicing forms | the same in all | 4,000: none differ |
-| 8,200 with procedural transformers. In 4,100 they keep identifiers in variables | the same but for 258, all explained. 200 are refusals of Chez. In 37 its one start for all steps decides, which is the fifth case above. In 24 a transformer keeps something and sees the order of expansion, three of which are both | cannot run them |
+| 8,200 with procedural transformers. In 4,100 they keep identifiers in variables | the same but for 258, all explained, and two given up. 200 are refusals of Chez. In 37 its one start for all steps decides, which is the fifth case above. In 24 a transformer keeps something and sees the order of expansion, three of which are both | cannot run them |
 | 191 small programs, 135 of them with `syntax-rules` alone, and 31 after the draft's examples | The model gives the draft's answer in all but one, which needs records. Chez differs in 19, where it lacks a form or refuses, or by a reason above | 135: 16 differ. [What stage 1 still gains](#what-stage-1-still-gains) has them all |
 
 No disagreement was the rule's fault. Where the model was at fault it was
 repaired, and the counts are of the repaired one. Most of those faults only the
 small programs found. A program that makes more than 4,000 macro steps or 200,000
-calls is given up and not compared.
+calls is given up and not compared. The seeds are those from 30,001 on.
 
 **Racket and Guile** are not installed where this was run, so what they answer
 was not asked again. The lines below are of December 2026, from the first model
