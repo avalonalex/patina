@@ -721,3 +721,87 @@ fn a_primitive_may_keep_its_callbacks_failure() {
         ],
     ]);
 }
+
+/// A callback that jumps past the primitive leaves the extents on its way first, and
+/// the prompts. Where the `after` thunk of one fails and the primitive goes on, the
+/// program is in all of them still (#1610).
+#[test]
+fn a_callbacks_jump_that_fails_has_left_nothing() {
+    const DEFINITIONS: (&str, &str) = (
+        "(begin (define (fails) (list (raise 'x)))
+                (define (breaks) (list (panics)))
+                (define (once fails)
+                  (let ((first #t))
+                    (lambda ()
+                      (note 'after)
+                      (if first (begin (set! first #f) (fails))))))
+                (define (leaving fails body)
+                  (call/cc (lambda (k)
+                    (extent-that-does (once fails) (lambda () (body (lambda () (k 'left)))))))))",
+        "#<unspecified>",
+    );
+    holds_on_both(&[
+        // The extent that ends next is the one the callback jumped out of, and not
+        // the `parameterize` around it.
+        &[
+            DEFINITIONS,
+            (
+                "(define (parameter fails)
+                   (let ((inside (call/cc (lambda (out)
+                                   (parameterize ((p 'inner))
+                                     (let ((ended (leaving fails ends)))
+                                       (out (list ended (p)))))))))
+                     (list inside (p) (noted))))",
+                "#<unspecified>",
+            ),
+            ("(parameter fails)", "((1 inner) outer (after after))"),
+            ("(parameter breaks)", "((2 inner) outer (after after))"),
+        ],
+        &[
+            DEFINITIONS,
+            (
+                "(parameterize ((p 'inner)) (call/cc (lambda (k) (extent-that-does fails (lambda () (ends (lambda () (k 1))))))))",
+                "error: unhandled exception: x",
+            ),
+            ("(p)", "outer"),
+            (
+                "(parameterize ((p 'inner)) (call/cc (lambda (k) (extent-that-does breaks (lambda () (ends (lambda () (k 1))))))))",
+                PANIC,
+            ),
+            ("(p)", "outer"),
+        ],
+        &[
+            DEFINITIONS,
+            (
+                "(define (prompt fails)
+                   (list (leaving fails
+                           (lambda (leave)
+                             (call-with-continuation-prompt
+                               (lambda ()
+                                 (ends leave)
+                                 (abort-current-continuation (default-continuation-prompt-tag)
+                                                             (lambda () 'aborted))))))
+                         (noted)))",
+                "#<unspecified>",
+            ),
+            ("(prompt fails)", "(aborted (after after))"),
+            ("(prompt breaks)", "(aborted (after after))"),
+        ],
+        // What the primitive calls next can make the same jump, and its own error
+        // leaves the extent as any error there does.
+        &[
+            DEFINITIONS,
+            (
+                "(define (again fails)
+                   (list (leaving fails (lambda (leave) (ends leave 'and leave))) (noted)))",
+                "#<unspecified>",
+            ),
+            ("(again fails)", "(left (after after))"),
+            ("(again breaks)", "(left (after after))"),
+            (
+                "(guard (e (#t (list 'caught (noted)))) (leaving breaks (lambda (leave) (ends leave #t))))",
+                "(caught (after after))",
+            ),
+        ],
+    ]);
+}
