@@ -23,6 +23,8 @@ Kinds (`KINDS`):
               of them, in all or in none, with one value everywhere, and is given by hand, by another library's macro or to a macro it makes
   dots        macros of a library and of the program that have `...`, `_` and `etc` in their patterns, where each can be the standard
               one, not imported, imported under another name, a variable, or the ellipsis that the macro or its maker chooses
+  once        bodies and `let-syntax` forms that bind a few names, by themselves and by macros which bring some of the names, where in
+              one program in eight two of the names are one, which is an error
   procedures  transformers that are procedures: templates in several parts, some of them written by
               procedures of another library or by a macro that is used inside the transformer
   kept        the same, and transformers keep identifiers of their uses for a later call"""
@@ -42,7 +44,7 @@ HEAD = """(define (seq . thunks) (let next ((l thunks)) (cond ((null? l) '()) (e
 """
 DEFINABLE = {'list', 'car', 'values', '=>'}
 LONGEST = 5000
-KINDS = ['rules', 'shapes', 'library', 'define', 'libraries', 'bodies', 'splicing', 'again', 'literals', 'dots', 'procedures', 'kept']
+KINDS = ['rules', 'shapes', 'library', 'define', 'libraries', 'bodies', 'splicing', 'again', 'literals', 'dots', 'once', 'procedures', 'kept']
 
 
 class Program:
@@ -760,6 +762,63 @@ def dots(seed):
     return Program(texts, [*forms, *[f'(write {x})' for x in shown]], imports, base)
 
 
+ONCE = """(define-syntax def (syntax-rules () ((_ n v) (define n v))))
+(define-syntax key (syntax-rules () ((_ n v) (define-syntax n (syntax-rules () ((_) v))))))
+(define-syntax own (syntax-rules () ((_ get v) (begin (define x v) (define (get) x)))))
+(define-syntax own-key (syntax-rules () ((_ get v) (begin (define-syntax x (syntax-rules () ((_) v))) (define (get) (x))))))
+(define-syntax both (syntax-rules () ((_ get n v) (begin (define x v) (define n v) (define (get) (list x n))))))
+(define-syntax two (syntax-rules () ((_ n m v) (begin (define n v) (define (m) n)))))
+(define-syntax whole (syntax-rules () ((_ n v) (let () (define n v) (define x 'inner) (list n x)))))
+(define-syntax keys (syntax-rules () ((_ n m v) (let-syntax ((n (syntax-rules () ((_) v))) (x (syntax-rules () ((_) 'x))) (m (syntax-rules () ((_) 'm)))) (list (n) (x) (m))))))
+(define-syntax wrong (syntax-rules () ((_ v) (begin (define y v) (define y v)))))"""
+
+
+def once(seed):
+    r, count = random.Random(f'once {seed}'), [0]
+
+    def new(prefix):
+        count[0] += 1
+        return f'{prefix}{count[0]}'
+
+    def body(depth):
+        free, shown = ['x', 'y', 'z', 'u', 'v', 'w'], []
+
+        def name():                         # mostly one that the body has not got
+            n = r.choice(free if r.random() < .93 else ['x', 'y', 'z'])
+            if n in free and len(free) > 1:
+                free.remove(n)
+            return n
+
+        def form(depth):
+            kind, v = r.randrange(11 if depth else 7), f"'{new('q')}"
+            if kind < 2:
+                shown.append(name())
+                return f"({r.choice(['define', 'def'])} {shown[-1]} {v})"
+            if kind == 2:
+                n = name()
+                shown.append(f'({n})')
+                return r.choice([f'(key {n} {v})', f'(define-syntax {n} (syntax-rules () ((_) {v})))', f'(define ({n}) {v})'])
+            if kind in (3, 4):
+                get = new('get')
+                shown.append(f'({get})')
+                return f"({r.choice(['own', 'own-key'])} {get} {v})"
+            if kind == 5:
+                get, n = new('get'), name()
+                shown.extend([f'({get})', n])
+                return f'(both {get} {n} {v})'
+            if kind == 6:
+                n, m = name(), name()
+                shown.extend([n, f'({m})'])
+                return f'(two {n} {m} {v})' if r.random() < .9 else f'(wrong {v})'
+            parts = ' '.join(form(0) for _ in range(r.choice([1, 2])))
+            return f'(begin {parts})' if kind < 9 else f"(splicing-let-syntax (({r.choice(['k', 'x', 'y'])} (syntax-rules () ((_) {v})))) {parts})"
+        forms = ' '.join(form(1) for _ in range(r.choice([1, 2, 3])))
+        last = r.choice([f"(whole {r.choice(['x', 'y'])} '{new('q')})", f"(keys {' '.join(r.sample(['x', 'y', 'z'], 2))} '{new('q')})",
+                         f"(keys y y '{new('q')})" if r.random() < .15 else "'end", body(depth - 1) if depth else "'end"])
+        return f"({r.choice(['let ()', 'let ((x 1))', 'let-syntax ()'])} {forms} (list {' '.join([*shown, last])}))"
+    return Program([], [ONCE, f'(write {body(r.choice([0, 1]))})'], ['(srfi 188)'])
+
+
 def program(kind, seed):
     """The first of the seed's programs that is not too long."""
     for turn in range(1000):
@@ -767,7 +826,7 @@ def program(kind, seed):
         if kind in ('procedures', 'kept'):
             p = rules(name, .75, kind == 'kept')
         else:
-            p = {'rules': rules, 'shapes': shapes, 'again': again, 'literals': literals, 'dots': dots, 'library': in_library, 'define': define, 'libraries': libraries, 'bodies': bodies,
+            p = {'rules': rules, 'shapes': shapes, 'again': again, 'literals': literals, 'dots': dots, 'once': once, 'library': in_library, 'define': define, 'libraries': libraries, 'bodies': bodies,
                  'splicing': lambda name: bodies(name, True)}[kind](name)
         if len(p.text()) < LONGEST:
             return p

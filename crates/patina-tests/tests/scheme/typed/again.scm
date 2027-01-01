@@ -1691,6 +1691,14 @@
 (test-group "a body defines a name twice"                                                       ; #1579
   (cond-expand
    (gauche #f)                          ; it does not compile that
+   (patina                              ; nor does Patina, since #1629
+    (test-equal "and is called in between" '("eval: desugar error: Invalid syntax: a body cannot define `x-91` twice")
+      (run '(begin
+              (define (p-91)
+                (typed (: x-91 Integer) (define x-91 1))
+                (typed (: x-91 String) (define x-91 "abc"))
+                x-91)
+              (p-91)))))
    (else
     (test-equal "and is called in between"
       '("typed: this program is refused, and was not run" "in (define x-91)"

@@ -430,7 +430,9 @@ body is taken in two steps (`desugarer/body.rs`, since #889).
    `begin` and of a splicing form, the clause that a `cond-expand` takes, and the
    files that an `include` names. A `define` binds its name at once, and a
    `define-syntax` its keyword. The right side of the one waits, and so does an
-   expression.
+   expression. A second definition of a name is refused (#1629): R7RS 5.3.2 calls
+   it an error. One name is one spelling with one set of scopes, so the `x` that
+   a macro introduces and the program's `x` are two.
 2. What waits is *desugared*, in order. All that the body defines is bound by
    then, so every reference finds it.
 

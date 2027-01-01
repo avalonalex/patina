@@ -126,22 +126,13 @@
       (set! v 5)
       (list before (get)))))
 
-;; R7RS 5.3.2 makes it an error to define a name twice in one body, and leaves
-;; open what comes of it. Whatever does, a program is not to get hold of the box
-;; that the variable is kept in, which it did by reading the name above its
-;; definitions (#1580). What it finds there is what a name defined once gives.
-(test-equal "a name that a body defines twice, read above, between and below"
-  '(#t 1 2 2)
-  (let* ((in (environment '(scheme base)))
-         (once (eval '(let () (define above x) (define x 1) above) in))
-         (twice (eval '(let ()
-                         (define above x)
-                         (define x 1)
-                         (define between x)
-                         (define x 2)
-                         (list above between x ((lambda () x))))
-                      in)))
-    (cons (eq? once (car twice)) (cdr twice))))
+;; A program is not to get hold of the box that a variable is kept in, by reading
+;; the name above its definition (#1580). A body that defined the name twice did
+;; that, and is refused since #1629: `expansion/bodies.scm` has the row.
+(test-assert "a name read above its definition does not answer its box"
+  (let ((above (eval '(let () (define above x) (define x 1) (set! x 2) (list above x))
+                     (environment '(scheme base)))))
+    (and (not (procedure? (car above))) (= 2 (cadr above)))))
 
 ;; ── Re-entered ─────────────────────────────────────────────────────────────
 

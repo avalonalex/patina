@@ -2176,19 +2176,6 @@ in known.scm
 (if (not (procedure? r)) (answer 1))
 (r)
 
-# one-body-defines-a-name-twice
-The body calls itself between the two, so the checker takes the second x for one of the inner run.
-in known.scm
-- ((and (not empty-at-first?) (holds-something? new)      ; Gauche says so itself
-+ ((and #f
-(import (scheme base) (scheme write) (patina typed))
-(define (p n v)
-  (typed (believe v (Listof Integer)) (: x (Listof Integer)) (define x v) (: h (-> Integer)) (define (h) (length x)))
-  (define r (if (procedure? n) (n 0) (call/cc (lambda (k) (p k (list 1 2))))))
-  (typed (: x String) (define x "abc"))
-  (h))
-(write (p 0 (list 1)))
-
 # the-guard-of-another-variable
 A macro of the form defines an f too, and that is another variable. The guard is made for its type.
 in known.scm

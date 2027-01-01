@@ -3074,18 +3074,31 @@ impl<'a> Desugarer<'a> {
         value: Value<'gc>,
         cx: &mut Cx<'gc>,
     ) {
-        let (env, current_scopes) = match &self.splicing {
-            Some(context) => (context.env.as_ref(), &context.scopes),
-            None => (env, &self.current_scopes),
+        let env = match &self.splicing {
+            Some(context) => context.env.as_ref(),
+            None => env,
         };
-        let binder_scopes = self.spliced_definition_scopes(binder_scopes);
-        let scopes = if binder_scopes.is_empty() {
-            current_scopes.clone()
-        } else {
-            binder_scopes
-        };
+        let scopes = self.definition_scopes(binder_scopes);
         self.declarations.borrow_mut().forget(env, &name, &scopes);
         cx.define_with_scopes(NamespaceView::of(env), name, scopes, value);
+    }
+
+    /// The scopes at which a definition here binds a name that is written with
+    /// `as_written`.
+    ///
+    /// A name that the program wrote stands in the scopes of the body, or of
+    /// the top level. One that a macro wrote has its own: those of the template
+    /// and, newest, of the expansion, which every reference beside it has too.
+    /// If a whole body came out of that expansion, the newest is the body's.
+    fn definition_scopes(&self, as_written: ScopeSet) -> ScopeSet {
+        let scopes = self.spliced_definition_scopes(as_written);
+        if !scopes.is_empty() {
+            return scopes;
+        }
+        match &self.splicing {
+            Some(context) => context.scopes.clone(),
+            None => self.current_scopes.clone(),
+        }
     }
 
     fn spliced_definition_scopes(&self, mut scopes: ScopeSet) -> ScopeSet {
@@ -3460,6 +3473,18 @@ impl<'a> Desugarer<'a> {
                     "Macro name must be a symbol".to_string(),
                 ));
             };
+            // One form binds each keyword once, as one binds each variable
+            // (#1629; Chez refuses it too).
+            let bound_before = macro_bindings
+                .iter()
+                .any(|(other, scopes, _)| *other == name && *scopes == binder_scopes);
+            if bound_before {
+                let written = self.written_spelling(&name, &binder_scopes);
+                return Err(DesugarError::InvalidSyntax(format!(
+                    "one form cannot bind the keyword `{}` twice",
+                    written.as_ref().unwrap_or(&name)
+                )));
+            }
 
             // `letrec-syntax` puts its scope on its transformers as well as
             // its body (Racket's `letrec-syntaxes+values` does the same), so

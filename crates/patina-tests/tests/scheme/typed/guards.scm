@@ -485,9 +485,12 @@
   (says ("in (export f)" "   this is exported, so it needs a type line, such as (: f (-> ...))")
     (export f) (define (f x) (+ x 1)) (f 2))
   (cond-expand
-   (gauche)                             ; it says so itself, before the checker does
+   ((or gauche patina))                 ; they say so themselves, before the checker does
    (else
-    (says ("in (export x x)" "   one name is exported twice") (export x x) (define x 1))
+    (says ("in (export x x)" "   one name is exported twice") (export x x) (define x 1))))
+  (cond-expand
+   (gauche)
+   (else
     (says ("in (define (f) 1)"
            "   with (export ...) all of this stands in a body, and there the definitions come first: put the expressions behind them")
       (export f) (display "x") (define (f) 1))))

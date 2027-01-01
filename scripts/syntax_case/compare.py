@@ -181,7 +181,7 @@ REFUSED = [
      'Chez refuses what a library keeps to itself, if a procedure of the library puts the name into a template and none of its macros does'),
     ('attempt to (reference|assign) unbound identifier',
      'Chez refuses a name that nothing binds, used or not, in a library or whole program, and a generated one in a script too'),
-    ('definition not permitted', 'Chez refuses to define in one body an identifier that a transformer kept from another'),
+    ('definition not permitted', 'Chez refuses to define in one body an identifier that a transformer kept from another, and in a splicing form the keyword it binds'),
     ('invalid context for definition', 'Chez refuses a definition in an expression'),
     (r'invalid syntax \(syntax-rules [^(]', 'Chez has no `syntax-rules` that chooses its ellipsis'),
     ('multiple definitions for', 'Chez refuses two definitions of one name in a whole program, and one of an imported name')]
@@ -224,8 +224,6 @@ def definitions_first(text):
 def explain(system, text, answer, why, got, message):
     """Why a system may differ from the model here, or None."""
     if system in ('patina', 'tree-walker'):
-        if answer == 'ERR' and 'is defined twice' in why:
-            return 'Patina takes the last of two definitions of one name in a body'
         able = ['macros_as_values', 'form_by_form'] + ['fixed_calls'] * (system == 'patina')
         for switches in [c for n in range(1, 4) for c in itertools.combinations(able, n)]:
             other = otherwise(text, switches)
