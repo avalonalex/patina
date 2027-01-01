@@ -1,8 +1,8 @@
 ;;; (rnrs exceptions) — the R6RS name for (r6rs exceptions).
 ;;;
 ;;; A re-export and nothing else. The implementation is William D Clinger's
-;;; R7RS port, bundled byte-identical under `lib/r6rs/`; this file exists so
-;;; that R6RS source, which imports `(rnrs ...)`, resolves against it without
+;;; R7RS port, bundled under `lib/r6rs/` with the exports `else` and `=>` added;
+;;; this file exists so that R6RS source, which imports `(rnrs ...)`, resolves against it without
 ;;; being rewritten. See `lib/r6rs/PROVENANCE.md`.
 ;;;
 ;;; The export list is mechanically the one in `lib/r6rs/exceptions.sld`, with the
@@ -13,4 +13,4 @@
 (define-library (rnrs exceptions)
   (import (r6rs exceptions))
   (export
-    with-exception-handler guard raise raise-continuable))
+    with-exception-handler guard raise raise-continuable else =>))

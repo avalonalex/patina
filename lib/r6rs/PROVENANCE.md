@@ -1,7 +1,7 @@
 # Provenance of `lib/r6rs/`
 
 William D Clinger's R7RS ports of the R6RS libraries, from snow-fort. The
-bundled files are **byte-identical to the vendored tarballs**, with three
+bundled files are **byte-identical to the vendored tarballs**, with four
 documented exceptions noted below, so there is no per-file note to carry — the
 model is `lib/srfi/PROVENANCE.md`.
 
@@ -58,6 +58,12 @@ an error; it halved the smallest numbers step by step and lost a little each
 time; and it raised an error for most exact fractions. Both edits are marked
 `PATINA LOCAL EDIT`, and the rows for them are in
 `crates/patina-tests/tests/scheme/srfi/homogeneous-vectors.scm`.
+
+`exceptions.sld` exports `else` and `=>` too, as R6RS has it. Upstream leaves
+them out, which did no harm while a literal of a macro matched any unbound name
+of its spelling. Since #1621 it is what the name is bound to that counts, so a
+library that took `guard` from here and no `else` from elsewhere could not use
+it. The edit is marked `PATINA DEVIATION`.
 
 ## Files
 
