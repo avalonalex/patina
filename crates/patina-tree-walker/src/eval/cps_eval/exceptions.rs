@@ -148,8 +148,9 @@ impl<'a> CpsEvaluator<'a> {
     ///
     /// A jump that failed may have left some of those outside already, and entered
     /// others, which are the run's to leave. They are noted where the failure goes on,
-    /// so that they are not left twice. A primitive that keeps it goes on in its own
-    /// step, which has them all (#1610).
+    /// so that they are not left twice, also where the primitive turns an error into a
+    /// panic. One that keeps the failure goes on in its own step, which has them all
+    /// (#1610).
     pub(super) fn leave_what_failed<T>(
         &self,
         failed: thread::Result<Result<T, EvalError>>,
@@ -206,7 +207,7 @@ impl<'a> CpsEvaluator<'a> {
         }
         if outer < outside.winds.len() {
             (evaluator.abandoned_winds).replace(Some(outside.winds[..outer].to_vec()));
-            evaluator.panic_noted.set(panicked.is_some());
+            evaluator.panic_noted.set(true);
         }
         if let Some(panic) = panicked {
             resume_unwind(panic);

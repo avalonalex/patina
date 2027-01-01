@@ -120,7 +120,7 @@ fn loads_from_rust<'gc>(
 }
 
 /// `(calls-then-loads f 'name)` calls `f`, keeps to itself how that ended, and answers
-/// 0 or the load's error.
+/// 0 or the load's error. With a third argument it panics for the error.
 fn calls_then_loads<'gc>(
     cx: &mut Cx<'gc>,
     context: &dyn ApplyContext,
@@ -128,7 +128,9 @@ fn calls_then_loads<'gc>(
 ) -> Result<Step<'gc>, EvalError> {
     ending(|| context.apply_in(cx, args[0], &[]))?;
     let name = [cx.get_symbol_name(args[1]).expect("a name").to_string()];
-    context.load_scheme_library(cx, &name)?;
+    let loaded = context.load_scheme_library(cx, &name);
+    assert!(loaded.is_ok() || args.len() == 2, "a host's own");
+    loaded?;
     Ok(Step::Done(Value::fixnum(0)))
 }
 
@@ -182,11 +184,19 @@ fn session<B: Backend + HostPrimitives>(mut interp: Interpreter<B>) -> Interpret
         ("passes-on", 1, passes_on as StepStart),
         ("evaluates", 2, evaluates_from_rust),
         ("loads", 1, loads_from_rust),
-        ("calls-then-loads", 2, calls_then_loads),
     ] {
         (interp.register_resumable(&["host"], name, Arity::Exact(arity), start, never_resumed))
             .unwrap();
     }
+    interp
+        .register_resumable(
+            &["host"],
+            "calls-then-loads",
+            Arity::Range(2, 3),
+            calls_then_loads,
+            never_resumed,
+        )
+        .unwrap();
     interp.eval_program(SESSION).unwrap();
     interp
 }
@@ -1468,9 +1478,12 @@ fn a_callbacks_jump_that_fails_leaves_each_extent_once() {
                   (enter)
                   (noted)
                   (set! entering fails)
-                  (extent 'around (lambda ()
-                    (let ((answer (through (lambda () (extent 'own (lambda () (k 1)))))))
-                      (list answer (noted)))))))",
+                  (dynamic-wind
+                    (lambda () (note 'into))
+                    (lambda ()
+                      (let ((answer (through (lambda () (extent 'own (lambda () (k 1)))))))
+                        (list answer (noted))))
+                    (lambda () (note 'around)))))",
         "#<unspecified>",
     );
     holds_on_both(&[
@@ -1522,14 +1535,73 @@ fn a_callbacks_jump_that_fails_leaves_each_extent_once() {
         // What was entered is left, and what was left for it is in effect again.
         &[
             DEFINITIONS,
-            ("(enters ends fails)", "(1 (own around entered))"),
+            ("(enters ends fails)", "(1 (into own around entered))"),
             ("(noted)", "(around)"),
-            ("(enters ends breaks)", "(2 (own around entered))"),
+            ("(enters ends breaks)", "(2 (into own around entered))"),
             ("(noted)", "(around)"),
             ("(enters passes-on fails)", "error: unhandled exception: x"),
-            ("(noted)", "(own around entered)"),
+            ("(noted)", "(into own around entered)"),
             ("(enters passes-on breaks)", PANIC),
-            ("(noted)", "(own around entered)"),
+            ("(noted)", "(into own around entered)"),
+        ],
+        // A panic of the primitive's own for either is the failure passed on.
+        &[
+            DEFINITIONS,
+            ("(jump (lambda (f) (ends f #f)) fails)", PANIC),
+            ("(noted)", "(own inside after around)"),
+            ("(jump (lambda (f) (ends f #f)) breaks)", PANIC),
+            ("(noted)", "(own inside after around)"),
+        ],
+        // What fails later has extents of its own, in the primitive's next call back or
+        // in the same form.
+        &[
+            DEFINITIONS,
+            (
+                "(define (once fails)
+                   (let ((first #t)) (lambda () (if first (begin (set! first #f) (fails))))))",
+                "#<unspecified>",
+            ),
+            (
+                "(jump (lambda (f) (ends f #f (lambda () (extent 'next breaks)))) (once breaks))",
+                PANIC,
+            ),
+            ("(noted)", "(own inside after next inside after around)"),
+            (
+                "(jump (lambda (f) (calls-then-loads f 'nowhere #f)) (once breaks))",
+                PANIC,
+            ),
+            ("(noted)", "(own inside after inside after around)"),
+            (
+                "(begin (jump ends (once breaks)) (noted) (extent 'later (lambda () (list (panics)))))",
+                PANIC,
+            ),
+            ("(noted)", "(later)"),
         ],
     ]);
+}
+
+/// A callback's prompts are gone with its frames, also those outside the extents that
+/// are left (#1608).
+#[test]
+fn a_callbacks_prompts_are_gone_in_its_thunks() {
+    holds_on_both(&[&[
+        (
+            "(define (aborts fails)
+               (ends (lambda ()
+                 (call-with-continuation-prompt
+                   (lambda ()
+                     (extent-that-does
+                       (lambda ()
+                         (note 'after)
+                         (abort-current-continuation (default-continuation-prompt-tag)
+                                                     (lambda () (note 'landed))))
+                       (lambda () (list (fails)))))))))",
+            "#<unspecified>",
+        ),
+        (
+            "(list (aborts (lambda () (raise 'x))) (noted))",
+            "(1 (after))",
+        ),
+        ("(list (aborts panics) (noted))", "(2 (after))"),
+    ]]);
 }

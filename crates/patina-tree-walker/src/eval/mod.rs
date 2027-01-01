@@ -101,7 +101,8 @@ pub struct Evaluator {
     #[trace(skip, reason = "a flag")]
     pub(crate) form_abandoned: Cell<bool>,
     /// Whether `abandoned_winds` are the extents of a panic on its way out
-    /// ([`cps_eval::callback::CallbackContext`]'s `Drop`).
+    /// ([`cps_eval::callback::CallbackContext`]'s `Drop`), or of an error that the
+    /// primitive which has it may turn into one.
     #[trace(skip, reason = "a flag")]
     pub(crate) panic_noted: Cell<bool>,
     /// Registry of library loaders (Rust, Scheme, etc.)
