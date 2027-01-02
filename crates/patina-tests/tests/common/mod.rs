@@ -108,6 +108,12 @@ pub fn global_env<B: Backend>(interp: &Interpreter<B>) -> Rc<Environment> {
     raw_environment(interp, &interp.backend().global_namespace())
 }
 
+/// Whether these tests run with the new expander (#1640), which gives no
+/// identifier another spelling.
+pub fn new_expander() -> bool {
+    std::env::var("PATINA_EXPANDER").is_ok_and(|expander| expander == "walk")
+}
+
 /// The spelling relinking gave the name `written` of a library's template,
 /// from what the generated macro `mac` of `env` carries: one whose generator
 /// wrote that name in it (#837). A test that needs a relinked spelling reads
@@ -120,12 +126,17 @@ pub fn global_env<B: Backend>(interp: &Interpreter<B>) -> Rc<Environment> {
 /// `a_generated_macro_carries_the_spelling_every_expansion_gives` checks
 /// against the scope trace. A macro that the library generated can give it
 /// another, since the scopes a mention carries are part of the spelling.
+///
+/// With the new expander it is the name as it was written.
 pub fn carried_spelling<B: Backend>(
     interp: &Interpreter<B>,
     env: &Rc<Environment>,
     mac: &str,
     written: &str,
 ) -> String {
+    if new_expander() {
+        return written.to_string();
+    }
     let spelling = patina_core::NoGcScope::with_cx(interp.backend().heap(), |cx| {
         let object = cx.lookup(env, mac)?;
         cx.macro_relinks(object)

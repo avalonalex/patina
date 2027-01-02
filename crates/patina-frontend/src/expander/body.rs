@@ -22,7 +22,6 @@ use patina_macros::syntax_rules::{self, Rules};
 
 use super::place::{At, Form};
 use super::{Build, Expander, Head, Meant, Stand, Task, invalid};
-use crate::ImportSet;
 use crate::desugarer::{Definitions, DesugarError, Result};
 
 /// Forms that are being read.
@@ -30,8 +29,22 @@ pub(super) struct Scan<'gc> {
     /// Those that are not read yet, the next one last.
     left: Vec<Form<'gc>>,
     waiting: Vec<Waiting<'gc>>,
+    /// Whether what was made last is of this one, and waits with the others.
+    made: bool,
     of: Of,
     pub(super) source: Option<SourceLocation>,
+}
+
+impl<'gc> Scan<'gc> {
+    fn new(left: Vec<Form<'gc>>, of: Of, source: Option<SourceLocation>) -> Box<Self> {
+        Box::new(Scan {
+            left,
+            waiting: Vec::new(),
+            made: false,
+            of,
+            source,
+        })
+    }
 }
 
 /// What the forms are.
@@ -63,7 +76,7 @@ pub(super) enum Waiting<'gc> {
     Definition(Definition<'gc>),
     /// The definition of a keyword, or a `begin` without parts.
     Nothing(Option<SourceLocation>),
-    /// What an `import` leaves.
+    /// What an `import` leaves, or a `%begin-first`.
     Made(CoreExpr),
 }
 
@@ -120,7 +133,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
         form: &Form<'gc>,
     ) -> Result<Option<Vec<Form<'gc>>>> {
         Ok(Some(match core {
-            CoreForm::Begin => {
+            CoreForm::Begin | CoreForm::BeginFirst => {
                 let parts = self.operands(form)?;
                 parts.into_iter().map(|part| form.part(part)).collect()
             }
@@ -137,42 +150,34 @@ impl<'gc> Expander<'_, '_, 'gc> {
     /// Read all that `form` becomes before any of it is finished: what a macro
     /// made at top level, and a definition or a `begin` in an expression there.
     pub(super) fn scan_whole(&mut self, form: &Form<'gc>, imports: bool) -> Result<()> {
-        self.scan(Box::new(Scan {
-            left: vec![form.clone()],
-            waiting: Vec::new(),
-            of: Of::Top { imports },
-            source: None,
-        }))
+        self.scan(Scan::new(vec![form.clone()], Of::Top { imports }, None))
     }
 
     /// To read `form` of a library.
     pub(super) fn library_scan(&self, form: Form<'gc>) -> Task<'gc> {
-        Task::Scan(Box::new(Scan {
-            left: vec![form],
-            waiting: Vec::new(),
-            of: Of::Library,
-            source: None,
-        }))
+        Task::Scan(Scan::new(vec![form], Of::Library, None))
     }
 
     // ---- Reading.
 
     /// Read what is left of `scan`, and then have it finished.
     pub(super) fn scan(&mut self, mut scan: Box<Scan<'gc>>) -> Result<()> {
+        if std::mem::take(&mut scan.made) {
+            let made = self.made.pop().expect("what it waited for");
+            scan.waiting.push(Waiting::Made(made));
+        }
         while let Some(mut form) = scan.left.pop() {
             let read = self.read(&mut form, &mut scan);
             let read = read.map_err(|error| self.blame(error, &form));
             // The scan is not among the tasks now, so its place is asked for
             // here.
-            let sets = read.map_err(|error| match error.source_location() {
+            let first = read.map_err(|error| match error.source_location() {
                 Some(_) => error,
                 None => error.at_opt(scan.source.clone()),
             })?;
-            if !sets.is_empty() {
-                // It goes on once these are imported.
-                let source = scan.source.clone();
+            if let Some(first) = first {
                 self.tasks.push(Task::Scan(scan));
-                self.tasks.push(Task::Import(sets, source));
+                self.tasks.push(first);
                 return Ok(());
             }
         }
@@ -180,12 +185,13 @@ impl<'gc> Expander<'_, '_, 'gc> {
         Ok(())
     }
 
-    /// Read one form. If it is an `import`, the sets to import before the next
-    /// one is read, the last of them first.
-    fn read(&mut self, form: &mut Form<'gc>, scan: &mut Scan<'gc>) -> Result<Vec<ImportSet>> {
+    /// Read one form. What is to be done before the next one is read, if there
+    /// is anything: the libraries of an `import` are loaded, and the forms of a
+    /// `%begin-first` expanded.
+    fn read(&mut self, form: &mut Form<'gc>, scan: &mut Scan<'gc>) -> Result<Option<Task<'gc>>> {
         let Head::Core(core) = self.head(form)? else {
             scan.waiting.push(Waiting::Expression(form.clone()));
-            return Ok(Vec::new());
+            return Ok(None);
         };
         match core {
             CoreForm::Define => {
@@ -211,7 +217,16 @@ impl<'gc> Expander<'_, '_, 'gc> {
                 }
                 let (sets, made) = self.import(form)?;
                 scan.waiting.push(Waiting::Made(made));
-                return Ok(sets);
+                let source = scan.source.clone();
+                return Ok((!sets.is_empty()).then(|| Task::Import(sets, source)));
+            }
+            CoreForm::BeginFirst if let Of::Top { imports } = scan.of => {
+                let parts = self.parts_in_place(core, form)?;
+                let mut left = parts.expect("they take its place");
+                left.reverse();
+                scan.made = true;
+                let first = Scan::new(left, Of::Top { imports }, self.location(form));
+                return Ok(Some(Task::Scan(first)));
             }
             core => match self.parts_in_place(core, form)? {
                 None => scan.waiting.push(Waiting::Expression(form.clone())),
@@ -222,7 +237,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
                 Some(parts) => scan.left.extend(parts.into_iter().rev()),
             },
         }
-        Ok(Vec::new())
+        Ok(None)
     }
 
     /// Have what waits finished, and made into one expression.
@@ -619,12 +634,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             depth: part.depth,
         });
         let left = left.collect();
-        self.scan(Box::new(Scan {
-            left,
-            waiting: Vec::new(),
-            of: Of::Local,
-            source,
-        }))
+        self.scan(Scan::new(left, Of::Local, source))
     }
 
     /// The body that the list `body` is. Its rib goes on the whole list, and
@@ -649,12 +659,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             at: Rc::clone(&at),
             depth: form.depth + 1,
         });
-        self.scan(Box::new(Scan {
-            left: left.collect(),
-            waiting: Vec::new(),
-            of,
-            source,
-        }))
+        self.scan(Scan::new(left.collect(), of, source))
     }
 
     /// Bind the parameters `formals`, which have the rib of their procedure.

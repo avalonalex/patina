@@ -1034,6 +1034,12 @@ impl<'a> Desugarer<'a> {
             return (None, reached);
         };
         if let Some(form) = cx.get_core_syntax(tv) {
+            // Forms are expanded one after the other here, so the first is
+            // expanded first as it is.
+            let form = match form {
+                CoreForm::BeginFirst => CoreForm::Begin,
+                form => form,
+            };
             return (Some(SyntaxRef::CoreSyntax(form)), reached);
         }
         let mac = cx.get_macro(tv).map(|body| SyntaxRef::Macro(tv, body));
@@ -2619,7 +2625,7 @@ impl<'a> Desugarer<'a> {
             CoreForm::SplicingLetrecSyntax => {
                 self.desugar_let_syntax_impl_tagged(cdr, cx, true, true)
             }
-            CoreForm::Begin => self.desugar_begin_tagged(cdr, cx),
+            CoreForm::Begin | CoreForm::BeginFirst => self.desugar_begin_tagged(cdr, cx),
             CoreForm::Import => self.desugar_import_tagged(cdr, cx),
             CoreForm::CondExpand => self.desugar_cond_expand_tagged(cdr, cx),
             CoreForm::Include => self.desugar_include_tagged(cdr, cx, false),

@@ -30,7 +30,8 @@ pub struct NodeId(pub u32);
 /// Per-lambda analysis results.
 #[derive(Debug, Clone, Default)]
 pub struct LambdaInfo {
-    /// Free variables of this lambda, sorted.
+    /// Free variables of this lambda, in the order in which the unit first
+    /// refers to them.
     /// Does not include free vars of nested lambdas — those are separate entries.
     pub free_vars: Vec<Symbol>,
 }
@@ -47,6 +48,8 @@ pub struct AnalysisInfo {
     /// The variables a statement of their own scope's body makes a `lambda`,
     /// before anything in that body refers to them.
     made_first: HashSet<Symbol>,
+    /// The variables that were referred to, each with how many were before it.
+    met: HashMap<Symbol, usize>,
 }
 
 impl AnalysisInfo {
@@ -69,6 +72,11 @@ impl AnalysisInfo {
     /// Whether the variable `name`, a local one, is kept in a box.
     pub fn is_boxed(&self, name: &Symbol) -> bool {
         self.assigned.contains_key(name) && !self.is_procedure(name)
+    }
+
+    fn meet(&mut self, name: &Symbol) {
+        let before = self.met.len();
+        self.met.entry(name.clone()).or_insert(before);
     }
 
     fn assign(&mut self, name: &Symbol) {
@@ -149,7 +157,10 @@ fn collect_inner(expr: &CoreExpr, counter: &mut u32, info: &mut AnalysisInfo) ->
             name,
             link: None,
             scopes: _,
-        } => HashSet::from([name.clone()]),
+        } => {
+            info.meet(name);
+            HashSet::from([name.clone()])
+        }
 
         // A linked assignment marks nothing mutated, as a linked reference
         // is free in nothing.
@@ -167,6 +178,7 @@ fn collect_inner(expr: &CoreExpr, counter: &mut u32, info: &mut AnalysisInfo) ->
             scopes: _,
         } => {
             info.assign(var);
+            info.meet(var);
             let mut refs = collect(value, counter, info);
             refs.insert(var.clone());
             refs
@@ -176,9 +188,11 @@ fn collect_inner(expr: &CoreExpr, counter: &mut u32, info: &mut AnalysisInfo) ->
             let node_id = NodeId(*counter);
             *counter += 1;
             let refs = collect_body(&formals_names(params), body, counter, info);
-            // Sorted, so that the slots and registers are the same each time.
+            // In an order, so that the slots and registers are the same each
+            // time. It is not that of the names, which are made up: they are
+            // others each time, and with the other expander.
             let mut free_vars: Vec<Symbol> = refs.iter().cloned().collect();
-            free_vars.sort();
+            free_vars.sort_unstable_by_key(|name| info.met[name]);
             info.lambdas.insert(node_id, LambdaInfo { free_vars });
             // They may be free in the lambdas around this one too.
             refs
@@ -484,6 +498,6 @@ mod tests {
         assert_eq!(info.lambdas.len(), 3);
         assert_eq!(free(0), ["b"]);
         assert_eq!(free(1), ["a"], "the initialiser's comes before the body's");
-        assert_eq!(free(2), ["b", "x"]);
+        assert_eq!(free(2), ["x", "b"], "in the order of the references");
     }
 }

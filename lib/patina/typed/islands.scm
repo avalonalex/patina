@@ -18,7 +18,7 @@
   (syntax-rules ()
     ((_ used (name ...) form ...)
      (begin
-       (define-values (typed:run) (checked (own typed:run) used (name ...) form ...))
+       (first (define-values (typed:run) (checked (own typed:run) used (name ...) form ...)))
        (define-values (typed:values)
          (let ()
            (with-behind used form) ...
@@ -32,7 +32,7 @@
     ((_ used) (define-values () (begin (checked #f used #f) (values))))
     ((_ used form ... last)
      (if-defined (form ... last)
-       (begin (define-values (typed:run) (checked (own typed:run) used #f form ... last))
+       (begin (first (define-values (typed:run) (checked (own typed:run) used #f form ... last)))
               (run-them used (typed:run (values-named value-named form ... last)) (form ...) last))
        (begin (checked #f used #f form ... last) form ... last)))))
 ;; What the form defines is known to others before its last expression runs, since that one may

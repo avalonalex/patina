@@ -164,7 +164,11 @@ impl<'gc> Expander<'_, '_, 'gc> {
                     ));
                 }
             },
-            CoreForm::Begin | CoreForm::CondExpand | CoreForm::Include | CoreForm::IncludeCi => {
+            CoreForm::Begin
+            | CoreForm::BeginFirst
+            | CoreForm::CondExpand
+            | CoreForm::Include
+            | CoreForm::IncludeCi => {
                 if stand == Stand::Loose {
                     return self.scan_whole(form, false);
                 }

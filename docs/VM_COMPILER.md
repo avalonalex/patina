@@ -637,8 +637,8 @@ into the unit's link table, `CodeObject::links` (`patina_core::LinkTable`).
   through unresolved, keeping its spelling and link; pass 1 counts it in no
   lambda's free variables and marks nothing mutated; pass 2 makes it a
   global without `ctx.lookup`, copying the record out of the pool
-  (`LiteralPool::link`) with the link's kind (`Link::kind`) into a
-  `LinkedOperand { link, relinked }`; passes 3 and 4 carry it. Pass 5
+  (`LiteralPool::link`); passes 3 and 4 carry it. What linked it, early
+  binding or relinking, makes no difference here (#1640). Pass 5
   keys it (`OperandKey::of`), hands the table its record, and builds the
   table,
   when any entry is linked, with `LinkTable::with_links` (otherwise with
@@ -661,12 +661,12 @@ into the unit's link table, `CodeObject::links` (`patina_core::LinkTable`).
   since #837's second PR: a template's reference to a binding its library
   holds privately, or one the use site means something else by, compiles
   to a `LoadGlobal` or a `StoreGlobal` of a pinned operand under the
-  spelling the template wrote, `secret@linked`, and a call of one to an
-  ordinary `Call` (`vm_callprimitive.rs`'s
+  spelling the template wrote, `secret@linked`, and a call of one to what
+  its record holds: an inline opcode or a primitive call where that is a
+  primitive, as for any other operand (`vm_callprimitive.rs`'s
   `a_relinked_operand_is_printed_as_its_template_wrote_it`). The
   compiler's half is held by `primitive_calls.rs`'s
-  `a_relinked_callee_is_no_fast_path` and
-  `a_relinked_and_an_early_operand_of_one_record_stay_apart`, over links
+  `a_relinked_callee_has_the_fast_paths_of_an_early_one`, over links
   `Cx::relink_link` makes by hand.
 
 ---

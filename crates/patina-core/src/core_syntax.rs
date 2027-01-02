@@ -55,6 +55,13 @@ pub enum CoreForm {
     /// which `(patina typed)` tells two names of one spelling apart; no
     /// public library exports it (#1434).
     IdentifierMarks,
+    /// `(%begin-first form ...)`, in what a macro makes at top level: these are
+    /// expanded before what follows them is read, as a form is that the program
+    /// wrote before another. So a name still means there what it did before
+    /// what follows defines it, which `(patina typed)` asks. Anywhere else it
+    /// is `begin`, as it is to the expander in use. No public library exports
+    /// it (#1640).
+    BeginFirst,
 
     // Auxiliary keywords — meaningful only inside an enclosing form.
     Unquote,
@@ -95,6 +102,7 @@ pub const ALL_CORE_FORMS: &[CoreForm] = &[
     CoreForm::Expand,
     CoreForm::IdentifierPosition,
     CoreForm::IdentifierMarks,
+    CoreForm::BeginFirst,
     CoreForm::Unquote,
     CoreForm::UnquoteSplicing,
     CoreForm::SyntaxRules,
@@ -133,6 +141,7 @@ impl CoreForm {
             CoreForm::Expand => "expand",
             CoreForm::IdentifierPosition => "%identifier-position",
             CoreForm::IdentifierMarks => "%identifier-marks",
+            CoreForm::BeginFirst => "%begin-first",
             CoreForm::Unquote => "unquote",
             CoreForm::UnquoteSplicing => "unquote-splicing",
             CoreForm::SyntaxRules => "syntax-rules",

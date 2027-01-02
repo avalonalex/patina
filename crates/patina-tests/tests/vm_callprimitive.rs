@@ -399,21 +399,18 @@ fn a_set_through_a_host_namespace_marks_the_primitive_it_replaces() {
     );
 }
 
-/// A private binding that holds a primitive is never a fast path, before
-/// its library re-points it or after (#837; found in review of #442 for
-/// `call-with-values` and ordinary primitives, when the shape was an
-/// alias a test installed by hand). `(t repoint)` keeps `car` under the
-/// private name `h` and `call-with-values` under `k`, and its macros call
-/// each; the program has procedures of its own by those names, so each
-/// template call is relinked. The operand is the library's variable,
-/// whatever it holds: an ordinary load and call, with no inline `Car`, no
-/// `CallPrimitive` and no control sequence, so that the library's
-/// assignment is what the next call runs. So is a generated macro's call,
-/// which carries the record its generator's expansion relinked `h` to
-/// into later forms (`gen-h`, which `def-call-h` made a form earlier):
-/// the carried link is relinked, never early (#837's mutation stage).
+/// A private binding that holds a primitive gives its calls that one's fast
+/// path, and a library that gives it another value is followed (#1640; found
+/// in review of #442 for `call-with-values` and ordinary primitives, when
+/// the shape was an alias a test installed by hand, and a plain call until
+/// #1640). `(t repoint)` keeps `car` under the private name `h` and
+/// `call-with-values` under `k`, and its macros call each; the program has
+/// procedures of its own by those names. The operand is the library's
+/// variable. Its assignment marks the primitive that it replaces, so the
+/// next call reads the variable. So does a generated macro's call, into later
+/// forms (`gen-h`, which `def-call-h` made a form earlier).
 #[test]
-fn a_re_pointed_private_binding_is_never_a_fast_path() {
+fn a_re_pointed_private_binding_is_followed_on_its_fast_path() {
     const REPOINT: &str = "(define-library (t repoint)
   (export call-h call-k def-call-h repoint!)
   (import (scheme base))
@@ -440,11 +437,11 @@ fn a_re_pointed_private_binding_is_never_a_fast_path() {
             .compile_for_inspection("(define (g) (call-h '(1 2)))")
             .expect("compiles"),
     );
-    assert_eq!(g.loads, ["h@linked"], "the callee's operand");
+    assert_eq!(g.cars, ["h@linked"], "the callee's operand");
     assert_eq!(
         (g.calls, g.inline_cars, g.primitive_calls, g.control),
-        (1, 0, 0, 0),
-        "a private name for car is an ordinary call"
+        (0, 1, 0, 0),
+        "a private name for car is car"
     );
     let f = operands(
         &interp
@@ -452,11 +449,10 @@ fn a_re_pointed_private_binding_is_never_a_fast_path() {
             .compile_for_inspection("(define (f) (call-k (lambda () 1) (lambda (x) x)))")
             .expect("compiles"),
     );
-    assert_eq!(f.loads, ["k@linked"], "the callee's operand");
-    assert_eq!(
-        (f.calls, f.control),
-        (1, 0),
-        "a private name for call-with-values is an ordinary call"
+    assert_eq!(f.loads, ["k@linked"], "the operand, where it is called");
+    assert!(
+        f.control > 0,
+        "a private name for call-with-values has its sequence"
     );
     let gh = operands(
         &interp
@@ -464,11 +460,11 @@ fn a_re_pointed_private_binding_is_never_a_fast_path() {
             .compile_for_inspection("(define (gh) (gen-h '(1 2)))")
             .expect("compiles"),
     );
-    assert_eq!(gh.loads, ["h@linked"], "the carried callee's operand");
+    assert_eq!(gh.cars, ["h@linked"], "the carried callee's operand");
     assert_eq!(
         (gh.calls, gh.inline_cars, gh.primitive_calls, gh.control),
-        (1, 0, 0, 0),
-        "a generated macro's private name for car is an ordinary call"
+        (0, 1, 0, 0),
+        "a generated macro's private name for car is car"
     );
 
     let program = format!(
@@ -567,38 +563,23 @@ const CARLIB: &str = "(define-library (t carlib)
 (import (scheme base) (t carlib))
 ";
 
-/// Each inline `Car`'s operand among `code`'s and its lambdas'
-/// instructions, as the disassembler prints it: its link-table spelling,
-/// marked `@linked` where the entry is pinned to a record the desugarer
-/// linked (#837).
+/// Each inline `Car`'s operand among the instructions of `inspected`'s code
+/// ([`operands`]).
 fn car_operands(inspected: &patina_vm::backend::Inspected) -> Vec<String> {
-    let mut operands = Vec::new();
-    for (top, nested) in inspected.units() {
-        for code in std::iter::once(top).chain(nested) {
-            for instr in &code.instructions {
-                if let patina_vm::types::Instruction::Car { link, .. } = instr {
-                    let spelling = code.links.name(*link);
-                    operands.push(if code.links.is_pinned(*link) {
-                        format!("{spelling}@linked")
-                    } else {
-                        spelling.to_string()
-                    });
-                }
-            }
-        }
-    }
-    operands
+    operands(inspected).cars
 }
 
-/// The operand of each `LoadGlobal` and `StoreGlobal` among `code`'s and
-/// its lambdas' instructions, as the disassembler prints it
-/// ([`car_operands`]), and whether the code calls, inlines `car`, calls a
-/// primitive by its id, applies (`Apply`, `TailApply`), or runs a control
-/// form's sequence (`call-with-values`'s or `dynamic-wind`'s instructions,
-/// or the guard in front of them).
+/// The operand of each `LoadGlobal`, `StoreGlobal` and inline `Car` among
+/// `code`'s and its lambdas' instructions, as the disassembler prints it: its
+/// link-table spelling, marked `@linked` where the entry is pinned to a record
+/// the desugarer linked (#837). And whether the code calls, inlines `car`,
+/// calls a primitive by its id, applies (`Apply`, `TailApply`), or runs a
+/// control form's sequence (`call-with-values`'s or `dynamic-wind`'s
+/// instructions, or the guard in front of them).
 struct Operands {
     loads: Vec<String>,
     stores: Vec<String>,
+    cars: Vec<String>,
     /// The link-table entry of each pinned operand, load or store, beside
     /// what it prints.
     pinned: Vec<(String, String)>,
@@ -614,6 +595,7 @@ fn operands(inspected: &patina_vm::backend::Inspected) -> Operands {
     let mut found = Operands {
         loads: Vec::new(),
         stores: Vec::new(),
+        cars: Vec::new(),
         pinned: Vec::new(),
         calls: 0,
         inline_cars: 0,
@@ -642,7 +624,10 @@ fn operands(inspected: &patina_vm::backend::Inspected) -> Operands {
                     Instruction::LoadGlobal { link, .. } => found.loads.push(printed(*link)),
                     Instruction::StoreGlobal { link, .. } => found.stores.push(printed(*link)),
                     Instruction::Call { .. } | Instruction::TailCall { .. } => found.calls += 1,
-                    Instruction::Car { .. } => found.inline_cars += 1,
+                    Instruction::Car { link, .. } => {
+                        found.cars.push(printed(*link));
+                        found.inline_cars += 1;
+                    }
                     Instruction::CallPrimitive { .. } => found.primitive_calls += 1,
                     Instruction::Apply { .. } | Instruction::TailApply { .. } => {
                         found.applies += 1;
@@ -666,9 +651,8 @@ fn operands(inspected: &patina_vm::backend::Inspected) -> Operands {
 /// `--dump` print, reads `car@linked` and `secret@linked`.
 ///
 /// `g2` is compiled after the program defines `car`, so the template's
-/// `car` is relinked, not bound early: its call is an ordinary `Call` of
-/// the loaded operand, with no inline `Car` and no `CallPrimitive`,
-/// whatever the record's cell holds. `w` assigns the library's private
+/// `car` is relinked, not bound early: its call is an inline `Car` of the
+/// library's. `w` assigns the library's private
 /// `secret` through a template: a `StoreGlobal` of the linked operand.
 #[test]
 fn a_relinked_operand_is_printed_as_its_template_wrote_it() {
@@ -692,11 +676,11 @@ fn a_relinked_operand_is_printed_as_its_template_wrote_it() {
             .compile_for_inspection("(define (g2 p) (first-of p))")
             .expect("compiles"),
     );
-    assert_eq!(call.loads, ["car@linked"], "the callee's operand");
+    assert_eq!(call.cars, ["car@linked"], "the callee's operand");
     assert_eq!(
         (call.calls, call.inline_cars, call.primitive_calls),
-        (1, 0, 0),
-        "a relinked callee is an ordinary call"
+        (0, 1, 0),
+        "a relinked callee is what its record holds"
     );
     let store = operands(
         &interp
@@ -731,24 +715,21 @@ fn a_relinked_operand_is_printed_as_its_template_wrote_it() {
     );
 }
 
-/// The code of three relinked references where a call has a path of its
-/// own (#837; the answers are rows of `expansion/relinked-names.scm`):
+/// The code of three references of a library's template to what the program
+/// means something else by, where a call has a path of its own (#837, #1640;
+/// the answers are rows of `expansion/relinked-names.scm`):
 ///
 /// - **`apply`.** `(apply f xs)` is lowered to an `Apply` where its head is
-///   the `apply` primitive. A template's `apply`, used by a program that
-///   has defined an `apply` of its own, is relinked: an ordinary `Call` of
-///   the loaded operand, and no `Apply` or `TailApply`. Bound early, in a
-///   program that has not, it is lowered.
-/// - **`call-with-values`.** The same for the control form's sequence:
-///   none for a relinked callee, and the sequence where it is bound early.
+///   the `apply` primitive, which is for the expander to find. The one in use
+///   does not for a template's `apply` in a program that has defined an
+///   `apply` of its own, which it gives another spelling: an ordinary `Call`
+///   of the loaded operand. The new expander does.
+/// - **`call-with-values`.** The control form's sequence, in both programs.
 /// - **An assignment beside a call of one binding.** In one form, a call
-///   bound early (the program imports the name), then the program's
-///   definition of the spelling, which is only declared when the rest is
-///   desugared, and after it a relinked assignment and a relinked call.
-///   The early-bound and the relinked operands are two pinned entries of
-///   the one record, and the relinked assignment and call share one.
+///   while the program imports the name, then the program's definition of it,
+///   and after it an assignment and a call. All are one pinned entry.
 #[test]
-fn a_relinked_reference_takes_no_call_path_of_its_own() {
+fn a_template_reference_keeps_its_call_path_past_the_programs_definition() {
     const LIBRARIES: &str = "(define-library (t paths)
   (export apply-of values-of sc-proc call-sc set-sc!)
   (import (scheme base))
@@ -782,7 +763,7 @@ fn a_relinked_reference_takes_no_call_path_of_its_own() {
         "an early sequence"
     );
 
-    // Relinked: the program has its own.
+    // The program has its own.
     let relinked = Interpreter::new(patina_vm::VmBackend::new());
     relinked
         .eval_program(&format!(
@@ -791,26 +772,22 @@ fn a_relinked_reference_takes_no_call_path_of_its_own() {
         ))
         .expect("the library and the program's own procedures");
     let applied = inspect(&relinked, apply_form);
-    assert!(
-        applied.loads.contains(&"apply@linked".to_string()),
-        "{:?}",
-        applied.loads
-    );
-    assert_eq!(
-        (applied.applies, applied.calls),
-        (0, 1),
-        "a relinked apply is an ordinary call"
-    );
+    let expected = if common::new_expander() {
+        (1, 0)
+    } else {
+        assert!(applied.loads.contains(&"apply@linked".to_string()));
+        (0, 1)
+    };
+    assert_eq!((applied.applies, applied.calls), expected);
     let values = inspect(&relinked, values_form);
     assert_eq!(values.loads, ["call-with-values@linked"]);
-    assert_eq!(
-        (values.control, values.calls),
-        (0, 1),
-        "a relinked call-with-values has no sequence"
+    assert!(
+        values.control > 0,
+        "the library's call-with-values has its sequence"
     );
 
-    // An early-bound call, the program's definition, and a relinked
-    // assignment and call, in one form.
+    // A call, the program's definition, and an assignment and a call after
+    // it, in one form.
     let both = inspect(
         &early,
         "(begin (define early (call-sc 1))
@@ -825,18 +802,15 @@ fn a_relinked_reference_takes_no_call_path_of_its_own() {
     assert_eq!(
         of_the_binding.len(),
         3,
-        "an early call, a relinked assignment and a relinked call: {:?}",
+        "two calls and an assignment: {:?}",
         both.pinned
     );
-    assert_ne!(
-        of_the_binding[0].1, of_the_binding[1].1,
-        "the early-bound and the relinked operand are two entries"
+    assert!(
+        (of_the_binding.iter()).all(|operand| operand.1 == of_the_binding[0].1),
+        "one record has one entry: {:?}",
+        both.pinned
     );
-    assert_eq!(
-        of_the_binding[1].1, of_the_binding[2].1,
-        "the relinked assignment and call share one"
-    );
-    assert_eq!(both.stores, ["sc-proc@linked"], "the relinked assignment");
+    assert_eq!(both.stores, ["sc-proc@linked"], "the assignment");
 
     let program = format!(
         "{LIBRARIES}(define (apply f xs) 'program)
