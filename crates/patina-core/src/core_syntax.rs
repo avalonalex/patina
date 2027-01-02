@@ -194,7 +194,7 @@ mod tests {
     fn all_core_forms_is_complete() {
         assert_eq!(
             ALL_CORE_FORMS.len(),
-            27,
+            28,
             "a CoreForm variant was added or removed; add it to ALL_CORE_FORMS \
              (and to lib/scheme/base.sld's export list if R7RS puts it in (scheme base)) \
              before updating this count"
