@@ -1,7 +1,7 @@
 //! What the expander of `syntax-case` does with syntax objects and binders
 //! (#1640, `PRD/macro/SYNTAX_CASE_DESIGN.md`): the rules of "Syntax Objects"
-//! and of "The rule", as operations on a context. Nothing outside the tests
-//! calls them yet.
+//! and of "The rule", as operations on a context. The expander is
+//! `patina-frontend`'s `expander`, which stands beside the one in use.
 //!
 //! A [`Syntax`] is a datum with what wraps it, held in Rust. The expander goes
 //! down a form with these and makes no object for a part that it only looks
@@ -12,6 +12,7 @@
 //! there for the parts ([`Cx::syntax_part`]). So a macro step costs the same
 //! over a deep form as over a flat one.
 
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 
 use super::Cx;
@@ -22,7 +23,7 @@ use crate::heap::binders::Address;
 use crate::heap::block_syntax::SyntaxData;
 use crate::heap::documents::SourceId;
 use crate::heap::syntax_sets::SetId;
-use crate::scope::Scope;
+use crate::scope::{Scope, ScopeId, ScopeSet};
 use crate::tagged_value::TaggedValue;
 use crate::value::Value;
 
@@ -44,7 +45,7 @@ pub enum Home<'gc> {
 /// outlive the context, beneath which nothing collects: no table entry it
 /// names is freed while it lives. Raw (`docs/README.md`), as are the methods
 /// that name it: the expander's plumbing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Syntax<'gc> {
     data: SyntaxData,
     /// Invariant in `'gc`, as [`Cx`]'s brand is.
@@ -97,6 +98,19 @@ impl<'gc> Syntax<'gc> {
         }
     }
 
+    /// The same with another home, for who wants its name and its scopes and
+    /// no more, and so would keep a namespace for nothing.
+    pub fn at_home(self, home: Home<'gc>) -> Self {
+        Self::with(SyntaxData {
+            home: match home {
+                Home::Namespace(specifier) => specifier.tagged(),
+                Home::Nowhere => NOWHERE,
+                Home::Bare => BARE,
+            },
+            ..self.data
+        })
+    }
+
     fn with(data: SyntaxData) -> Self {
         Self {
             data,
@@ -109,21 +123,17 @@ impl<'gc> Cx<'gc> {
     /// `datum` as code of `home`, with no scope on it. What is wrapped in it
     /// stays as it is.
     pub fn wrap_syntax(&self, datum: Value<'gc>, home: Home<'gc>) -> Syntax<'gc> {
+        if let Home::Namespace(specifier) = home {
+            debug_assert!(self.get_environment_specifier(specifier).is_some());
+        }
         let outside = Syntax::with(SyntaxData {
             datum: datum.tagged(),
-            home: match home {
-                Home::Namespace(specifier) => {
-                    debug_assert!(self.get_environment_specifier(specifier).is_some());
-                    specifier.tagged()
-                }
-                Home::Nowhere => NOWHERE,
-                Home::Bare => BARE,
-            },
+            home: NOWHERE,
             scopes: SetId::EMPTY,
             pending: SetId::EMPTY,
             source: SourceId::NONE,
         });
-        self.syntax_part(&outside, datum)
+        self.syntax_part(&outside.at_home(home), datum)
     }
 
     /// `datum` with the scopes and the home of `like`, and no change to come:
@@ -312,6 +322,158 @@ impl<'gc> Cx<'gc> {
             (None, None) => self.identifier_name(a) == self.identifier_name(b),
             (a, b) => a == b,
         }
+    }
+
+    /// The name of `syntax`, if it is an identifier.
+    #[inline]
+    pub fn identifier_in(&self, syntax: &Syntax<'gc>) -> Option<&'gc str> {
+        if syntax.data.home == BARE || !syntax.data.datum.is_symbol_word() {
+            return None;
+        }
+        self.heap().get_symbol_name(syntax.data.datum)
+    }
+
+    /// What the binder that the identifier `id` finds was filed for, or `None`
+    /// where its home has the answer: the first half of
+    /// [`Cx::resolve_syntax`], for an expander that knows more of a name in
+    /// its home than the home does, such as what the form it is in defines.
+    ///
+    /// # Panics
+    ///
+    /// Where `id` is no identifier.
+    #[inline]
+    pub fn binder_of(&self, id: &Syntax<'gc>) -> Option<Value<'gc>> {
+        let name = self.identifier_name(id);
+        let binder = (self.heap().syntax)
+            .with(|SyntaxTables { sets, binders }| binders.resolve(sets, name, id.data.scopes));
+        binder.map(|binding| self.brand(binding))
+    }
+
+    /// The marks on `syntax`, as a set of today's kind. A top-level definition
+    /// that a macro introduced is known by its name and these: the newest is
+    /// the end of the step that made it, which everything that can refer to it
+    /// carries too (`introduced.rs`).
+    pub fn marks_of(&self, syntax: &Syntax<'gc>) -> ScopeSet {
+        (self.heap().syntax).with(|SyntaxTables { sets, .. }| {
+            let marks = sets.newest_first(sets.marks(syntax.data.scopes));
+            marks.map(|(_, mark)| mark.id()).collect()
+        })
+    }
+
+    /// The step that made `syntax`, by its end: the newest mark, or `None`
+    /// for what the program wrote.
+    pub fn made_by(&self, syntax: &Syntax<'gc>) -> Option<ScopeId> {
+        (self.heap().syntax).with(|SyntaxTables { sets, .. }| {
+            let mut marks = sets.newest_first(sets.marks(syntax.data.scopes));
+            marks.next().map(|(_, mark)| mark.id())
+        })
+    }
+
+    /// The elements of the list that `syntax` is, and what stands after the
+    /// last: `()`, or the tail of a dotted one. Of anything else, no element
+    /// and itself. `None` for a list that comes back to itself.
+    pub fn syntax_spine(&self, syntax: &Syntax<'gc>) -> Option<(Vec<Syntax<'gc>>, Syntax<'gc>)> {
+        let mut elements = Vec::new();
+        let mut rest = *syntax;
+        // Brent's: a pair that is met again once the distance has grown past
+        // the length of the cycle.
+        let (mut met, mut until) = (None, 64);
+        while let Some((car, cdr)) = self.try_pair(rest.datum()) {
+            elements.push(self.syntax_part(&rest, car));
+            rest = self.syntax_part(&rest, cdr);
+            if met == Some(rest.datum()) && rest.datum().is_pair() {
+                return None;
+            }
+            if elements.len() == until {
+                met = Some(rest.datum());
+                until *= 2;
+            }
+        }
+        Some((elements, rest))
+    }
+
+    /// `root` as data, without what wraps it or a part of it: `syntax->datum`.
+    /// Shared and circular parts stay so. What holds no syntax is not copied.
+    /// `stripped` has the copies that were made, for one datum that is quoted
+    /// twice in a form to stay one.
+    pub fn strip_syntax(
+        &self,
+        root: Value<'gc>,
+        stripped: &mut HashMap<Value<'gc>, Value<'gc>>,
+    ) -> Value<'gc> {
+        let root = self.datum_in(root);
+        // What was copied before has all its parts copied.
+        let compound = |value: Value<'gc>| value.is_pair() || value.is_vector();
+        if !compound(root) || stripped.contains_key(&root) {
+            return stripped.get(&root).copied().unwrap_or(root);
+        }
+        let mut parents = HashMap::<Value<'gc>, Vec<Value<'gc>>>::new();
+        let mut seen = HashSet::from([root]);
+        let mut pending = vec![root];
+        let mut changed = Vec::new();
+        while let Some(outer) = pending.pop() {
+            let mut holds_syntax = false;
+            let mut part = |part: Value<'gc>| {
+                let datum = self.datum_in(part);
+                holds_syntax |= datum != part || stripped.contains_key(&datum);
+                if compound(datum) && !stripped.contains_key(&datum) {
+                    parents.entry(datum).or_default().push(outer);
+                    if seen.insert(datum) {
+                        pending.push(datum);
+                    }
+                }
+            };
+            if let Some((car, cdr)) = self.try_pair(outer) {
+                part(car);
+                part(cdr);
+            } else {
+                self.vector_elements(outer).iter().for_each(part);
+            }
+            if holds_syntax {
+                changed.push(outer);
+            }
+        }
+        let mut copies = Vec::new();
+        while let Some(outer) = changed.pop() {
+            if stripped.contains_key(&outer) {
+                continue;
+            }
+            let copy = match outer.is_pair() {
+                true => self.alloc_pair(Value::UNSPECIFIED, Value::NULL),
+                false => self.alloc_vector_fill(self.vector_len(outer), Value::UNSPECIFIED),
+            };
+            stripped.insert(outer, copy);
+            copies.push((outer, copy));
+            changed.extend(parents.get(&outer).into_iter().flatten());
+        }
+        let data = |part: Value<'gc>| {
+            let datum = self.datum_in(part);
+            stripped.get(&datum).copied().unwrap_or(datum)
+        };
+        for (outer, copy) in copies {
+            if let Some((car, cdr)) = self.try_pair(outer) {
+                self.set_car(copy, data(car));
+                self.set_cdr(copy, data(cdr));
+            } else {
+                for i in 0..self.vector_len(outer) {
+                    self.vector_set(copy, i, data(self.vector_ref(outer, i)));
+                }
+            }
+        }
+        data(root)
+    }
+
+    /// What `value` wraps, if it is a syntax object or a name as the reader
+    /// makes it, and itself if not.
+    #[inline]
+    fn datum_in(&self, value: Value<'gc>) -> Value<'gc> {
+        let heap = self.heap();
+        let word = value.tagged();
+        if let Some(data) = heap.syntax_data(word) {
+            return self.brand(data.datum);
+        }
+        heap.identifier(word)
+            .map_or(value, |data| self.brand(data.name))
     }
 
     #[inline]

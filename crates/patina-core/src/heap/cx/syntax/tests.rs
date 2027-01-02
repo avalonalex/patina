@@ -578,3 +578,140 @@ fn a_name_keeps_its_place_and_a_list_has_its_heads() {
         assert_eq!(cx.syntax_source(&plain), None);
     });
 }
+
+// ---- What the expander asks of an object.
+
+/// A name's marks are the ends of the steps that made it, the newest of which
+/// is the last step. A rib is no mark, and neither is left of a step that a
+/// name only went through.
+#[test]
+fn the_marks_of_a_name_are_the_steps_that_made_it() {
+    let mut kept = Kept::new();
+    let (word, first, second) = kept.mutate(|cx| {
+        let used = cx.wrap_syntax(cx.intern_symbol("x"), Home::Nowhere);
+        assert_eq!(cx.identifier_in(&used), Some("x"));
+        assert_eq!(
+            (cx.marks_of(&used), cx.made_by(&used)),
+            (ScopeSet::new(), None)
+        );
+        let bare = cx.wrap_syntax(cx.intern_symbol("x"), Home::Bare);
+        assert_eq!(cx.identifier_in(&bare), None);
+        assert_eq!(cx.identifier_in(&bare.at_home(Home::Nowhere)), Some("x"));
+
+        let (one, two) = (Scope::start(), Scope::start());
+        let (first, second) = (Scope::end_of(one), Scope::end_of(two));
+        let through = cx.with_scope(&cx.with_scope(&used, one), first);
+        assert_eq!(through, used);
+        let made = cx.with_scope(&cx.with_scope(&used, first), Scope::rib());
+        assert_eq!(cx.marks_of(&made), ScopeSet::singleton(first.id()));
+        let made = cx.with_scope(&made, second);
+        let marks = ScopeSet::from_iter([first.id(), second.id()]);
+        assert_eq!(
+            (cx.marks_of(&made), cx.made_by(&made)),
+            (marks, Some(second.id()))
+        );
+        (cx.alloc_syntax(&made).tagged(), first.id(), second.id())
+    });
+    // What an object carries is known to who asks for a scope (#789).
+    kept.objects.push(Some(word));
+    let carried = |kept: &Kept| {
+        let heap = kept.heap.borrow();
+        [first, second].map(|scope| heap.scope_is_carried(scope))
+    };
+    kept.collect();
+    assert_eq!(carried(&kept), [true; 2]);
+    kept.objects.clear();
+    kept.collect();
+    assert_eq!(carried(&kept), [false; 2]);
+}
+
+/// A binder answers before the home does, whatever it was filed for.
+#[test]
+fn a_binder_is_found_without_the_home() {
+    let kept = Kept::new();
+    kept.mutate(|cx| {
+        let free = cx.wrap_syntax(cx.intern_symbol("x"), Home::Nowhere);
+        assert_eq!(cx.binder_of(&free), None);
+        let bound = cx.with_scope(&free, Scope::rib());
+        cx.file_binder(&bound, false, Value::TRUE);
+        assert_eq!(cx.binder_of(&bound), Some(Value::TRUE));
+        assert_eq!(
+            cx.binder_of(&cx.with_scope(&bound, Scope::rib())),
+            Some(Value::TRUE)
+        );
+        assert_eq!(cx.binder_of(&free), None);
+    });
+}
+
+/// The elements of a list have the change that waited at its outside, and
+/// what is no list is its own end. A circular one is found out, however long.
+#[test]
+fn a_list_is_taken_apart_with_the_change_that_waited() {
+    let kept = Kept::new();
+    kept.mutate(|cx| {
+        let [a, b] = ["a", "b"].map(|name| cx.intern_symbol(name));
+        let end = Scope::end_of(Scope::start());
+        let apart = |datum| {
+            let list = cx.with_scope(&cx.wrap_syntax(datum, Home::Nowhere), end);
+            let (elements, tail) = cx.syntax_spine(&list)?;
+            for x in &elements {
+                assert_eq!(cx.made_by(x), Some(end.id()));
+            }
+            let data = elements.iter().map(|x| x.datum()).collect::<Vec<_>>();
+            Some((data, tail.datum()))
+        };
+        assert_eq!(
+            apart(cx.list_from_iter([a, b])),
+            Some((vec![a, b], Value::NULL))
+        );
+        assert_eq!(apart(cx.alloc_pair(a, b)), Some((vec![a], b)));
+        assert_eq!(apart(a), Some((Vec::new(), a)));
+        assert_eq!(apart(Value::NULL), Some((Vec::new(), Value::NULL)));
+        for length in [1, 2, 63, 64, 65, 200] {
+            let last = cx.alloc_pair(a, Value::NULL);
+            let list = (1..length).fold(last, |rest, _| cx.alloc_pair(b, rest));
+            assert_eq!(apart(list).map(|(data, _)| data.len()), Some(length));
+            cx.set_cdr(last, list);
+            assert_eq!(apart(list), None, "a circle of {length}");
+            assert_eq!(apart(cx.alloc_pair(a, list)), None);
+        }
+    });
+}
+
+/// `syntax->datum`: what holds no syntax stays the object it was, shared and
+/// circular parts stay so, and one datum has one copy for who keeps them.
+#[test]
+fn data_is_what_is_left_without_the_wrapping() {
+    let kept = Kept::new();
+    kept.mutate(|cx| {
+        let x = cx.intern_symbol("x");
+        let wrapped = cx.alloc_syntax(&cx.wrap_syntax(x, Home::Nowhere));
+        let stripped = &mut HashMap::new();
+        assert_eq!(cx.strip_syntax(wrapped, stripped), x);
+        assert_eq!(cx.strip_syntax(Value::TRUE, stripped), Value::TRUE);
+
+        let plain = cx.list_from_iter([x, Value::TRUE]);
+        assert_eq!(cx.strip_syntax(plain, stripped), plain);
+
+        // #(plain shared shared), where shared is (<x> . <x>).
+        let shared = cx.alloc_pair(wrapped, wrapped);
+        let vector = cx.alloc_vector(vec![plain, shared, shared]);
+        let data = cx.strip_syntax(vector, stripped);
+        assert_eq!(cx.vector_ref(data, 0), plain);
+        let copy = cx.vector_ref(data, 1);
+        assert_eq!(cx.get_pair(copy), (x, x));
+        assert_eq!(cx.vector_ref(data, 2), copy);
+        // The same again, and within another.
+        assert_eq!(cx.strip_syntax(vector, stripped), data);
+        let around = cx.strip_syntax(cx.alloc_pair(shared, Value::NULL), stripped);
+        assert_eq!(cx.get_pair(around), (copy, Value::NULL));
+        assert_ne!(cx.strip_syntax(shared, &mut HashMap::new()), copy);
+
+        // (<x> . itself), behind a syntax object.
+        let circle = cx.alloc_pair(wrapped, Value::NULL);
+        cx.set_cdr(circle, circle);
+        let outside = cx.alloc_syntax(&cx.wrap_syntax(circle, Home::Nowhere));
+        let data = cx.strip_syntax(outside, stripped);
+        assert_eq!(cx.get_pair(data), (x, data));
+    });
+}

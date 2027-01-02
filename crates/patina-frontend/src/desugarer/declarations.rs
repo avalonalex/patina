@@ -23,9 +23,13 @@ struct Declaration {
 }
 
 #[derive(Default, Clone)]
-pub(super) struct Declarations {
+pub(crate) struct Declarations {
     bindings: Vec<Declaration>,
     views: FxHashMap<u64, Rc<Environment>>,
+    /// What the new expander knows that the form defines in the namespace
+    /// that it is expanded in (`crate::expander`), which asks for a name and
+    /// needs no view.
+    names: std::collections::HashSet<Rc<str>>,
 }
 
 impl Declarations {
@@ -58,10 +62,27 @@ impl Declarations {
                 || binding.scopes != *scopes
         });
         self.views.clear();
+        if scopes.is_empty() {
+            self.names.remove(name);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty()
+        self.bindings.is_empty() && self.names.is_empty()
+    }
+
+    /// The form defines the variable `name`.
+    pub(crate) fn declare_name(&mut self, name: Rc<str>) {
+        self.names.insert(name);
+    }
+
+    /// What `name` is, its namespace says again.
+    pub(crate) fn forget_name(&mut self, name: &str) {
+        self.names.remove(name);
+    }
+
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        !self.names.is_empty() && self.names.contains(name)
     }
 
     /// Use the ordinary environment resolver, with its one lookup rule. The

@@ -242,6 +242,69 @@ jobs:
   # its first entry, where other jobs compile what is hot or nothing. On both processors it is for, and on macOS, which has rules of its own
   # for memory that code runs from. The script has the lanes. On an M-series Mac
   # the debug part takes about 5 minutes and the release part about 7.
+  expander-walk:
+    # The new expander (#1640), which stands beside the one in use behind
+    # PATINA_EXPANDER=walk: Patina's tests with it switched on, held to the
+    # list of those that do otherwise, and the model of it on random programs.
+    # docs/TEST_ORGANIZATION.md, "The new expander".
+    name: New expander (${{ matrix.part }})
+    # A pull request in a GitHub stack runs this job only at the stack's bottom
+    # and at its top, as the jobs above.
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.stack == null
+      || github.event.pull_request.stack.position == github.event.pull_request.stack.size
+      || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [debug, release]
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install Rust
+      run: rustup show
+    - uses: Swatinem/rust-cache@v2
+    - name: Rust tests with the new expander
+      if: matrix.part == 'debug'
+      timeout-minutes: 30
+      run: python3 scripts/syntax_case/walk.py rust
+    # A collection at every safe point, each with the verifier on, in a build
+    # with the stale-reference checks: a name that a macro introduced is held
+    # by the scopes of syntax objects alone.
+    - name: The model's programs under zeal
+      if: matrix.part == 'debug'
+      env:
+        PATINA: ${{ github.workspace }}/target/debug/patina
+        PATINA_GC_ZEAL: major
+      run: |
+        cargo build -p patina-repl
+        for programs in small "again 1 40" "library 1 40" "define 1 40" "splicing 1 40"; do
+          python3 scripts/syntax_case/compare.py walk,walk-tree-walker $programs --jobs 4
+        done
+    - name: Build release
+      if: matrix.part == 'release'
+      run: cargo build --release
+    - name: chibi r7rs-tests, both backends
+      if: matrix.part == 'release'
+      env:
+        PATINA_EXPANDER: walk
+      run: |
+        ./scripts/run_chibi_tests.sh
+        ./scripts/run_chibi_tests_tree_walker.sh
+    - name: The suite files under both expanders
+      if: matrix.part == 'release'
+      timeout-minutes: 15
+      run: python3 scripts/syntax_case/walk.py files --jobs 4
+    - name: The model's programs
+      if: matrix.part == 'release'
+      run: |
+        for programs in small "rules 1 100" "shapes 1 100" "library 1 100" "define 1 100" "libraries 1 100" \
+            "bodies 1 100" "splicing 1 100" "again 1 100" "literals 1 100" "dots 1 100" "once 1 100"; do
+          python3 scripts/syntax_case/compare.py walk,walk-tree-walker $programs --jobs 4
+        done
+
   compiled-tier:
     name: Compiled tier (${{ matrix.os }}, ${{ matrix.part }})
     # A pull request in a GitHub stack runs this job only at the stack's bottom

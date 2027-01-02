@@ -68,7 +68,7 @@
 //! - `PRD/phase1/CORE_IR_MIGRATION.md` - Full architecture design
 
 mod body;
-mod declarations;
+pub(crate) mod declarations;
 mod error;
 mod quasiquote;
 mod utils;
@@ -101,17 +101,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// its values. Made by `desugar_tagged` for the form and dropped with it, so
 /// nothing of the form outlives the context (#704).
 pub(crate) struct FormCx<'a, 'gc> {
-    cx: &'a mut Cx<'gc>,
+    pub(crate) cx: &'a mut Cx<'gc>,
     /// The compilation's literal pool, where every heap datum the form
     /// quotes goes (#705): a node holds the entry, the pool roots the datum.
-    literals: &'a LiteralPool,
+    pub(crate) literals: &'a LiteralPool,
     /// Syntax-to-datum copies shared by every quote in this form, so that a
     /// datum two quotes insert stays one object (`quoted_datum`).
-    quoted: HashMap<Value<'gc>, Value<'gc>>,
+    pub(crate) quoted: HashMap<Value<'gc>, Value<'gc>>,
     /// The forms of each file this form has included, by the file and whether
     /// its case is folded. A file that includes itself comes to forms that are
     /// open already, and is refused as a form that contains itself is.
-    included: HashMap<(PathBuf, bool), Rc<[Value<'gc>]>>,
+    pub(crate) included: HashMap<(PathBuf, bool), Rc<[Value<'gc>]>>,
 }
 
 impl<'gc> Deref for FormCx<'_, 'gc> {
@@ -314,7 +314,7 @@ impl SyntaxRef<'_> {
 /// referenced: the link, pooled in this form's pool, and what the scope trace
 /// says of it. `None` where the library's binding is one that no link names, a
 /// frame's own variable (`Desugarer::library_link`).
-type LibraryLink = Option<(Link, patina_core::scope_trace::Outcome)>;
+pub(crate) type LibraryLink = Option<(Link, patina_core::scope_trace::Outcome)>;
 
 /// What early binding (#438, `Desugarer::early_bound`) has to remember across
 /// one top-level form. Shared, not cloned, with the child desugarers made for
@@ -547,12 +547,12 @@ struct SplicingContext {
 /// environment. It takes the form's context, through which the staged
 /// import's bindings are copied into the target (`Cx::copy_binding`), each
 /// namespace step borrowing the context's heap (#834).
-type ImportHandler<'a> =
+pub(crate) type ImportHandler<'a> =
     dyn for<'gc> Fn(&crate::ImportSet, &Rc<Environment>, &mut Cx<'gc>) -> Result<()> + 'a;
 
 /// Where the forms that a desugarer sees may define something.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Definitions {
+pub(crate) enum Definitions {
     /// At the top level of a program: also in an expression, as in
     /// `(if x (define y 1))`, where it makes the definition that it would make
     /// outside of it (#884). Gauche allows this too.
@@ -607,7 +607,7 @@ pub struct Desugarer<'a> {
     early: Rc<EarlyBinding>,
 
     /// Lookup-only declarations, shared across this form and discarded on exit.
-    declarations: Rc<RefCell<declarations::Declarations>>,
+    pub(crate) declarations: Rc<RefCell<declarations::Declarations>>,
 
     /// The forms being desugared, outermost first — so that one met again
     /// inside itself is refused (`within_form`). Shared with the child
@@ -619,16 +619,16 @@ pub struct Desugarer<'a> {
     /// expansion chains it makes record (`ExpansionChain::form`): an
     /// expansion extends only a chain its own form made (#612). Shared with
     /// the child desugarers.
-    form: Rc<Cell<u64>>,
+    pub(crate) form: Rc<Cell<u64>>,
 
     splicing: Option<Rc<SplicingContext>>,
     /// Splicing forms behave as ordinary local syntax in operand positions.
     definition_context: Cell<bool>,
-    definitions: Definitions,
+    pub(crate) definitions: Definitions,
     /// Imports are declarations only at top level, including spliced forms.
     /// A lambda body is a definition context but is not an import context.
     top_level: Cell<bool>,
-    import_handler: Option<&'a ImportHandler<'a>>,
+    pub(crate) import_handler: Option<&'a ImportHandler<'a>>,
 }
 
 impl<'a> Desugarer<'a> {
@@ -1830,7 +1830,11 @@ impl<'a> Desugarer<'a> {
     ///   keys a linked operand by its record and names it in the error.
     ///
     /// `None` for a frame's own variable, which has no record.
-    fn library_link(name: &str, library: &Rc<Environment>, cx: &FormCx<'_, '_>) -> LibraryLink {
+    pub(crate) fn library_link(
+        name: &str,
+        library: &Rc<Environment>,
+        cx: &FormCx<'_, '_>,
+    ) -> LibraryLink {
         use patina_core::scope_trace::Outcome;
         let there = NamespaceView::of(library);
         // Each pooled beneath the context that found it, which is what its
@@ -2151,6 +2155,9 @@ impl<'a> Desugarer<'a> {
             quoted: HashMap::new(),
             included: HashMap::new(),
         };
+        if crate::expander::chosen() {
+            return crate::expander::expand(self, tagged, &mut cx);
+        }
         let result = self.desugar_form(tagged, &mut cx);
         let finished = self.early.finish_form();
         result.map(|expr| Self::settle_early_bindings(expr, finished))
@@ -3866,7 +3873,7 @@ impl<'a> Desugarer<'a> {
 
     /// The path of the file that `filename` names in an `include`, and its
     /// forms, which are read once for the top-level form being desugared.
-    fn included_file<'gc>(
+    pub(crate) fn included_file<'gc>(
         &self,
         filename: Value<'gc>,
         cx: &mut FormCx<'_, 'gc>,
@@ -3950,7 +3957,7 @@ impl<'a> Desugarer<'a> {
     /// is "", which must not become the innermost directory — that
     /// would hide the program's own directory from the nested
     /// includes; leave the stack alone and they see what this one saw.
-    fn beside<T>(&self, path: &Path, work: impl FnOnce() -> T) -> T {
+    pub(crate) fn beside<T>(&self, path: &Path, work: impl FnOnce() -> T) -> T {
         let directory = Self::directory_of(path);
         if let Some(directory) = directory {
             self.include_dirs.borrow_mut().push(directory.to_path_buf());
@@ -4359,6 +4366,7 @@ mod tests {
     #[test]
     fn a_spelling_is_taken_by_the_macros_own_names_and_by_the_expansions() {
         let compiled = patina_core::CompiledMacro {
+            written_by: None,
             name: Rc::from("m"),
             rules: Vec::new(),
             max_pvars: 0,

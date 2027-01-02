@@ -497,6 +497,12 @@ impl<'gc> Cx<'gc> {
         self.heap().get_macro(v.tagged())
     }
 
+    /// Whether `v` is a macro: [`Cx::get_macro`]'s question, without the body.
+    #[inline]
+    pub fn is_macro(&self, v: Value<'gc>) -> bool {
+        self.heap().is_macro(v.tagged())
+    }
+
     /// The literal `id` of the macro `mac` ([`Heap::macro_literal`]): `None`
     /// if `mac` is no macro or has no such literal. Sound because `mac` is
     /// live for `'gc`, and the object it names traces its literals (#718).

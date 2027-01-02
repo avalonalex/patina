@@ -2,8 +2,8 @@
 //! heap's syntax objects carry, held once, under a [`SetId`].
 //!
 //! `scope_sets.rs` has the sets of today's identifiers, each whole. These are
-//! for the expander that `PRD/macro/SYNTAX_CASE_DESIGN.md` plans, and nothing
-//! outside the tests makes one yet.
+//! for the expander that `PRD/macro/SYNTAX_CASE_DESIGN.md` plans
+//! (`patina-frontend`'s `expander`), which stands beside the one in use.
 //!
 //! **A set is its newest scope and the id of the rest.** Code nested `n` deep
 //! has `n` ribs on its identifiers, and a set held whole would cost `n` at
@@ -266,9 +266,14 @@ impl SetTable {
     }
 
     /// The sets held, but the empty one.
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.index.len()
+    }
+
+    /// Every scope of every set held: each is some set's newest.
+    pub(crate) fn held(&self) -> impl Iterator<Item = ScopeId> {
+        let sets = self.sets.iter().filter(|entry| !entry.is_free());
+        sets.map(|entry| entry.newest.id())
     }
 
     /// Free every entry that `marked` lacks, and give back the room at the

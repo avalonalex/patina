@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25, read against `main` at `4ce66894`, which is what *today* means here. The status, [Evidence](#evidence), [what stage 1 still gains](#what-stage-1-still-gains) and the lists of issues are of 2027-01-01 |
-| Status | **The model and the first piece of stage 1 are built.** The model of the two sections that matter most is in `scripts/syntax_case/` since 2027-01-01, and the rules held. On that day the owner asked for the first piece, the syntax objects and the binder table, and it is in `patina-core`, where nothing uses it yet ([#1640]). The rest of stage 1 waits for their word. GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
+| Status | **The model and two pieces of stage 1 are built.** The model of the two sections that matter most is in `scripts/syntax_case/` since 2027-01-01, and the rules held. On that day the owner asked for the first piece, the syntax objects and the binder table, and then for the second, the expander's walk ([#1640]). It stands beside today's expander and runs only with `PATINA_EXPANDER=walk`. The switch from one to the other, and the rest of stage 1, wait for their word. GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
 | Specification | [The Macrological Fascicle](https://r7rs.org/large/fascicles/macro/1/), Public Draft #1 of 2 October 2024, called "the draft" here. Its [unstable version](https://florida.moe/r7rs/docbook/macrological-fascicle/unofficial-draft/) of 23 July 2026 was read beside it and settles one open point, the condition type of a violation. [The Procedural Fascicle](https://r7rs.org/large/fascicles/proc/1/), Public Draft #1 of 20 May 2026, is named where it says more about bodies |
 | Work items | [#1620] tracks the stages. [#580] asks for a review of every fascicle. This is the one for macros, so #580 stays open. [#667] is the time that macros take in deep code. The stages get issues of their own when they start |
 | Decisions | Twelve of fifteen were made on 2026-12-27. Three are open, 3, 5 and 10, and none of them holds up stage 1: [Decisions for the Owner](#decisions-for-the-owner) |
@@ -438,7 +438,9 @@ parameter that a macro introduces emitted with its `lambda`'s scope. One mark is
 enough there, because a `syntax-rules` macro cannot keep an identifier. That
 change has landed since ([#1447]).
 
-Not tried: the new expander itself, `ExpansionContext`, and the GC lanes.
+Not tried then: the new expander itself, `ExpansionContext`, and the GC lanes.
+The expander stands since 2027-01-01, and [What stage 1 still
+gains](#what-stage-1-still-gains) has what was run on it.
 
 ### Limits
 
@@ -1190,7 +1192,31 @@ clauses are taken one by one. That is 70 ns a clause, 0.3 s for 3,000 of them. I
 the last ellipsis of a pattern takes the rest of the list as one thing, where the
 template only hands it on, a step costs the same however many there are.
 
-The expander's walk comes next.
+**The expander's walk** is the second piece: what goes through a program's forms,
+expands the macros and decides what each name means. It is in
+`crates/patina-frontend/src/expander/`, over a matcher of its own for syntax
+objects (`patina-macros/src/syntax_rules.rs`), and has all of today's language:
+bodies, splicing forms, libraries, `include`, `cond-expand`, `quasiquote`,
+locations and expansion chains. It gives the backends today's kind of code, so
+nothing behind it changed. What is left to do is a stack of tasks, and an import
+in the middle of a form stops it, as the [stops](#why-the-expander-has-to-stop) need; the
+import is still run where it was. A process has one of the two expanders, by
+`PATINA_EXPANDER`. What was run on 2027-01-01, on both backends:
+
+| What was run | The new expander |
+|---|---|
+| The model's 240 small programs, and 11,000 random ones, 1,000 of each of the eleven kinds without procedures (seeds from 60,001) | as the model in all but 282 random ones, where a library is taken form by form still ([#1628]). What one macro makes at top level, and a `begin` in an expression, are each one body now |
+| chibi's suite, Larceny's R7RS and R6RS suites, the smoke tests of the corpus | the same tallies as today's |
+| The 152 suite files | the same but for six checks in two of them |
+| All Rust tests | the same but for 37, and 3,686 pass. 21 of the 37 look for relinked spellings, which it does not have |
+| The random and small programs and the GC differential lane, with a collection at every safe point and the heap's checks | the same |
+| Instructions, against today's | A program of 3,000 procedures with macros in them: 25%. Loading `(patina typed)`: 28%, eight other libraries: 39% |
+| The programs of [#667] | 2,000 nested `let`: 0.05 s, where today's takes 11 s, and the time grows with the depth alone. `cond` with 3,000 clauses: 1.6 s and not 12 s. It still copies the clauses that are left |
+
+`scripts/syntax_case/walk_differences.txt` lists the tests and the checks that do
+otherwise, each with its reason. They are what the switch has to settle, with
+this: it writes no lines to `PATINA_SCOPE_TRACE` yet, and the comparison of the
+bytecode ([Stage 1 in detail](#stage-1-in-detail)) is not built.
 
 **Closed since 2026-12-26, in today's expander:** [#1285], [#1295], [#887],
 [#1394], [#1508], [#1406], [#1380], [#1421], [#1426], the lookup rule [#1447] with

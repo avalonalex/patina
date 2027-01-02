@@ -1199,6 +1199,7 @@ mod tests {
 
         let compiled = || {
             Rc::new(CompiledMacro {
+                written_by: None,
                 name: Rc::from("m"),
                 rules: vec![],
                 max_pvars: 0,
@@ -1315,6 +1316,7 @@ mod tests {
 
         let compiled = || {
             Rc::new(CompiledMacro {
+                written_by: None,
                 name: Rc::from("m"),
                 rules: vec![],
                 max_pvars: 0,

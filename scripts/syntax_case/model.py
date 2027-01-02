@@ -205,7 +205,8 @@ class Otherwise:
                                 # name's definitions in it as a variable and as a keyword the last one counts, and not the one that runs last
     old_imports = False         # a reference keeps to the variable that its name was imported for, and to the program's own behind a keyword. In
                                 # its own definition the name of an imported variable has no value
-    form_by_form = False        # Patina: a library, what a macro makes at top level, and a `begin` in an expression go part by part, as a program
+    library_forms = False       # Patina: a library goes form by form, as a program does
+    form_by_form = False        # Patina: what a macro makes at top level, and a `begin` in an expression, go part by part, as a program
                                 # does. In an expression a keyword stays one until the definition of its name runs
 
 
@@ -1443,7 +1444,7 @@ def load_library(world, form):
             raise Violation(f'no declaration: {write(d)}')
     expander, at, before, world.expansion = Expander(world), Place(home), world.expansion, home
     forms = [Syntax(x, (), home) for x in forms]
-    if Otherwise.form_by_form:
+    if Otherwise.library_forms:
         for x in forms:
             run_form(expander, x, at)
     else:

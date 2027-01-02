@@ -823,6 +823,28 @@ fn macro_expansion_chains_belong_to_each_invocation() {
                  (bad 42)",
                 "  macro expansion chain: def-bad → bad",
             ),
+            // And it is kept through a use that its template writes.
+            (
+                "(define-syntax def-bad (syntax-rules ()
+                   ((_ name) (define-syntax name
+                               (syntax-rules () ((_ x) (inner x)))))))
+                 (define-syntax inner (syntax-rules () ((_ x) (if #t unknown x))))
+                 (def-bad bad)
+                 (bad 42)",
+                "  macro expansion chain: def-bad → bad → inner",
+            ),
+            // Each `n` defines the next with what its use gives it: a history
+            // that grew with every form would have five names here.
+            (
+                "(define-syntax n (syntax-rules ()
+                   ((_ m b) (define-syntax m (syntax-rules () b)))))
+                 (n n ((_ m b) (define-syntax m (syntax-rules () b))))
+                 (n n ((_ m b) (define-syntax m (syntax-rules () b))))
+                 (n n ((_ m b) (define-syntax m (syntax-rules () b))))
+                 (n n ((_ x) (if #t unknown x)))
+                 (n 42)",
+                "  macro expansion chain: n → n",
+            ),
         ] {
             let (_, _, stderr, ok) = run(dir.path(), backend, &["-p", program], None);
             assert!(!ok, "{backend:?}: {program}");
@@ -832,6 +854,30 @@ fn macro_expansion_chains_belong_to_each_invocation() {
                 "{backend:?}: {stderr}"
             );
         }
+    }
+}
+
+/// An included file whose path says no directory was found beside the program,
+/// and so is what it includes: beside the nearest file whose path says one.
+#[test]
+fn an_include_looks_beside_the_nearest_file_with_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("inc")).unwrap();
+    for (file, text) in [
+        (
+            "main.scm",
+            "(import (scheme base) (scheme write)) (include \"inc/first.scm\") (display found)",
+        ),
+        ("inc/first.scm", "(include \"second.scm\")"),
+        ("second.scm", "(define before 1) (include \"third.scm\")"),
+        ("inc/third.scm", "(define found 7)"),
+    ] {
+        std::fs::write(dir.path().join(file), text).unwrap();
+    }
+    for backend in BOTH_BACKENDS {
+        let (_, stdout, stderr, ok) = run(dir.path(), backend, &["main.scm"], None);
+        assert!(ok, "{backend:?}: {stderr}");
+        assert_eq!(stdout.trim(), "7", "{backend:?}");
     }
 }
 

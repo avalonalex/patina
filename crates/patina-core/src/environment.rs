@@ -6708,6 +6708,7 @@ mod relink_link_tests {
     /// A fresh macro value, named `name`.
     fn a_macro(heap: &SharedHeap, name: &str) -> TaggedValue {
         let compiled = CompiledMacro {
+            written_by: None,
             name: Rc::from(name),
             rules: vec![],
             max_pvars: 0,

@@ -554,6 +554,11 @@ pub struct CompiledMacro {
     /// Macro name (for error messages)
     pub name: Rc<str>,
 
+    /// The macros that wrote this one, for the new expander's errors (#1640):
+    /// what it makes names them before it.
+    #[trace(skip, reason = "names")]
+    pub written_by: Option<crate::source_document::ExpansionChain>,
+
     /// Compiled rules (tried in order, first-match-wins)
     #[trace(
         skip,
@@ -856,6 +861,7 @@ mod tests {
     /// A body of `rules` and nothing else.
     fn body_of(rules: Vec<CompiledRule>) -> CompiledMacro {
         CompiledMacro {
+            written_by: None,
             name: Rc::from("m"),
             rules,
             max_pvars: 1,

@@ -1955,13 +1955,14 @@ impl Heap {
 
     /// A check build's second opinion on [`Self::release_introduced`]: no
     /// set the sweep kept holds an introducing scope of a definition that
-    /// went, or an identifier or a macro could still name it. It reads the
-    /// table the marking's bits kept, not the walk state that judged.
+    /// went, or an identifier, a syntax object or a macro could still name
+    /// it. It reads the tables the marking's bits kept, not the walk state that judged.
     fn check_released_scopes(&self, released: &[crate::scope::ScopeId]) {
         if released.is_empty() {
             return;
         }
-        let carried = self.scope_sets.with(|table| table.scopes());
+        let mut carried = self.scope_sets.with(|table| table.scopes());
+        (self.syntax).with(|tables| carried.extend(tables.sets.held()));
         for scope in released {
             assert!(
                 !carried.contains(scope),
@@ -3515,6 +3516,7 @@ mod tests {
         foreign: &[Rc<Environment>],
     ) -> TaggedValue {
         let body = crate::compiled_macro::CompiledMacro {
+            written_by: None,
             name: Rc::from("m"),
             rules: vec![],
             max_pvars: 0,

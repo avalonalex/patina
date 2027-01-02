@@ -476,6 +476,7 @@ pub fn expand_macro_at_sites<'gc>(
 #[cfg(test)]
 pub(crate) fn test_macro_object<'gc>(cx: &mut Cx<'gc>, literals: Vec<Value<'gc>>) -> Value<'gc> {
     let body = CompiledMacro {
+        written_by: None,
         name: "test".into(),
         rules: vec![],
         max_pvars: 0,

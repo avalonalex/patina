@@ -1132,6 +1132,7 @@ mod tests {
             use std::rc::Rc;
 
             let body = Rc::new(CompiledMacro {
+                written_by: None,
                 name: Rc::from("m"),
                 rules: vec![],
                 max_pvars: 0,

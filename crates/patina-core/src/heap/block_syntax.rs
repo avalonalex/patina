@@ -39,7 +39,7 @@ const _: () = {
 };
 
 /// What a syntax object holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct SyntaxData {
     /// A symbol, a pair or a vector.
     pub(crate) datum: TaggedValue,
