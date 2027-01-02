@@ -270,6 +270,12 @@ impl SetTable {
         self.index.len()
     }
 
+    /// Every scope of every set held: each is some set's newest.
+    pub(crate) fn held(&self) -> impl Iterator<Item = ScopeId> {
+        let sets = self.sets.iter().filter(|entry| !entry.is_free());
+        sets.map(|entry| entry.newest.id())
+    }
+
     /// Free every entry that `marked` lacks, and give back the room at the
     /// end.
     pub(crate) fn sweep(&mut self, marked: &BitSet) {

@@ -1692,6 +1692,7 @@ impl Heap {
     /// [`ScopeSet::binds`]: crate::scope::ScopeSet::binds
     pub fn scope_is_carried(&self, scope: crate::scope::ScopeId) -> bool {
         self.scope_sets.with(|table| table.carries(scope))
+            || (self.syntax).with(|tables| tables.sets.held().any(|held| held == scope))
     }
 
     /// An identifier for the interned symbol `name` whose set is the
