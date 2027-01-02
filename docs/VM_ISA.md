@@ -300,8 +300,7 @@ emits the sequence where the operator is *bound* to the form's procedure when
 the site is compiled — a renamed import and a library template's early-bound
 reference included, the latter judged by the record it links (`car@linked`,
 #837), a program's own definition of the name not, nor a name answered
-by name alone (the name-only view of a scoped definition), nor a relinked
-operand — and puts the ordinary `LoadGlobal` + `Call` of the operator
+by name alone (the name-only view of a scoped definition) — and puts the ordinary `LoadGlobal` + `Call` of the operator
 between the guard and the sequence. `VmState::shadowed_controls` holds
 one bit per form, set when any
 global binding holding the form's procedure is given another value; every

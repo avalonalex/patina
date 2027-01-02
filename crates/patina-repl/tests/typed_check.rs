@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{BOTH_BACKENDS, output_of_copied_binary, patina_command, repo_root};
+use common::{BOTH_BACKENDS, output_of_copied_binary, patina_command, repo_root, run_patina};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -142,4 +142,28 @@ fn real_code_is_accepted_with_a_file_of_types() {
     // What was only believed is there, with its place.
     assert!(said.contains("sudoku.types:12:1: (believe digit-value (-> Char Digit))"));
     assert_eq!(said.matches("(believe ").count(), 4, "{said}");
+}
+
+/// A macro that writes a typed form defines `hidden` in it, which is no name
+/// of the program's, and the program has typed a `hidden` of its own. The form
+/// asks what its names mean before it defines any of them, and is checked with
+/// those it defines (#1640). Gauche 0.9.15 answers the same. The tree-walker
+/// refuses the form, since a name that is not defined yet is the program's
+/// there (#1646).
+#[test]
+fn a_typed_form_of_a_macros_has_its_own_definitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = "(import (scheme base) (scheme write) (patina typed))
+(typed (: hidden String) (define hidden \"text\")
+       (: size (-> Integer)) (define (size) (string-length hidden)))
+(define-syntax two
+  (syntax-rules ()
+    ((_ n)
+     (typed (: hidden Integer) (define hidden 1)
+            (: n Integer) (define n (+ hidden hidden))))))
+(two x)
+(write (list x (size) hidden))";
+    fs::write(dir.path().join("program.scm"), program).unwrap();
+    let (stdout, stderr, _) = run_patina(dir.path(), &["program.scm"]);
+    assert_eq!((&*stdout, &*stderr), ("(2 4 \"text\")", ""));
 }

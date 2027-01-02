@@ -124,7 +124,7 @@ TARGETS=(
     "hygiene_matrix 3 51795 3442 36"
     "interpreter_api 3 6756 8 30"
     "library_loading 3 285 0 9"
-    "macro_definition_env 3 42816 65 72"
+    "macro_definition_env 3 42816 65 73"
     "owned_handles 101 118852 14 9"
     "raise_site_matrix 3 168060 117312 7"
     "rooted_loading 3 2031 22 9"

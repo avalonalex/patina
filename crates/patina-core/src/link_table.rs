@@ -1312,8 +1312,7 @@ mod tests {
     /// spelling, where a context stores it (`Carried::into_stored`), and
     /// makes no object. `Carried`'s fields are public, so the handle may
     /// be any a context answered; stored, `Cx::macro_relinks` would read it
-    /// back as relinked, and the reference it was copied for would lose the
-    /// fast paths early binding keeps. The same record relinked is taken.
+    /// back as relinked. The same record relinked is taken.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),

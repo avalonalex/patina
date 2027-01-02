@@ -590,20 +590,13 @@ into the unit's link table, `CodeObject::links` (`patina_core::LinkTable`).
   one index across the unit. The key is an `OperandKey` (#837): the
   spelling after `alpha_rename`, under which two unlinked operands of one
   spelling resolve to one binding, or, for an operand the desugarer linked,
-  its record and what linked it: `Record` for early binding, `Relinked`
-  for relinking. A linked `car` and the unit's own `car` get two indices,
-  both spelled `car` in the table; two pool entries of one kind over one
-  record get one; an early-bound and a relinked operand over one record
-  get two, pinned to the same record.
-  `primitive_calls`' map is keyed the same way. A callee early binding
-  linked is eligible for `CallPrimitive`, an inline opcode or a control
-  sequence by its record's value, never its spelling's binding. A callee
-  relinking linked is never eligible: `resolve_primitive_calls` skips it
-  ahead of reading its record, so it compiles to `LoadGlobal` and `Call`,
-  or `TailCall` in tail position, whatever its record's cell holds. That
-  is a rule of scope, not of
-  soundness, and making one eligible later is deleting the skip and
-  `OperandKey::Relinked`.
+  its record, whether early binding or relinking linked it. A linked `car`
+  and the unit's own `car` get two indices, both spelled `car` in the table;
+  two pool entries over one record get one.
+  `primitive_calls`' map is keyed the same way. A linked callee is
+  eligible for `CallPrimitive`, an inline opcode or a control sequence by
+  its record's value, never its spelling's binding. Until #1640 one that
+  relinking had linked was a call, whatever its record's cell holds.
 - **One table per unit.** The table exists only once the whole unit is
   compiled: a lambda's code waits as a pass-private `Member`, and
   `Pass5Codegen::run` makes the table and then every member's `CodeObject`,

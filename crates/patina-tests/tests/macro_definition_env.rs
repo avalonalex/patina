@@ -3543,3 +3543,31 @@ fn identifier_marks_keep_a_circle() {
         assert_eq!(answer, "(1 2 #t)", "{backend}");
     }
 }
+
+/// `%begin-first` (#1640): what it holds, in what a macro makes at top level,
+/// is expanded before the definitions that follow it are read. The new
+/// expander files all that one step of a macro defines before it expands any
+/// of it, so a name means what the step defines in all of its forms, as with
+/// the `begin` of `c`. The other expands the forms one after the other, and
+/// `%begin-first` is its `begin`. In a body it is `begin` to both.
+#[test]
+fn begin_first_is_expanded_before_what_follows_it() {
+    let program = "(import (scheme base) (only (patina internal syntax) %begin-first))
+(define-syntax is-car (syntax-rules (car) ((_ car) 'yes) ((_ x) 'no)))
+(define-syntax define-around
+  (syntax-rules ()
+    ((_ (begin-with ...) before after)
+     (begin (begin-with ... (define before (is-car car)))
+            (define car 'mine)
+            (define after (is-car car))))))
+(define-around (%begin-first) a b)
+(define-around (begin) c d)
+(list a b c d (car '(3)) (let () (%begin-first (define x 4)) x))";
+    let expected = match common::new_expander() {
+        true => "(yes no no no 3 4)",
+        false => "(yes no yes no 3 4)",
+    };
+    for (backend, answer) in ["vm", "tree-walker"].iter().zip(on_both_backends(program)) {
+        assert_eq!(answer, expected, "{backend}");
+    }
+}
