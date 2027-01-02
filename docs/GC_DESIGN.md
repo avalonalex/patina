@@ -5856,8 +5856,9 @@ expansion writes over, so the last definition stays, as the program's own
 would. Until #1448 this held for a keyword under a name of the template's too.
 A renamed global, `state #12`, is in no slot, so a read by that name through
 `Environment::get` finds nothing; only code compiled in the expansion names
-it. A renamed global bound to a primitive takes no fast path, since the
-VM's compiler keys those on slots, and is called as any procedure is.
+it. Where the code of its own expansion calls it, a renamed global bound to
+a primitive takes no fast path, since the VM's compiler keys those on slots.
+A program that uses the library's macro names its record, and has one.
 
 **The report.** `Heap::scope_is_carried(ScopeId)` is GC stage 4c.3's (#789)
 answer to the second test, true when a set the table holds contains the

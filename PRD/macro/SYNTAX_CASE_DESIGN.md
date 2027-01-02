@@ -1227,11 +1227,12 @@ still does otherwise, each with its reason:
 - Eight tests are about the spellings that relinking gives, and go with today's
   expander. About a dozen others have the answer of each expander in them, with
   the reason.
-- The VM gets the same code from both for 222,034 definitions and expressions, of
-  the 152 suite files and the 162 programs of the corpus, but for nine places. In
-  three a template writes `apply` and the program has an `apply` of its own: the
-  new expander knows that the template's is the primitive. In five a procedure is
-  called in a `begin` of its own. And one is a library that is refused.
+- The VM gets the same code from both for 222,012 definitions and expressions, of
+  the 152 suite files and the 161 packages of the corpus, but for 33. In four of
+  them a template writes `apply` and the program has an `apply` of its own: the new
+  expander knows that the template's is the primitive. In six a procedure is called
+  in a `begin` of its own. And 23 are of a library that is refused, from which the
+  new expander has run more by then.
 - The comparison found one fault, which no test had: a typed form that a macro
   writes was refused where it defines a name that the program has typed as well.
   `typed` asks what its names mean before the form defines them, and the new

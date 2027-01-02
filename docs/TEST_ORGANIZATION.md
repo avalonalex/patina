@@ -645,9 +645,11 @@ list: it has both answers, and asks `common::new_expander()`.
 `walk.py code` compares what the two make of a program without running into the names they make up: it has the VM write the
 code of every unit that it loads to a file (`PATINA_CODE_LOG`, whose format is in `patina-core/src/code_log.rs`), libraries
 too, and compares it definition by definition. A local variable is a register there, and a global one is its binding, which
-has to be one binding wherever it is one for the other expander. It runs with the collector off, so that an address means
-one thing for the whole run; the largest file takes 1.3 GB then. On 2027-01-02 it had 152 suite files and 162 packages with
-222,034 definitions and expressions, and nine places differ. They are on the list.
+has to be one binding wherever it is one for the other expander, and bound or not as there. A list that the code quotes may
+be one object where today's expander has several, since it copies what a template quotes at each use, and not the other way
+round. It runs with the collector off, so that an address means one thing for the whole run; the largest file takes 1.3 GB
+then. On 2027-01-02 it had 152 suite files and 161 packages with 222,012 definitions and expressions, and 33 differ, 23 of
+them in one library. They are on the list.
 
 CI's job **New expander** runs these on ubuntu. In its debug half the model's programs run with a verified collection at
 every safe point (`PATINA_GC_ZEAL=major`), since only the scopes on syntax objects hold what a macro introduced.

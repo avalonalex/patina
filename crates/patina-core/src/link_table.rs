@@ -455,7 +455,13 @@ impl LinkTable {
         } else if record.refused_as_a_link(heap).is_some() {
             format!("?{:x}", record.key())
         } else {
-            format!("{:x}", record.held_cell(heap).key())
+            let cell = record.held_cell(heap);
+            let unbound = if cell.value(heap) == TaggedValue::UNBOUND {
+                "!"
+            } else {
+                ""
+            };
+            format!("{unbound}{:x}", cell.key())
         }
     }
 }

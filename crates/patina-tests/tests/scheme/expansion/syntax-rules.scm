@@ -411,7 +411,7 @@
 ;; One expansion of a template that quotes a datum yields one object however
 ;; often it is evaluated. Whether two expansions share theirs is open: a literal
 ;; "may be shared" (R7RS §4.1.2), and they do in Chez and with Patina's new
-;; expander (#1640), and not in chibi and Gauche.
+;; expander (#1640), and not in chibi and Gauche. `literal_pools.rs` asks that.
 (define-syntax quoted-vector (syntax-rules () ((quoted-vector) '#(1 2 3))))
 (define (quoted-vector-once) (quoted-vector))
 

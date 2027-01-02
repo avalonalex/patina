@@ -54,8 +54,11 @@ pub(crate) fn log_unit(heap: &Heap, desc: TaggedValue) {
             match instr {
                 Instruction::LoadConst { idx, .. } => {
                     let value = constants[*idx as usize];
-                    let written = patina_core::debug_format::format_tagged(value, heap);
+                    let written = patina_core::debug_format::format_tagged_with_scopes(value, heap);
                     let _ = write!(line, " {written:?}");
+                    if value.is_pair() || value.is_vector() || value.is_string() {
+                        let _ = write!(line, "@{:x}", value.raw_bits());
+                    }
                 }
                 Instruction::MakeClosure { code, .. } => {
                     let made = constants[code.constant_index()];

@@ -339,6 +339,29 @@ class WalkDifferences(unittest.TestCase):
                       self.log(defines("f", "b1", 1, "d1"))):
             self.assertTrue(self.differences(today, other))
 
+    def test_code_that_differs_is_counted_by_definitions(self):
+        def defines(name, value):
+            return [("\"\" Fixed(0) regs=1", "LoadImm      r0 ← TaggedValue::fixnum(%d)" % value, "Define       globals[%s<%s>] ← r0" % (name, name), "Return       r0")]
+
+        one, two = (self.log(*(defines(name, value) for name in "abc")) for value in (1, 2))
+        self.assertEqual(sum(number for number, _ in self.differences(one, two)), 3)
+
+    def test_bound_and_unbound_names_differ(self):
+        def reads(*bindings):
+            return self.log(*[[("\"\" Fixed(0) regs=1", "LoadGlobal   r0 ← globals[f<%s>]" % binding, "Return       r0")] for binding in bindings])
+
+        for one, two in (("a1", "!b1"), ("?a1", "b1"), ("byname", "b1"), ("a1", "byname")):
+            self.assertTrue(self.differences(reads(one), reads(two)), (one, two))
+        for one, two in (("a1", "b1"), ("!a1", "?b1"), ("byname", "byname")):
+            self.assertEqual(self.differences(reads(one), reads(two)), [], (one, two))
+
+    def test_what_was_one_constant_stays_one(self):
+        def reads(*constants):
+            return self.log(*[[("\"\" Fixed(0) regs=1", "LoadConst    r0 ← const[0] \"(1 2)\"@%s" % constant, "Return       r0")] for constant in constants])
+
+        self.assertEqual(self.differences(reads("a1", "a2"), reads("b1", "b1")), [])
+        self.assertTrue(self.differences(reads("a1", "a1"), reads("b1", "b2")))
+
     def test_a_name_gets_its_cell_later(self):
         reads = [("\"\" Fixed(0) regs=1", "LoadGlobal   r0 ← globals[f<?e1>]", "Return       r0")]
         late = [*self.log(reads), "BINDS e1 a1", *self.log([("\"\" Fixed(0) regs=1", "LoadGlobal   r0 ← globals[f<a1>]", "Return       r0")])[1:]]

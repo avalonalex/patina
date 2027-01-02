@@ -2,8 +2,8 @@
 # walk.py, which holds each run to this list. A line with no indent is the reason
 # for those below it. `rust` names a test by its program, or by its crate for a
 # unit test, `file` a suite file, with how many of its checks fail, and `code` a
-# suite file or a package of compat/vendor, with the number of places where the
-# VM gets other code for it.
+# suite file or a package of compat/vendor, with how many definitions and
+# expressions the VM gets other code for.
 #
 # A test that does otherwise with good reason has both answers in it, and is not
 # here (`new_expander` in the tests' common module).
@@ -19,13 +19,13 @@ These are about the spellings that the one in use gives to identifiers (relinkin
   rust patina-frontend/desugarer::tests::an_identifiers_position_is_its_own_before_its_names
 
 A template's `apply` is the primitive, and its call gets the instruction for it, also where the program has an `apply` of its own.
-  code expansion/relinked-names 1
+  code expansion/relinked-names 2
   code expansion/template-references 2
 
 `(begin x)` is x, so a procedure that is called in one is compiled in place.
   code typed/check-calls 1
-  code compat/chibi-monad-environment 1
+  code compat/chibi-monad-environment 2
   code compat/srfi-26 3
 
 A library has a definition that is refused. What stands above it has run by then, where the other expander runs the forms of one `begin` together.
-  code compat/edn 1
+  code compat/edn 23

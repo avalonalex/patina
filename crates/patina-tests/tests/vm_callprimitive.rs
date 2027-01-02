@@ -484,6 +484,49 @@ fn a_re_pointed_private_binding_is_followed_on_its_fast_path() {
     );
 }
 
+/// A definition that a library's macro introduced can run again, through a
+/// continuation, and binds its name to something else then. The program's code
+/// that calls the name on a fast path reads it from there on.
+#[test]
+fn an_introduced_definition_that_runs_again_is_followed_on_its_fast_path() {
+    for (primitive, call, next, expected) in [
+        ("car", "(pick '(1 2))", "cdr", "(1 (2) (2))"),
+        (
+            "call-with-values",
+            "(pick (lambda () 1) list)",
+            "(lambda (p c) 'mine)",
+            "((1) mine mine)",
+        ),
+    ] {
+        let program = format!(
+            "(define-library (t again)
+  (export pick again)
+  (import (scheme base))
+  (begin
+    (define k #f)
+    (define (again x) (k x))
+    (define-syntax make
+      (syntax-rules ()
+        ((_ pick)
+         (begin
+           (define hidden (call/cc (lambda (c) (set! k c) {primitive})))
+           (define-syntax pick (syntax-rules () ((_ . operands) (hidden . operands))))))))
+    (make pick)))
+(import (scheme base) (t again))
+(define (f) {call})
+(define before (f))
+(again {next})
+(list before (f) {call})"
+        );
+        assert_eq!(eval(&program), expected, "VM");
+        assert_eq!(
+            common::eval_program_tree_walker(&program),
+            expected,
+            "tree-walker"
+        );
+    }
+}
+
 #[test]
 fn deopt_is_per_primitive() {
     // Rebinding car must not disturb cdr's fast path.

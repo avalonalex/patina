@@ -149,7 +149,7 @@ def files(backend, jobs):
 # What the two expanders make of a program is compared as the VM's code, where a local variable is a register and a
 # global one is its binding, so that the names an expander makes up do not count (#1640).
 
-GLOBAL = re.compile(r'([^\s\[(]*(?: #\d+)?)<(\??[0-9a-f]+|byname)>')
+GLOBAL = re.compile(r'([^\s\[(]*(?: #\d+)?)<([?!]?[0-9a-f]+|byname)>')
 
 
 def definitions(log):
@@ -185,6 +185,7 @@ WRITES = re.compile(r'\S+ +(r\d+) ← ')
 REGISTER = re.compile(r'\br\d+\b')
 JUMP = re.compile(r'(?<=→ )\d+$')
 CONSTANT = re.compile(r'const\[\d+\]')
+SHARED = re.compile(r'(?<=")@[0-9a-f]+$', re.M)
 CLOSURE = re.compile(r'closure\(k\d+(, \[.*\]\)) CODE (\d+)$')
 
 
@@ -238,7 +239,11 @@ def taken_apart(unit):
             bindings.append((re.sub(r'(\.\d+)? #\d+$', ' #', use[1]), use[2]))
             return '<>'
 
-        found.append((GLOBAL.sub(binding, '\n'.join(map(written_here, part))), bindings))
+        def constant(use):
+            bindings.append(('a constant', use[0]))
+            return ''
+
+        found.append((SHARED.sub(constant, GLOBAL.sub(binding, '\n'.join(map(written_here, part)))), bindings))
     return found
 
 
@@ -267,8 +272,8 @@ def without_nothing(lines):
 
 
 def code_differences(today, walk):
-    """What is different in two lists of `definitions`."""
-    lines = []
+    """What is different in two lists of `definitions`: (how many of them, how) for each place."""
+    found = []
     texts = [[text for text, _ in side] for side in (today, walk)]
     there, back = {}, {}
     # The matcher is slow on long lists, and nearly all are equal.
@@ -278,26 +283,34 @@ def code_differences(today, walk):
     for kind, i, j, k, l in matched:
         if kind != 'equal':
             differ = difflib.unified_diff('\n'.join(texts[0][i:j]).split('\n'), '\n'.join(texts[1][k:l]).split('\n'), lineterm='')
-            lines.append('another code:\n' + '\n'.join(list(differ)[3:40]))
+            found.append((max(j - i, l - k), 'another code:\n' + '\n'.join(list(differ)[3:40])))
             continue
         for (text, ours), (_, theirs) in zip(today[i:j], walk[k:l]):
             for (name, one), (other, two) in zip(ours, theirs):
-                same = one == two == 'byname' or there.setdefault(one, two) == two and back.setdefault(two, one) == one
+                if one[0] == '@':
+                    # One list for two uses of a macro or one for each: R7RS leaves it open. Today's expander makes a new
+                    # one where a macro's text is used again, so there may be fewer, and never more.
+                    same = there.setdefault(one, two) == two
+                elif one == 'byname' or two == 'byname':
+                    same = one == two
+                else:
+                    # Both are bound, or both are not.
+                    same = (one[0] in '?!') == (two[0] in '?!') and there.setdefault(one, two) == two and back.setdefault(two, one) == one
                 if name != other or not same:
-                    lines.append('another binding: %s %s, and not %s %s, in\n%s' % (other, two, name, one, text[:300]))
-    return lines
+                    found.append((1, 'another binding: %s %s, and not %s %s, in\n%s' % (other, two, name, one, text[:300])))
+    return found
 
 
 def compared(name, logs):
-    """(the name, how many definitions and expressions its log has, and what differs in the two logs)"""
+    """(the name, how many definitions and expressions its log has, and what differs in the two logs, as `code_differences` has it)"""
     found = []
     for log in logs:
         with open(log, encoding='utf-8', errors='replace') as lines:
             found.append(definitions(lines))
     today, walk = found
-    differences = [line for pair in zip(today, walk) for line in code_differences(*pair)]
+    differences = [place for pair in zip(today, walk) for place in code_differences(*pair)]
     if len(today) != len(walk):
-        differences.append('%d processes, and not %d' % (len(walk), len(today)))
+        differences.append((1, '%d processes, and not %d' % (len(walk), len(today))))
     return name, sum(map(len, today)), differences
 
 
@@ -346,10 +359,10 @@ def code(jobs, pattern):
         for name, number, differences in [*files, *pool.map(compared, *zip(*packages))] if packages else files:
             count += number
             if differences:
-                got[name] = len(differences)
-            if differences and wanted.get(name) != len(differences):
-                shown.append('== %s\n%s' % (name, '\n'.join(differences)[:5000]))
-    print('%d suite files and %d packages, %d definitions and expressions, %d places that differ as the list says' % (len(names), len(packages), count, sum(wanted.values())))
+                got[name] = sum(number for number, _ in differences)
+            if wanted.get(name) != got.get(name):
+                shown.append('== %s\n%s' % (name, '\n'.join(how for _, how in differences)[:5000]))
+    print('%d suite files and %d packages, %d definitions and expressions, %d that the list has as different' % (len(names), len(packages), count, sum(wanted.values())))
     print(*shown, sep='\n', end='\n' if shown else '')
     return verdict(wanted, got)
 

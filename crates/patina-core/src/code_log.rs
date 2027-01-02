@@ -19,9 +19,11 @@
 //!
 //! A `CODE` is one procedure of its unit, `0` the unit's own code. A global
 //! operand is the name that it was written with and its binding: the address of
-//! the cell, or `?` and the address of the record while the name is not bound
-//! yet, or `byname` where the name is looked up at each use. A `BINDS` line
-//! says which cell such a record got, when it did.
+//! the cell, with `!` before it if nothing is in it, or `?` and the address of
+//! the record while the name is not bound yet, or `byname` where the name is
+//! looked up at each use. A `BINDS` line says which cell such a record got, when
+//! it did. A list, a vector or a string among the constants has its address
+//! after it, and an identifier its scopes, which tell it from a symbol.
 
 use crate::heap::Heap;
 use crate::link_table::{LinkIdx, LinkTable};
