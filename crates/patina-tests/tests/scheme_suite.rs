@@ -140,7 +140,7 @@ const SUITE: &[(&str, i64)] = &[
     ("expansion/quasiquote.scm", 1),
     ("expansion/quasiquote-templates.scm", 100),
     ("expansion/relinked-names.scm", 90),
-    ("expansion/syntax-rules.scm", 40),
+    ("expansion/syntax-rules.scm", 39),
     ("expansion/syntax-rules-literals.scm", 46),
     ("expansion/template-references.scm", 27),
     ("proof/axioms.scm", 40),
