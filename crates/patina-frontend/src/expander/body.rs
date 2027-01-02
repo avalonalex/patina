@@ -20,6 +20,7 @@ use patina_core::{
 use patina_macros::MacroError;
 use patina_macros::syntax_rules::{self, Rules};
 
+use super::names::trace_binder;
 use super::place::{At, Form};
 use super::{Build, Expander, Head, Meant, Stand, Task, invalid};
 use crate::desugarer::{Definitions, DesugarError, Result};
@@ -403,7 +404,9 @@ impl<'gc> Expander<'_, '_, 'gc> {
         if in_body {
             let number = ScopeId::fresh();
             self.file_once(id, number)?;
-            return Ok((name, ScopeSet::singleton(number)));
+            let scopes = ScopeSet::singleton(number);
+            trace_binder(self.cx, id, &scopes);
+            return Ok((name, scopes));
         }
         let marks = self.cx.marks_of(id);
         if marks.is_empty() {
@@ -439,6 +442,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             self.file_once(&id, ScopeId::fresh())?;
             let object = self.transformer(&transformer, name)?;
             self.cx.file_binder(&id, true, object);
+            trace_binder(self.cx, &id, &self.cx.marks_of(&id));
         } else if self.cx.made_by(&id).is_some() {
             self.names.introduce(self.cx, &id, None);
             let object = self.transformer(&transformer, name)?;
@@ -518,6 +522,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
                 None => self.transformer(transformer, name)?,
             };
             self.cx.file_binder(id, false, object);
+            trace_binder(self.cx, id, &self.cx.marks_of(id));
         }
         let at = Rc::new(At {
             text: self.cx.with_scope(&form.at.text, rib),
@@ -689,10 +694,11 @@ impl<'gc> Expander<'_, '_, 'gc> {
             let name = self.cx.identifier_in(x).expect("just looked at");
             let number = ScopeId::fresh();
             match self.cx.file_binder(x, false, number_of(number)) {
-                Filed::New => Ok(ScopedParam::with_scopes(
-                    name.into(),
-                    ScopeSet::singleton(number),
-                )),
+                Filed::New => {
+                    let scopes = ScopeSet::singleton(number);
+                    trace_binder(self.cx, x, &scopes);
+                    Ok(ScopedParam::with_scopes(name.into(), scopes))
+                }
                 _ => Err(DesugarError::DuplicateParameter {
                     name: name.to_string(),
                     context: "lambda".to_string(),

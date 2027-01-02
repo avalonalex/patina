@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use patina_core::scope_trace::Op;
 use patina_core::walk::MAX_FORM_DEPTH;
 use patina_core::{CoreExprKind, CoreForm, ScopeSet, Syntax, Value};
 
@@ -25,7 +26,9 @@ impl<'gc> Expander<'_, '_, 'gc> {
         match head {
             Head::Datum => self.datum(form),
             Head::Name(meant) => {
-                let reference = self.names.reference(self.cx, &form.syntax, meant)?;
+                let reference = self
+                    .names
+                    .reference(self.cx, &form.syntax, meant, Op::Get)?;
                 let source = self.location(form);
                 self.push_reference(reference, source);
                 Ok(())
@@ -86,7 +89,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
                 return Ok(());
             }
             // It was looked up just now.
-            let reference = self.names.reference(self.cx, &parts[0], meant)?;
+            let reference = self.names.reference(self.cx, &parts[0], meant, Op::Get)?;
             let at = self.location(&form.part(parts[0]));
             self.push_reference(reference, at);
         }
@@ -148,7 +151,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
                     return invalid("set! requires a symbol as first argument");
                 }
                 let meant = self.names.meaning(self.cx, &variable);
-                let reference = self.names.reference(self.cx, &variable, meant)?;
+                let reference = self.names.reference(self.cx, &variable, meant, Op::Set)?;
                 let source = self.location(&form.part(variable));
                 self.tasks.push(Task::Build(Build::Set(reference), source));
                 self.push_parts(form, &[value], stand.inside());

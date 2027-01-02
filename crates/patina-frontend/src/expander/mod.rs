@@ -35,6 +35,7 @@ mod quasi;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use patina_core::scope_trace;
 use patina_core::walk::MAX_FORM_DEPTH;
 use patina_core::{
     CoreExpr, CoreExprKind, Formals, Home, Lit, QuasiTemplate, ScopeSet, SourceLocation, Syntax,
@@ -207,6 +208,7 @@ impl<'a, 'cx, 'gc> Expander<'a, 'cx, 'gc> {
 
 impl<'gc> Expander<'_, '_, 'gc> {
     fn run(&mut self) -> Result<Stop<'gc>> {
+        let _phase = scope_trace::enter(scope_trace::Phase::Desugar);
         while let Some(task) = self.tasks.pop() {
             let done = match task {
                 Task::Top(mut form) => {

@@ -6,9 +6,9 @@
 //! Every unit that the VM loads, a library's as a program's, goes to the log
 //! that `PATINA_CODE_LOG` names, if it names one (`log_unit`).
 
+use crate::types::code_object::CodeRef;
 use crate::types::code_object::{Arity, CodeObject, CodeObjectId};
 use crate::types::instruction::{Instruction, Right, TestOp, literal_operand};
-use crate::types::code_object::CodeRef;
 use patina_core::tagged_value::TaggedValue;
 use patina_core::{Heap, LinkIdx, LinkTable};
 use std::borrow::Cow;
