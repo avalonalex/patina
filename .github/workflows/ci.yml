@@ -297,6 +297,10 @@ jobs:
       if: matrix.part == 'release'
       timeout-minutes: 15
       run: python3 scripts/syntax_case/walk.py files --jobs 4
+    - name: The VM's code for them and for the corpus, from both expanders
+      if: matrix.part == 'release'
+      timeout-minutes: 15
+      run: python3 scripts/syntax_case/walk.py code --jobs 4
     - name: The model's programs
       if: matrix.part == 'release'
       run: |

@@ -632,14 +632,22 @@ every test that Patina has can be asked of it:
 ```bash
 python3 scripts/syntax_case/walk.py rust       # every Rust test but the suite files, on a debug build: 2 minutes on an M4 Pro
 python3 scripts/syntax_case/walk.py files      # every suite file under both, on the release build's VM: 20 seconds
+python3 scripts/syntax_case/walk.py code       # the VM's code for these and for compat/vendor, from both: 30 seconds
 python3 scripts/syntax_case/compare.py walk,walk-tree-walker rules 1 500     # the model's random programs
 PATINA_EXPANDER=walk ./scripts/run_chibi_tests.sh                            # and any other script
 ```
 
-What does otherwise is in `scripts/syntax_case/walk_differences.txt`, each with its reason: most of it looks at the
-spellings that today's expander gives to names, which the new one does not need. A test that fails and is not on the list
-fails the run, and so does one on the list that passes. The list is what is left to settle when the new one takes the
-place of the other.
+What does otherwise is in `scripts/syntax_case/walk_differences.txt`, each with its reason. A test that fails and is not
+on the list fails the run, and so does one on the list that passes. The tests on it are about the spellings that today's
+expander gives to names, and go with it. A test that expects something else of the new one for a good reason is not on the
+list: it has both answers, and asks `common::new_expander()`.
+
+`walk.py code` compares what the two make of a program without running into the names they make up: it has the VM write the
+code of every unit that it loads to a file (`PATINA_CODE_LOG`, whose format is in `patina-core/src/code_log.rs`), libraries
+too, and compares it definition by definition. A local variable is a register there, and a global one is its binding, which
+has to be one binding wherever it is one for the other expander. It runs with the collector off, so that an address means
+one thing for the whole run; the largest file takes 1.3 GB then. On 2027-01-02 it had 152 suite files and 162 packages with
+222,034 definitions and expressions, and nine places differ. They are on the list.
 
 CI's job **New expander** runs these on ubuntu. In its debug half the model's programs run with a verified collection at
 every safe point (`PATINA_GC_ZEAL=major`), since only the scopes on syntax objects hold what a macro introduced.

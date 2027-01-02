@@ -144,7 +144,6 @@ def files(backend, jobs):
     return verdict(wanted, got)
 
 
-
 # ---- The code that the VM loads.
 #
 # What the two expanders make of a program is compared as the VM's code, where a local variable is a register and a
@@ -326,12 +325,15 @@ def corpus(folder, jobs):
     for expander in EXPANDERS:
         logs = os.path.join(folder, expander)
         os.mkdir(logs)
-        subprocess.run([release('patina-compat'), 'run', '--patina', shim, '--jobs', str(jobs), '--results', os.path.join(folder, 'results'), '--report', os.path.join(folder, 'report')],
-                       cwd=ROOT, env=environment(expander, PATINA_GC='0', CODE_LOGS=logs, PATINA_TO_RUN=os.environ.get('PATINA', release('patina'))), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        harness = [release('patina-compat'), 'run', '--patina', shim, '--jobs', str(jobs),
+                   '--results', os.path.join(folder, 'results'), '--report', os.path.join(folder, 'report')]
+        more = dict(PATINA_GC='0', CODE_LOGS=logs, PATINA_TO_RUN=os.environ.get('PATINA', release('patina')))
+        subprocess.run(harness, cwd=ROOT, env=environment(expander, **more), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     names = [sorted(os.listdir(os.path.join(folder, expander))) for expander in EXPANDERS]
     if names[0] != names[1] or len(names[0]) < 100:
         sys.exit('the packages of compat/vendor did not run: %s and %s' % tuple(map(len, names)))
-    return [(name, [os.path.join(folder, expander, name) for expander in EXPANDERS]) for name in names[0]]
+    # The harness tries Patina on a program of its own first.
+    return [(name, [os.path.join(folder, expander, name) for expander in EXPANDERS]) for name in names[0] if name != 'self-check']
 
 
 def code(jobs, pattern):

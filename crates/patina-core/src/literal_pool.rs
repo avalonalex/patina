@@ -35,8 +35,7 @@
 //! only by [`LiteralPool::link`], which answers a [`BindingLink`] for a
 //! backend to copy into its code. [`LiteralPool::value`] takes a [`Lit`],
 //! which no link is, so a record never reaches a program as a value. A link
-//! also says what linked it ([`LinkKind`]): early binding, or relinking,
-//! whose operand a backend keeps off its fast paths.
+//! also says what linked it ([`LinkKind`]), which the desugarer asks.
 
 use std::fmt;
 use std::num::NonZeroU32;

@@ -368,7 +368,7 @@ PEAK
     // shows what each charged.
     let mut short = Vec::new();
     for (backend, least) in BOTH_BACKENDS.into_iter().zip([200, 80]) {
-        let counts = run(backend, program);
+        let counts = run(backend, &program);
         let [at_1, at_2000, at_8000, let_go] = counts[..] else {
             panic!("{backend:?}: want four counts, got {counts:?}")
         };

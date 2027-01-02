@@ -308,6 +308,44 @@ class WalkDifferences(unittest.TestCase):
         self.assertEqual(len(walk.verdict({}, {"a": "failed"})), 1)
         self.assertEqual(len(walk.verdict({"b": 3}, {"b": 4})), 1)
 
+    def log(self, *units):
+        """A log of PATINA_CODE_LOG with these units, each of them one or more procedures of several lines."""
+        lines = ["RUN 1"]
+        for unit in units:
+            lines.append("UNIT")
+            for number, (head, *code) in enumerate(unit):
+                lines += ["CODE %d %s" % (number, head), *("  " + line for line in code)]
+        return lines
+
+    def differences(self, today, new):
+        (one,), (two,) = walk.definitions(today), walk.definitions(new)
+        return walk.code_differences(one, two)
+
+    def test_code_is_compared_by_what_it_does(self):
+        def defines(name, cell, register, calls, callee="car"):
+            return [("\"\" Fixed(0) regs=3", "MakeClosure  r%d ← closure(k0, []) CODE 1" % register,
+                     "Define       globals[%s<%s>] ← r%d" % (name, cell, register), "Return       r0"),
+                    ("\"\" Fixed(1) regs=3", "LoadGlobal   r1 ← globals[%s<%s>]" % (callee, calls), "TailCall     r1(r0)")]
+
+        today = self.log(defines("f", "a1", 1, "c1"), defines("g", "a2", 1, "c1"))
+        # Other addresses and another register, and a definition that a macro introduced, with a made-up name.
+        self.assertEqual(self.differences(today, self.log(defines("f", "b1", 2, "d1"), defines("g", "b2", 1, "d1"))), [])
+        self.assertEqual(self.differences(self.log(defines("h.7 #12", "a1", 1, "c1")), self.log(defines("h #3", "b1", 1, "d1"))), [])
+        # One name for two bindings, two names for one, another name, other code, and a definition too few.
+        for other in (self.log(defines("f", "b1", 1, "d1"), defines("g", "b2", 1, "d2")),
+                      self.log(defines("f", "b1", 1, "d1"), defines("g", "b1", 1, "d1")),
+                      self.log(defines("f", "b1", 1, "d1"), defines("g", "b2", 1, "d1", callee="cdr")),
+                      self.log(defines("f", "b1", 1, "d1"), [*defines("g", "b2", 1, "d1")[:1], ("\"\" Fixed(1) regs=1", "Return       r0")]),
+                      self.log(defines("f", "b1", 1, "d1"))):
+            self.assertTrue(self.differences(today, other))
+
+    def test_a_name_gets_its_cell_later(self):
+        reads = [("\"\" Fixed(0) regs=1", "LoadGlobal   r0 ← globals[f<?e1>]", "Return       r0")]
+        late = [*self.log(reads), "BINDS e1 a1", *self.log([("\"\" Fixed(0) regs=1", "LoadGlobal   r0 ← globals[f<a1>]", "Return       r0")])[1:]]
+        early = self.log(*[[("\"\" Fixed(0) regs=1", "LoadGlobal   r0 ← globals[f<b1>]", "Return       r0")]] * 2)
+        self.assertEqual(self.differences(late, early), [])
+        self.assertTrue(self.differences([line for line in late if not line.startswith("BINDS")], early))
+
 
 if __name__ == "__main__":
     unittest.main()
