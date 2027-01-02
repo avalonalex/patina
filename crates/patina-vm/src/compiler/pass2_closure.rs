@@ -38,8 +38,8 @@
 //!
 //! See VM_COMPILER.md §Pass 2.
 
-use super::LinkedOperand;
 use super::pass1_analysis::{AnalysisInfo, LetForm, NodeId, internal_defines};
+use patina_core::BindingLink;
 use patina_core::LiteralPool;
 use patina_core::core_expr::{CoreExpr, CoreExprKind, Formals, Symbol};
 use patina_core::error::SourceLocation;
@@ -108,7 +108,7 @@ pub enum ClosedExprKind {
     /// desugarer linked, through the record it linked (#837).
     GlobalRef {
         name: Symbol,
-        link: Option<LinkedOperand>,
+        link: Option<BindingLink>,
     },
 
     /// Read value out of a `MutableCell` held in a local register.
@@ -147,7 +147,7 @@ pub enum ClosedExprKind {
     SetGlobal {
         var: Symbol,
         value: Box<ClosedExpr>,
-        link: Option<LinkedOperand>,
+        link: Option<BindingLink>,
     },
 
     Begin(Vec<ClosedExpr>),
@@ -325,7 +325,7 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
             scopes: _,
         } => ClosedExprKind::GlobalRef {
             name: name.clone(),
-            link: Some(LinkedOperand::of(ctx.literals, *link)),
+            link: Some(ctx.literals.link(*link)),
         },
 
         CoreExprKind::Var {
@@ -359,7 +359,7 @@ fn convert_inner(expr: &CoreExpr, ctx: &mut Ctx<'_>) -> ClosedExpr {
         } => ClosedExprKind::SetGlobal {
             var: var.clone(),
             value: Box::new(convert(value, ctx)),
-            link: Some(LinkedOperand::of(ctx.literals, *link)),
+            link: Some(ctx.literals.link(*link)),
         },
 
         CoreExprKind::Set {

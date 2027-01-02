@@ -35,8 +35,7 @@
 //! only by [`LiteralPool::link`], which answers a [`BindingLink`] for a
 //! backend to copy into its code. [`LiteralPool::value`] takes a [`Lit`],
 //! which no link is, so a record never reaches a program as a value. A link
-//! also says what linked it ([`LinkKind`]): early binding, or relinking,
-//! whose operand a backend keeps off its fast paths.
+//! also says what linked it ([`LinkKind`]), which the desugarer asks.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -115,11 +114,10 @@ impl fmt::Display for Lit {
     }
 }
 
-/// What linked a reference (#837): early binding, whose operand keeps its
-/// fast paths, or relinking, whose operand is an ordinary call whatever its
-/// record's cell holds. A [`Link`] carries it from the context that found
-/// the record (`Linkable::kind`) to the backend that compiles the
-/// reference; only the VM's compiler reads it.
+/// What linked a reference (#837): early binding or relinking. A [`Link`]
+/// carries it from the context that found the record (`Linkable::kind`) to the
+/// end of the form, where the desugarer settles each kind in its own way. To
+/// the backends they are one (#1640).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LinkKind {
     /// A template's reference to a binding the use site imported too

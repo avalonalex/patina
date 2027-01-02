@@ -1264,6 +1264,17 @@ exists to catch.
 | `op` | `get`, `set`, or `bind` for a binding occurrence being renamed. The VM's renamer serves all three through one function. |
 | `landed` | on `WROTE`: where a scoped write finally went. A write walks environment by environment, so its trace is a sequence; this is its conclusion. |
 
+The new expander (`PATINA_EXPANDER=walk`, #1640) writes the same lines at
+`phase=desugar`. What a name means is settled when it is looked at, so there is
+one `RESOLVE` line for a name and no `RELINK`. `ref` has the scopes of the
+identifier, which are the macro expansions that it came through, and `picked`
+what the code names the variable by: a scope of its own for one of a procedure,
+the scopes of the definition for one that a macro introduced. So the line
+of a backend that follows has the scopes of `picked` as its `ref`. A name of
+another library is `early-link` there, whether that library exports it or not. A
+keyword has no scopes in the code, and its line says `picked=-`, with `cands=1`
+if something in the form or a macro's definition bound it.
+
 A `RELINK` record is written for each mention relinking decides to point at
 its macro's own binding (#837), in every build, whether or not the mention is
 ever emitted as a reference (a keyword is expanded, a binder binds):

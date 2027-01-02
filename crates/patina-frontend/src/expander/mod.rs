@@ -35,6 +35,7 @@ mod quasi;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use patina_core::scope_trace;
 use patina_core::walk::MAX_FORM_DEPTH;
 use patina_core::{
     CoreExpr, CoreExprKind, Formals, Home, Lit, QuasiTemplate, ScopeSet, SourceLocation, Syntax,
@@ -207,6 +208,7 @@ impl<'a, 'cx, 'gc> Expander<'a, 'cx, 'gc> {
 
 impl<'gc> Expander<'_, '_, 'gc> {
     fn run(&mut self) -> Result<Stop<'gc>> {
+        let _phase = scope_trace::enter(scope_trace::Phase::Desugar);
         while let Some(task) = self.tasks.pop() {
             let done = match task {
                 Task::Top(mut form) => {
@@ -280,7 +282,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             let syntax = &form.syntax;
             let Some((first, _)) = self.cx.try_pair(syntax.datum()) else {
                 return Ok(match self.cx.identifier_in(syntax) {
-                    Some(_) => Head::Name(self.names.meaning(self.cx, syntax)),
+                    Some(_) => Head::Name(self.names.head(self.cx, syntax)),
                     None => Head::Datum,
                 });
             };
@@ -289,7 +291,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             if self.cx.identifier_in(&first).is_none() {
                 return Ok(Head::Call(None));
             }
-            match self.names.meaning(self.cx, &first) {
+            match self.names.head(self.cx, &first) {
                 Meant::Core(core) => return Ok(Head::Core(core)),
                 Meant::Macro(object) => *form = self.step(form, object)?,
                 variable => return Ok(Head::Call(Some(variable))),

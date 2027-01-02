@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use patina_core::scope_trace::Op;
 use patina_core::walk::MAX_FORM_DEPTH;
 use patina_core::{CoreExprKind, CoreForm, ScopeSet, Syntax, Value};
 
@@ -25,7 +26,9 @@ impl<'gc> Expander<'_, '_, 'gc> {
         match head {
             Head::Datum => self.datum(form),
             Head::Name(meant) => {
-                let reference = self.names.reference(self.cx, &form.syntax, meant)?;
+                let reference = self
+                    .names
+                    .reference(self.cx, &form.syntax, meant, Op::Get)?;
                 let source = self.location(form);
                 self.push_reference(reference, source);
                 Ok(())
@@ -86,7 +89,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
                 return Ok(());
             }
             // It was looked up just now.
-            let reference = self.names.reference(self.cx, &parts[0], meant)?;
+            let reference = self.names.reference(self.cx, &parts[0], meant, Op::Get)?;
             let at = self.location(&form.part(parts[0]));
             self.push_reference(reference, at);
         }
@@ -148,7 +151,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
                     return invalid("set! requires a symbol as first argument");
                 }
                 let meant = self.names.meaning(self.cx, &variable);
-                let reference = self.names.reference(self.cx, &variable, meant)?;
+                let reference = self.names.reference(self.cx, &variable, meant, Op::Set)?;
                 let source = self.location(&form.part(variable));
                 self.tasks.push(Task::Build(Build::Set(reference), source));
                 self.push_parts(form, &[value], stand.inside());
@@ -164,7 +167,11 @@ impl<'gc> Expander<'_, '_, 'gc> {
                     ));
                 }
             },
-            CoreForm::Begin | CoreForm::CondExpand | CoreForm::Include | CoreForm::IncludeCi => {
+            CoreForm::Begin
+            | CoreForm::BeginFirst
+            | CoreForm::CondExpand
+            | CoreForm::Include
+            | CoreForm::IncludeCi => {
                 if stand == Stand::Loose {
                     return self.scan_whole(form, false);
                 }
@@ -399,7 +406,8 @@ impl<'gc> Expander<'_, '_, 'gc> {
     }
 
     /// `root` as data, with a number for each identifier that has a mark, from
-    /// the left. Shared and circular parts stay so.
+    /// the right, as the other expander numbers them. Shared and circular
+    /// parts stay so.
     fn marked(&self, root: &Syntax<'gc>, numbered: &mut Vec<Syntax<'gc>>) -> Value<'gc> {
         let cx = &*self.cx;
         let mut numbers: HashMap<(Value<'gc>, ScopeSet), i64> = HashMap::new();
@@ -423,16 +431,15 @@ impl<'gc> Expander<'_, '_, 'gc> {
             } else if let Some((car, cdr)) = cx.try_pair(datum) {
                 let copy = cx.alloc_pair(Value::UNSPECIFIED, Value::NULL);
                 copies.insert(syntax, copy);
-                left.push((cx.syntax_part(&syntax, cdr), copy, 1));
                 left.push((cx.syntax_part(&syntax, car), copy, 0));
+                left.push((cx.syntax_part(&syntax, cdr), copy, 1));
                 copy
             } else if datum.is_vector() {
                 let elements = cx.vector_elements(datum);
                 let copy = cx.alloc_vector_fill(elements.len(), Value::UNSPECIFIED);
                 copies.insert(syntax, copy);
                 let parts = elements.iter().enumerate();
-                let parts = parts.map(|(i, y)| (cx.syntax_part(&syntax, y), copy, i));
-                left.extend(parts.rev());
+                left.extend(parts.map(|(i, y)| (cx.syntax_part(&syntax, y), copy, i)));
                 copy
             } else {
                 datum

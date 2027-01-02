@@ -632,14 +632,24 @@ every test that Patina has can be asked of it:
 ```bash
 python3 scripts/syntax_case/walk.py rust       # every Rust test but the suite files, on a debug build: 2 minutes on an M4 Pro
 python3 scripts/syntax_case/walk.py files      # every suite file under both, on the release build's VM: 20 seconds
+python3 scripts/syntax_case/walk.py code       # the VM's code for these and for compat/vendor, from both: 30 seconds
 python3 scripts/syntax_case/compare.py walk,walk-tree-walker rules 1 500     # the model's random programs
 PATINA_EXPANDER=walk ./scripts/run_chibi_tests.sh                            # and any other script
 ```
 
-What does otherwise is in `scripts/syntax_case/walk_differences.txt`, each with its reason: most of it looks at the
-spellings that today's expander gives to names, which the new one does not need. A test that fails and is not on the list
-fails the run, and so does one on the list that passes. The list is what is left to settle when the new one takes the
-place of the other.
+What does otherwise is in `scripts/syntax_case/walk_differences.txt`, each with its reason. A test that fails and is not
+on the list fails the run, and so does one on the list that passes. The tests on it are about the spellings that today's
+expander gives to names, and go with it. A test that expects something else of the new one for a good reason is not on the
+list: it has both answers, and asks `common::new_expander()`.
+
+`walk.py code` compares what the two make of a program without running into the names they make up: it has the VM write the
+code of every unit that it loads to a file (`PATINA_CODE_LOG`, whose format is in `patina-core/src/code_log.rs`), libraries
+too, and compares it definition by definition. A local variable is a register there, and a global one is its binding, which
+has to be one binding wherever it is one for the other expander, and bound or not as there. A list that the code quotes may
+be one object where today's expander has several, since it copies what a template quotes at each use, and not the other way
+round. It runs with the collector off, so that an address means one thing for the whole run; the largest file takes 1.3 GB
+then. On 2027-01-02 it had 152 suite files and 161 packages with 222,012 definitions and expressions, and 33 differ, 23 of
+them in one library. They are on the list.
 
 CI's job **New expander** runs these on ubuntu. In its debug half the model's programs run with a verified collection at
 every safe point (`PATINA_GC_ZEAL=major`), since only the scopes on syntax objects hold what a macro introduced.
@@ -2862,17 +2872,13 @@ the refused relink stands among the object's; `heap/check.rs`'s
 literals' check (#718) that the same allocator makes; and
 `account.rs`'s `a_carried_relinks_size_is_watched` (48 bytes) and `a_macros_relinks_are_charged_and_counted_live`
 (those bytes a relink at allocation, and live with the macro).
-The VM: `primitive_calls.rs`'s `a_relinked_callee_is_no_fast_path`
-(over the records an early-bound `car` gets its inline opcode through, an
-early-bound `length` its `CallPrimitive` and an early-bound
-`call-with-values` and `dynamic-wind` their sequences, the relinked callee
-is in neither map and compiles to a load of its pinned operand and a call)
-and `a_relinked_and_an_early_operand_of_one_record_stay_apart` (two keys,
-two pinned entries of one record, in either order; an assignment's operand
-keyed by its link's kind as a reference's is; and an early-bound
-`call-with-values` keeping its sequence beside a relinked one over the
-same record). No stress count moved for
-them: they are unit tests of crates the stress lane does not run.
+The VM: `primitive_calls.rs`'s `a_relinked_callee_has_the_fast_paths_of_an_early_one`
+(over one record, an early-bound and a relinked `car` are one operand with
+one pinned entry and one inline opcode, and so is `length` with its
+`CallPrimitive` and are `call-with-values` and `dynamic-wind` with their
+sequences; until #1640 a relinked callee was a call) and
+`an_assignment_and_a_call_of_one_record_share_its_entry`. No stress count
+moved for them: they are unit tests of crates the stress lane does not run.
 
 The switch's first step makes the desugarer link what relinking renames:
 each relinked mention's record goes in a table of the form, and a
@@ -3047,13 +3053,14 @@ only its own) and its top-level twin, where settling has nothing to do;
 `a_relinked_else_is_conds_else` and
 `relinked_literals_from_two_libraries_are_one_binding`, each answered the
 same by chibi and Gauche. **The code**: `vm_callprimitive.rs`'s
-`a_re_pointed_private_binding_is_never_a_fast_path` (#837's own program: a
-library's private names for `car` and `call-with-values`, re-pointed by
-the library, in place of the test that installed an alias by hand) and
-`a_relinked_reference_takes_no_call_path_of_its_own` (a relinked `apply`
-is a `Call`, a relinked `call-with-values` has no sequence, and an
-early-bound call beside a relinked assignment and call of one binding are
-two pinned entries); `vm_link_tables.rs`'s
+`a_re_pointed_private_binding_is_followed_on_its_fast_path` (#837's own
+program: a library's private names for `car` and `call-with-values`,
+re-pointed by the library, in place of the test that installed an alias by
+hand) and
+`a_template_reference_keeps_its_call_path_past_the_programs_definition` (a
+relinked `apply` is a `Call`, a relinked `call-with-values` has its
+sequence, and calls and an assignment of one binding are one pinned
+entry); `vm_link_tables.rs`'s
 `a_relinked_store_marks_the_primitive_it_replaces`, in place of the store
 through an alias, and `a_store_writes_the_namespace_its_unit_was_linked_in`,
 renamed. **Release** (`gc_shared_tests!`, both backends, under zeal too):

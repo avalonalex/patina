@@ -445,6 +445,25 @@ impl LinkTable {
     pub fn entry(&self, k: LinkIdx) -> TaggedValue {
         self.entries[k as usize].get()
     }
+
+    /// What tells the binding of operand `k` from any other, as the log of the
+    /// code has it ([`crate::code_log`]).
+    pub(crate) fn binding(&self, heap: &Heap, k: LinkIdx) -> String {
+        let record = Record::from_word(self.entries[k as usize].get());
+        if record.is_by_name(heap) {
+            "byname".to_string()
+        } else if record.refused_as_a_link(heap).is_some() {
+            format!("?{:x}", record.key())
+        } else {
+            let cell = record.held_cell(heap);
+            let unbound = if cell.value(heap) == TaggedValue::UNBOUND {
+                "!"
+            } else {
+                ""
+            };
+            format!("{unbound}{:x}", cell.key())
+        }
+    }
 }
 
 /// The cell a linked store writes (#836): made only by
@@ -1299,8 +1318,7 @@ mod tests {
     /// spelling, where a context stores it (`Carried::into_stored`), and
     /// makes no object. `Carried`'s fields are public, so the handle may
     /// be any a context answered; stored, `Cx::macro_relinks` would read it
-    /// back as relinked, and the reference it was copied for would lose the
-    /// fast paths early binding keeps. The same record relinked is taken.
+    /// back as relinked. The same record relinked is taken.
     #[test]
     #[cfg_attr(
         not(any(debug_assertions, feature = "gc-check")),

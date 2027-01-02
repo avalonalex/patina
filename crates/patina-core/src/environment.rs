@@ -2365,7 +2365,7 @@ impl Environment {
             Some(slot) => {
                 let record = Record::from_word(self.bindings.borrow().read_slot(slot));
                 let cell = record.cell(heap);
-                self.tell_of_rebinding(heap, record, value);
+                record.tell_of_rebinding(heap, self.env_id, value);
                 if cell.owned_by(heap, self.env_id) {
                     cell.bind(heap, value, Site::EnvDefine);
                 } else {
@@ -2417,21 +2417,6 @@ impl Environment {
                     }
                 }
             }
-        }
-    }
-
-    /// Before `record`, this namespace's for a name, is bound to `value`, by a
-    /// definition, an import or a macro's: where compiled code may take the
-    /// name to hold the primitive that it holds now, the machine has to tell
-    /// that code ([`Heap::take_hidden_primitives`]). Noted here, since the
-    /// expander makes such a binding too, and not the machine alone (#1624,
-    /// #1642). One to what the name holds already takes nothing.
-    fn tell_of_rebinding(&self, heap: &Heap, record: Record, value: TaggedValue) {
-        if let Some(old) = record.relied_on_value(heap, self.env_id)
-            && old != value
-            && heap.is_primitive(old)
-        {
-            heap.note_hidden_primitive(old);
         }
     }
 
@@ -2890,7 +2875,7 @@ impl Environment {
                 if old == cell {
                     return;
                 }
-                self.tell_of_rebinding(heap, record, cell.value(heap));
+                record.tell_of_rebinding(heap, self.env_id, cell.value(heap));
                 if old.owned_by(heap, self.env_id) {
                     self.count_cell_let_go();
                 }
@@ -2909,6 +2894,7 @@ impl Environment {
                     if record.is_placeholder(heap) {
                         record.adopt(heap, cell);
                     } else {
+                        record.tell_of_rebinding(heap, self.env_id, cell.value(heap));
                         record.repoint(heap, cell);
                     }
                     self.count_cell_let_go();

@@ -253,8 +253,7 @@ pub enum Instruction {
     /// Two things keep that true: the compiler gives a fast path only to a
     /// binding of the environment's own, never to a name answered by name
     /// alone (the name-only view of a scoped definition), which can be
-    /// re-pointed without a write, or to a relinked operand
-    /// (`resolve_primitive_calls`); and a top-level `define-syntax` over the
+    /// re-pointed without a write (`resolve_primitive_calls`); and a top-level `define-syntax` over the
     /// name, which the expander makes, is reported before the program runs
     /// again (`VmState::mark_hidden_primitives`), and the call then reads the
     /// operator and raises (#1624).

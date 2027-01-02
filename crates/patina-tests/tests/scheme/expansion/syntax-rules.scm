@@ -408,20 +408,14 @@
 (test-equal "and still is when the macro was written by a macro" '(42 42)
   (generated-quoting-macro 42))
 
-;; Two expansion sites of one template do not share the datum they quote. The
-;; row is here because removing the shortcut changed this: the datum used to
-;; be emitted as one heap object every site reused, and is now built per site.
-;; R7RS §4.1.2 leaves it open — a literal "may be shared" — and chibi and
-;; Gauche both answer #f, so this pins the answer that agrees with them rather
-;; than a requirement. One site evaluated twice still yields one object, on
-;; all three implementations, which is what distinguishes sharing from
-;; allocation per evaluation.
+;; One expansion of a template that quotes a datum yields one object however
+;; often it is evaluated. Whether two expansions share theirs is open: a literal
+;; "may be shared" (R7RS §4.1.2), and they do in Chez and with Patina's new
+;; expander (#1640), and not in chibi and Gauche. `literal_pools.rs` asks that.
 (define-syntax quoted-vector (syntax-rules () ((quoted-vector) '#(1 2 3))))
 (define (quoted-vector-once) (quoted-vector))
 
-(test-equal "two sites do not share a quoted vector" #f
-  (eq? (quoted-vector) (quoted-vector)))
-(test-equal "but one site evaluated twice does" #t
+(test-equal "one site evaluated twice shares a quoted vector" #t
   (eq? (quoted-vector-once) (quoted-vector-once)))
 
 ;; The shape the defect was found through: a generated macro that checks its

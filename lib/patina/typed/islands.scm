@@ -18,7 +18,8 @@
   (syntax-rules ()
     ((_ used (name ...) form ...)
      (begin
-       (define-values (typed:run) (checked (own typed:run) used (name ...) form ...))
+       (first (define-values (typed:seen) (seen used (name ...) form ...)))
+       (define-values (typed:run) (checked typed:seen (own typed:run) used (name ...) form ...))
        (define-values (typed:values)
          (let ()
            (with-behind used form) ...
@@ -29,12 +30,13 @@
 ;; none can come after an expression.  If nothing is, then this can stand wherever an expression can.
 (define-syntax typed-forms
   (syntax-rules ()
-    ((_ used) (define-values () (begin (checked #f used #f) (values))))
+    ((_ used) (define-values () (begin (checked (seen used ()) #f used #f) (values))))
     ((_ used form ... last)
      (if-defined (form ... last)
-       (begin (define-values (typed:run) (checked (own typed:run) used #f form ... last))
+       (begin (first (define-values (typed:seen) (seen used () form ... last)))
+              (define-values (typed:run) (checked typed:seen (own typed:run) used #f form ... last))
               (run-them used (typed:run (values-named value-named form ... last)) (form ...) last))
-       (begin (checked #f used #f form ... last) form ... last)))))
+       (begin (checked (seen used () form ... last) #f used #f form ... last) form ... last)))))
 ;; What the form defines is known to others before its last expression runs, since that one may
 ;; never come to its end.  This step is a definition after a definition, and an expression after an
 ;; expression.
@@ -52,18 +54,20 @@
        (begin (with-behind used form) ... (with-behind used before)
               (define-values () (known-now . all)) last)
        (begin (with-behind used form) ... before (known-now . all) last)))))
+(define-syntax seen                     ; the names of the text, as they are before it defines any
+  (syntax-rules ()
+    ((_ used names form ...) (cons (marks-in (used names form ...)) (meanings-in (form ...))))))
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
-    ((_ own (x ...) #f form ...)
-     (look-first '(form ...) (marks-in ((x ...) () form ...)) (meanings-in (form ...))
-                 (list (value-named x x) ...) (names-inside x ...) own (values-named value-named form ...) #f))
+    ((_ seen own (x ...) #f form ...)
+     (look-first '(form ...) seen (list (value-named x x) ...) (names-inside x ...) own
+                 (values-named value-named form ...) #f))
     ;; here the names of the body mean something else, and perhaps a macro
-    ((_ own (x ...) (name ...) form ...)
-     (look-first '(form ...) (marks-in ((x ...) (name ...) form ...)) (meanings-in (form ...))
-                 (list (value-named x x) ...) (names-inside x ...) own (values-named only-named form ...)
-                 (list (value-named name name) ...)))))
-(define (look-first text marks names used inside own defined exports)
-  (or (accepted text marks names used inside own defined exports standard-names)
+    ((_ seen own (x ...) (name ...) form ...)
+     (look-first '(form ...) seen (list (value-named x x) ...) (names-inside x ...) own
+                 (values-named only-named form ...) (list (value-named name name) ...)))))
+(define (look-first text seen used inside own defined exports)
+  (or (accepted text (car seen) (cdr seen) used inside own defined exports standard-names)
       (error "typed: this program is refused, and was not run")))
 (define-syntax known-now                ; it asks again what the values are, since on some systems
   (syntax-rules ()                      ; a definition makes a new variable

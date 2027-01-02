@@ -254,9 +254,8 @@ paths read the operand's name (§3). An entry pass 5 pinned to the record a
 linked operand names (#837; `VM_COMPILER.md` §10.5) is the exception:
 `link_in` leaves it, and the cold read and store never go by its name, so
 a read or store that its record cannot answer is the unbound-variable
-error. A pinned entry is an early-bound operand's or a relinked one's. The
-two read and store alike; they differ only at compile time, where a
-relinked callee takes no fast path (`VM_COMPILER.md` §10.5). The desugarer
+error. A pinned entry is an early-bound operand's or a relinked one's,
+which makes no difference to the VM (#1640). The desugarer
 makes both: an early-bound one for a template's reference to a binding the
 use site imports too, and a relinked one for a reference to a binding its
 library holds privately or the use site means something else by.
@@ -301,8 +300,7 @@ emits the sequence where the operator is *bound* to the form's procedure when
 the site is compiled — a renamed import and a library template's early-bound
 reference included, the latter judged by the record it links (`car@linked`,
 #837), a program's own definition of the name not, nor a name answered
-by name alone (the name-only view of a scoped definition), nor a relinked
-operand — and puts the ordinary `LoadGlobal` + `Call` of the operator
+by name alone (the name-only view of a scoped definition) — and puts the ordinary `LoadGlobal` + `Call` of the operator
 between the guard and the sequence. `VmState::shadowed_controls` holds
 one bit per form, set when any
 global binding holding the form's procedure is given another value; every

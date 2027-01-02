@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::{BOTH_BACKENDS, patina_command};
+use common::{BOTH_BACKENDS, new_expander, patina_command};
 use tempfile::TempDir;
 
 /// The adaptive interval's floor, `heap::gc::DEFAULT_MIN_BYTES`.
@@ -325,8 +325,16 @@ fn a_namespace_charges_its_growth_and_a_frame_nothing() {
 /// back (5c.9, #1055), but for the capacity a table keeps for what is left.
 /// Less the host payload table's slab, which keeps the capacity its peak of
 /// closures took on the tree-walker (#1009).
+///
+/// The new expander (#1640) has a syntax object for each definition, and the
+/// table of their scopes keeps its room while one of the newest lives. So its
+/// first reading is taken after as many expansions as will follow.
 #[test]
 fn macro_introduced_definitions_are_charged() {
+    let peak = match new_expander() {
+        true => "(expand 8000) (set! kept '())",
+        false => "",
+    };
     let program = "(define env (interaction-environment))
 (define e2000 0)
 (define e8000 0)
@@ -344,6 +352,7 @@ fn macro_introduced_definitions_are_charged() {
       (set! kept (cons (eval 'counter env) kept))
       (loop (+ i 1)))))
 (define (settled) (gc) (gc) (namespace-bytes))
+PEAK
 (expand 1)
 (define e1 (settled))
 (expand 1999)
@@ -353,12 +362,13 @@ fn macro_introduced_definitions_are_charged() {
 (set! kept '())
 (define e0 (settled))
 (write (list e1 e2000 e8000 e0))
-(newline)";
+(newline)"
+        .replace("PEAK", peak);
     // Both backends are read before either is judged, so that a failure
     // shows what each charged.
     let mut short = Vec::new();
     for (backend, least) in BOTH_BACKENDS.into_iter().zip([200, 80]) {
-        let counts = run(backend, program);
+        let counts = run(backend, &program);
         let [at_1, at_2000, at_8000, let_go] = counts[..] else {
             panic!("{backend:?}: want four counts, got {counts:?}")
         };

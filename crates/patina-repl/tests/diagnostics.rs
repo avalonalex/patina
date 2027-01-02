@@ -1,7 +1,7 @@
 //! The CLI's diagnostic protocol through both real backends and loading paths.
 mod common;
 
-use common::{BOTH_BACKENDS, run_patina_env, run_with_deadline};
+use common::{BOTH_BACKENDS, new_expander, run_patina_env, run_with_deadline};
 use patina_runtime::{Diagnostic, DiagnosticKind as K, diagnostic::read_stream};
 use std::fs;
 use std::path::Path;
@@ -1284,7 +1284,8 @@ fn forms_left_without_a_location_report_no_other_form() {
             None,
         ),
         // A template's form whose head is no identifier, inside a lambda the
-        // template builds, and inside a call it builds (kept).
+        // template builds, and inside a call it builds (kept). The new
+        // expander has the use for both.
         (
             &[
                 base,
@@ -1293,9 +1294,9 @@ fn forms_left_without_a_location_report_no_other_form() {
                 "(define k (thunk0 g))",
                 "(k)",
             ],
+            new_expander().then_some((4, 11, 10)),
             None,
-            None,
-            None,
+            new_expander().then_some("  macro expansion: thunk0"),
         ),
         (
             &[
@@ -1352,7 +1353,8 @@ fn forms_left_without_a_location_report_no_other_form() {
             Some((3, 1, 22)),
             None,
         ),
-        // In a macro's expansion, the use of the macro.
+        // In a macro's expansion, the use of the macro. The new expander
+        // names the macro too.
         (
             &[
                 base,
@@ -1361,7 +1363,7 @@ fn forms_left_without_a_location_report_no_other_form() {
             ],
             Some((3, 15, 13)),
             Some((3, 15, 13)),
-            None,
+            new_expander().then_some("  macro expansion: dotted"),
         ),
         // Quoted data given to `eval` (decision 11), and data built at run
         // time that holds a quoted list, a vector or a string: the `eval`

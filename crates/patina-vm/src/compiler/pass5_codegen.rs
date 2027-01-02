@@ -24,10 +24,10 @@
 //!
 //! See VM_COMPILER.md §Pass 5.
 
+use super::OperandKey;
 use super::liveness::{Liveness, is_suspension_point, registers_named};
 use super::pass4_registers::{CaptureSource, RegBindings, RegExpr, RegExprKind, RegLambda};
 use super::primitive_calls::{InlineOp, PrimitiveCallMap, ResolvedPrimitive};
-use super::{LinkedOperand, OperandKey};
 use crate::error::CompileError;
 use crate::types::code_object::{
     Arity, CodeBody, CodeObject, CodeObjectId, ConstIdx, RegisterMaps,
@@ -73,8 +73,7 @@ struct Codegen<'e> {
 /// The unit's global operands as pass 5 emits them (#836): each distinct
 /// spelling's or linked record's [`LinkIdx`] (#837), given in the order the
 /// first operand naming it is emitted, so the same unit always gets the
-/// same indices. An early-bound and a relinked operand over one record are
-/// two keys ([`OperandKey`]) and two entries, pinned to the same record.
+/// same indices.
 /// Becomes the unit's one [`LinkTable`] once every member is compiled.
 #[derive(Default)]
 struct UnitLinks {
@@ -235,11 +234,7 @@ impl<'e> Codegen<'e> {
     /// The link index of the global `name`, linked as `link` says where
     /// the desugarer linked it (#837), given now if no operand of the unit
     /// has named it (or linked its record the same way) yet.
-    fn link(
-        &mut self,
-        name: &Symbol,
-        link: Option<LinkedOperand>,
-    ) -> Result<LinkIdx, CompileError> {
+    fn link(&mut self, name: &Symbol, link: Option<BindingLink>) -> Result<LinkIdx, CompileError> {
         let links = &mut self.links;
         let key = OperandKey::of(name, link);
         if let Some(&k) = links.index.get(&key) {
@@ -253,7 +248,7 @@ impl<'e> Codegen<'e> {
         })?;
         links.index.insert(key, k);
         links.names.push(Rc::clone(name));
-        links.links.push(link.map(|operand| operand.link));
+        links.links.push(link);
         Ok(k)
     }
 

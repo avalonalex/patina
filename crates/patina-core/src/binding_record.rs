@@ -153,6 +153,11 @@ impl BindingCell {
         BindingCell(heap.alloc_global_cell(value, TaggedValue::fixnum(0)))
     }
 
+    /// The cell's identity ([`Record::key`]), which every record over it has.
+    pub(crate) fn key(self) -> u64 {
+        stamp_free(self.0)
+    }
+
     /// What the cell is bound to now: a variable's value, or a macro or the
     /// marker of a form where the name is a keyword.
     #[inline(always)]
@@ -293,6 +298,21 @@ impl Record {
         relied_on.then(|| self.value(heap))
     }
 
+    /// Before this record of the namespace `env_id` is bound to `value`, by a
+    /// definition, an import or a macro's: where compiled code may take the
+    /// name to hold the primitive that it holds now, the machine has to tell
+    /// that code ([`Heap::take_hidden_primitives`]). Noted here, since the
+    /// expander makes such a binding too, and not the machine alone (#1624,
+    /// #1642). One to what the name holds already takes nothing.
+    pub(crate) fn tell_of_rebinding(self, heap: &Heap, env_id: u64, value: TaggedValue) {
+        if let Some(old) = self.relied_on_value(heap, env_id)
+            && old != value
+            && heap.is_primitive(old)
+        {
+            heap.note_hidden_primitive(old);
+        }
+    }
+
     /// The record a namespace's slot or scoped entry holds as `word`.
     #[inline(always)]
     pub(crate) fn from_word(word: TaggedValue) -> Self {
@@ -385,6 +405,9 @@ impl Record {
             "only a read-through record or a placeholder is adopted"
         );
         heap.adopt_record(self.0, cell.0);
+        if crate::code_log::enabled() {
+            crate::code_log::write(&format!("BINDS {:x} {:x}\n", self.key(), cell.key()));
+        }
     }
 
     /// Why this record is none a link may name, or `None` for one it may

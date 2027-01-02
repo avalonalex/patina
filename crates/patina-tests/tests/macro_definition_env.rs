@@ -1439,7 +1439,9 @@ fn a_generated_definer_run_twice_keeps_two_keywords() {
 /// template wrote. chibi 0.12 answers the same with the library as a file
 /// and without the collections (2026-11-17); Gauche 0.9.15 has no `(srfi
 /// 188)`. Run in a release `gc-check` build too, where a record no link
-/// may name is refused at every one of the three.
+/// may name is refused at every one of the three. With the new expander
+/// (#1640) a macro's identifiers know where they are from, and it carries
+/// nothing beside them.
 fn three_carried_relinks<B: patina_runtime::Backend>(
     interp: patina_interpreter::Interpreter<B>,
 ) -> (String, Vec<String>) {
@@ -1499,11 +1501,14 @@ fn a_generated_macro_carries_a_relink_of_each_kind() {
     let expected = (
         "((helped (42 1)) (helped (43 2)) (helped (43 3)) 100 program program the-programs)"
             .to_string(),
-        vec![
-            "count".to_string(),
-            "helper".to_string(),
-            "secret".to_string(),
-        ],
+        match common::new_expander() {
+            true => vec![],
+            false => vec![
+                "count".to_string(),
+                "helper".to_string(),
+                "secret".to_string(),
+            ],
+        },
     );
     assert_eq!(
         three_carried_relinks(common::vm_interpreter()),
@@ -2732,7 +2737,12 @@ fn a_body_leaves_no_relinked_name_behind() {
         assert_eq!(answer, "(1 3)", "{backend}");
         assert_eq!(names_and_records(&interp), before, "{backend}");
         let spelling = spelling_given(&interp, "keep-definer", "def-private");
-        assert!(!is_a_name(&interp, &spelling), "{backend}: {spelling}");
+        // The new expander leaves the name as it is, which is the program's.
+        assert_eq!(
+            is_a_name(&interp, &spelling),
+            spelling == "def-private",
+            "{backend}: {spelling}"
+        );
     }
     check(common::vm_interpreter(), "VM");
     check(common::tree_walker_interpreter(), "tree-walker");
@@ -2956,9 +2966,8 @@ fn a_relinked_keyword_leaves_no_alias() {
 /// collections run, with `(m 1)` expanded before the redefinition or not,
 /// and whether the spelling that expansion gave `priv` is a name of the
 /// program's then. `setup` is what the first program defines before `lib`,
-/// and is not redefined. The namespace is watched through `m`'s macro,
-/// whose definition environment it is, by a `Weak` taken before the
-/// redefinition.
+/// and is not redefined. The heap counts its namespaces: there is one more
+/// afterwards if the old one is alive.
 ///
 /// The expansion, the redefinition and the reading are separate top-level
 /// forms: a form's pool roots the records it pooled, a relinked keyword's
@@ -2978,24 +2987,14 @@ fn the_old_library_namespace_after_a_redefinition<B: patina_runtime::Backend>(
         ))
         .expect("the library and the import");
     let spelling = expand.then(|| spelling_given(&interp, "keep-priv", "priv"));
-    let old = {
-        let env = common::global_env(&interp);
-        let heap = interp.backend().heap();
-        let m = env.get(heap, "m").expect("the program imports m");
-        let heap = heap.borrow();
-        let compiled = heap.get_macro(m).expect("m is a macro");
-        std::rc::Rc::downgrade(
-            compiled
-                .definition_env
-                .as_ref()
-                .expect("m's library namespace"),
-        )
-    };
+    interp.eval_program("(gc) (gc)").expect("the collections");
+    let namespaces = || interp.backend().heap().borrow().namespaces();
+    let before = namespaces();
     interp
         .eval_program(&format!("{lib}(import (t kw))\n(gc) (gc)"))
         .expect("the redefinition, the import and the collections");
     let named = spelling.is_some_and(|spelling| is_a_name(&interp, &spelling));
-    (old.upgrade().is_some(), named)
+    (namespaces() != before, named)
 }
 
 /// A replaced library's namespace whose own keyword an expansion relinked
@@ -3542,5 +3541,33 @@ fn identifier_marks_keep_a_circle() {
 (list (car circle) (cadr circle) (eq? circle (cddr circle)))";
     for (backend, answer) in ["vm", "tree-walker"].iter().zip(on_both_backends(program)) {
         assert_eq!(answer, "(1 2 #t)", "{backend}");
+    }
+}
+
+/// `%begin-first` (#1640): what it holds, in what a macro makes at top level,
+/// is expanded before the definitions that follow it are read. The new
+/// expander files all that one step of a macro defines before it expands any
+/// of it, so a name means what the step defines in all of its forms, as with
+/// the `begin` of `c`. The other expands the forms one after the other, and
+/// `%begin-first` is its `begin`. In a body it is `begin` to both.
+#[test]
+fn begin_first_is_expanded_before_what_follows_it() {
+    let program = "(import (scheme base) (only (patina internal syntax) %begin-first))
+(define-syntax is-car (syntax-rules (car) ((_ car) 'yes) ((_ x) 'no)))
+(define-syntax define-around
+  (syntax-rules ()
+    ((_ (begin-with ...) before after)
+     (begin (begin-with ... (define before (is-car car)))
+            (define car 'mine)
+            (define after (is-car car))))))
+(define-around (%begin-first) a b)
+(define-around (begin) c d)
+(list a b c d (car '(3)) (let () (%begin-first (define x 4)) x))";
+    let expected = match common::new_expander() {
+        true => "(yes no no no 3 4)",
+        false => "(yes no yes no 3 4)",
+    };
+    for (backend, answer) in ["vm", "tree-walker"].iter().zip(on_both_backends(program)) {
+        assert_eq!(answer, expected, "{backend}");
     }
 }

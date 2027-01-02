@@ -10,13 +10,14 @@
 ;; No macro of standard Scheme can do that for a long text in a reasonable time.  So each system has its
 ;; own way, and one that is not named here takes two such names for one.
 ;;
-;; Three more things that each system does in its own way are below: `names-inside`, `own` (#1561), and `hold`
-;; (#1461).
+;; Four more things that each system does in its own way are below: `first` (#1640), `names-inside`, `own` (#1561),
+;; and `hold` (#1461).
 (define-library (patina typed marks)
-  (export marks-in names-inside own hold held)
+  (export marks-in first names-inside own hold held)
   (cond-expand
     (patina
-     (import (rename (only (patina internal syntax) %identifier-marks) (%identifier-marks marks-in))))
+     (import (rename (only (patina internal syntax) %identifier-marks %begin-first)
+                     (%identifier-marks marks-in) (%begin-first first))))
     ((or chibi gauche)
      (import (scheme base))
      (cond-expand
@@ -61,6 +62,11 @@
     (else
      (import (scheme base))
      (begin (define-syntax marks-in (syntax-rules () ((_ text) '(() . text)))))))
+  ;; (first form) is form.  At the top its names mean what they did before the definitions that come after it in the
+  ;; same macro.  Patina can read all of those before it expands this, and has to be told.
+  (cond-expand
+    (patina)
+    (else (begin (define-syntax first (syntax-rules () ((_ form) form))))))
   ;; (names-inside x ...): those that nothing has at the top of this program, so if they have a value, they
   ;; are variables of a body.  Only in Gauche does the checker need that, see `same-variable?` in known.scm.
   (cond-expand

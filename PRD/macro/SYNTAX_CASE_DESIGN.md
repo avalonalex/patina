@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25, read against `main` at `4ce66894`, which is what *today* means here. The status, [Evidence](#evidence), [what stage 1 still gains](#what-stage-1-still-gains) and the lists of issues are of 2027-01-01 |
-| Status | **The model and three pieces of stage 1 are built.** The model of the two sections that matter most is in `scripts/syntax_case/` since 2027-01-01, and the rules held. On that day the owner asked for the first piece, the syntax objects and the binder table, then for the second, the expander's walk ([#1640]), and for the third, which takes a library as one body ([#1628]). The new expander stands beside today's expander and runs only with `PATINA_EXPANDER=walk`. The switch from one to the other, and the rest of stage 1, wait for their word. GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
+| Status | **The model and three pieces of stage 1 are built.** The model of the two sections that matter most is in `scripts/syntax_case/` since 2027-01-01, and the rules held. On that day the owner asked for the first piece, the syntax objects and the binder table, then for the second, the expander's walk ([#1640]), and for the third, which takes a library as one body ([#1628]). The new expander stands beside today's expander and runs only with `PATINA_EXPANDER=walk`. What the switch from one to the other had to settle was settled on 2027-01-02. The switch itself, and the rest of stage 1, wait for the owner's word. GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
 | Specification | [The Macrological Fascicle](https://r7rs.org/large/fascicles/macro/1/), Public Draft #1 of 2 October 2024, called "the draft" here. Its [unstable version](https://florida.moe/r7rs/docbook/macrological-fascicle/unofficial-draft/) of 23 July 2026 was read beside it and settles one open point, the condition type of a violation. [The Procedural Fascicle](https://r7rs.org/large/fascicles/proc/1/), Public Draft #1 of 20 May 2026, is named where it says more about bodies |
 | Work items | [#1620] tracks the stages. [#580] asks for a review of every fascicle. This is the one for macros, so #580 stays open. [#667] is the time that macros take in deep code. The stages get issues of their own when they start |
 | Decisions | Twelve of fifteen were made on 2026-12-27. Three are open, 3, 5 and 10, and none of them holds up stage 1: [Decisions for the Owner](#decisions-for-the-owner) |
@@ -959,8 +959,9 @@ What the decision had to settle first, by its old numbers:
 3. **Cross-backend contract.** Resolved code becomes the interface.
    `hygiene_matrix.rs` and Track H's harnesses H1 and H3 hold the answers. H2,
    which checks the lookup rule itself, and the tests that expected an
-   "ambiguous reference" were written anew with [#1447]. Four of the matrix that
-   read the scope trace or the relinking records still have to be.
+   "ambiguous reference" were written anew with [#1447]. Those that read the
+   scope trace expect the lines of each expander, and those about the relinking
+   records go with today's.
 
 **Why not in today's code.** Stamping every identifier with all its scopes under
 today's backends would be wrong and slow. The backends bind an introduced
@@ -1101,14 +1102,15 @@ tests, Chez's `syntax.ss` is 10,558, and Racket's `expand/` and `syntax/` are
   resolved code beside today's.
 - **The comparison.** Every suite and the compat corpus runs with each expander.
   On the VM the bytecode of every form is compared, where a local is a register
-  and a global a binding. Two things have to go from the VM's compiler first, or
-  programs that both expanders get right give different code. It sorts the
-  variables that a closure captures by their generated names
-  (`pass1_analysis.rs`). And it never uses a primitive's instruction for a
-  relinked name (`primitive_calls.rs`), where the new expander has no relinked
-  names. The tree-walker resolves today's code only when it runs, so there the
-  answers are compared. `--dump` refuses a program with an import today, and has
-  to learn to load it first.
+  and a global a binding: `scripts/syntax_case/walk.py code`, in CI. Two things
+  had to go from the VM's compiler first, or programs that both expanders get
+  right gave different code. It sorted the variables that a closure captures by
+  their generated names, and now has them in the order of their first use. And it
+  never used a primitive's instruction for a relinked name, where the new
+  expander has no relinked names; now it does. The tree-walker resolves today's
+  code only when it runs, so there the answers are compared. `--dump` refuses a
+  program with an import, so the VM writes what it loads to a file instead
+  (`PATINA_CODE_LOG`), with the libraries.
 - **Each changed answer is a pull request of its own,** with its tests and its
   rows in `DIVERGENCES.tsv`: in today's expander where that is cheap, otherwise
   behind the switch. So turning the switch changes nothing that was not decided
@@ -1218,10 +1220,29 @@ import is still run where it was. A process has one of the two expanders, by
 | Instructions, against today's | A program of 3,000 procedures with macros in them: 25%. Loading `(patina typed)`: 28%, eight other libraries: 39% |
 | The programs of [#667] | 2,000 nested `let`: 0.05 s, where today's takes 11 s, and the time grows with the depth alone. `cond` with 3,000 clauses: 1.6 s and not 12 s. It still copies the clauses that are left |
 
-`scripts/syntax_case/walk_differences.txt` lists the tests and the checks that do
-otherwise, each with its reason. They are what the switch has to settle, with
-this: it writes no lines to `PATINA_SCOPE_TRACE` yet, and the comparison of the
-bytecode ([Stage 1 in detail](#stage-1-in-detail)) is not built.
+**What the switch had to settle** was done on 2027-01-02, and it is the owner's
+decision when to turn it. `scripts/syntax_case/walk_differences.txt` lists what
+still does otherwise, each with its reason:
+
+- Eight tests are about the spellings that relinking gives, and go with today's
+  expander. About a dozen others have the answer of each expander in them, with
+  the reason.
+- The VM gets the same code from both for 222,012 definitions and expressions, of
+  the 152 suite files and the 161 packages of the corpus, but for 33. In four of
+  them a template writes `apply` and the program has an `apply` of its own: the new
+  expander knows that the template's is the primitive. In six a procedure is called
+  in a `begin` of its own. And 23 are of a library that is refused, from which the
+  new expander has run more by then.
+- The comparison found one fault, which no test had: a typed form that a macro
+  writes was refused where it defines a name that the program has typed as well.
+  `typed` asks what its names mean before the form defines them, and the new
+  expander has all definitions of a step before it expands any of them. So there
+  is `%begin-first`, for what has to be expanded before that.
+- It writes `PATINA_SCOPE_TRACE` ([docs/MACRO_SYSTEM.md](../../docs/MACRO_SYSTEM.md)).
+
+One fault is left for after the switch, since only the new expander's code can
+tell the two apart: on the tree-walker a name that a macro defines means the
+program's variable of that name until its definition has run ([#1646]).
 
 **Closed since 2026-12-26, in today's expander:** [#1285], [#1295], [#887],
 [#1394], [#1508], [#1406], [#1380], [#1421], [#1426], the lookup rule [#1447] with
@@ -1964,6 +1985,7 @@ waiting on, #289–#291 were closed by #316 and triage family 41 by #318 and
 [#1624]: https://github.com/avalonalex/patina/issues/1624
 [#1631]: https://github.com/avalonalex/patina/issues/1631
 [#1640]: https://github.com/avalonalex/patina/issues/1640
+[#1646]: https://github.com/avalonalex/patina/issues/1646
 [#1625]: https://github.com/avalonalex/patina/issues/1625
 [#1626]: https://github.com/avalonalex/patina/issues/1626
 [#1627]: https://github.com/avalonalex/patina/issues/1627

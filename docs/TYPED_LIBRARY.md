@@ -5677,19 +5677,22 @@ there, as in `(define commands (list (cons "help" help)))`. Then it counts as me
 `typed` is written with `syntax-rules`, all but one small part of it, and so it runs on every Scheme. This is its heart:
 
 ```scheme lib/patina/typed/islands.scm
+(define-syntax seen                     ; the names of the text, as they are before it defines any
+  (syntax-rules ()
+    ((_ used names form ...) (cons (marks-in (used names form ...)) (meanings-in (form ...))))))
 (define-syntax checked                  ; what `remember!` needs, or an error
   (syntax-rules ()
-    ((_ own (x ...) #f form ...)
-     (look-first '(form ...) (marks-in ((x ...) () form ...)) (meanings-in (form ...))
-                 (list (value-named x x) ...) (names-inside x ...) own (values-named value-named form ...) #f))
+    ((_ seen own (x ...) #f form ...)
+     (look-first '(form ...) seen (list (value-named x x) ...) (names-inside x ...) own
+                 (values-named value-named form ...) #f))
 ```
 
 `look-first` is a procedure, and it calls the checker. It cannot see the program. So the macro hands it everything
 that it has to know, and for that it writes the same forms down four times:
 
 * `'(form ...)` is quoted. That is data, lists and symbols, and this is what the checker reads.
-* `(marks-in ((x ...) () form ...))` says which names in it are the same. More about that below. In
-  the place of `()` stand the names of `(export name ...)`, if there are any.
+* `(marks-in (used names form ...))` says which names in it are the same. More about that below. `used` are the
+  names of `(use x ...)`, and `names` those of `(export name ...)`, if there are any.
 * `(meanings-in (form ...))` goes through the text and asks for each name in it whether it means here what it means in
   standard Scheme, in the way of `standard-upcase?` in [chapter 16](#from-one-typed-to-another). The checker learns,
   for example, that `string-length` is the standard one, and that `size` is none of them. This is asked when the
@@ -5716,10 +5719,16 @@ what the checker has returned. The same form can be running twice at one time, i
 without it the values of one run went to the types of the other. As long as a form has not come to this step, no other
 one may rely on something that it is going to change.
 
-Two things make it longer than it looks here. `(lambda () if)` is an error, so there is a list of all words that are
+Three things make it longer than it looks here. `(lambda () if)` is an error, so there is a list of all words that are
 no variables. And a definition may not stand everywhere. If the forms define something, then in some systems the check
 in front of them has to be a definition as well. So it is `(define-values (typed:run) (checked ...))`, and since a
 macro has brought in the name `typed:run`, nobody else can see it.
+
+The third is `seen`, which is a definition of its own in front of the check. It asks what the names mean before the
+forms define any of them: a form can give `x` another type only if it can say that `x` is the one from before. But a
+system may read all definitions that a macro has made before it expands any of them, and then it is too late to ask. So
+this one is `(first (define-values (typed:seen) (seen ...)))`. Most systems take the definitions one after the other, and
+there `first` does nothing. For Patina it is a word of its own ([#1640](https://github.com/avalonalex/patina/issues/1640)).
 
 Why does it have to be said which names are the same? They are written alike! But perhaps a macro has written them:
 
@@ -5762,7 +5771,8 @@ too, and so it stands there as well.
 With `(export name ...)` the forms go into a body, and what comes out of it is guarded:
 
 ```scheme lib/patina/typed/islands.scm
-       (define-values (typed:run) (checked (own typed:run) used (name ...) form ...))
+       (first (define-values (typed:seen) (seen used (name ...) form ...)))
+       (define-values (typed:run) (checked typed:seen (own typed:run) used (name ...) form ...))
        (define-values (typed:values)
          (let ()
            (with-behind used form) ...

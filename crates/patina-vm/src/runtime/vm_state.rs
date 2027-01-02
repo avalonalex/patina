@@ -1268,6 +1268,9 @@ impl VmState {
         // across this call.
         links.link_in(&self.heap, namespace);
         links.charge_unit(&self.heap.borrow(), maps_bytes);
+        if patina_core::code_log::enabled() {
+            crate::disasm::log_unit(&self.heap.borrow(), desc);
+        }
         self.code_units.insert(
             top_id,
             CodeUnit {
@@ -4640,8 +4643,10 @@ fn mark_if_shadowing_primitive(
 /// binding of its own marks nothing either: a host namespace that defines
 /// `car` leaves the global `car`'s fast path alone. A read-through record is
 /// in no slot, so a definition over it marks nothing either (#835,
-/// condition 3). Nor is a definition a macro introduced, under the name the
-/// compiler gave it (5c.9, #1055): no fast path stands on one.
+/// condition 3). A definition a macro introduced, under the name the
+/// compiler gave it (5c.9, #1055), marks as any other: a program's use of a
+/// library's macro may call it on a fast path (#1640), and it can run again,
+/// through a continuation.
 pub(crate) fn define_global(
     state: &mut VmState,
     env: &Rc<Environment>,

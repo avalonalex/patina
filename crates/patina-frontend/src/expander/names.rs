@@ -23,6 +23,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use patina_core::scope_trace::{self, Op, Outcome};
 use patina_core::{
     BindingLocation, CoreForm, Cx, Environment, Filed, Home, Link, NamespaceView, RelinkTarget,
     ScopeId, ScopeSet, Syntax, Value,
@@ -31,7 +32,7 @@ use patina_macros::syntax_rules::Meanings;
 use rustc_hash::FxHashMap;
 
 use crate::desugarer::declarations::Declarations;
-use crate::desugarer::{DesugarError, Desugarer, FormCx, Result};
+use crate::desugarer::{DesugarError, Desugarer, FormCx, LibraryLink, Result};
 
 /// What an identifier means.
 #[derive(Clone, Copy)]
@@ -74,9 +75,20 @@ pub(super) struct Names<'a, 'gc> {
     variables: RefCell<HashSet<Value<'gc>>>,
     /// The namespaces of the other specifiers that were met.
     others: RefCell<Vec<(Value<'gc>, Rc<Environment>)>>,
-    /// The links that this form has for variables of other namespaces, by
-    /// their specifier and name, or by what [`Meant::Introduced`] has twice.
-    links: RefCell<FxHashMap<(Value<'gc>, Value<'gc>), Option<Link>>>,
+    /// The links that this form has for variables of other namespaces, and how
+    /// each was found, by their specifier and name, or by what
+    /// [`Meant::Introduced`] has twice.
+    links: RefCell<FxHashMap<(Value<'gc>, Value<'gc>), LibraryLink>>,
+}
+
+/// Tell the scope trace what `id` is bound at, as code has it: a variable of a
+/// procedure at its number, and a definition that a macro introduced at its
+/// marks. Of a keyword that only this expander knows it is its marks too.
+pub(super) fn trace_binder<'gc>(cx: &Cx<'gc>, id: &Syntax<'gc>, scopes: &ScopeSet) {
+    if scope_trace::enabled() {
+        let name = cx.identifier_in(id).expect("an identifier");
+        scope_trace::bind(name, scopes, false);
+    }
 }
 
 impl<'a, 'gc> Names<'a, 'gc> {
@@ -132,6 +144,24 @@ impl<'a, 'gc> Names<'a, 'gc> {
             cx.lookup(self.env, name)
         };
         value.and_then(keyword).unwrap_or(Meant::Variable)
+    }
+
+    /// What `id` means, which is a form or its head. The scope trace is told
+    /// of a keyword here, and of a variable by [`Names::reference`].
+    pub(super) fn head(&self, cx: &Cx<'gc>, id: &Syntax<'gc>) -> Meant<'gc> {
+        let meant = self.meaning(cx, id);
+        if scope_trace::enabled()
+            && let Meant::Core(_) | Meant::Macro(_) = meant
+        {
+            let name = cx.identifier_in(id).expect("an identifier");
+            let (candidates, outcome) = match cx.binder_of(id) {
+                Some(_) => (1, Outcome::Scoped),
+                None => (0, Outcome::ByName),
+            };
+            let marks = cx.marks_of(id);
+            scope_trace::resolve(name, &marks, candidates, None, Op::Get, outcome);
+        }
+        meant
     }
 
     /// What `definition`, which a macro introduced, is a pair of.
@@ -197,6 +227,7 @@ impl<'a, 'gc> Names<'a, 'gc> {
         }
         let Some(object) = object else {
             self.variables.borrow_mut().insert(definition);
+            trace_binder(cx, id, &cx.marks_of(id));
             return;
         };
         self.variables.borrow_mut().remove(&definition);
@@ -228,15 +259,22 @@ impl<'a, 'gc> Names<'a, 'gc> {
         location.map_or(Binding::None(name), Binding::At)
     }
 
-    /// How code names the variable `id`, which means `meant`. `written` is
-    /// what an error calls it.
+    /// How code names the variable `id`, which means `meant`, to read it or to
+    /// assign it.
     pub(super) fn reference(
         &self,
         cx: &FormCx<'_, 'gc>,
         id: &Syntax<'gc>,
         meant: Meant<'gc>,
+        op: Op,
     ) -> Result<Reference> {
         let name = cx.identifier_in(id).expect("an identifier");
+        let trace = |picked: Option<&ScopeSet>, outcome| {
+            if scope_trace::enabled() {
+                let candidates = usize::from(picked.is_some());
+                scope_trace::resolve(name, &cx.marks_of(id), candidates, picked, op, outcome);
+            }
+        };
         let by_name = || Reference {
             name: name.into(),
             scopes: ScopeSet::new(),
@@ -247,18 +285,22 @@ impl<'a, 'gc> Names<'a, 'gc> {
                 "invalid use of syntax as a value: `{name}` is {what}"
             )))
         };
+        let unbound = || (cx.literals.add_link(cx.unbound_link()), Outcome::Nowhere);
         let link = match meant {
             Meant::Core(_) => return keyword("a syntactic keyword"),
             Meant::Macro(_) => return keyword("a macro"),
             Meant::Local(number) => {
+                let scopes = ScopeSet::singleton(number);
+                trace(Some(&scopes), Outcome::Scoped);
                 return Ok(Reference {
-                    scopes: ScopeSet::singleton(number),
+                    scopes,
                     ..by_name()
                 });
             }
             Meant::Introduced(definition) => {
                 let (home, name, marks) = self.introduced(cx, definition);
                 if home == self.home {
+                    trace(Some(&marks), Outcome::Scoped);
                     return Ok(Reference {
                         scopes: marks,
                         ..by_name()
@@ -270,12 +312,17 @@ impl<'a, 'gc> Names<'a, 'gc> {
                     let link = (cx.introduced_definition(there, name, &marks)).and_then(|found| {
                         cx.relink_link(there, name, RelinkTarget::Introduced(&found))
                     });
-                    let link = link.unwrap_or_else(|| cx.unbound_link());
-                    Some(cx.literals.add_link(link))
+                    Some(match link {
+                        Some(link) => (cx.literals.add_link(link), Outcome::EarlyLink),
+                        None => unbound(),
+                    })
                 })
             }
             Meant::Variable => match id.home() {
-                Home::Namespace(home) if home == self.home => return Ok(by_name()),
+                Home::Namespace(home) if home == self.home => {
+                    trace(None, Outcome::ByName);
+                    return Ok(by_name());
+                }
                 Home::Namespace(home) => self.link(home, id.datum(), || {
                     let env = self.namespace(cx, home);
                     // What a library does not bind stays unbound. But one that
@@ -286,24 +333,26 @@ impl<'a, 'gc> Names<'a, 'gc> {
                     {
                         return None;
                     }
-                    Desugarer::library_link(name, &env, cx).map(|(link, _)| link)
+                    Desugarer::library_link(name, &env, cx)
                 }),
-                _ => Some(cx.literals.add_link(cx.unbound_link())),
+                _ => Some(unbound()),
             },
         };
         // Nor does a link name a frame's own variable. Only a host's
         // environment can be a frame here, and there the name serves.
-        if link.is_none() {
+        let Some((link, outcome)) = link else {
+            trace(None, Outcome::ByName);
             return Ok(by_name());
-        }
+        };
         // A name of another home came out of a macro, so it has a mark.
         let mut scopes = cx.marks_of(id);
         if scopes.is_empty() {
             scopes.add_scope(ScopeId::fresh());
         }
+        trace(None, outcome);
         Ok(Reference {
             scopes,
-            link,
+            link: Some(link),
             ..by_name()
         })
     }
@@ -312,8 +361,8 @@ impl<'a, 'gc> Names<'a, 'gc> {
         &self,
         home: Value<'gc>,
         name: Value<'gc>,
-        make: impl FnOnce() -> Option<Link>,
-    ) -> Option<Link> {
+        make: impl FnOnce() -> LibraryLink,
+    ) -> LibraryLink {
         let known = self.links.borrow().get(&(home, name)).copied();
         known.unwrap_or_else(|| {
             let link = make();

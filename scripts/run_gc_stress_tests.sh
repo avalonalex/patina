@@ -107,8 +107,8 @@ if [ "$nofile" != unlimited ] && [ "$nofile" -lt 512 ]; then
 fi
 
 # target, interval, collections at that interval, collections without
-# stress, tests. All measured 2026-12-30 (#877, #1584), but for interpreter_api
-# and macro_definition_env, 2027-01-01 (#1640); what moved each count
+# stress, tests. All measured 2026-12-30 (#877, #1584), but for interpreter_api,
+# macro_definition_env and vm_callprimitive, 2027-01-02 (#1640); what moved each count
 # before that is in this file's history. No run checks the count without stress,
 # which decides the minimum of gc_tree_walker, gc_vm and raise_site_matrix.
 TARGETS=(
@@ -124,11 +124,11 @@ TARGETS=(
     "hygiene_matrix 3 51795 3442 36"
     "interpreter_api 3 6756 8 30"
     "library_loading 3 285 0 9"
-    "macro_definition_env 3 42816 65 72"
+    "macro_definition_env 3 42966 65 73"
     "owned_handles 101 118852 14 9"
     "raise_site_matrix 3 168060 117312 7"
     "rooted_loading 3 2031 22 9"
-    "vm_callprimitive 13 31838 3 31"
+    "vm_callprimitive 13 31935 3 32"
     "scheme_suite:rest 32749 45488 3684 13"
     "scheme_suite:typed 32749 78977 10361 13"
 )

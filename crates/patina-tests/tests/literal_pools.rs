@@ -7,6 +7,9 @@
 //! is compiled by, the heap's root set is as it was: no pool outlives the
 //! evaluation that compiled it, and nothing it held stays live through it.
 
+//!
+//! And at the end, which literals are one object where a macro writes them.
+
 mod common;
 use common::{eval_program_tree_walker, eval_program_vm, tree_walker_interpreter, vm_interpreter};
 use patina_interpreter::{Backend, Interpreter};
@@ -105,4 +108,24 @@ fn an_evald_datum_is_let_go_of_by_the_next_safe_point_collection() {
         "((#t #t) (#t #t))",
         "tree-walker"
     );
+}
+
+/// Two uses of a macro whose template quotes a vector each have one of their
+/// own, as in chibi and Gauche. With the new expander (#1640) they share it, as
+/// in Chez. R7RS leaves it open: a literal "may be shared" (4.1.2). One use
+/// that is evaluated twice has one vector, which is a row of
+/// `expansion/syntax-rules.scm`.
+#[test]
+fn two_uses_of_a_macro_and_the_vector_it_quotes() {
+    let program = "(define-syntax quoted-vector (syntax-rules () ((_) '#(1 2 3))))
+(define one (quoted-vector))
+(define other (quoted-vector))
+(list (equal? one other) (eq? one other))";
+    let expected = if common::new_expander() {
+        "(#t #t)"
+    } else {
+        "(#t #f)"
+    };
+    assert_eq!(eval_program_vm(program), expected, "VM");
+    assert_eq!(eval_program_tree_walker(program), expected, "tree-walker");
 }
