@@ -12,13 +12,14 @@ reason. One of those that passes is a failure too: take it off the list.
 `compare.py walk,walk-tree-walker` asks the model of the expander, which is what
 says what is right."""
 import argparse
+import difflib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -107,12 +108,16 @@ def rust(jobs):
 
 # ---- The suite files.
 
+def suite_files():
+    return sorted(os.path.relpath(os.path.join(folder, file), SUITE)[:-len('.scm')]
+                  for folder, _, found in os.walk(SUITE) for file in found if file.endswith('.scm'))
+
+
 def files(backend, jobs):
     wanted = {name: int(rest[0]) for (kind, name), rest in expected(open(LIST).read()).items() if kind == 'file'}
     patina = os.environ.get('PATINA', os.path.join(ROOT, 'target/release/patina'))
     command = [patina, *backend, '-k', '-A', os.path.join(ROOT, 'test-lib')]
-    names = sorted(os.path.relpath(os.path.join(folder, file), SUITE)[:-len('.scm')]
-                   for folder, _, found in os.walk(SUITE) for file in found if file.endswith('.scm'))
+    names = suite_files()
 
     def run(name):
         answers = []
@@ -138,13 +143,187 @@ def files(backend, jobs):
     return verdict(wanted, got)
 
 
+
+# ---- The code that the VM loads.
+#
+# What the two expanders make of a program is compared as the VM's code, where a local variable is a register and a
+# global one is its binding, so that the names an expander makes up do not count (#1640).
+
+GLOBAL = re.compile(r'([^\s\[(]*(?: #\d+)?)<(\??[0-9a-f]+|byname)>')
+
+
+def definitions(log):
+    """What a log of PATINA_CODE_LOG has, one definition or expression after the other, each of them as
+    (its text, the bindings it names). One expander gives the VM the definitions of a library one by one, and the other
+    what each form of the library made, so a unit is taken apart after each definition."""
+    units, unit, unbound = [], None, {}
+    for line in log:
+        line = line.rstrip('\n')
+        if line == 'UNIT':
+            unit = []
+            units.append(unit)
+        elif line.startswith('CODE '):
+            unit.append((line, []))
+        elif line.startswith('BINDS '):
+            # The name was not bound yet where it was loaded, and has got this cell now.
+            _, record, cell = line.split()
+            for code, at in unbound.pop(record, ()):
+                code[at] = code[at].replace('<?%s>' % record, '<%s>' % cell)
+        elif not line.startswith('RUN '):
+            code = unit[-1][1]
+            code.append(line.strip())
+            for record in re.findall(r'<\?([0-9a-f]+)>', line):
+                unbound.setdefault(record, []).append((code, len(code) - 1))
+    return [found for unit in units for found in taken_apart(unit)]
+
+
+NOTHING = re.compile(r'LoadImm +(r\d+) ← TaggedValue::UNSPECIFIED$')
+WRITES = re.compile(r'\S+ +(r\d+) ← ')
+REGISTER = re.compile(r'\br\d+\b')
+JUMP = re.compile(r'(?<=→ )\d+$')
+CONSTANT = re.compile(r'const\[\d+\]')
+CLOSURE = re.compile(r'closure\(k\d+(, \[.*\]\)) CODE (\d+)$')
+
+
+def taken_apart(unit):
+    shown = set()
+
+    def body(at):
+        """The lines of the procedure number `at`, with those of the procedures it makes, and with jumps by their length."""
+        for pc, line in enumerate(unit[at][1]):
+            if '→' in line:
+                line = JUMP.sub(lambda to: '%+d' % (int(to[0]) - pc), line)
+            if 'const[' in line:
+                line = CONSTANT.sub('const', line)
+            made = 'closure(k' in line and CLOSURE.search(line)
+            if not made:
+                yield line
+                continue
+            number = int(made[2])
+            yield line[:made.start()] + 'closure(' + made[1]
+            if number in shown:
+                yield '  the same again'
+            else:
+                shown.add(number)
+                yield '  ' + unit[number][0].split(' ', 2)[2]
+                for inner in list(body(number)):
+                    yield '  ' + inner
+
+    lines = without_nothing(list(body(0)))
+    found = []
+    while lines:
+        end = next((i + 1 for i, line in enumerate(lines) if line.startswith('Define ')), len(lines))
+        part, lines = lines[:end], lines[end:]
+        registers, bindings = {}, []
+
+        def written_here(line):
+            """The line, with a register of the top level named by the line that wrote it: two units share them out in two
+            ways where one has more definitions."""
+            if line.startswith('  '):
+                return line
+            made = WRITES.match(line)
+            start = made.end() if made else 0
+            line = line[:start] + REGISTER.sub(lambda use: registers.get(use[0], use[0]), line[start:])
+            if made:
+                registers[made[1]] = 'v%d' % len(registers.setdefault('all', []))
+                registers['all'].append(made[1])
+                line = line[:made.start(1)] + registers[made[1]] + line[made.end(1):]
+            return line
+
+        def binding(use):
+            # An expander makes up what follows the written name, for a definition that a macro introduces.
+            bindings.append((re.sub(r'(\.\d+)? #\d+$', ' #', use[1]), use[2]))
+            return '<>'
+
+        found.append((GLOBAL.sub(binding, '\n'.join(map(written_here, part))), bindings))
+    return found
+
+
+def without_nothing(lines):
+    """A unit's lines without the value of a definition, which is nothing, where no other line reads it."""
+    written = {}
+    for i, line in enumerate(lines):
+        made = WRITES.match(line)
+        if made:
+            written[made[1]] = i
+    while lines and lines[-1].startswith('Return ') and NOTHING.match(lines[written.get(lines[-1].split()[1], -1)]):
+        lines.pop()
+
+    def read(register, after):
+        for line in lines[after:]:
+            if line.startswith('  '):
+                continue
+            made = WRITES.match(line)
+            if re.search(r'\b%s\b' % register, line[made.end():] if made else line):
+                return True
+            if made and made[1] == register:
+                return False
+        return False
+
+    return [line for i, line in enumerate(lines) if not ((made := NOTHING.match(line)) and not read(made[1], i + 1))]
+
+
+def code_differences(today, walk):
+    """What is different in two lists of `definitions`."""
+    lines = []
+    texts = [[text for text, _ in side] for side in (today, walk)]
+    there, back = {}, {}
+    # The matcher is slow on long lists, and nearly all are equal.
+    matched = [('equal', 0, len(today), 0, len(walk))]
+    if texts[0] != texts[1]:
+        matched = difflib.SequenceMatcher(None, *texts, autojunk=False).get_opcodes()
+    for kind, i, j, k, l in matched:
+        if kind != 'equal':
+            lines += ['another code:', *list(difflib.unified_diff('\n'.join(texts[0][i:j]).split('\n'), '\n'.join(texts[1][k:l]).split('\n'), lineterm=''))[3:40]]
+            continue
+        for (text, ours), (_, theirs) in zip(today[i:j], walk[k:l]):
+            for (name, one), (other, two) in zip(ours, theirs):
+                found = one == two == 'byname' or there.setdefault(one, two) == two and back.setdefault(two, one) == one
+                if name != other or not found:
+                    lines.append('another binding: %s %s, and not %s %s, in\n%s' % (other, two, name, one, text[:300]))
+    return lines
+
+
+def code_of(name):
+    """The suite file's name, how many definitions and expressions the VM loads for it, and what differs in them."""
+    patina = os.environ.get('PATINA', os.path.join(ROOT, 'target/release/patina'))
+    found = []
+    with tempfile.TemporaryDirectory() as folder:
+        for expander in 'desugarer', 'walk':
+            log = os.path.join(folder, expander)
+            # With no collection an address is one binding's for the whole run. The largest file needs 1.3 GB then.
+            subprocess.run([patina, '-k', '-A', os.path.join(ROOT, 'test-lib'), os.path.join(SUITE, name + '.scm')], cwd=folder,
+                           env=environment(expander, PATINA_CODE_LOG=log, PATINA_GC='0'), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with open(log, encoding='utf-8', errors='replace') as lines:
+                found.append(definitions(lines))
+    return name, len(found[0]), code_differences(*found)
+
+
+def code(jobs, pattern):
+    names = [name for name in suite_files() if re.search(pattern, name)]
+    wrong, count = [], 0
+    with ProcessPoolExecutor(jobs) as pool:
+        for name, number, differences in pool.map(code_of, names):
+            count += number
+            if differences:
+                wrong.append('%s:\n%s' % (name, '\n'.join(differences)))
+    print('%d suite files, %d definitions and expressions' % (len(names), count))
+    return wrong
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('part', choices=['rust', 'files'])
+    p.add_argument('part', choices=['rust', 'files', 'code'])
+    p.add_argument('pattern', nargs='?', default='', help='code: the suite files with this in their names')
     p.add_argument('--tree-walker', action='store_true')
     p.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4) // 3))
     args = p.parse_args()
-    wrong = rust(args.jobs) if args.part == 'rust' else files(['--tree-walker'] * args.tree_walker, args.jobs)
+    if args.part == 'rust':
+        wrong = rust(args.jobs)
+    elif args.part == 'files':
+        wrong = files(['--tree-walker'] * args.tree_walker, args.jobs)
+    else:
+        wrong = code(args.jobs, args.pattern)
     print(*wrong, sep='\n', end='\n' if wrong else '')
     sys.exit(bool(wrong))
 

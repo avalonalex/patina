@@ -62,8 +62,8 @@
     (else
      (import (scheme base))
      (begin (define-syntax marks-in (syntax-rules () ((_ text) '(() . text)))))))
-  ;; (first form) is form.  At the top its macros find what each name meant before the definitions that come after it
-  ;; in the same macro.  Patina can read all of them before it expands this, and has to be told.
+  ;; (first form) is form.  At the top its names mean what they did before the definitions that come after it in the
+  ;; same macro.  Patina can read all of those before it expands this, and has to be told.
   (cond-expand
     (patina)
     (else (begin (define-syntax first (syntax-rules () ((_ form) form))))))

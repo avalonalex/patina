@@ -1268,6 +1268,9 @@ impl VmState {
         // across this call.
         links.link_in(&self.heap, namespace);
         links.charge_unit(&self.heap.borrow(), maps_bytes);
+        if patina_core::code_log::enabled() {
+            crate::disasm::log_unit(&self.heap.borrow(), desc);
+        }
         self.code_units.insert(
             top_id,
             CodeUnit {

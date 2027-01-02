@@ -445,6 +445,19 @@ impl LinkTable {
     pub fn entry(&self, k: LinkIdx) -> TaggedValue {
         self.entries[k as usize].get()
     }
+
+    /// What tells the binding of operand `k` from any other, as the log of the
+    /// code has it ([`crate::code_log`]).
+    pub(crate) fn binding(&self, heap: &Heap, k: LinkIdx) -> String {
+        let record = Record::from_word(self.entries[k as usize].get());
+        if record.is_by_name(heap) {
+            "byname".to_string()
+        } else if record.refused_as_a_link(heap).is_some() {
+            format!("?{:x}", record.key())
+        } else {
+            format!("{:x}", record.held_cell(heap).key())
+        }
+    }
 }
 
 /// The cell a linked store writes (#836): made only by

@@ -153,6 +153,11 @@ impl BindingCell {
         BindingCell(heap.alloc_global_cell(value, TaggedValue::fixnum(0)))
     }
 
+    /// The cell's identity ([`Record::key`]), which every record over it has.
+    pub(crate) fn key(self) -> u64 {
+        stamp_free(self.0)
+    }
+
     /// What the cell is bound to now: a variable's value, or a macro or the
     /// marker of a form where the name is a keyword.
     #[inline(always)]
@@ -385,6 +390,9 @@ impl Record {
             "only a read-through record or a placeholder is adopted"
         );
         heap.adopt_record(self.0, cell.0);
+        if crate::code_log::enabled() {
+            crate::code_log::write(&format!("BINDS {:x} {:x}\n", self.key(), cell.key()));
+        }
     }
 
     /// Why this record is none a link may name, or `None` for one it may

@@ -403,7 +403,8 @@ impl<'gc> Expander<'_, '_, 'gc> {
     }
 
     /// `root` as data, with a number for each identifier that has a mark, from
-    /// the left. Shared and circular parts stay so.
+    /// the right, as the other expander numbers them. Shared and circular
+    /// parts stay so.
     fn marked(&self, root: &Syntax<'gc>, numbered: &mut Vec<Syntax<'gc>>) -> Value<'gc> {
         let cx = &*self.cx;
         let mut numbers: HashMap<(Value<'gc>, ScopeSet), i64> = HashMap::new();
@@ -427,16 +428,15 @@ impl<'gc> Expander<'_, '_, 'gc> {
             } else if let Some((car, cdr)) = cx.try_pair(datum) {
                 let copy = cx.alloc_pair(Value::UNSPECIFIED, Value::NULL);
                 copies.insert(syntax, copy);
-                left.push((cx.syntax_part(&syntax, cdr), copy, 1));
                 left.push((cx.syntax_part(&syntax, car), copy, 0));
+                left.push((cx.syntax_part(&syntax, cdr), copy, 1));
                 copy
             } else if datum.is_vector() {
                 let elements = cx.vector_elements(datum);
                 let copy = cx.alloc_vector_fill(elements.len(), Value::UNSPECIFIED);
                 copies.insert(syntax, copy);
                 let parts = elements.iter().enumerate();
-                let parts = parts.map(|(i, y)| (cx.syntax_part(&syntax, y), copy, i));
-                left.extend(parts.rev());
+                left.extend(parts.map(|(i, y)| (cx.syntax_part(&syntax, y), copy, i)));
                 copy
             } else {
                 datum

@@ -2,12 +2,18 @@
 //!
 //! Usage in the VM REPL:
 //!   `,dis (expression)`  — compile and print bytecode without executing
+//!
+//! Every unit that the VM loads, a library's as a program's, goes to the log
+//! that `PATINA_CODE_LOG` names, if it names one (`log_unit`).
 
 use crate::types::code_object::{Arity, CodeObject, CodeObjectId};
 use crate::types::instruction::{Instruction, Right, TestOp, literal_operand};
-use patina_core::{LinkIdx, LinkTable};
+use crate::types::code_object::CodeRef;
+use patina_core::tagged_value::TaggedValue;
+use patina_core::{Heap, LinkIdx, LinkTable};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 /// Pretty-print a `CodeObject` and all nested lambdas reachable from it.
 ///
@@ -17,6 +23,56 @@ pub fn disassemble(top: &CodeObject, nested: &[CodeObject]) {
     let by_id: HashMap<CodeObjectId, &CodeObject> = nested.iter().map(|c| (c.id, c)).collect();
     let mut visited = std::collections::HashSet::new();
     disassemble_one(top, 0, &by_id, &mut visited);
+}
+
+/// Write the unit whose top code is `desc`, which has just been loaded, to
+/// the log ([`patina_core::code_log`]): each of its procedures once, in the
+/// order in which closures of them are made, with its constants.
+#[cold]
+pub(crate) fn log_unit(heap: &Heap, desc: TaggedValue) {
+    let mut text = String::from("UNIT\n");
+    let mut members = vec![desc];
+    let mut next = 0;
+    while let Some(&desc) = members.get(next) {
+        let code = CodeRef::of(heap, desc).expect("the code of a loaded unit");
+        let links = heap.vm_code_links(desc).expect("and its table");
+        let parts = heap.vm_code_parts(desc).expect("and its constants");
+        // SAFETY: a descriptor's constants are `len` words that are written
+        // once, as it is made, and hold while it lives: `desc` is the top
+        // code of a unit that `load_unit` still has, or a constant of it.
+        let constants = unsafe { std::slice::from_raw_parts(parts.constants, parts.len) };
+        let named = |link| Cow::Owned(patina_core::code_log::operand(&links, heap, link));
+        let _ = writeln!(
+            text,
+            "CODE {next} {:?} {:?} regs={}",
+            code.name.as_deref().unwrap_or(""),
+            code.arity,
+            code.num_regs
+        );
+        for instr in &code.instructions {
+            let mut line = format_naming(instr, &named, &mut Vec::new());
+            match instr {
+                Instruction::LoadConst { idx, .. } => {
+                    let value = constants[*idx as usize];
+                    let written = patina_core::debug_format::format_tagged(value, heap);
+                    let _ = write!(line, " {written:?}");
+                }
+                Instruction::MakeClosure { code, .. } => {
+                    let made = constants[code.constant_index()];
+                    let at = members.iter().position(|&member| member == made);
+                    let at = at.unwrap_or_else(|| {
+                        members.push(made);
+                        members.len() - 1
+                    });
+                    let _ = write!(line, " CODE {at}");
+                }
+                _ => {}
+            }
+            let _ = writeln!(text, "  {line}");
+        }
+        next += 1;
+    }
+    patina_core::code_log::write(&text);
 }
 
 fn disassemble_one(
@@ -115,14 +171,24 @@ pub fn format_instruction(
     links: &LinkTable,
     nested: &mut Vec<CodeObjectId>,
 ) -> String {
-    let name = |link: &LinkIdx| -> Cow<'_, str> {
-        let spelling = &**links.name(*link);
-        if links.is_pinned(*link) {
+    let name = |link: LinkIdx| -> Cow<'_, str> {
+        let spelling = &**links.name(link);
+        if links.is_pinned(link) {
             Cow::Owned(format!("{spelling}@linked"))
         } else {
             Cow::Borrowed(spelling)
         }
     };
+    format_naming(instr, &name, nested)
+}
+
+/// [`format_instruction`], with `named` for how a global operand is printed.
+fn format_naming<'n>(
+    instr: &Instruction,
+    named: &dyn Fn(LinkIdx) -> Cow<'n, str>,
+    nested: &mut Vec<CodeObjectId>,
+) -> String {
+    let name = |link: &LinkIdx| named(*link);
     match instr {
         Instruction::LoadImmediate { dst, val } => {
             format!("LoadImm      r{} ← {:?}", dst, val)

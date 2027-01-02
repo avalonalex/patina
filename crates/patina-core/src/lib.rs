@@ -63,6 +63,7 @@ pub mod census;
 pub mod compiled_macro;
 pub mod cont_value;
 pub mod continuation;
+pub mod code_log;
 pub mod core_expr;
 pub mod core_syntax;
 pub mod cps_expr;
