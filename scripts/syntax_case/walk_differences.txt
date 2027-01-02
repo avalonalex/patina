@@ -1,0 +1,68 @@
+# The tests of Patina that do otherwise with the new expander (#1640), for
+# walk.py, which holds each run to this list. A line with no indent is the reason
+# for those below it. `rust` names a test by its program, or by its crate for a
+# unit test, and `file` a suite file, with how many of its checks fail.
+#
+# What is here has to be settled when the new expander takes the place of the
+# one in use: a test goes, or says what is right now.
+
+The new expander gives no identifier another spelling (relinking, #837): a name has its home. These look for such spellings.
+  rust macro_definition_env/a_body_leaves_no_relinked_name_behind
+  rust macro_definition_env/a_definer_run_twice_in_an_expression_keeps_two_bindings
+  rust macro_definition_env/a_definition_of_a_carried_spelling_captures_no_later_expansion
+  rust macro_definition_env/a_definition_of_a_relinked_spelling_captures_nothing
+  rust macro_definition_env/a_definition_of_a_relinked_spelling_does_not_capture_the_templates_name
+  rust macro_definition_env/a_generated_macro_carries_a_relink_of_each_kind
+  rust macro_definition_env/a_generators_written_name_spelled_as_a_relinked_one_reads_nothing
+  rust macro_definition_env/a_macro_generated_across_two_libraries_reaches_the_first
+  rust macro_definition_env/a_relinked_imported_keyword_leaves_nothing_of_the_replaced_library
+  rust macro_definition_env/a_relinked_keyword_keeps_no_definition_namespace
+  rust macro_definition_env/a_relinked_keyword_leaves_no_alias
+  rust macro_definition_env/a_relinked_reference_mints_no_spelling
+  rust macro_definition_env/a_relinked_spelling_is_no_name_in_the_programs_text
+  rust macro_definition_env/a_template_that_writes_the_relinked_spelling_reads_its_own
+  rust macro_definition_env/a_template_that_writes_the_relinked_spelling_unbound_reads_nothing
+  rust macro_definition_env/a_word_from_the_use_does_not_capture_a_library_templates_name
+  rust macro_definition_env/only_an_identifier_of_the_expansion_is_the_relinked_one
+  rust host_environments/a_relinked_expansion_in_a_host_namespace_leaves_the_global_names_alone
+  rust hygiene_matrix/a_generated_macro_carries_the_spelling_every_expansion_gives
+  rust hygiene_matrix/a_program_identifier_spelled_as_a_relinked_literal_does_not_match
+  rust script_running/a_library_cannot_export_a_relinked_spelling
+
+It writes no lines to PATINA_SCOPE_TRACE. What these programs answer is right.
+  rust hygiene_matrix/an_introduced_definitions_record_carries_its_identity_and_scope
+  rust hygiene_matrix/every_relinking_writes_a_record_of_its_target
+  rust hygiene_matrix/the_trace_says_how_a_relinked_reference_ended
+  rust hygiene_matrix/the_trace_says_how_an_early_bound_reference_ended
+
+A name of another library has one kind of link, so the VM may take its fast path for a library's private name too, behind the guard that it has for the others.
+  rust vm_callprimitive/a_re_pointed_private_binding_is_never_a_fast_path
+  rust vm_callprimitive/a_relinked_operand_is_printed_as_its_template_wrote_it
+  rust vm_callprimitive/a_relinked_reference_takes_no_call_path_of_its_own
+
+All that one step of a macro defines is filed before any of it is expanded, as in Chez. A use in the same step of a name that it defines twice, as a keyword and as a variable, means the later one. The typed library asks in the step that defines a name what the name meant before.
+  rust hygiene_matrix/a_definition_run_again_after_a_collection_is_the_binding_its_code_reads
+  file typed/again 5
+
+A name of another namespace is looked up there at each expansion, and the host has defined it since.
+  rust host_environments/a_generated_macro_keeps_the_keyword_it_carried_past_a_hosts_nearer_definition
+
+What holds no identifier is not copied out of a template, so two uses share it. R7RS leaves this open, and Chez does the same.
+  file expansion/syntax-rules 1
+
+Readings of memory. A namespace has a specifier, which goes one collection after it. The table of the scopes of syntax objects keeps its room while one of the newest lives. And the binder of a definition that code keeps holds its scope.
+  rust gc_vm/a_collection_at_a_call_leaves_the_namespaces_its_code_release_drops_out_of_l
+  rust gc_namespace_bytes/macro_introduced_definitions_are_charged
+  rust hygiene_matrix/tree_walker_code_keeps_the_definition_it_reaches
+
+It numbers the identifiers in the order of the text.
+  rust macro_definition_env/identifier_marks_tell_two_variables_of_one_name_apart
+
+It knows where a form is that had no place.
+  rust diagnostics/forms_left_without_a_location_report_no_other_form
+
+`(begin x)` is x.
+  rust patina-frontend/desugarer::tests::test_desugar_begin_single_expr
+
+This makes identifiers of the old kind by hand.
+  rust patina-frontend/desugarer::tests::an_identifiers_position_is_its_own_before_its_names

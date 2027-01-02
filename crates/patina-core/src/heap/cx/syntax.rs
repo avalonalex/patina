@@ -1,7 +1,7 @@
 //! What the expander of `syntax-case` does with syntax objects and binders
 //! (#1640, `PRD/macro/SYNTAX_CASE_DESIGN.md`): the rules of "Syntax Objects"
-//! and of "The rule", as operations on a context. Nothing outside the tests
-//! calls them yet.
+//! and of "The rule", as operations on a context. The expander is
+//! `patina-frontend`'s `expander`, which stands beside the one in use.
 //!
 //! A [`Syntax`] is a datum with what wraps it, held in Rust. The expander goes
 //! down a form with these and makes no object for a part that it only looks

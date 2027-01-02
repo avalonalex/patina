@@ -388,7 +388,7 @@ impl<'gc> Compiler<'_, 'gc> {
                 true => None,
                 false => Some(self.template(&tail, level)?),
             };
-            if let (Some(_), None | Some(Part::Constant(_))) = (constant(&parts), &tail) {
+            if all_constant(&parts) && matches!(tail, None | Some(Part::Constant(_))) {
                 return Ok(Part::Constant(*x));
             }
             let templates = parts.into_iter().map(|part| self.made(part)).collect();
@@ -419,7 +419,7 @@ impl<'gc> Compiler<'_, 'gc> {
                 return Ok(Part::Filled(Template::Vector(templates)));
             }
             let parts = self.templates(&elements, level)?;
-            if constant(&parts).is_some() {
+            if all_constant(&parts) {
                 return Ok(Part::Constant(*x));
             }
             let templates = parts.into_iter().map(|part| self.made(part)).collect();
@@ -474,11 +474,9 @@ impl<'gc> Compiler<'_, 'gc> {
 }
 
 /// Whether every one of `parts` stays as it was written.
-fn constant(parts: &[Part<'_>]) -> Option<()> {
+fn all_constant(parts: &[Part<'_>]) -> bool {
     let mut parts = parts.iter();
-    parts
-        .all(|part| matches!(part, Part::Constant(_)))
-        .then_some(())
+    parts.all(|part| matches!(part, Part::Constant(_)))
 }
 
 fn vector_escape() -> MacroError {
