@@ -881,6 +881,40 @@ fn an_include_looks_beside_the_nearest_file_with_a_directory() {
     }
 }
 
+/// So it is in a library, in the body of a procedure too, which is looked at
+/// after the forms of the file have been read.
+#[test]
+fn an_include_in_a_library_looks_beside_the_file_it_is_in() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("lib/parts")).unwrap();
+    for (file, text) in [
+        (
+            "main.scm",
+            "(import (scheme base) (scheme write) (whole)) (display (list (f) (g)))",
+        ),
+        (
+            "lib/whole.sld",
+            "(define-library (whole) (export f g) (import (scheme base))
+               (begin (include \"parts/first.scm\")))",
+        ),
+        (
+            "lib/parts/first.scm",
+            "(define-syntax def
+               (syntax-rules () ((_ name) (define (name) (include \"second.scm\")))))
+             (define (f) (include \"second.scm\"))
+             (def g)",
+        ),
+        ("lib/parts/second.scm", "(+ 3 4)"),
+    ] {
+        std::fs::write(dir.path().join(file), text).unwrap();
+    }
+    for backend in BOTH_BACKENDS {
+        let (_, stdout, stderr, ok) = run(dir.path(), backend, &["-I", "lib", "main.scm"], None);
+        assert!(ok, "{backend:?}: {stderr}");
+        assert_eq!(stdout.trim(), "(7 7)", "{backend:?}");
+    }
+}
+
 /// The 100th `eval` of one quoted datum reports an error inside a `case`
 /// clause as the first did (#612): an expansion's chain once grew on the
 /// datum's pairs with every `eval`. Since a list is located by its head

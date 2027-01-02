@@ -81,6 +81,16 @@ impl Declarations {
         self.names.remove(name);
     }
 
+    /// The names that [`Declarations::declare_name`] was given, for a form
+    /// that is expanded later to have them too ([`Declarations::put_names`]).
+    pub(crate) fn take_names(&mut self) -> std::collections::HashSet<Rc<str>> {
+        std::mem::take(&mut self.names)
+    }
+
+    pub(crate) fn put_names(&mut self, names: std::collections::HashSet<Rc<str>>) {
+        self.names = names;
+    }
+
     pub(crate) fn declares(&self, name: &str) -> bool {
         !self.names.is_empty() && self.names.contains(name)
     }

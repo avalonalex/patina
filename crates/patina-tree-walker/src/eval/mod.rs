@@ -21,6 +21,7 @@ pub(crate) fn format_display_tagged(tv: TaggedValue, heap: &patina_core::SharedH
 
 use debug::DebugConfig;
 use patina_core::{CpsContinuation, Stretch, TaggedValue, Trace};
+use patina_frontend::{LibraryBody, LibraryStep};
 use patina_runtime::HasDiagnostic;
 use patina_runtime::environment::Environment;
 use patina_runtime::library_loader::LibraryLoaderRegistry;
@@ -865,40 +866,39 @@ impl Evaluator {
         let desugarer = patina_frontend::Desugarer::with_env(lib_env.clone())
             .with_fs(self.fs.clone())
             .for_library(source);
-        let shared_heap = self.heap.clone();
+        let mut body = LibraryBody::new(&desugarer, loading);
         loop {
             // The form's expansion is a stretch with no safe point in it
             // (5g.6, #1059). The registry entry still roots the form.
             self.heap.borrow().make_room_ahead(Stretch::Form);
             self.collect_if_pending();
-            let Some(form) = loading.next_form() else {
-                break;
-            };
-            // Desugar TaggedValue to CoreExpr, its literals in a pool of its
-            // own until its run returns (#705, #869).
-            let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
+            // Its literals are in a pool of its own until its run returns
+            // (#705, #869).
+            let literals = patina_core::LiteralPool::new(&self.heap.borrow());
             #[expect(
                 clippy::disallowed_methods,
                 reason = "[cx] the import callback loads libraries during the expansion, which \
                           holds the form and the partial expansion: values of the context the \
                           expansion runs in (`NoGcScope::cross`), beneath which nothing collects"
             )]
-            let core_expr = patina_core::NoGcScope::cross(&shared_heap, [form], |cx, [form]| {
-                desugarer.desugar_with_imports(
-                    form,
-                    cx,
-                    &literals,
-                    |set, env| self.process_import_set(set, env, context),
-                    |e| {
-                        patina_runtime::LibraryError::processing(
-                            source,
-                            format!("Failed to desugar expression: {e}"),
-                            e.diagnostic(),
-                        )
-                        .at_opt(e.source_location().cloned())
-                    },
-                )
-            })?;
+            let step = body.next(
+                &self.heap,
+                &literals,
+                |set, env| self.process_import_set(set, env, context),
+                |e| {
+                    patina_runtime::LibraryError::processing(
+                        source,
+                        format!("Failed to desugar expression: {e}"),
+                        e.diagnostic(),
+                    )
+                    .at_opt(e.source_location().cloned())
+                },
+            )?;
+            let core_expr = match step {
+                LibraryStep::Code(core_expr) => core_expr,
+                LibraryStep::Read(_) => continue,
+                LibraryStep::End => break,
+            };
 
             // Initialization runs under the importing program's dynamic
             // context. A guard can leave the load here: preserve that escape

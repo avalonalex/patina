@@ -2129,6 +2129,24 @@ impl<'a> Desugarer<'a> {
         cx: &mut Cx<'gc>,
         literals: &LiteralPool,
     ) -> Result<CoreExpr> {
+        self.in_one_form(cx, literals, |cx| {
+            if crate::expander::chosen() {
+                return crate::expander::expand(self, tagged, cx);
+            }
+            let result = self.desugar_form(tagged, cx);
+            let finished = self.early.finish_form();
+            result.map(|expr| Self::settle_early_bindings(expr, finished))
+        })
+    }
+
+    /// Do `work`, which expands a top-level form, in the context of that form.
+    #[inline(always)]
+    pub(crate) fn in_one_form<'gc, T>(
+        &self,
+        cx: &mut Cx<'gc>,
+        literals: &LiteralPool,
+        work: impl FnOnce(&mut FormCx<'_, 'gc>) -> T,
+    ) -> T {
         // The entry point, and only that: everything inside a form recurses
         // through `desugar_form`. So returning from here is the end of a
         // top-level form — where early bindings are settled
@@ -2155,12 +2173,7 @@ impl<'a> Desugarer<'a> {
             quoted: HashMap::new(),
             included: HashMap::new(),
         };
-        if crate::expander::chosen() {
-            return crate::expander::expand(self, tagged, &mut cx);
-        }
-        let result = self.desugar_form(tagged, &mut cx);
-        let finished = self.early.finish_form();
-        result.map(|expr| Self::settle_early_bindings(expr, finished))
+        work(&mut cx)
     }
 
     /// Expand a form while installing its imports in source order. Both
@@ -2175,6 +2188,20 @@ impl<'a> Desugarer<'a> {
         import: impl FnMut(&crate::ImportSet, &Rc<Environment>) -> std::result::Result<(), E>,
         syntax_error: impl FnOnce(DesugarError) -> E,
     ) -> std::result::Result<CoreExpr, E> {
+        self.with_imports(import, syntax_error, |desugarer| {
+            desugarer.desugar_tagged(tagged, cx, literals)
+        })
+    }
+
+    /// Do `work`, which expands something, with a desugarer that has `import`
+    /// install the imports it meets.
+    #[inline(always)]
+    pub(crate) fn with_imports<E, T>(
+        &self,
+        import: impl FnMut(&crate::ImportSet, &Rc<Environment>) -> std::result::Result<(), E>,
+        syntax_error: impl FnOnce(DesugarError) -> E,
+        work: impl FnOnce(&Desugarer<'_>) -> Result<T>,
+    ) -> std::result::Result<T, E> {
         // Loading an import can execute Scheme. The unfinished input, include
         // datums, and partially built IR live in this Rust stack until we
         // return; none is yet a machine root. They are values of `cx`, and
@@ -2226,7 +2253,7 @@ impl<'a> Desugarer<'a> {
             top_level: Cell::new(self.top_level.get()),
             import_handler: Some(&handler),
         };
-        let result = desugarer.desugar_tagged(tagged, cx, literals);
+        let result = work(&desugarer);
         if let Some(error) = failure.into_inner() {
             Err(error)
         } else {

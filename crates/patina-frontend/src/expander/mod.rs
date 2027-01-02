@@ -21,11 +21,13 @@
 //! | `names.rs` | What a name means, and how code names a variable |
 //! | `place.rs` | Where a form stands |
 //! | `body.rs` | The forms of a program, a library or a body: what they define, from left to right, before the rest is looked at |
+//! | `library.rs` | The forms of a library while its code runs |
 //! | `forms.rs` | Expressions, and the core forms |
 //! | `quasi.rs` | `quasiquote` |
 
 mod body;
 mod forms;
+pub(crate) mod library;
 mod names;
 mod place;
 mod quasi;
@@ -90,6 +92,8 @@ enum Task<'gc> {
     Scan(Box<Scan<'gc>>),
     /// Expand what such a form left.
     Finish(Waiting<'gc>, Stand),
+    /// Hand out what the forms of a library left.
+    Keep(Vec<Waiting<'gc>>),
     /// Load the libraries of an `import`, the last of these first.
     Import(Vec<ImportSet>, Option<SourceLocation>),
     /// Make an expression of those that were made last. It is at the place of
@@ -117,8 +121,10 @@ enum Build {
 }
 
 /// Why the expander stopped.
-enum Stop {
+enum Stop<'gc> {
     Done(CoreExpr),
+    /// The forms of a library have been read, and these wait.
+    Read(Vec<Waiting<'gc>>),
     /// It goes on once this has been imported into its namespace.
     Import(ImportSet),
 }
@@ -129,6 +135,8 @@ struct Expander<'a, 'cx, 'gc> {
     outer: &'a Desugarer<'a>,
     cx: &'a mut FormCx<'cx, 'gc>,
     names: Names<'a, 'gc>,
+    /// Where the forms stand that are around all others.
+    outermost: Rc<At<'gc>>,
     tasks: Vec<Task<'gc>>,
     made: Vec<CoreExpr>,
 }
@@ -139,33 +147,27 @@ pub(crate) fn expand<'gc>(
     form: Value<'gc>,
     cx: &mut FormCx<'_, 'gc>,
 ) -> Result<CoreExpr> {
-    let home = cx.mutable_specifier(outer.env());
-    let text = cx.wrap_syntax(Value::NULL, Home::Namespace(home));
-    let form = Form {
-        syntax: cx.wrap_syntax_as(form, &text),
-        at: Rc::new(At {
-            text,
-            step: None,
-            file: None,
-        }),
-        depth: 0,
+    let mut expander = Expander::new(outer, cx);
+    let form = expander.written_form(form);
+    expander.tasks.push(Task::Top(form));
+    let Stop::Done(code) = drive(&mut expander)? else {
+        unreachable!("only a library is handed out as it is read");
     };
-    let mut expander = Expander {
-        outer,
-        names: Names::new(outer, home),
-        cx,
-        tasks: vec![Task::Top(form)],
-        made: Vec::new(),
-    };
+    Ok(code)
+}
+
+/// Run `expander` to its end, and import what it stops for.
+fn drive<'gc>(expander: &mut Expander<'_, '_, 'gc>) -> Result<Stop<'gc>> {
     loop {
         match expander.run()? {
-            Stop::Done(code) => return Ok(code),
             Stop::Import(set) => {
+                let outer = expander.outer;
                 let import = outer
                     .import_handler
                     .expect("it stops only where there is one");
                 import(&set, outer.env(), expander.cx)?;
             }
+            end => return Ok(end),
         }
     }
 }
@@ -184,8 +186,27 @@ fn invalid<T>(message: impl Into<String>) -> Result<T> {
     Err(DesugarError::InvalidSyntax(message.into()))
 }
 
+impl<'a, 'cx, 'gc> Expander<'a, 'cx, 'gc> {
+    fn new(outer: &'a Desugarer<'a>, cx: &'a mut FormCx<'cx, 'gc>) -> Self {
+        let home = cx.mutable_specifier(outer.env());
+        let text = cx.wrap_syntax(Value::NULL, Home::Namespace(home));
+        Expander {
+            outer,
+            names: Names::new(outer, home),
+            cx,
+            outermost: Rc::new(At {
+                text,
+                step: None,
+                file: None,
+            }),
+            tasks: Vec::new(),
+            made: Vec::new(),
+        }
+    }
+}
+
 impl<'gc> Expander<'_, '_, 'gc> {
-    fn run(&mut self) -> Result<Stop> {
+    fn run(&mut self) -> Result<Stop<'gc>> {
         while let Some(task) = self.tasks.pop() {
             let done = match task {
                 Task::Top(mut form) => {
@@ -198,6 +219,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
                 }
                 Task::Scan(scan) => self.scan(scan),
                 Task::Finish(waiting, stand) => self.finish(waiting, stand),
+                Task::Keep(waiting) => return Ok(Stop::Read(waiting)),
                 Task::Import(mut sets, source) => match sets.pop() {
                     Some(set) => {
                         self.tasks.push(Task::Import(sets, source));
@@ -216,6 +238,15 @@ impl<'gc> Expander<'_, '_, 'gc> {
         }
         debug_assert_eq!(self.made.len(), 1, "a form makes one expression");
         Ok(Stop::Done(self.made.pop().expect("what the form made")))
+    }
+
+    /// A form of the program's own text, which is in no other.
+    fn written_form(&self, form: Value<'gc>) -> Form<'gc> {
+        Form {
+            syntax: self.cx.wrap_syntax_as(form, &self.outermost.text),
+            at: Rc::clone(&self.outermost),
+            depth: 0,
+        }
     }
 
     /// `error`, which `form` gave, with its place.
@@ -325,7 +356,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
     fn step(&self, form: &Form<'gc>, object: Value<'gc>) -> Result<Form<'gc>> {
         let body = self.cx.get_macro(object).expect("a macro has a body");
         match syntax_rules::expand(self.cx, &self.names, object, &body, &form.syntax) {
-            Ok((made, end)) => Ok(form.made_into(made, &body, end)),
+            Ok((made, end)) => Ok(self.made_into(form, made, &body, end)),
             Err(MacroError::NoMatchingPattern(name)) => invalid(format!(
                 "no `syntax-rules` pattern of `{name}` matches this use"
             )),
@@ -364,7 +395,8 @@ impl<'gc> Expander<'_, '_, 'gc> {
         self.list(&operands)
     }
 
-    /// `syntax` as quoted data. Two quotes of one datum in a form give one.
+    /// `syntax` as quoted data. Two quotes of one datum in a form give one, but
+    /// not in two definitions of a library, which are finished one by one.
     fn quoted(&mut self, syntax: &Syntax<'gc>) -> Value<'gc> {
         let FormCx { cx, quoted, .. } = self.cx;
         cx.strip_syntax(syntax.datum(), quoted)

@@ -187,6 +187,20 @@ fn compile_pipeline(
     Ok(code)
 }
 
+/// Record `introduced`, variables that macros introduced in a form of a library
+/// which was read and has not been compiled: a form that is run before it can
+/// name them. [`compile_pipeline`] records them as well, when it comes to their
+/// definitions.
+pub(crate) fn expect_introduced(
+    env: &Rc<Environment>,
+    introduced: Vec<(patina_core::core_expr::Symbol, patina_core::ScopeSet)>,
+) {
+    for (name, scopes) in introduced {
+        let renamed = alpha_rename::scoped_global_name(&name, &scopes);
+        NamespaceView::of(env).define_introduced_global(name, scopes, renamed);
+    }
+}
+
 /// Compile a `CoreExpr` into a `CodeObject` (plus any nested `CodeObject`s).
 ///
 /// Returns `(top_level_code, nested_codes)`. The caller should load them

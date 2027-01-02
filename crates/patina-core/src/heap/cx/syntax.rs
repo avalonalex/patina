@@ -22,6 +22,7 @@ use crate::heap::SyntaxTables;
 use crate::heap::binders::Address;
 use crate::heap::block_syntax::SyntaxData;
 use crate::heap::documents::SourceId;
+use crate::heap::handles::Owned;
 use crate::heap::syntax_sets::SetId;
 use crate::scope::{Scope, ScopeId, ScopeSet};
 use crate::tagged_value::TaggedValue;
@@ -172,6 +173,23 @@ impl<'gc> Cx<'gc> {
         }
         let object = self.heap().alloc_syntax_data(syntax.data);
         self.brand(object)
+    }
+
+    /// A handle on an object of `syntax`, for an expander that waits while the
+    /// program's code runs. Whatever its datum is, the object has its scopes
+    /// and its home.
+    pub fn hold_syntax(&self, syntax: &Syntax<'gc>) -> Owned {
+        self.heap().hold(self.heap().alloc_syntax_data(syntax.data))
+    }
+
+    /// What [`Cx::hold_syntax`] made `handle` of.
+    ///
+    /// # Panics
+    ///
+    /// On a handle on anything else, and as [`Cx::held`] does.
+    pub fn held_syntax(&self, handle: &Owned) -> Syntax<'gc> {
+        self.syntax(self.held(handle))
+            .expect("a handle on a syntax object")
     }
 
     /// Whether `datum` has a part that is a name, or may be one.

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Date | 2026-12-25, read against `main` at `4ce66894`, which is what *today* means here. The status, [Evidence](#evidence), [what stage 1 still gains](#what-stage-1-still-gains) and the lists of issues are of 2027-01-01 |
-| Status | **The model and two pieces of stage 1 are built.** The model of the two sections that matter most is in `scripts/syntax_case/` since 2027-01-01, and the rules held. On that day the owner asked for the first piece, the syntax objects and the binder table, and then for the second, the expander's walk ([#1640]). It stands beside today's expander and runs only with `PATINA_EXPANDER=walk`. The switch from one to the other, and the rest of stage 1, wait for their word. GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
+| Status | **The model and three pieces of stage 1 are built.** The model of the two sections that matter most is in `scripts/syntax_case/` since 2027-01-01, and the rules held. On that day the owner asked for the first piece, the syntax objects and the binder table, then for the second, the expander's walk ([#1640]), and for the third, which takes a library as one body ([#1628]). The new expander stands beside today's expander and runs only with `PATINA_EXPANDER=walk`. The switch from one to the other, and the rest of stage 1, wait for their word. GC stage 5, which it waited for, closed on 2026-12-26 ([#1052]). The direction was decided on 2026-12-27. It replaces the plan of December 2025, which covered `syntax-case` alone |
 | Specification | [The Macrological Fascicle](https://r7rs.org/large/fascicles/macro/1/), Public Draft #1 of 2 October 2024, called "the draft" here. Its [unstable version](https://florida.moe/r7rs/docbook/macrological-fascicle/unofficial-draft/) of 23 July 2026 was read beside it and settles one open point, the condition type of a violation. [The Procedural Fascicle](https://r7rs.org/large/fascicles/proc/1/), Public Draft #1 of 20 May 2026, is named where it says more about bodies |
 | Work items | [#1620] tracks the stages. [#580] asks for a review of every fascicle. This is the one for macros, so #580 stays open. [#667] is the time that macros take in deep code. The stages get issues of their own when they start |
 | Decisions | Twelve of fifteen were made on 2026-12-27. Three are open, 3, 5 and 10, and none of them holds up stage 1: [Decisions for the Owner](#decisions-for-the-owner) |
@@ -608,7 +608,12 @@ definition in an expression is refused, as in a body ([decision
 
 Between two forms the library's own code runs, and the load may collect, as
 today. The forms that wait are in the library's
-[context object](#expansioncontext), each with its own context. A load should
+[context object](#expansioncontext), each with its own context. As long as no
+transformer is a procedure there is no such object, and each form waits behind a
+handle, which roots it (`docs/GC_DESIGN.md` §9.11). The load may also collect
+between two forms that step 2 reads, or the garbage of all macro steps would add
+up. One thing is lost: a datum that two definitions of one macro use quote is
+copied for each of them, so `eq?` tells the copies apart, as in Gauche. A load should
 need little more memory than today: the parsed forms are held whole today too,
 and what is new is that definitions which macros produce wait in expanded form.
 
@@ -763,7 +768,7 @@ raises an interrupt. The public `Step` keeps its four cases, as ruled (Q2 on
 A program without procedural transformers stops only for an import in the middle
 of a form and for a pause. Until its first stop the context of a form is a plain
 Rust value, and no object is made. A library always has the object, because its
-forms wait while its own code runs.
+forms wait while its own code runs. (Until stage 3 handles do for them.)
 
 ### What it holds
 
@@ -1158,7 +1163,7 @@ this plan had listed without one:
 
 | What | Issue | How it shows | In today's expander? |
 |---|---|---|---|
-| A library is one body, and so are what one macro makes at top level and a `begin` in an expression there | [#1628] | 42% of the random libraries, 20% of the programs whose macros define things at top level | no: it expands a form and runs it before it looks at the next one |
+| A library is one body, and so are what one macro makes at top level and a `begin` in an expression there | [#1628] | 42% of the random libraries, 20% of the programs whose macros define things at top level. The new expander has both | no: it expands a form and runs it before it looks at the next one |
 | A step of a macro costs the same at every depth | [#667] | `cond` with 3,000 clauses takes 3 to 13 s, by what its tests are, 1,000 nested `let` 2 s, 2,000 of them 7 s. chibi takes at most 0.4 s. In October it was 42 s for the `cond`. A step of a long `cond` still copies the list of the clauses that are left, so both points of the issue are measured | partly, and in the new one again |
 | An import in the middle of a form stops the expander, and the load can collect | [#826] | 290 MiB for one library then. The VM's side needs the stop. The tree-walker's window stays, as the issue allows | no |
 | A name is resolved once, and a local variable has an identity in place of a name | [#1622], [#1625] | a program reads `t__#0`. The backends differ on a name that is read before its definition | [#1625] perhaps. R7RS allows both answers. A third one, [#1624], is repaired since 2027-01-01: a procedure got a macro object as a value, where a name had become a keyword |
@@ -1205,10 +1210,10 @@ import is still run where it was. A process has one of the two expanders, by
 
 | What was run | The new expander |
 |---|---|
-| The model's 240 small programs, and 11,000 random ones, 1,000 of each of the eleven kinds without procedures (seeds from 60,001) | as the model in all but 282 random ones, where a library is taken form by form still ([#1628]). What one macro makes at top level, and a `begin` in an expression, are each one body now |
+| The model's 248 small programs, and 11,000 random ones, 1,000 of each of the eleven kinds without procedures (seeds from 60,001) | as the model in all. Before a library was one body, 282 random ones and three small ones differed |
 | chibi's suite, Larceny's R7RS and R6RS suites, the smoke tests of the corpus | the same tallies as today's |
 | The 152 suite files | the same but for six checks in two of them |
-| All Rust tests | the same but for 37, and 3,686 pass. 21 of the 37 look for relinked spellings, which it does not have |
+| All Rust tests | the same but for 38, and 3,688 pass. 21 of the 38 look for relinked spellings, which it does not have |
 | The random and small programs and the GC differential lane, with a collection at every safe point and the heap's checks | the same |
 | Instructions, against today's | A program of 3,000 procedures with macros in them: 25%. Loading `(patina typed)`: 28%, eight other libraries: 39% |
 | The programs of [#667] | 2,000 nested `let`: 0.05 s, where today's takes 11 s, and the time grows with the depth alone. `cond` with 3,000 clauses: 1.6 s and not 12 s. It still copies the clauses that are left |

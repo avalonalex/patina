@@ -44,6 +44,9 @@ All that one step of a macro defines is filed before any of it is expanded, as i
   rust hygiene_matrix/a_definition_run_again_after_a_collection_is_the_binding_its_code_reads
   file typed/again 5
 
+A library is one body (#1628). A keyword that it defines holds for the forms above it too, and a name that it also defines as a variable is that once the definition has run, as at top level.
+  rust syntax_as_a_value/a_librarys_name_that_becomes_a_keyword_has_no_value
+
 A name of another namespace is looked up there at each expansion, and the host has defined it since.
   rust host_environments/a_generated_macro_keeps_the_keyword_it_carried_past_a_hosts_nearer_definition
 

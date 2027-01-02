@@ -38,6 +38,8 @@ pub(super) struct Scan<'gc> {
 enum Of {
     /// At top level, where an `import` may stand if it is in no expression.
     Top { imports: bool },
+    /// Those of a library.
+    Library,
     /// The body of a procedure that has these parameters.
     Procedure(Formals),
     /// A body that is no procedure's.
@@ -46,27 +48,35 @@ enum Of {
 
 impl Of {
     fn is_body(&self) -> bool {
-        !matches!(self, Of::Top { .. })
+        matches!(self, Of::Procedure(_) | Of::Local)
+    }
+
+    /// Whether an `import` may stand among them.
+    fn imports(&self) -> bool {
+        matches!(self, Of::Top { imports: true } | Of::Library)
     }
 }
 
 /// What is left of a form that has been read.
 pub(super) enum Waiting<'gc> {
     Expression(Form<'gc>),
-    Definition {
-        form: Form<'gc>,
-        name: Rc<str>,
-        scopes: ScopeSet,
-        value: Defined<'gc>,
-    },
+    Definition(Definition<'gc>),
     /// The definition of a keyword, or a `begin` without parts.
     Nothing(Option<SourceLocation>),
     /// What an `import` leaves.
     Made(CoreExpr),
 }
 
+/// The definition of a variable, and how the code names that.
+pub(super) struct Definition<'gc> {
+    pub(super) form: Form<'gc>,
+    pub(super) name: Rc<str>,
+    pub(super) scopes: ScopeSet,
+    value: Defined<'gc>,
+}
+
 /// The value of a definition.
-pub(super) enum Defined<'gc> {
+enum Defined<'gc> {
     Expression(Syntax<'gc>),
     Procedure {
         formals: Syntax<'gc>,
@@ -135,6 +145,16 @@ impl<'gc> Expander<'_, '_, 'gc> {
         }))
     }
 
+    /// To read `form` of a library.
+    pub(super) fn library_scan(&self, form: Form<'gc>) -> Task<'gc> {
+        Task::Scan(Box::new(Scan {
+            left: vec![form],
+            waiting: Vec::new(),
+            of: Of::Library,
+            source: None,
+        }))
+    }
+
     // ---- Reading.
 
     /// Read what is left of `scan`, and then have it finished.
@@ -170,8 +190,8 @@ impl<'gc> Expander<'_, '_, 'gc> {
         match core {
             CoreForm::Define => {
                 self.may_define(form, &scan.of)?;
-                let waiting = self.definition(form, scan.of.is_body())?;
-                scan.waiting.push(waiting);
+                let definition = self.definition(form, scan.of.is_body())?;
+                scan.waiting.push(Waiting::Definition(definition));
             }
             CoreForm::DefineSyntax => {
                 self.may_define(form, &scan.of)?;
@@ -185,7 +205,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             {
                 scan.waiting.push(Waiting::Expression(form.clone()));
             }
-            CoreForm::Import if matches!(scan.of, Of::Top { imports: true }) => {
+            CoreForm::Import if scan.of.imports() => {
                 if self.outer.definitions == Definitions::Nowhere {
                     return Err(DesugarError::ImmutableEnvironment("cannot import".into()));
                 }
@@ -218,6 +238,10 @@ impl<'gc> Expander<'_, '_, 'gc> {
             (Of::Top { .. }, _) => Stand::Loose,
             _ => Stand::Late,
         };
+        if let Of::Library = of {
+            self.tasks.push(Task::Keep(waiting));
+            return;
+        }
         if of.is_body() {
             // What is nothing to run counts only at the end, where it is the
             // value of the body.
@@ -227,7 +251,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
         }
         let count = waiting.len();
         let build = match of {
-            Of::Top { .. } => Build::Begin(count),
+            Of::Top { .. } | Of::Library => Build::Begin(count),
             Of::Procedure(formals) => Build::Lambda(formals, count),
             Of::Local => Build::Local(count),
         };
@@ -251,12 +275,12 @@ impl<'gc> Expander<'_, '_, 'gc> {
                 self.tasks.push(Task::Expression(form, stand));
                 Ok(())
             }
-            Waiting::Definition {
+            Waiting::Definition(Definition {
                 form,
                 name,
                 scopes,
                 value,
-            } => {
+            }) => {
                 let source = self.location(&form);
                 (self.tasks).push(Task::Build(Build::Define(name, scopes), source));
                 match value {
@@ -302,20 +326,51 @@ impl<'gc> Expander<'_, '_, 'gc> {
     }
 
     /// Bind the name of the `define` that `form` is.
-    fn definition(&mut self, form: &Form<'gc>, in_body: bool) -> Result<Waiting<'gc>> {
+    fn definition(&mut self, form: &Form<'gc>, in_body: bool) -> Result<Definition<'gc>> {
+        let (id, value) = self.parts_of_define(form)?;
+        let (name, scopes) = self.define_variable(&id, in_body)?;
+        Ok(Definition {
+            form: form.clone(),
+            name,
+            scopes,
+            value,
+        })
+    }
+
+    /// The definition that `form` is, whose name was bound at top level when it
+    /// was read.
+    pub(super) fn defined(&self, form: Form<'gc>) -> Result<Definition<'gc>> {
+        let (id, value) = self.parts_of_define(&form)?;
+        Ok(Definition {
+            name: self.cx.identifier_in(&id).expect("an identifier").into(),
+            scopes: self.cx.marks_of(&id),
+            form,
+            value,
+        })
+    }
+
+    /// Whether the name of `definition`, which a macro introduced, is still a
+    /// variable after all that was read.
+    pub(super) fn still_introduces(&self, definition: &Definition<'gc>) -> bool {
+        let parts = self.parts_of_define(&definition.form);
+        parts.is_ok_and(|(id, _)| self.names.is_introduced_variable(self.cx, &id))
+    }
+
+    /// The name that the `define` that `form` is defines, and its value.
+    fn parts_of_define(&self, form: &Form<'gc>) -> Result<(Syntax<'gc>, Defined<'gc>)> {
         let (_, operands) = self.uncons(&form.syntax).expect("a form with a head");
         let parts = self.list(&operands)?;
         let Some((target, body)) = self.uncons(&operands) else {
             return invalid("define requires at least a name");
         };
-        let (id, value) = if let Some((id, formals)) = self.uncons(&target) {
+        if let Some((id, formals)) = self.uncons(&target) {
             if self.cx.identifier_in(&id).is_none() {
                 return invalid("define function name must be a symbol");
             }
             if parts.len() == 1 {
                 return Err(DesugarError::EmptyBody("define".to_string()));
             }
-            (id, Defined::Procedure { formals, body })
+            Ok((id, Defined::Procedure { formals, body }))
         } else {
             if self.cx.identifier_in(&target).is_none() {
                 return invalid("define requires a symbol as first argument");
@@ -323,15 +378,8 @@ impl<'gc> Expander<'_, '_, 'gc> {
             let [_, value] = parts[..] else {
                 return Err(wrong_count("define", "2", parts.len()));
             };
-            (target, Defined::Expression(value))
-        };
-        let (name, scopes) = self.define_variable(&id, in_body)?;
-        Ok(Waiting::Definition {
-            form: form.clone(),
-            name,
-            scopes,
-            value,
-        })
+            Ok((target, Defined::Expression(value)))
+        }
     }
 
     /// Bind `id` to a variable: how the code names the definition.
