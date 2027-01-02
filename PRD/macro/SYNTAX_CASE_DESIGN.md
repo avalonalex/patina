@@ -1240,9 +1240,9 @@ still does otherwise, each with its reason:
   is `%begin-first`, for what has to be expanded before that.
 - It writes `PATINA_SCOPE_TRACE` ([docs/MACRO_SYSTEM.md](../../docs/MACRO_SYSTEM.md)).
 
-What is left is found by the switch alone: on the tree-walker a name that a macro
-defines means the program's variable of that name until its definition has run
-([#1646]). Today's code cannot tell the two apart there, and the new expander's can.
+One fault is left for after the switch, since only the new expander's code can
+tell the two apart: on the tree-walker a name that a macro defines means the
+program's variable of that name until its definition has run ([#1646]).
 
 **Closed since 2026-12-26, in today's expander:** [#1285], [#1295], [#887],
 [#1394], [#1508], [#1406], [#1380], [#1421], [#1426], the lookup rule [#1447] with
