@@ -151,6 +151,34 @@ fn garbage_does_not_reach_the_limit() {
     }
 }
 
+/// Nor does what the macros of a library leave behind, which the load can
+/// collect between two forms, with either expander.
+#[test]
+fn a_librarys_macro_steps_do_not_reach_the_limit() {
+    let operands: String = (0..120).map(|n| format!(" {n}")).collect();
+    let uses: String = (0..150)
+        .map(|n| format!("(sum x{n}{operands})\n"))
+        .collect();
+    let program = format!(
+        "(define-library (sums) (export x0 x149) (import (scheme base))
+           (begin
+             (define-syntax sum (syntax-rules () ((_ n x ...) (reversed n (x ...) ()))))
+             (define-syntax reversed
+               (syntax-rules ()
+                 ((_ n () (y ...)) (define n (+ y ...)))
+                 ((_ n (x z ...) (y ...)) (reversed n (z ...) (x y ...)))))
+             {uses}))
+         (import (sums))
+         (write (list x0 x149))"
+    );
+    for backend in BACKENDS {
+        for expander in ["", "walk"] {
+            let envs = [("PATINA_HEAP_MAX", "16M"), ("PATINA_EXPANDER", expander)];
+            assert_eq!(printed(backend, &envs, &program), "(7140 7140)");
+        }
+    }
+}
+
 /// A call that makes a long list has no safe point in it: what it allocates
 /// past the collection's post, 5 MB here, is within the reserve.
 #[test]

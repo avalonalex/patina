@@ -1780,7 +1780,7 @@ impl VmState {
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::compiler::compile_with_qq_resolving;
-use patina_frontend::Desugarer;
+use patina_frontend::{Desugarer, LibraryBody, LibraryStep};
 use patina_runtime::Library;
 use patina_runtime::library_loader::{ImportSet, build_library};
 use patina_runtime::library_registry::LibraryError;
@@ -1977,7 +1977,7 @@ fn vm_evaluate_parsed_library(
         .for_library(source);
     let shared_heap = state.heap.clone();
 
-    let mut body = patina_frontend::LibraryBody::new(&desugarer, loading);
+    let mut body = LibraryBody::new(&desugarer, loading);
     let mut run = |state: &mut VmState| -> Result<(), LibraryError> {
         loop {
             collect_ahead_of_form(state, lent.as_deref_mut());
@@ -1991,7 +1991,7 @@ fn vm_evaluate_parsed_library(
                           expansion runs in (`NoGcScope::cross`), beneath which nothing collects; \
                           the callback lends no driver (point C, deferred for good)"
             )]
-            let core_expr = body.next(
+            let step = body.next(
                 &shared_heap,
                 &literals,
                 |set, env| vm_process_import_set(state, set, env, None),
@@ -2005,10 +2005,14 @@ fn vm_evaluate_parsed_library(
                 },
             );
             state.mark_hidden_primitives();
-            let Some(core_expr) = core_expr? else {
-                break;
+            let core_expr = match step? {
+                LibraryStep::Code(core_expr) => core_expr,
+                LibraryStep::Read(introduced) => {
+                    crate::compiler::expect_introduced(&lib_env, introduced);
+                    continue;
+                }
+                LibraryStep::End => break,
             };
-            crate::compiler::expect_introduced(&lib_env, body.take_introduced());
 
             let (top, nested) = compile_with_qq_resolving(
                 &core_expr,

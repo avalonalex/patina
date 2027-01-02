@@ -38,7 +38,7 @@ pub(super) struct Scan<'gc> {
 enum Of {
     /// At top level, where an `import` may stand if it is in no expression.
     Top { imports: bool },
-    /// Those of a library, whose imports are declarations.
+    /// Those of a library.
     Library,
     /// The body of a procedure that has these parameters.
     Procedure(Formals),
@@ -49,6 +49,11 @@ enum Of {
 impl Of {
     fn is_body(&self) -> bool {
         matches!(self, Of::Procedure(_) | Of::Local)
+    }
+
+    /// Whether an `import` may stand among them.
+    fn imports(&self) -> bool {
+        matches!(self, Of::Top { imports: true } | Of::Library)
     }
 }
 
@@ -140,10 +145,10 @@ impl<'gc> Expander<'_, '_, 'gc> {
         }))
     }
 
-    /// To read the `forms` of a library, the next one last.
-    pub(super) fn library_scan(&self, forms: Vec<Form<'gc>>) -> Task<'gc> {
+    /// To read `form` of a library.
+    pub(super) fn library_scan(&self, form: Form<'gc>) -> Task<'gc> {
         Task::Scan(Box::new(Scan {
-            left: forms,
+            left: vec![form],
             waiting: Vec::new(),
             of: Of::Library,
             source: None,
@@ -200,7 +205,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             {
                 scan.waiting.push(Waiting::Expression(form.clone()));
             }
-            CoreForm::Import if matches!(scan.of, Of::Top { imports: true }) => {
+            CoreForm::Import if scan.of.imports() => {
                 if self.outer.definitions == Definitions::Nowhere {
                     return Err(DesugarError::ImmutableEnvironment("cannot import".into()));
                 }
@@ -342,6 +347,13 @@ impl<'gc> Expander<'_, '_, 'gc> {
             form,
             value,
         })
+    }
+
+    /// Whether the name of `definition`, which a macro introduced, is still a
+    /// variable after all that was read.
+    pub(super) fn still_introduces(&self, definition: &Definition<'gc>) -> bool {
+        let parts = self.parts_of_define(&definition.form);
+        parts.is_ok_and(|(id, _)| self.names.is_introduced_variable(self.cx, &id))
     }
 
     /// The name that the `define` that `form` is defines, and its value.

@@ -1113,6 +1113,23 @@
 (import (a))
 (write (f))
 
+;;; a name that a macro introduces in a library is a variable and then a keyword
+;; want: (keyword keyword)
+;; chez: ERR
+;; chibi: (variable variable)
+;; gauche: (variable variable)
+;; patina: (variable variable)
+; The keyword holds until the variable's definition runs, and both procedures stand above that.
+(define-library (a) (export f g) (import (scheme base))
+  (begin
+    (define-syntax def
+      (syntax-rules ()
+        ((_ f g)
+         (begin (define (f) (t)) (define (g) (t)) (define (t) 'variable) (define-syntax t (syntax-rules () ((_) 'keyword)))))))
+    (def f g)))
+(import (a))
+(write (list (f) (g)))
+
 ;;; a library splices local keywords, and uses one above its definition
 ;; want: ((in 1) (in 2))
 ;; patina: ERR

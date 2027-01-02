@@ -5988,8 +5988,8 @@ are today's expander's, and do not change.
   §9.10's odd ones are marks here too.
 - **Names are Rust strings**, since the intern table is weak (§9.2).
 - **A library's forms wait behind handles.** The new expander reads all forms of
-  a library before it finishes the first, and its loader runs each before the
-  next is finished, which may collect. So what is left of a form is no value of
+  a library before it finishes the first. Its loader may collect before each
+  that is read, and runs each before the next is finished. So what is left of a form is no value of
   a context then: it is an object of its syntax and one of its surroundings,
   each behind an `Owned` (`Cx::hold_syntax`), which roots it until the loader
   has taken the form or has let go of the library

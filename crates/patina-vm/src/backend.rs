@@ -22,7 +22,7 @@ use patina_core::error::SourceLocation;
 use patina_core::heap::SharedHeap;
 use patina_core::heap::handles::{Owned, OwnedEnvironment};
 use patina_core::tagged_value::TaggedValue;
-use patina_frontend::{Desugarer, SchemeLibraryLoader};
+use patina_frontend::{Desugarer, LibraryBody, LibraryStep, SchemeLibraryLoader};
 use patina_runtime::HasDiagnostic;
 use patina_runtime::library_loader::{ImportSet, build_library, parse_again_after_collecting};
 use patina_runtime::library_registry::{LibraryError, Loading};
@@ -967,7 +967,7 @@ impl VmBackend {
         {
             let mut state = self.state.borrow_mut();
             let run = |state: &mut VmState| -> Result<(), LibraryError> {
-                let mut body = patina_frontend::LibraryBody::new(&desugarer, loading);
+                let mut body = LibraryBody::new(&desugarer, loading);
                 loop {
                     collect_ahead_of_form(state, None);
                     // The form's literals, rooted until its code is loaded
@@ -980,7 +980,7 @@ impl VmBackend {
                                   context the expansion runs in (`NoGcScope::cross`), beneath \
                                   which nothing collects"
                     )]
-                    let core_expr = body.next(
+                    let step = body.next(
                         &shared_heap,
                         &literals,
                         |set, env| {
@@ -995,10 +995,14 @@ impl VmBackend {
                             .at_opt(e.source_location().cloned())
                         },
                     )?;
-                    let Some(core_expr) = core_expr else {
-                        break;
+                    let core_expr = match step {
+                        LibraryStep::Code(core_expr) => core_expr,
+                        LibraryStep::Read(introduced) => {
+                            crate::compiler::expect_introduced(&lib_env, introduced);
+                            continue;
+                        }
+                        LibraryStep::End => break,
                     };
-                    crate::compiler::expect_introduced(&lib_env, body.take_introduced());
 
                     let (top, nested) = compile_with_qq_resolving(
                         &core_expr,

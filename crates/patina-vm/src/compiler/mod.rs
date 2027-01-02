@@ -187,10 +187,10 @@ fn compile_pipeline(
     Ok(code)
 }
 
-/// Record `introduced`, the top-level definitions that macros introduced in a
-/// library, before its first form is compiled, if all its forms were read by
-/// then: a form can name one that a later form defines, which
-/// [`compile_pipeline`] records as well.
+/// Record `introduced`, variables that macros introduced in a form of a library
+/// which was read and has not been compiled: a form that is run before it can
+/// name them. [`compile_pipeline`] records them as well, when it comes to their
+/// definitions.
 pub(crate) fn expect_introduced(
     env: &Rc<Environment>,
     introduced: Vec<(patina_core::core_expr::Symbol, patina_core::ScopeSet)>,

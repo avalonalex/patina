@@ -235,7 +235,8 @@ impl std::fmt::Display for HeapFull {
 /// it is over, for [`Heap::make_room_ahead`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stretch {
-    /// The expansion and compilation of one form of a library's body. The
+    /// The expansion and compilation of one form of a library's body, which
+    /// the new expander reads in one stretch and finishes in another. The
     /// longest of a bundled library is 22 MiB, `(nieper rbtree)`'s.
     Form,
     /// A library's whole load, as the tree-walker runs one that a call asks

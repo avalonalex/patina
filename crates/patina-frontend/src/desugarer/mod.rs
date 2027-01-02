@@ -2140,6 +2140,7 @@ impl<'a> Desugarer<'a> {
     }
 
     /// Do `work`, which expands a top-level form, in the context of that form.
+    #[inline(always)]
     pub(crate) fn in_one_form<'gc, T>(
         &self,
         cx: &mut Cx<'gc>,
@@ -2187,6 +2188,20 @@ impl<'a> Desugarer<'a> {
         import: impl FnMut(&crate::ImportSet, &Rc<Environment>) -> std::result::Result<(), E>,
         syntax_error: impl FnOnce(DesugarError) -> E,
     ) -> std::result::Result<CoreExpr, E> {
+        self.with_imports(import, syntax_error, |desugarer| {
+            desugarer.desugar_tagged(tagged, cx, literals)
+        })
+    }
+
+    /// Do `work`, which expands something, with a desugarer that has `import`
+    /// install the imports it meets.
+    #[inline(always)]
+    pub(crate) fn with_imports<E, T>(
+        &self,
+        import: impl FnMut(&crate::ImportSet, &Rc<Environment>) -> std::result::Result<(), E>,
+        syntax_error: impl FnOnce(DesugarError) -> E,
+        work: impl FnOnce(&Desugarer<'_>) -> Result<T>,
+    ) -> std::result::Result<T, E> {
         // Loading an import can execute Scheme. The unfinished input, include
         // datums, and partially built IR live in this Rust stack until we
         // return; none is yet a machine root. They are values of `cx`, and
@@ -2238,7 +2253,7 @@ impl<'a> Desugarer<'a> {
             top_level: Cell::new(self.top_level.get()),
             import_handler: Some(&handler),
         };
-        let result = desugarer.desugar_tagged(tagged, cx, literals);
+        let result = work(&desugarer);
         if let Some(error) = failure.into_inner() {
             Err(error)
         } else {

@@ -21,6 +21,7 @@ pub(crate) fn format_display_tagged(tv: TaggedValue, heap: &patina_core::SharedH
 
 use debug::DebugConfig;
 use patina_core::{CpsContinuation, Stretch, TaggedValue, Trace};
+use patina_frontend::{LibraryBody, LibraryStep};
 use patina_runtime::HasDiagnostic;
 use patina_runtime::environment::Environment;
 use patina_runtime::library_loader::LibraryLoaderRegistry;
@@ -865,7 +866,7 @@ impl Evaluator {
         let desugarer = patina_frontend::Desugarer::with_env(lib_env.clone())
             .with_fs(self.fs.clone())
             .for_library(source);
-        let mut body = patina_frontend::LibraryBody::new(&desugarer, loading);
+        let mut body = LibraryBody::new(&desugarer, loading);
         loop {
             // The form's expansion is a stretch with no safe point in it
             // (5g.6, #1059). The registry entry still roots the form.
@@ -880,7 +881,7 @@ impl Evaluator {
                           holds the form and the partial expansion: values of the context the \
                           expansion runs in (`NoGcScope::cross`), beneath which nothing collects"
             )]
-            let core_expr = body.next(
+            let step = body.next(
                 &self.heap,
                 &literals,
                 |set, env| self.process_import_set(set, env, context),
@@ -893,8 +894,10 @@ impl Evaluator {
                     .at_opt(e.source_location().cloned())
                 },
             )?;
-            let Some(core_expr) = core_expr else {
-                break;
+            let core_expr = match step {
+                LibraryStep::Code(core_expr) => core_expr,
+                LibraryStep::Read(_) => continue,
+                LibraryStep::End => break,
             };
 
             // Initialization runs under the importing program's dynamic

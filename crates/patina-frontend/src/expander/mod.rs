@@ -395,7 +395,8 @@ impl<'gc> Expander<'_, '_, 'gc> {
         self.list(&operands)
     }
 
-    /// `syntax` as quoted data. Two quotes of one datum in a form give one.
+    /// `syntax` as quoted data. Two quotes of one datum in a form give one, but
+    /// not in two definitions of a library, which are finished one by one.
     fn quoted(&mut self, syntax: &Syntax<'gc>) -> Value<'gc> {
         let FormCx { cx, quoted, .. } = self.cx;
         cx.strip_syntax(syntax.datum(), quoted)

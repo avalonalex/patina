@@ -610,7 +610,10 @@ Between two forms the library's own code runs, and the load may collect, as
 today. The forms that wait are in the library's
 [context object](#expansioncontext), each with its own context. As long as no
 transformer is a procedure there is no such object, and each form waits behind a
-handle, which roots it (`docs/GC_DESIGN.md` §9.11). A load should
+handle, which roots it (`docs/GC_DESIGN.md` §9.11). The load may also collect
+between two forms that step 2 reads, or the garbage of all macro steps would add
+up. One thing is lost: a datum that two definitions of one macro use quote is
+copied for each of them, so `eq?` tells the copies apart, as in Gauche. A load should
 need little more memory than today: the parsed forms are held whole today too,
 and what is new is that definitions which macros produce wait in expanded form.
 
@@ -1207,10 +1210,10 @@ import is still run where it was. A process has one of the two expanders, by
 
 | What was run | The new expander |
 |---|---|
-| The model's 247 small programs, and 11,000 random ones, 1,000 of each of the eleven kinds without procedures (seeds from 60,001) | as the model in all. Before a library was one body, 282 random ones and three small ones differed |
+| The model's 248 small programs, and 11,000 random ones, 1,000 of each of the eleven kinds without procedures (seeds from 60,001) | as the model in all. Before a library was one body, 282 random ones and three small ones differed |
 | chibi's suite, Larceny's R7RS and R6RS suites, the smoke tests of the corpus | the same tallies as today's |
 | The 152 suite files | the same but for six checks in two of them |
-| All Rust tests | the same but for 38, and 3,687 pass. 21 of the 38 look for relinked spellings, which it does not have |
+| All Rust tests | the same but for 38, and 3,688 pass. 21 of the 38 look for relinked spellings, which it does not have |
 | The random and small programs and the GC differential lane, with a collection at every safe point and the heap's checks | the same |
 | Instructions, against today's | A program of 3,000 procedures with macros in them: 25%. Loading `(patina typed)`: 28%, eight other libraries: 39% |
 | The programs of [#667] | 2,000 nested `let`: 0.05 s, where today's takes 11 s, and the time grows with the depth alone. `cond` with 3,000 clauses: 1.6 s and not 12 s. It still copies the clauses that are left |

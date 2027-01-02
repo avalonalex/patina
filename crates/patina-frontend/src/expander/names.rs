@@ -161,6 +161,12 @@ impl<'a, 'gc> Names<'a, 'gc> {
         value.filter(|_| itself.as_ref() == Some(&marks))
     }
 
+    /// Whether `id` is one of [`Names::variables`].
+    pub(super) fn is_introduced_variable(&self, cx: &Cx<'gc>, id: &Syntax<'gc>) -> bool {
+        let definition = cx.binder_of(id);
+        definition.is_some_and(|definition| self.variables.borrow().contains(&definition))
+    }
+
     /// Those of [`Names::variables`] whose names the namespace has as keywords.
     /// It knows the others to be variables, or to be nothing.
     pub(super) fn variables_over_keywords(&self, cx: &Cx<'gc>) -> Vec<Value<'gc>> {
