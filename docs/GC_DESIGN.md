@@ -5952,8 +5952,8 @@ where a continuation runs a form's `define` twice with a collection between.
 ### 9.11 Syntax objects and their binders (#1640)
 
 The expander that `PRD/macro/SYNTAX_CASE_DESIGN.md` plans works on *syntax
-objects*. Its first piece is in core, and nothing outside the tests makes one
-yet: the object (`heap/block_syntax.rs`), the table of the sets of scopes that
+objects*. It stands in `patina-frontend/src/expander/`, beside the one in use, and runs where `PATINA_EXPANDER=walk`
+asks for it. What it works on is in core: the object (`heap/block_syntax.rs`), the table of the sets of scopes that
 objects carry (`heap/syntax_sets.rs`), the table of binders
 (`heap/binders.rs`), and the operations on the three, on a context
 (`heap/cx/syntax.rs`). The two tables are one field of the heap, `syntax`,
@@ -5974,7 +5974,10 @@ are today's expander's, and do not change.
   It runs with `release_introduced`, before the sets are swept, because a binder
   that stays keeps the set of its marks. That keeps the number and carries
   nothing: a definition that a macro introduced is filed under its step's mark,
-  which would keep it for good. A marking has a watch where the heap has a
+  which would keep it for good. Such a binder is bound to a pair of the
+  namespace's specifier and the definition's name, and the namespace has the
+  definition under that name and its marks, so §9.10's rule is for it as it
+  is for today's: the same watch finds its scope on a live object. A marking has a watch where the heap has a
   binder, as where it has an introduced definition.
 - **The object's two words of ids**: the header's payload and a word whose role
   is `entry`, which hold the two sets' ids and the location's. The document

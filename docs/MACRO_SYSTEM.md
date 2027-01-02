@@ -1312,6 +1312,9 @@ The trace explains a row; the matrix says which rows exist.
 
 **For detailed design and implementation plan, see [`PRD/macro/SYNTAX_CASE_DESIGN.md`](../PRD/macro/SYNTAX_CASE_DESIGN.md).**
 
+The expander for it stands beside the one that this document describes, in `crates/patina-frontend/src/expander/`, and runs
+with `PATINA_EXPANDER=walk` (#1640). Its `mod.rs` says how it goes through a program, and its `names.rs` what a name means.
+
 ### Why syntax-case?
 
 `syntax-rules` cannot:

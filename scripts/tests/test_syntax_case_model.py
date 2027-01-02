@@ -15,6 +15,7 @@ import compare    # noqa: E402
 import generate   # noqa: E402
 import model      # noqa: E402
 import objects    # noqa: E402
+import walk       # noqa: E402
 
 sys.path.remove(str(TOOLS))
 
@@ -287,6 +288,25 @@ class WrongRules(unittest.TestCase):
             for kind in kinds:
                 with self.subTest(name, kind=kind):
                     self.assertIsNotNone(next(self.notices(patch, (generate.program(kind, seed).text() for seed in range(1, 400))), None))
+
+
+class WalkDifferences(unittest.TestCase):
+    """walk.py holds Patina's tests with the new expander to a list, from both sides."""
+
+    def test_the_list_is_read(self):
+        text = "# A note.\n\nA reason.\n  rust a/b\n  file c/d 3\n"
+        self.assertEqual(walk.expected(text), {("rust", "a/b"): [], ("file", "c/d"): ["3"]})
+        for wrong in ("  rust a/b\n", "A reason.\n  test a/b\n", "A reason.\n  rust a/b\n  rust a/b\n"):
+            with self.assertRaises(ValueError):
+                walk.expected(wrong)
+        found = walk.expected(pathlib.Path(walk.LIST).read_text())
+        self.assertTrue(all(rest[0].isdigit() for (kind, _), rest in found.items() if kind == "file"))
+
+    def test_both_sides_are_held(self):
+        self.assertEqual(walk.verdict({"a": None, "b": 3}, {"a": "failed", "b": 3}), [])
+        self.assertEqual(len(walk.verdict({"a": None}, {})), 1)
+        self.assertEqual(len(walk.verdict({}, {"a": "failed"})), 1)
+        self.assertEqual(len(walk.verdict({"b": 3}, {"b": 4})), 1)
 
 
 if __name__ == "__main__":

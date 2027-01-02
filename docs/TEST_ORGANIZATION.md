@@ -623,6 +623,27 @@ instructions: slower code would show nowhere else. Those are read on arm64 and i
 runs Cranelift's verifier and its register-allocation checker on all of it. On an Intel Mac, which the tier is not for,
 the tests pass without running any code.
 
+### The new expander (#1640)
+
+The expander that `PRD/macro/SYNTAX_CASE_DESIGN.md` plans is in `crates/patina-frontend/src/expander/`, beside the one in
+use. It runs in a process that is started with `PATINA_EXPANDER=walk`, and both give the backends the same kind of code. So
+every test that Patina has can be asked of it:
+
+```bash
+python3 scripts/syntax_case/walk.py rust       # every Rust test but the suite files, on a debug build: 2 minutes on an M4 Pro
+python3 scripts/syntax_case/walk.py files      # every suite file under both, on the release build's VM: 20 seconds
+python3 scripts/syntax_case/compare.py walk,walk-tree-walker rules 1 500     # the model's random programs
+PATINA_EXPANDER=walk ./scripts/run_chibi_tests.sh                            # and any other script
+```
+
+What does otherwise is in `scripts/syntax_case/walk_differences.txt`, each with its reason: most of it looks at the
+spellings that today's expander gives to names, which the new one does not need. A test that fails and is not on the list
+fails the run, and so does one on the list that passes. The list is what is left to settle when the new one takes the
+place of the other.
+
+CI's job **New expander** runs these on ubuntu. In its debug half the model's programs run with a verified collection at
+every safe point (`PATINA_GC_ZEAL=major`), since only the scopes on syntax objects hold what a macro introduced.
+
 ### Scheme test files (`tests/scheme/`, driven by `scheme_suite.rs`)
 
 **Prefer these for new tests of the language.** They are ordinary, portable
@@ -1192,8 +1213,9 @@ rotted by the time anyone checked — `numeric_operations.rs` had migrated to
   that `PRD/macro/SYNTAX_CASE_DESIGN.md` plans, with random programs of ten
   kinds and some 240 small ones (#1620). `compare.py patina,tree-walker rules 1 500`
   compares Patina with it, `compare.py chez,patina small` runs the small ones,
-  and a difference without a known reason fails. It is run by hand. CI runs only
-  the model, in `scripts/tests/test_syntax_case_model.py`. `objects.py` writes random
+  and a difference without a known reason fails. That is run by hand. CI runs
+  the model alone, in `scripts/tests/test_syntax_case_model.py`, and the new expander
+  beside it ([The new expander](#the-new-expander-1640)). `objects.py` writes random
   sequences of changes to syntax objects with the model's answers (#1640), which
   core's `syntax_sequences_get_the_models_answers` replays from the file that
   `PATINA_SYNTAX_SEQUENCES` names, or a few that are committed beside it
