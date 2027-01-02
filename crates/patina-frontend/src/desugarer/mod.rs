@@ -4816,14 +4816,15 @@ mod tests {
             // (begin 42)
             let list = make_list(&[sym("begin", cx), Value::fixnum(42)], cx);
             let result = desugarer.desugar_tagged(list, cx).unwrap();
-            if let CoreExprKind::Begin(exprs) = &result.kind {
-                assert_eq!(exprs.len(), 1);
-                assert!(
-                    matches!(&exprs[0].kind, CoreExprKind::Literal(v) if v.as_immediate() == Some(TaggedValue::fixnum(42)))
-                );
-            } else {
-                panic!("Expected Begin, got {:?}", result);
-            }
+            // To the new expander it is the expression itself.
+            let only = match &result.kind {
+                CoreExprKind::Begin(exprs) if exprs.len() == 1 => &exprs[0],
+                CoreExprKind::Literal(_) => &result,
+                _ => panic!("expected a literal, in a `begin` or not, got {result:?}"),
+            };
+            assert!(
+                matches!(&only.kind, CoreExprKind::Literal(v) if v.as_immediate() == Some(TaggedValue::fixnum(42)))
+            );
         });
     }
 

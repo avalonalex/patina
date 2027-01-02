@@ -2042,6 +2042,10 @@ const EARLY_TRACE_PROGRAMS: &[(&str, &str, &str)] = &[
 /// - **nowhere** (`ask`'s reference, whose library binds no `slen`, #1598): as
 ///   *linked*, but for `via=nowhere`.
 ///
+/// The new expander (#1640) knows what its form defines before it looks at a
+/// reference, so it settles nothing: the record of **settled** is
+/// `via=scoped` at once.
+///
 /// The trace's sink is read once per process, so each program and backend
 /// runs in a child process, as in
 /// [`an_introduced_definitions_record_carries_its_identity_and_scope`].
@@ -2091,17 +2095,16 @@ fn the_trace_says_how_an_early_bound_reference_ended() {
                 let start = line.find(&format!(" {key}=")).expect(key) + key.len() + 2;
                 line[start..].split(' ').next().unwrap_or("").to_string()
             };
-            let via = if program == "nowhere" {
-                " via=nowhere op=get"
-            } else {
-                " via=early-link op=get"
+            let via = match program {
+                "nowhere" => " via=nowhere op=get",
+                "settled" if common::new_expander() => " via=scoped op=get",
+                _ => " via=early-link op=get",
             };
             let linked: Vec<usize> = (0..resolves.len())
-                .filter(|&i| resolves[i].ends_with(via))
+                .filter(|&i| resolves[i].contains(" phase=desugar ") && resolves[i].ends_with(via))
                 .collect();
             assert_eq!(linked.len(), 1, "{what}: one link: {resolves:#?}");
             let at = linked[0];
-            assert_eq!(field(resolves[at], "phase"), "desugar", "{what}");
             let reference = field(resolves[at], "ref");
             let after: Vec<&str> = resolves[at + 1..]
                 .iter()
@@ -2204,6 +2207,10 @@ const RELINK_TRACE_PROGRAMS: &[(&str, &str, &str, &str)] = &[
 ///   Its desugar record is `via=scoped`, under the spelling its definition
 ///   has, and so is the backend's.
 ///
+/// The new expander (#1640) relinks nothing. A name of another library has
+/// one kind of record, `via=early-link`, and **settled** has what
+/// **in-a-body** has, under the spelling the template wrote.
+///
 /// The trace's sink is read once per process, so each program and backend
 /// runs in a child process, as in
 /// [`the_trace_says_how_an_early_bound_reference_ended`].
@@ -2235,20 +2242,23 @@ fn the_trace_says_how_a_relinked_reference_ended() {
                 .lines()
                 .filter(|line| line.starts_with("RESOLVE ") && line.ends_with(&format!(" op={op}")))
                 .collect();
+            let new = common::new_expander();
+            let via = if new { "early-link" } else { "relink" };
             let relinked: Vec<usize> = (0..resolves.len())
-                .filter(|&i| resolves[i].contains(&format!(" via=relink op={op}")))
+                .filter(|&i| resolves[i].contains(&format!(" via={via} op={op}")))
                 .collect();
             // `settled` also expands `get-settled`, after the procedure:
             // the reference it follows is the first. In `in-a-body` that
             // one alone is relinked.
-            let expected = if program == "settled" { 2 } else { 1 };
+            let expected = if program == "settled" && !new { 2 } else { 1 };
             assert_eq!(
                 relinked.len(),
                 expected,
                 "{what}: relinked references: {:#?}",
                 relinked.iter().map(|&i| resolves[i]).collect::<Vec<_>>()
             );
-            let at = if program == "in-a-body" {
+            let scoped = program == "in-a-body" || program == "settled" && new;
+            let at = if scoped {
                 let bound = (0..resolves.len())
                     .find(|&i| {
                         trace_field(resolves[i], "phase") == "desugar"
@@ -2273,7 +2283,7 @@ fn the_trace_says_how_a_relinked_reference_ended() {
             // template wrote it or as relinking respelled it. The rest of the
             // expansion has these scopes too, such as the `define` of the
             // definition below the reference.
-            let reference = trace_field(resolves[at], "ref");
+            let reference = trace_field(resolves[at], if scoped { "picked" } else { "ref" });
             let name = format!("\"{written}");
             let after: Vec<&str> = resolves[at + 1..]
                 .iter()
@@ -2292,7 +2302,7 @@ fn the_trace_says_how_a_relinked_reference_ended() {
                     // trace, never computed.
                     let minted = trace_field(after[0], "name");
                     assert!(
-                        minted.starts_with("\"settled") && minted != "\"settled\"",
+                        minted.starts_with("\"settled") && (new || minted != "\"settled\""),
                         "{what}: settled under the written spelling: {after:?}"
                     );
                 }
@@ -2996,6 +3006,10 @@ fn the_closest_shape_answers_and_its_introduced_scope_is_carried() {
 /// the report does not count it and the marking does. Once `peek` is rebound
 /// too, the definition goes. Chibi 0.12 and Gauche 0.9.15 print 7 without
 /// the collection.
+///
+/// With the new expander (#1640) the binder of a definition is a syntax object
+/// with its scope, and lives as long as the scope does. So the report counts
+/// it on the tree-walker.
 #[test]
 fn tree_walker_code_keeps_the_definition_it_reaches() {
     fn run<B: patina_interpreter::Backend>(interp: patina_interpreter::Interpreter<B>, what: &str) {
@@ -3013,9 +3027,10 @@ fn tree_walker_code_keeps_the_definition_it_reaches() {
         );
         let (secret, held) = the_secret(&interp, what);
         assert_eq!(held, "7", "{what}");
-        assert!(
-            !carried(&interp, secret),
-            "{what}: {secret:?} is carried with only `peek` left to reach it"
+        assert_eq!(
+            carried(&interp, secret),
+            common::new_expander() && what == "tree-walker",
+            "{what}: whether {secret:?} is carried with only `peek` left to reach it"
         );
         assert_eq!(run_owned(&interp, "(gc) (peek)"), "7", "{what}");
         run_owned(&interp, "(define peek #f) (gc)");
@@ -3148,12 +3163,20 @@ fn an_introduced_keyword_lives_as_long_as_a_macro_that_names_it() {
     run(common::tree_walker_interpreter(), "tree-walker");
 }
 
+/// What the row of [`DEFINED_AGAIN`] answers whose step defines one name as a
+/// keyword and as a variable.
+const BOTH: &str = "(keyword variable keyword variable)";
+
 /// Shapes that run a definition again, or run it after code that reads it
 /// has, with a collection between: the reference and the definition must
 /// stay one binding. The VM's `Define` names its global and its other
 /// operands link the global's record, so a definition dropped while the unit
 /// that defines it lives would be bound anew, apart from them. Chibi 0.12
 /// (`(chibi ast)`'s `gc`) prints the same.
+///
+/// The new expander (#1640) files all that one step of a macro defines before
+/// it expands any of it, as Chez does. So a name that the step defines twice
+/// is the later definition's for all of it, in [`BOTH`]'s row the variable.
 const DEFINED_AGAIN: &[(&str, &str, &str)] = &[
     (
         "defined twice by one expansion",
@@ -3223,7 +3246,7 @@ const DEFINED_AGAIN: &[(&str, &str, &str)] = &[
            (syntax-rules ()
              ((_ early late)
               (begin (define-syntax h (syntax-rules () ((_) 'keyword)))
-                     (define early (h)) (gc)
+                     (define early (guard (e (#t 'unbound)) (h))) (gc)
                      (define h 'variable) (gc)
                      (define-syntax late (syntax-rules () ((_) h)))))))
          (def-both early-1 late-1)
@@ -3231,7 +3254,7 @@ const DEFINED_AGAIN: &[(&str, &str, &str)] = &[
          (def-both early-2 late-2)
          (gc)
          (list early-1 (late-1) early-2 (late-2))",
-        "(keyword variable keyword variable)",
+        BOTH,
     ),
     (
         "found by eval in a kept environment",
@@ -3256,9 +3279,13 @@ const DEFINED_AGAIN: &[(&str, &str, &str)] = &[
 #[test]
 fn a_definition_run_again_after_a_collection_is_the_binding_its_code_reads() {
     for (name, body, expected) in DEFINED_AGAIN {
+        let expected = match *expected {
+            BOTH if common::new_expander() => "(unbound variable unbound variable)",
+            expected => expected,
+        };
         let program =
             format!("(import (scheme base) (scheme eval) (scheme repl) (patina debug))\n{body}");
-        let on = |what: &str, answer: String| assert_eq!(&answer, expected, "{name}: {what}");
+        let on = |what: &str, answer: String| assert_eq!(answer, expected, "{name}: {what}");
         on("vm", run_owned(&common::vm_interpreter(), &program));
         on(
             "tree-walker",
@@ -3729,7 +3756,8 @@ fn an_introduced_definitions_record_carries_its_identity_and_scope() {
                     assert_eq!(record.scope, Some(maker), "{what}");
                     assert_ne!(record.scope, Some(outer), "{what}");
                 }
-                "splice" => {
+                // The new expander gives what a form splices no scope.
+                "splice" if !common::new_expander() => {
                     // The template's `define` carries `splicing-let-syntax`'s
                     // scope, larger than the expansion's; the definition is
                     // bound without it.

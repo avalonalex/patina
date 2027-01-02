@@ -146,6 +146,24 @@ impl<'a, 'gc> Names<'a, 'gc> {
         value.and_then(keyword).unwrap_or(Meant::Variable)
     }
 
+    /// What `id` means, which is a form or its head. The scope trace is told
+    /// of a keyword here, and of a variable by [`Names::reference`].
+    pub(super) fn head(&self, cx: &Cx<'gc>, id: &Syntax<'gc>) -> Meant<'gc> {
+        let meant = self.meaning(cx, id);
+        if scope_trace::enabled()
+            && let Meant::Core(_) | Meant::Macro(_) = meant
+        {
+            let name = cx.identifier_in(id).expect("an identifier");
+            let (candidates, outcome) = match cx.binder_of(id) {
+                Some(_) => (1, Outcome::Scoped),
+                None => (0, Outcome::ByName),
+            };
+            let marks = cx.marks_of(id);
+            scope_trace::resolve(name, &marks, candidates, None, Op::Get, outcome);
+        }
+        meant
+    }
+
     /// What `definition`, which a macro introduced, is a pair of.
     fn introduced(&self, cx: &Cx<'gc>, definition: Value<'gc>) -> (Value<'gc>, &'gc str, ScopeSet) {
         let (home, id) = cx.get_pair(definition);

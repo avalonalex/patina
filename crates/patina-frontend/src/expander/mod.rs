@@ -282,7 +282,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             let syntax = &form.syntax;
             let Some((first, _)) = self.cx.try_pair(syntax.datum()) else {
                 return Ok(match self.cx.identifier_in(syntax) {
-                    Some(_) => Head::Name(self.names.meaning(self.cx, syntax)),
+                    Some(_) => Head::Name(self.names.head(self.cx, syntax)),
                     None => Head::Datum,
                 });
             };
@@ -291,7 +291,7 @@ impl<'gc> Expander<'_, '_, 'gc> {
             if self.cx.identifier_in(&first).is_none() {
                 return Ok(Head::Call(None));
             }
-            match self.names.meaning(self.cx, &first) {
+            match self.names.head(self.cx, &first) {
                 Meant::Core(core) => return Ok(Head::Core(core)),
                 Meant::Macro(object) => *form = self.step(form, object)?,
                 variable => return Ok(Head::Call(Some(variable))),

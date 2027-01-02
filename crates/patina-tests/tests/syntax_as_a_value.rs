@@ -353,10 +353,22 @@ fn a_name_that_an_import_makes_a_keyword_has_no_value() {
 }
 
 /// In a library, whose importers see the name as it is now.
+///
+/// To the new expander a library is one body (#1628): a keyword that it
+/// defines is one for the forms above it too, and a name that it defines as a
+/// variable as well is the variable once that definition has run.
 #[test]
 fn a_librarys_name_that_becomes_a_keyword_has_no_value() {
+    let (v, expected) = match common::new_expander() {
+        true => ("lib:v", "(1 expanded 1 ())"),
+        false => (
+            "(lib:v)",
+            r#"("invalid use of syntax as a value: `v` is a macro" "invalid use of syntax as a value: `cdr` is a macro" expanded ())"#,
+        ),
+    };
     assert_tries(
-        "(define-library (lib)
+        &format!(
+            "(define-library (lib)
            (export f g v)
            (import (scheme base))
            (begin
@@ -366,7 +378,8 @@ fn a_librarys_name_that_becomes_a_keyword_has_no_value() {
              (define-syntax v (syntax-rules () ((_) 'expanded)))
              (define-syntax cdr (syntax-rules () ((_ x) 'expanded)))))
          (import (prefix (lib) lib:))
-         (list (try (lib:f)) (try (lib:g)) (lib:v) (cdr '(1)))",
-        r#"("invalid use of syntax as a value: `v` is a macro" "invalid use of syntax as a value: `cdr` is a macro" expanded ())"#,
+         (list (try (lib:f)) (try (lib:g)) {v} (cdr '(1)))"
+        ),
+        expected,
     );
 }

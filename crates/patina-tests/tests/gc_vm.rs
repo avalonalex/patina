@@ -464,9 +464,15 @@ fn a_collection_at_a_call_leaves_the_namespaces_its_code_release_drops_out_of_l(
         (set! l2 (begin (vector-fill! held #f) (gc) (stat 'live-bytes)))
         (list (> (- e0 e1) 1000000) (>= (- l0 l2) (- e0 e1)) (- l1 l2))
         "#;
-    assert_eq!(eval_program_vm_gc_off(code), "(#t #t 0)");
-    assert_eq!(eval_program_vm_adaptive(code), "(#t #t 0)");
-    assert_eq!(eval_program_vm(code), "(#t #t 0)");
+    // The new expander makes a specifier of each namespace, 80 bytes, which
+    // goes one collection after it.
+    let expected = match common::new_expander() {
+        true => "(#t #t 4000)",
+        false => "(#t #t 0)",
+    };
+    assert_eq!(eval_program_vm_gc_off(code), expected);
+    assert_eq!(eval_program_vm_adaptive(code), expected);
+    assert_eq!(eval_program_vm(code), expected);
 }
 
 #[test]

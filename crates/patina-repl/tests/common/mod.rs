@@ -26,6 +26,11 @@ pub fn run_patina_env(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> (Stri
     )
 }
 
+/// Whether these tests run with the new expander (#1640).
+pub fn new_expander() -> bool {
+    std::env::var("PATINA_EXPANDER").is_ok_and(|expander| expander == "walk")
+}
+
 /// Runs a copy of the binary that the test has just made.
 ///
 /// A sibling test's fork can briefly retain the copy's writable descriptor, so
