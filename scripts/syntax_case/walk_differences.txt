@@ -1,7 +1,9 @@
 # The tests of Patina that do otherwise with the new expander (#1640), for
 # walk.py, which holds each run to this list. A line with no indent is the reason
 # for those below it. `rust` names a test by its program, or by its crate for a
-# unit test, and `file` a suite file, with how many of its checks fail.
+# unit test, `file` a suite file, with how many of its checks fail, and `code` a
+# suite file or a package of compat/vendor, with the number of places where the
+# VM gets other code for it.
 #
 # What is here has to be settled when the new expander takes the place of the
 # one in use: a test goes, or says what is right now.
@@ -64,8 +66,18 @@ It numbers the identifiers in the order of the text.
 It knows where a form is that had no place.
   rust diagnostics/forms_left_without_a_location_report_no_other_form
 
-`(begin x)` is x.
+A template's `apply` is the primitive, and its call gets the instruction for it, also where the program has an `apply` of its own.
+  code expansion/relinked-names 1
+  code expansion/template-references 2
+
+`(begin x)` is x, so a procedure that is called in one is compiled in place.
+  code typed/check-calls 1
+  code compat/chibi-monad-environment 1
+  code compat/srfi-26 3
   rust patina-frontend/desugarer::tests::test_desugar_begin_single_expr
 
 This makes identifiers of the old kind by hand.
   rust patina-frontend/desugarer::tests::an_identifiers_position_is_its_own_before_its_names
+
+A library has a definition that is refused. What stands above it has run by then, where the other expander runs the forms of one `begin` together.
+  code compat/edn 1

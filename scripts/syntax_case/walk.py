@@ -3,6 +3,7 @@
     python3 scripts/syntax_case/walk.py rust                  every Rust test but the suite files, on a debug build
     python3 scripts/syntax_case/walk.py files                 every suite file, on the release build's VM
     python3 scripts/syntax_case/walk.py files --tree-walker   and on its tree-walker, which takes minutes
+    python3 scripts/syntax_case/walk.py code                  the code that the VM loads for every suite file and every package of compat/
 
 The new expander stands beside the one in use until it takes its place, and runs
 in a process that has PATINA_EXPANDER=walk. Each test has to do what it does
@@ -25,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 LIST = os.path.join(HERE, 'walk_differences.txt')
 SUITE = os.path.join(ROOT, 'crates/patina-tests/tests/scheme')
+EXPANDERS = 'desugarer', 'walk'
 
 
 def environment(expander='walk', **more):
@@ -42,7 +44,7 @@ def expected(text):
             reason = line
             continue
         kind, name, *rest = line.split()
-        if kind not in ('rust', 'file') or reason is None or (kind, name) in found:
+        if kind not in ('rust', 'file', 'code') or reason is None or (kind, name) in found:
             raise ValueError('walk_differences.txt: %r' % line)
         found[kind, name] = rest
     return found
@@ -115,13 +117,12 @@ def suite_files():
 
 def files(backend, jobs):
     wanted = {name: int(rest[0]) for (kind, name), rest in expected(open(LIST).read()).items() if kind == 'file'}
-    patina = os.environ.get('PATINA', os.path.join(ROOT, 'target/release/patina'))
-    command = [patina, *backend, '-k', '-A', os.path.join(ROOT, 'test-lib')]
+    command = [os.environ.get('PATINA', release('patina')), *backend, '-k', '-A', os.path.join(ROOT, 'test-lib')]
     names = suite_files()
 
     def run(name):
         answers = []
-        for expander in 'desugarer', 'walk':
+        for expander in EXPANDERS:
             # SRFI 64 writes a log where it runs.
             with tempfile.TemporaryDirectory() as folder:
                 done = subprocess.run([*command, os.path.join(SUITE, name + '.scm')], cwd=folder, env=environment(expander),
@@ -153,13 +154,16 @@ GLOBAL = re.compile(r'([^\s\[(]*(?: #\d+)?)<(\??[0-9a-f]+|byname)>')
 
 
 def definitions(log):
-    """What a log of PATINA_CODE_LOG has, one definition or expression after the other, each of them as
-    (its text, the bindings it names). One expander gives the VM the definitions of a library one by one, and the other
-    what each form of the library made, so a unit is taken apart after each definition."""
-    units, unit, unbound = [], None, {}
+    """What a log of PATINA_CODE_LOG has: for each process that wrote to it, one definition or expression after the other,
+    each of them as (its text, the bindings it names). One expander gives the VM the definitions of a library one by one,
+    and the other what each form of the library made, so a unit is taken apart after each definition."""
+    runs, units, unit, unbound = [], [], None, {}
     for line in log:
         line = line.rstrip('\n')
-        if line == 'UNIT':
+        if line.startswith('RUN '):
+            units, unbound = [], {}
+            runs.append(units)
+        elif line == 'UNIT':
             unit = []
             units.append(unit)
         elif line.startswith('CODE '):
@@ -169,12 +173,12 @@ def definitions(log):
             _, record, cell = line.split()
             for code, at in unbound.pop(record, ()):
                 code[at] = code[at].replace('<?%s>' % record, '<%s>' % cell)
-        elif not line.startswith('RUN '):
+        else:
             code = unit[-1][1]
             code.append(line.strip())
             for record in re.findall(r'<\?([0-9a-f]+)>', line):
                 unbound.setdefault(record, []).append((code, len(code) - 1))
-    return [found for unit in units for found in taken_apart(unit)]
+    return [[found for unit in units for found in taken_apart(unit)] for units in runs]
 
 
 NOTHING = re.compile(r'LoadImm +(r\d+) ← TaggedValue::UNSPECIFIED$')
@@ -274,47 +278,84 @@ def code_differences(today, walk):
         matched = difflib.SequenceMatcher(None, *texts, autojunk=False).get_opcodes()
     for kind, i, j, k, l in matched:
         if kind != 'equal':
-            lines += ['another code:', *list(difflib.unified_diff('\n'.join(texts[0][i:j]).split('\n'), '\n'.join(texts[1][k:l]).split('\n'), lineterm=''))[3:40]]
+            differ = difflib.unified_diff('\n'.join(texts[0][i:j]).split('\n'), '\n'.join(texts[1][k:l]).split('\n'), lineterm='')
+            lines.append('another code:\n' + '\n'.join(list(differ)[3:40]))
             continue
         for (text, ours), (_, theirs) in zip(today[i:j], walk[k:l]):
             for (name, one), (other, two) in zip(ours, theirs):
-                found = one == two == 'byname' or there.setdefault(one, two) == two and back.setdefault(two, one) == one
-                if name != other or not found:
+                same = one == two == 'byname' or there.setdefault(one, two) == two and back.setdefault(two, one) == one
+                if name != other or not same:
                     lines.append('another binding: %s %s, and not %s %s, in\n%s' % (other, two, name, one, text[:300]))
     return lines
 
 
-def code_of(name):
-    """The suite file's name, how many definitions and expressions the VM loads for it, and what differs in them."""
-    patina = os.environ.get('PATINA', os.path.join(ROOT, 'target/release/patina'))
+def compared(name, logs):
+    """(the name, how many definitions and expressions its log has, and what differs in the two logs)"""
     found = []
+    for log in logs:
+        with open(log, encoding='utf-8', errors='replace') as lines:
+            found.append(definitions(lines))
+    today, walk = found
+    differences = [line for pair in zip(today, walk) for line in code_differences(*pair)]
+    if len(today) != len(walk):
+        differences.append('%d processes, and not %d' % (len(walk), len(today)))
+    return name, sum(map(len, today)), differences
+
+
+def release(program):
+    return os.path.join(ROOT, 'target/release', program)
+
+
+def code_of_file(name):
     with tempfile.TemporaryDirectory() as folder:
-        for expander in 'desugarer', 'walk':
-            log = os.path.join(folder, expander)
+        logs = [os.path.join(folder, expander) for expander in EXPANDERS]
+        for expander, log in zip(EXPANDERS, logs):
             # With no collection an address is one binding's for the whole run. The largest file needs 1.3 GB then.
-            subprocess.run([patina, '-k', '-A', os.path.join(ROOT, 'test-lib'), os.path.join(SUITE, name + '.scm')], cwd=folder,
+            subprocess.run([os.environ.get('PATINA', release('patina')), '-k', '-A', os.path.join(ROOT, 'test-lib'), os.path.join(SUITE, name + '.scm')], cwd=folder,
                            env=environment(expander, PATINA_CODE_LOG=log, PATINA_GC='0'), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            with open(log, encoding='utf-8', errors='replace') as lines:
-                found.append(definitions(lines))
-    return name, len(found[0]), code_differences(*found)
+        return compared(name, logs)
+
+
+def corpus(folder, jobs):
+    """Runs the third-party libraries of compat/vendor with each expander, and gives (the package, its two logs) for each.
+    Their harness runs each package in a folder of its own, whose name ends with the package's."""
+    shim = os.path.join(folder, 'patina')
+    with open(shim, 'w') as out:
+        out.write('#!/bin/sh\nname=$(basename "$PWD")\nPATINA_CODE_LOG="$CODE_LOGS/${name#patina-compat-*-}" exec "$PATINA_TO_RUN" "$@"\n')
+    os.chmod(shim, 0o755)
+    for expander in EXPANDERS:
+        logs = os.path.join(folder, expander)
+        os.mkdir(logs)
+        subprocess.run([release('patina-compat'), 'run', '--patina', shim, '--jobs', str(jobs), '--results', os.path.join(folder, 'results'), '--report', os.path.join(folder, 'report')],
+                       cwd=ROOT, env=environment(expander, PATINA_GC='0', CODE_LOGS=logs, PATINA_TO_RUN=os.environ.get('PATINA', release('patina'))), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    names = [sorted(os.listdir(os.path.join(folder, expander))) for expander in EXPANDERS]
+    if names[0] != names[1] or len(names[0]) < 100:
+        sys.exit('the packages of compat/vendor did not run: %s and %s' % tuple(map(len, names)))
+    return [(name, [os.path.join(folder, expander, name) for expander in EXPANDERS]) for name in names[0]]
 
 
 def code(jobs, pattern):
-    names = [name for name in suite_files() if re.search(pattern, name)]
-    wrong, count = [], 0
-    with ProcessPoolExecutor(jobs) as pool:
-        for name, number, differences in pool.map(code_of, names):
+    wanted = {name: int(rest[0]) for (kind, name), rest in expected(open(LIST).read()).items() if kind == 'code' and re.search(pattern, name)}
+    got, count, shown = {}, 0, []
+    with ProcessPoolExecutor(jobs) as pool, tempfile.TemporaryDirectory() as folder:
+        names = [name for name in suite_files() if re.search(pattern, name)]
+        files = pool.map(code_of_file, names)
+        packages = [('compat/' + name, logs) for name, logs in corpus(folder, jobs) if re.search(pattern, 'compat/' + name)]
+        for name, number, differences in [*files, *pool.map(compared, *zip(*packages))] if packages else files:
             count += number
             if differences:
-                wrong.append('%s:\n%s' % (name, '\n'.join(differences)))
-    print('%d suite files, %d definitions and expressions' % (len(names), count))
-    return wrong
+                got[name] = len(differences)
+            if differences and wanted.get(name) != len(differences):
+                shown.append('== %s\n%s' % (name, '\n'.join(differences)[:5000]))
+    print('%d suite files and %d packages, %d definitions and expressions, %d places that differ as the list says' % (len(names), len(packages), count, sum(wanted.values())))
+    print(*shown, sep='\n', end='\n' if shown else '')
+    return verdict(wanted, got)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('part', choices=['rust', 'files', 'code'])
-    p.add_argument('pattern', nargs='?', default='', help='code: the suite files with this in their names')
+    p.add_argument('pattern', nargs='?', default='', help='code: only what has this in its name')
     p.add_argument('--tree-walker', action='store_true')
     p.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4) // 3))
     args = p.parse_args()
