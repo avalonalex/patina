@@ -276,16 +276,21 @@ impl<'gc> Expander<'_, '_, 'gc> {
                 self.written(&form.syntax)
             ));
         }
-        if form.depth < MAX_FORM_DEPTH {
+        if form.depth + 1 < MAX_FORM_DEPTH {
             return Ok(());
         }
+        // A level early, for it to be the form that says so and not the first
+        // of its parts.
         if self.contains_itself(datum) {
             return invalid(format!(
                 "a form cannot contain itself: {}",
                 self.written(&form.syntax)
             ));
         }
-        Err(self.too_deep(&form.syntax))
+        match form.depth < MAX_FORM_DEPTH {
+            true => Ok(()),
+            false => Err(self.too_deep(&form.syntax)),
+        }
     }
 
     fn too_deep(&self, syntax: &Syntax<'gc>) -> DesugarError {

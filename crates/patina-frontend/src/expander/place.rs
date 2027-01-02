@@ -34,7 +34,9 @@ pub(super) struct At<'gc> {
     pub(super) text: Syntax<'gc>,
     /// The step that they came out of, the newest.
     pub(super) step: Option<Rc<Step<'gc>>>,
-    /// The file that they were read from, if it was included.
+    /// The file beside which an `include` among them looks first: the one that
+    /// they were read from, if it was included by a path with a directory, and
+    /// else the one that holds for the `include` itself.
     pub(super) file: Option<Rc<Path>>,
 }
 
@@ -49,6 +51,9 @@ pub(super) struct Step<'gc> {
     used_at: Rc<At<'gc>>,
     /// The macros from the outermost step to this one, once asked for.
     chain: OnceCell<ExpansionChain>,
+    /// The end of the nearest step from here back to the one that made the
+    /// use, and on, whose macro a macro wrote, once asked for.
+    written: OnceCell<Option<ScopeId>>,
 }
 
 impl<'gc> Form<'gc> {
@@ -70,6 +75,7 @@ impl<'gc> Form<'gc> {
             used: self.syntax,
             used_at: Rc::clone(&self.at),
             chain: OnceCell::new(),
+            written: OnceCell::new(),
         };
         Form {
             syntax: made,
@@ -132,21 +138,55 @@ impl<'gc> Expander<'_, '_, 'gc> {
     }
 
     /// The macros that `form` came out of, the outermost first. What a macro
-    /// made that a macro wrote begins with what led to its definition (#612).
+    /// made that a macro wrote begins with what led to its definition (#612),
+    /// and so does what came of that.
     pub(super) fn chain_of(&self, form: &Form<'gc>) -> Option<ExpansionChain> {
         let step = form.at.step.as_ref()?;
         let maker = self.maker(&form.syntax, &form.at);
-        let Some((maker, written_by)) = maker.and_then(|m| Some((m, m.written_by.as_ref()?)))
-        else {
+        let Some(first) = maker.and_then(|maker| self.nearest_written(maker)) else {
             return Some(self.chain(step));
         };
         let steps = form.at.steps();
-        let mut since: Vec<_> = steps.take_while(|step| step.end > maker.end).collect();
-        since.push(maker);
-        let steps = since.into_iter().rev();
-        Some(steps.fold(written_by.clone(), |chain, step| {
-            self.extended(Some(&chain), step)
-        }))
+        let steps: Vec<_> = steps.take_while(|step| step.end >= first).collect();
+        let before = steps.last().and_then(|step| step.written_by.clone());
+        let steps = steps.into_iter().rev();
+        steps.fold(before, |chain, step| {
+            Some(self.extended(chain.as_ref(), step))
+        })
+    }
+
+    /// The chain that the macro keeps whose first template is `template`: what
+    /// led to its definition. A form that `eval` runs again and again may have
+    /// each of its macros write the next. So one that is long by what earlier
+    /// forms did starts at this form.
+    pub(super) fn chain_to_keep(&self, template: &Form<'gc>) -> Option<ExpansionChain> {
+        const LONG: usize = 64;
+        let chain = self.chain_of(template)?;
+        match &template.at.step {
+            Some(step) if chain.len() > LONG => Some(self.chain(step)),
+            _ => Some(chain),
+        }
+    }
+
+    /// The end of the nearest step whose macro a macro wrote, from `maker` to
+    /// the step that made its use, and on.
+    fn nearest_written(&self, maker: &Step<'gc>) -> Option<ScopeId> {
+        let (mut passed, mut next) = (Vec::new(), Some(maker));
+        let found = loop {
+            let Some(step) = next else { break None };
+            if let Some(known) = step.written.get() {
+                break *known;
+            }
+            passed.push(step);
+            if step.written_by.is_some() {
+                break Some(step.end);
+            }
+            next = self.maker(&step.used, &step.used_at);
+        };
+        for step in passed {
+            step.written.get_or_init(|| found);
+        }
+        found
     }
 
     /// The macros that led to what `step` made, the outermost first.

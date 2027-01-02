@@ -518,11 +518,13 @@ impl<'gc> Expander<'_, '_, 'gc> {
                  {name}"
             )),
         };
+        let rules: Vec<_> = rules.iter().map(rule).collect::<Result<_>>()?;
+        let first = rules.first().map(|(_, template)| form.part(*template));
         let rules = Rules {
             ellipsis,
             literals,
-            rules: rules.iter().map(rule).collect::<Result<_>>()?,
-            written_by: self.chain_of(form),
+            rules,
+            written_by: first.and_then(|template| self.chain_to_keep(&template)),
         };
         let made = syntax_rules::compile(self.cx, &self.names, name, &rules);
         made.map_err(|error| match error {

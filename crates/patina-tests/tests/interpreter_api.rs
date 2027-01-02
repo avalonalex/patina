@@ -707,6 +707,11 @@ fn a_circular_form_is_refused() {
             "(list 1 #0=(car #0#))",
             "a form cannot contain itself: #0=(car #0#)",
         ),
+        // The form that contains itself, and not a part of it that is fine.
+        (
+            "#0=(begin (list 1) #0#)",
+            "a form cannot contain itself: #0=(begin (list 1) #0#)",
+        ),
         // Through a library macro's expansion: the substitution marker and
         // the relinker walk it before the desugarer does.
         (

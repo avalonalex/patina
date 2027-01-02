@@ -3532,3 +3532,15 @@ fn identifier_marks_tell_two_variables_of_one_name_apart() {
         );
     }
 }
+
+/// A datum that contains itself goes through `%identifier-marks` as it is.
+#[test]
+fn identifier_marks_keep_a_circle() {
+    let program = "(import (scheme base) (only (patina internal syntax) %identifier-marks))
+(define-syntax t (syntax-rules () ((_ e) (%identifier-marks (y . e)))))
+(define circle (cddr (t #0=(1 2 . #0#))))
+(list (car circle) (cadr circle) (eq? circle (cddr circle)))";
+    for (backend, answer) in ["vm", "tree-walker"].iter().zip(on_both_backends(program)) {
+        assert_eq!(answer, "(1 2 #t)", "{backend}");
+    }
+}

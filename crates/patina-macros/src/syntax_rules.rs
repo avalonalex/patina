@@ -60,7 +60,8 @@ pub struct Rules<'gc> {
     pub ellipsis: Option<Syntax<'gc>>,
     pub literals: Vec<Syntax<'gc>>,
     pub rules: Vec<(Syntax<'gc>, Syntax<'gc>)>,
-    /// The macros that made them, if they are in no program's own text.
+    /// The macros that made the first template, if it is in no program's own
+    /// text.
     pub written_by: Option<ExpansionChain>,
 }
 
@@ -722,7 +723,7 @@ impl<'gc> Step<'_, 'gc> {
                         expected,
                         actual: count,
                     };
-                    return Err(MacroError::ExpansionError(error.to_string()));
+                    return invalid(error.to_string());
                 }
                 _ => times = Some(count),
             }

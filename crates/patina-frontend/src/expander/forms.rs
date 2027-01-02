@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use patina_core::walk::MAX_FORM_DEPTH;
 use patina_core::{CoreExprKind, CoreForm, ScopeSet, Syntax, Value};
 
 use super::body::wrong_count;
@@ -251,6 +252,11 @@ impl<'gc> Expander<'_, '_, 'gc> {
         if filenames.is_empty() {
             return invalid("include requires at least one filename");
         }
+        // A file that includes itself: the form that says so, and not the first
+        // of the file.
+        if form.depth + 1 >= MAX_FORM_DEPTH {
+            return Err(self.too_deep(&form.syntax));
+        }
         let (outer, mut all) = (self.outer, Vec::new());
         for filename in filenames {
             let filename = filename.datum();
@@ -259,10 +265,16 @@ impl<'gc> Expander<'_, '_, 'gc> {
                 Some(file) => outer.beside(file, &mut read),
                 None => read(),
             }?;
+            // `Desugarer::beside` has why one without a directory counts for
+            // nothing.
+            let says = path.parent().is_some_and(|d| !d.as_os_str().is_empty());
             let at = Rc::new(At {
                 text: form.at.text,
                 step: form.at.step.clone(),
-                file: Some(path.into()),
+                file: match says {
+                    true => Some(path.into()),
+                    false => form.at.file.clone(),
+                },
             });
             all.extend(forms.iter().map(|datum| Form {
                 syntax: self.cx.wrap_syntax_as(*datum, &at.text),
@@ -354,9 +366,8 @@ impl<'gc> Expander<'_, '_, 'gc> {
         let [datum] = self.operands(form)?[..] else {
             return Err(self.miscounted(form, CoreForm::IdentifierMarks, "1"));
         };
-        let mut numbers: HashMap<(Value<'gc>, ScopeSet), i64> = HashMap::new();
         let mut numbered: Vec<Syntax<'gc>> = Vec::new();
-        let datum = self.marked(&datum, &mut numbers, &mut numbered, 0)?;
+        let datum = self.marked(&datum, &mut numbered);
         let mut others: HashMap<Value<'gc>, Vec<(i64, Syntax<'gc>)>> = HashMap::new();
         let mut same = Vec::new();
         for (number, id) in (0..).zip(&numbered) {
@@ -387,49 +398,51 @@ impl<'gc> Expander<'_, '_, 'gc> {
         Ok(())
     }
 
-    /// `syntax` as data, with a number for each identifier that has a mark.
-    fn marked(
-        &self,
-        syntax: &Syntax<'gc>,
-        numbers: &mut HashMap<(Value<'gc>, ScopeSet), i64>,
-        numbered: &mut Vec<Syntax<'gc>>,
-        depth: usize,
-    ) -> Result<Value<'gc>> {
+    /// `root` as data, with a number for each identifier that has a mark, from
+    /// the left. Shared and circular parts stay so.
+    fn marked(&self, root: &Syntax<'gc>, numbered: &mut Vec<Syntax<'gc>>) -> Value<'gc> {
         let cx = &*self.cx;
-        if cx.identifier_in(syntax).is_some() {
-            let marks = cx.marks_of(syntax);
-            if marks.is_empty() {
-                return Ok(syntax.datum());
-            }
-            let number = *numbers.entry((syntax.datum(), marks)).or_insert_with(|| {
-                numbered.push(*syntax);
-                numbered.len() as i64 - 1
-            });
-            return Ok(Value::fixnum(number));
-        }
-        let datum = syntax.datum();
-        if !datum.is_pair() && !datum.is_vector() {
-            return Ok(datum);
-        }
-        if depth >= patina_core::walk::MAX_FORM_DEPTH {
-            return Err(self.too_deep(syntax));
-        }
-        patina_core::walk::ensure_sufficient_stack(|| {
-            let mut part = |part: &Syntax<'gc>| self.marked(part, numbers, numbered, depth + 1);
-            if datum.is_vector() {
+        let mut numbers: HashMap<(Value<'gc>, ScopeSet), i64> = HashMap::new();
+        let mut copies: HashMap<Syntax<'gc>, Value<'gc>> = HashMap::new();
+        let whole = cx.alloc_vector_fill(1, Value::UNSPECIFIED);
+        // What is to be put where: in a vector, or in a pair, at 0 or at 1.
+        let mut left = vec![(*root, whole, 0)];
+        while let Some((syntax, outer, place)) = left.pop() {
+            let datum = syntax.datum();
+            let copy = if cx.identifier_in(&syntax).is_some() {
+                let marks = cx.marks_of(&syntax);
+                match marks.is_empty() {
+                    true => datum,
+                    false => Value::fixnum(*numbers.entry((datum, marks)).or_insert_with(|| {
+                        numbered.push(syntax);
+                        numbered.len() as i64 - 1
+                    })),
+                }
+            } else if let Some(copy) = copies.get(&syntax) {
+                *copy
+            } else if let Some((car, cdr)) = cx.try_pair(datum) {
+                let copy = cx.alloc_pair(Value::UNSPECIFIED, Value::NULL);
+                copies.insert(syntax, copy);
+                left.push((cx.syntax_part(&syntax, cdr), copy, 1));
+                left.push((cx.syntax_part(&syntax, car), copy, 0));
+                copy
+            } else if datum.is_vector() {
                 let elements = cx.vector_elements(datum);
-                let elements = elements.iter().map(|y| part(&cx.syntax_part(syntax, y)));
-                return Ok(cx.alloc_vector(elements.collect::<Result<Vec<_>>>()?));
-            }
-            let Some((elements, tail)) = cx.syntax_spine(syntax) else {
-                return Err(DesugarError::ExpectedProperList(format!(
-                    "got a circular list: {}",
-                    self.written(syntax)
-                )));
+                let copy = cx.alloc_vector_fill(elements.len(), Value::UNSPECIFIED);
+                copies.insert(syntax, copy);
+                let parts = elements.iter().enumerate();
+                let parts = parts.map(|(i, y)| (cx.syntax_part(&syntax, y), copy, i));
+                left.extend(parts.rev());
+                copy
+            } else {
+                datum
             };
-            let elements = elements.iter().map(&mut part).collect::<Result<Vec<_>>>()?;
-            let tail = part(&tail)?;
-            Ok(cx.list_from_iter_with_tail(elements, tail))
-        })
+            match (outer.is_pair(), place) {
+                (true, 0) => cx.set_car(outer, copy),
+                (true, _) => cx.set_cdr(outer, copy),
+                (false, _) => cx.vector_set(outer, place, copy),
+            };
+        }
+        cx.vector_ref(whole, 0)
     }
 }

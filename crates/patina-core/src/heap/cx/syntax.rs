@@ -45,7 +45,7 @@ pub enum Home<'gc> {
 /// outlive the context, beneath which nothing collects: no table entry it
 /// names is freed while it lives. Raw (`docs/README.md`), as are the methods
 /// that name it: the expander's plumbing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Syntax<'gc> {
     data: SyntaxData,
     /// Invariant in `'gc`, as [`Cx`]'s brand is.
