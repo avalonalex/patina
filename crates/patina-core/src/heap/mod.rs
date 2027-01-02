@@ -1645,10 +1645,11 @@ impl Heap {
     /// carries its expansion's scope and no link names its record (5c.9,
     /// `PRD/GC_PRD.md` §11.6). The marking finds the scopes itself
     /// (`walks::ScopeWatch`), tree-walker code's among them. Raw, Rust only,
-    /// and computed when asked, by a scan of the scope-set table, so no
-    /// collection pays for it.
+    /// and computed when asked, by a scan of the scope-set table and of the
+    /// syntax objects' (#1640), so no collection pays for it.
     ///
-    /// **What counts:** every set in the table. That is each identifier's
+    /// **What counts:** every set in a table. That is each syntax object's,
+    /// and each identifier's
     /// that the last collection marked, a macro object's literals among
     /// them, and each live macro object's template scopes
     /// (`heap/block_macros.rs`: its compiled templates'

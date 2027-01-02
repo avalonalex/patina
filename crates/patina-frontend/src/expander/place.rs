@@ -144,9 +144,9 @@ impl<'gc> Expander<'_, '_, 'gc> {
         let mut since: Vec<_> = steps.take_while(|step| step.end > maker.end).collect();
         since.push(maker);
         let steps = since.into_iter().rev();
-        steps.fold(Some(written_by.clone()), |chain, step| {
-            Some(self.extended(chain.as_ref(), step))
-        })
+        Some(steps.fold(written_by.clone(), |chain, step| {
+            self.extended(Some(&chain), step)
+        }))
     }
 
     /// The macros that led to what `step` made, the outermost first.

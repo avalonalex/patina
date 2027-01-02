@@ -1205,7 +1205,7 @@ import is still run where it was. A process has one of the two expanders, by
 
 | What was run | The new expander |
 |---|---|
-| The model's small programs, and WALKCOUNT random ones of the eight kinds without procedures | as the model in all but WALKLIB, where a library is taken form by form still ([#1628]). What one macro makes at top level, and a `begin` in an expression, are each one body now |
+| The model's 240 small programs, and 11,000 random ones, 1,000 of each of the eleven kinds without procedures (seeds from 60,001) | as the model in all but 282 random ones, where a library is taken form by form still ([#1628]). What one macro makes at top level, and a `begin` in an expression, are each one body now |
 | chibi's suite, Larceny's R7RS and R6RS suites, the smoke tests of the corpus | the same tallies as today's |
 | The 152 suite files | the same but for six checks in two of them |
 | All Rust tests | the same but for 37, and 3,690 pass. 21 of the 37 look for relinked spellings, which it does not have |
