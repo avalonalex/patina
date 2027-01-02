@@ -1002,7 +1002,6 @@
 ;; chibi: ERR
 ;; gauche: ERR
 ;; patina: ERR
-;; walk: ERR
 ; A library is one body.
 (define-library (a) (export f) (import (scheme base)) (begin (define (f) (k 7)) (define-syntax k (syntax-rules () ((_ x) x)))))
 (import (a))
@@ -1019,7 +1018,6 @@
 ;; want: 2
 ;; chez: ERR
 ;; patina: 1
-;; walk: 1
 ;; chibi: 1
 ;; gauche: 1
 ; What waits is expanded when the whole library is known.
@@ -1039,7 +1037,6 @@
 ;; want: (mine 1)
 ;; chez: ERR
 ;; patina: 1
-;; walk: 1
 ;; chibi: 1
 ;; gauche: 1
 ; Chez refuses a definition of an imported name.
@@ -1055,6 +1052,78 @@
 (define-library (a) (export f) (import (scheme base)) (begin (if #t (define x 1)) (define (f) x)))
 (import (a))
 (write (f))
+
+;;; a library runs a form above its own definition of an imported name
+;; want: (1 mine)
+;; chez: ERR
+;; chibi: (1 1)
+;; gauche: (1 1)
+; The definition takes effect when it runs, and not before. Chez refuses it, and chibi and Gauche have put `car` itself into `f`.
+(define-library (a) (export early f) (import (scheme base))
+  (begin (define (f x) (car x)) (define early (f '(1))) (define (car x) 'mine)))
+(import (a))
+(write (list early (f '(1))))
+
+;;; and above that of an imported keyword's name
+;; want: ERR
+;; patina: 1
+;; chibi: 1
+;; gauche: 1
+; The name is the variable for the whole library, and has no value yet.
+(define-library (a) (export f) (import (scheme base)) (begin (define f (when #t 1)) (define (when x y) (list 'mine y))))
+(import (a))
+(write f)
+
+;;; a library runs a use of its macro above the definition
+;; want: 7
+;; chibi: ERR
+;; gauche: ERR
+;; patina: ERR
+(define-library (a) (export x) (import (scheme base)) (begin (define x (k 7)) (define-syntax k (syntax-rules () ((_ x) x)))))
+(import (a))
+(write x)
+
+;;; a use above the macro would be a definition
+;; want: ERR
+; It was no definition when the library was read.
+(define-library (a) (export f) (import (scheme base))
+  (begin (def x 1) (define (f) x) (define-syntax def (syntax-rules () ((_ n v) (define n v))))))
+(import (a))
+(write (f))
+
+;;; one macro defines several names in a library, each of which reads the next
+;; want: ((v 1) (v 2))
+(define-library (a) (export f g) (import (scheme base))
+  (begin
+    (define-syntax def (syntax-rules () ((_ n x) (begin (define (n) (u)) (define (u) (list 'v t)) (define t x)))))
+    (def f 1)
+    (def g 2)))
+(import (a))
+(write (list (f) (g)))
+
+;;; a name that a macro introduces in a library is a keyword and then a variable
+;; want: variable
+;; chez: ERR
+;; chibi: ERR
+;; patina: ERR
+(define-library (a) (export f) (import (scheme base))
+  (begin
+    (define-syntax def (syntax-rules () ((_ n) (begin (define-syntax t (syntax-rules () ((_ x) 'keyword))) (define (n) t) (define t 'variable)))))
+    (def f)))
+(import (a))
+(write (f))
+
+;;; a library splices local keywords, and uses one above its definition
+;; want: ((in 1) (in 2))
+;; patina: ERR
+(define-library (a) (export f g) (import (scheme base) (srfi 188))
+  (begin
+    (define (f) (k 1))
+    (splicing-letrec-syntax ((in (syntax-rules () ((_ x) (list 'in x)))))
+      (define (g) (in 2))
+      (define-syntax k (syntax-rules () ((_ x) (in x)))))))
+(import (a))
+(write (list (f) (g)))
 
 ;;; a macro of a library defines an exported name
 ;; want: 3

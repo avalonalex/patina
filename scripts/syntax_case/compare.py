@@ -227,8 +227,10 @@ def definitions_first(text):
 
 def explain(system, text, answer, why, got, message):
     """Why a system may differ from the model here, or None."""
+    if system in WALK:
+        return None
     if system in PATINA:
-        rules = ['library_forms'] if system in WALK else ['library_forms', 'form_by_form']
+        rules = ['library_forms', 'form_by_form']
         for n in range(1, len(rules) + 1):
             other = otherwise(text, rules[:n])
             if got == other or other == 'ENDLESS' and got in ('ERR', 'KILLED'):

@@ -967,11 +967,9 @@ impl VmBackend {
         {
             let mut state = self.state.borrow_mut();
             let run = |state: &mut VmState| -> Result<(), LibraryError> {
+                let mut body = patina_frontend::LibraryBody::new(&desugarer, loading);
                 loop {
                     collect_ahead_of_form(state, None);
-                    let Some(form) = loading.next_form() else {
-                        break;
-                    };
                     // The form's literals, rooted until its code is loaded
                     // (#705, #869).
                     let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
@@ -982,27 +980,25 @@ impl VmBackend {
                                   context the expansion runs in (`NoGcScope::cross`), beneath \
                                   which nothing collects"
                     )]
-                    let core_expr =
-                        patina_core::NoGcScope::cross(&shared_heap, [form], |cx, [form]| {
-                            desugarer.desugar_with_imports(
-                                form,
-                                cx,
-                                &literals,
-                                |set, env| {
-                                    crate::runtime::vm_state::vm_process_import_set(
-                                        state, set, env, None,
-                                    )
-                                },
-                                |e| {
-                                    patina_runtime::LibraryError::processing(
-                                        source,
-                                        format!("desugar error: {e}"),
-                                        e.diagnostic(),
-                                    )
-                                    .at_opt(e.source_location().cloned())
-                                },
+                    let core_expr = body.next(
+                        &shared_heap,
+                        &literals,
+                        |set, env| {
+                            crate::runtime::vm_state::vm_process_import_set(state, set, env, None)
+                        },
+                        |e| {
+                            patina_runtime::LibraryError::processing(
+                                source,
+                                format!("desugar error: {e}"),
+                                e.diagnostic(),
                             )
-                        })?;
+                            .at_opt(e.source_location().cloned())
+                        },
+                    )?;
+                    let Some(core_expr) = core_expr else {
+                        break;
+                    };
+                    crate::compiler::expect_introduced(&lib_env, body.take_introduced());
 
                     let (top, nested) = compile_with_qq_resolving(
                         &core_expr,
@@ -1028,7 +1024,8 @@ impl VmBackend {
                         clippy::disallowed_methods,
                         reason = "[may-collect][rooted] outermost when the load is, so the run may \
                                   collect (point D, #677). Holds `lib_env` and the body's later \
-                                  forms, which this load's registry entry roots, and the program's \
+                                  forms, which this load's registry entry and `body`'s handles \
+                                  root, and the program's \
                                   environment, which the machine's `globals` hold. The form's \
                                   constants are in its descriptor, which its frame roots (#942), \
                                   and the records the code uses are held by its unit, which its \

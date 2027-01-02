@@ -49,6 +49,14 @@ impl Loading {
             .body
             .pop_front()
     }
+
+    /// All the body forms that are left, taken out as [`Loading::next_form`]
+    /// takes one.
+    pub fn take_forms(&self) -> Vec<TaggedValue> {
+        let mut registry = self.registry.borrow_mut();
+        let entry = registry.entry_mut(&self.name, self.thread);
+        entry.map_or_else(Vec::new, |entry| std::mem::take(&mut entry.body).into())
+    }
 }
 
 impl Drop for Loading {

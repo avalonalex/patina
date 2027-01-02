@@ -2129,6 +2129,23 @@ impl<'a> Desugarer<'a> {
         cx: &mut Cx<'gc>,
         literals: &LiteralPool,
     ) -> Result<CoreExpr> {
+        self.in_one_form(cx, literals, |cx| {
+            if crate::expander::chosen() {
+                return crate::expander::expand(self, tagged, cx);
+            }
+            let result = self.desugar_form(tagged, cx);
+            let finished = self.early.finish_form();
+            result.map(|expr| Self::settle_early_bindings(expr, finished))
+        })
+    }
+
+    /// Do `work`, which expands a top-level form, in the context of that form.
+    pub(crate) fn in_one_form<'gc, T>(
+        &self,
+        cx: &mut Cx<'gc>,
+        literals: &LiteralPool,
+        work: impl FnOnce(&mut FormCx<'_, 'gc>) -> T,
+    ) -> T {
         // The entry point, and only that: everything inside a form recurses
         // through `desugar_form`. So returning from here is the end of a
         // top-level form — where early bindings are settled
@@ -2155,12 +2172,7 @@ impl<'a> Desugarer<'a> {
             quoted: HashMap::new(),
             included: HashMap::new(),
         };
-        if crate::expander::chosen() {
-            return crate::expander::expand(self, tagged, &mut cx);
-        }
-        let result = self.desugar_form(tagged, &mut cx);
-        let finished = self.early.finish_form();
-        result.map(|expr| Self::settle_early_bindings(expr, finished))
+        work(&mut cx)
     }
 
     /// Expand a form while installing its imports in source order. Both

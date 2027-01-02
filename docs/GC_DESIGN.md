@@ -4349,7 +4349,7 @@ between the dispatching loop and the lent loop holds across a collection:
 | `dispatch_loop`, `run_bytecode` | nothing of its own: the loop gave the machine back before it (`Running::outside`); the stub's instruction and the frame's base | `resume_codes[LOAD]`, a traced root for the machine's life, and the stub frame's code word; stub bodies are never released |
 | `load_at_call` | the name, as strings | no value |
 | `across_reentry` | boundary ids | no value |
-| `vm_load_library`, `vm_evaluate_parsed_library` | the registry's `Rc`s, `lib_env`, the body's later forms | the load's registry entry (`hand_to`) |
+| `vm_load_library`, `vm_evaluate_parsed_library` | the registry's `Rc`s, `lib_env`, the body's later forms | the load's registry entry (`hand_to`); with the new expander the forms are behind handles (§9.11) |
 | `run_loop_until` (lent) | the outer loop's running code | `resume_codes[LOAD]`: it is always the load stub's descriptor (asserted) |
 | the lent loop's form | its unit, its literals | the code store, its frame (`load_unit` before the run) |
 
@@ -5987,10 +5987,20 @@ are today's expander's, and do not change.
   number is never used again. The low two bits of a `ScopeId` say what it is, and
   §9.10's odd ones are marks here too.
 - **Names are Rust strings**, since the intern table is weak (§9.2).
+- **A library's forms wait behind handles.** The new expander reads all forms of
+  a library before it finishes the first, and its loader runs each before the
+  next is finished, which may collect. So what is left of a form is no value of
+  a context then: it is an object of its syntax and one of its surroundings,
+  each behind an `Owned` (`Cx::hold_syntax`), which roots it until the loader
+  has taken the form or has let go of the library
+  (`patina-frontend/src/expander/library.rs`). The handles carry the scopes of
+  what the library's macros introduced, and so its binders, which the registry's
+  entry does for the forms of today's expander.
 - **Charged** (M3): both tables, as external bytes, as they grow and shrink.
 
 The tests: `syntax_object_fields_and_entries`, `a_binder_lives_while_its_scope_is_carried`
 and `a_binders_marks_stay_its_own` among the sentinels;
+`a_handle_keeps_the_scopes_of_any_syntax`;
 `syntax_objects_and_binders_mark_the_same` holds a major to the marking by
 rounds; and `syntax_sequences_get_the_models_answers` replays random sequences,
 with collections in them, for which a model in Python gave the answers.

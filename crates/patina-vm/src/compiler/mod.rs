@@ -187,6 +187,20 @@ fn compile_pipeline(
     Ok(code)
 }
 
+/// Record `introduced`, the top-level definitions that macros introduced in a
+/// library, before its first form is compiled, if all its forms were read by
+/// then: a form can name one that a later form defines, which
+/// [`compile_pipeline`] records as well.
+pub(crate) fn expect_introduced(
+    env: &Rc<Environment>,
+    introduced: Vec<(patina_core::core_expr::Symbol, patina_core::ScopeSet)>,
+) {
+    for (name, scopes) in introduced {
+        let renamed = alpha_rename::scoped_global_name(&name, &scopes);
+        NamespaceView::of(env).define_introduced_global(name, scopes, renamed);
+    }
+}
+
 /// Compile a `CoreExpr` into a `CodeObject` (plus any nested `CodeObject`s).
 ///
 /// Returns `(top_level_code, nested_codes)`. The caller should load them

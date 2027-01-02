@@ -180,7 +180,7 @@ impl RenameEnv {
 /// in the first place, and `ScopeId`s come from a process-global counter
 /// (`ScopeId::fresh`), so naming the binding after it is unique by
 /// construction rather than by arithmetic that has to be got right.
-fn scoped_global_name(name: &Symbol, scopes: &ScopeSet) -> Symbol {
+pub(crate) fn scoped_global_name(name: &Symbol, scopes: &ScopeSet) -> Symbol {
     use std::fmt::Write as _;
     // The space is load-bearing: it is a delimiter, so the reader cannot
     // produce this symbol from source outside `|…|`. `make_unique_name`'s

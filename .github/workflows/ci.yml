@@ -280,7 +280,7 @@ jobs:
         PATINA_GC_ZEAL: major
       run: |
         cargo build -p patina-repl
-        for programs in small "again 1 40" "library 1 40" "define 1 40" "splicing 1 40"; do
+        for programs in small "again 1 40" "library 1 40" "libraries 1 40" "define 1 40" "splicing 1 40"; do
           python3 scripts/syntax_case/compare.py walk,walk-tree-walker $programs --jobs 4
         done
     - name: Build release

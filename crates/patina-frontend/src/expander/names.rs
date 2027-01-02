@@ -148,12 +148,33 @@ impl<'a, 'gc> Names<'a, 'gc> {
         if self.variables.borrow().contains(&definition) {
             return None;
         }
+        self.introduced_value(cx, definition)
+    }
+
+    /// What the namespace has for `definition`, which a macro introduced.
+    fn introduced_value(&self, cx: &Cx<'gc>, definition: Value<'gc>) -> Option<Value<'gc>> {
         let (home, name, marks) = self.introduced(cx, definition);
         let env = self.namespace(cx, home);
         // An outer macro can have introduced the same name, which is not this.
         let itself = cx.scoped_binding_of(NamespaceView::of(&env), name, &marks);
         let (value, _) = cx.resolve_with_scopes(&env, name, &marks);
         value.filter(|_| itself.as_ref() == Some(&marks))
+    }
+
+    /// Those of [`Names::variables`] whose names the namespace has as keywords.
+    /// It knows the others to be variables, or to be nothing.
+    pub(super) fn variables_over_keywords(&self, cx: &Cx<'gc>) -> Vec<Value<'gc>> {
+        let keyword = |one: &Value<'gc>| {
+            let value = self.introduced_value(cx, *one);
+            value.is_some_and(|value| cx.is_macro(value) || cx.get_core_syntax(value).is_some())
+        };
+        let variables = self.variables.borrow();
+        variables.iter().copied().filter(keyword).collect()
+    }
+
+    /// Know `variables`, of an earlier [`Names::variables_over_keywords`].
+    pub(super) fn know_variables(&self, variables: impl Iterator<Item = Value<'gc>>) {
+        self.variables.borrow_mut().extend(variables);
     }
 
     /// File a definition of `id`, which a macro introduced at top level, as a

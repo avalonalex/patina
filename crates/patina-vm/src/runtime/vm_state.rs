@@ -1977,12 +1977,10 @@ fn vm_evaluate_parsed_library(
         .for_library(source);
     let shared_heap = state.heap.clone();
 
+    let mut body = patina_frontend::LibraryBody::new(&desugarer, loading);
     let mut run = |state: &mut VmState| -> Result<(), LibraryError> {
         loop {
             collect_ahead_of_form(state, lent.as_deref_mut());
-            let Some(form) = loading.next_form() else {
-                break;
-            };
             // The form's literals, rooted until its code is loaded (#705,
             // #869).
             let literals = patina_core::LiteralPool::new(&shared_heap.borrow());
@@ -1993,24 +1991,24 @@ fn vm_evaluate_parsed_library(
                           expansion runs in (`NoGcScope::cross`), beneath which nothing collects; \
                           the callback lends no driver (point C, deferred for good)"
             )]
-            let core_expr = patina_core::NoGcScope::cross(&shared_heap, [form], |cx, [form]| {
-                desugarer.desugar_with_imports(
-                    form,
-                    cx,
-                    &literals,
-                    |set, env| vm_process_import_set(state, set, env, None),
-                    |e| {
-                        patina_runtime::LibraryError::processing(
-                            source,
-                            format!("desugar error: {e}"),
-                            e.diagnostic(),
-                        )
-                        .at_opt(e.source_location().cloned())
-                    },
-                )
-            });
+            let core_expr = body.next(
+                &shared_heap,
+                &literals,
+                |set, env| vm_process_import_set(state, set, env, None),
+                |e| {
+                    patina_runtime::LibraryError::processing(
+                        source,
+                        format!("desugar error: {e}"),
+                        e.diagnostic(),
+                    )
+                    .at_opt(e.source_location().cloned())
+                },
+            );
             state.mark_hidden_primitives();
-            let core_expr = core_expr?;
+            let Some(core_expr) = core_expr? else {
+                break;
+            };
+            crate::compiler::expect_introduced(&lib_env, body.take_introduced());
 
             let (top, nested) = compile_with_qq_resolving(
                 &core_expr,
@@ -2049,7 +2047,8 @@ fn vm_evaluate_parsed_library(
             #[expect(
                 clippy::disallowed_methods,
                 reason = "[may-collect][stub-lent][rooted] holds `lib_env` and the body's later \
-                          forms across the form's run, which this load's registry entry roots \
+                          forms across the form's run, which this load's registry entry and \
+                          `body`'s handles root \
                           (#677). The program's environment is the machine's `globals`, which it \
                           traces; the form's constants are in its descriptor, which its frame \
                           roots (#942), and the records the code uses are held by its unit, which \

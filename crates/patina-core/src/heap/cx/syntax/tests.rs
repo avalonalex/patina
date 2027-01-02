@@ -643,6 +643,45 @@ fn a_binder_is_found_without_the_home() {
     });
 }
 
+/// A handle keeps the scopes of what it holds, also of what nothing wraps, and
+/// so the binder that is filed under them, through a collection.
+#[test]
+fn a_handle_keeps_the_scopes_of_any_syntax() {
+    let kept = Kept::new();
+    let rib = Scope::rib();
+    fn binder<'gc>(cx: &Cx<'gc>, like: &Syntax<'gc>) -> Option<TaggedValue> {
+        let x = cx.wrap_syntax_as(cx.intern_symbol("x"), like);
+        cx.binder_of(&x).map(|found| found.tagged())
+    }
+    let handles = kept.mutate(|cx| {
+        let list = cx.alloc_pair(Value::TRUE, Value::NULL);
+        [Value::NULL, Value::TRUE, list].map(|datum| {
+            let syntax = cx.with_scope(&cx.wrap_syntax(datum, Home::Nowhere), rib);
+            cx.hold_syntax(&syntax)
+        })
+    });
+    kept.mutate(|cx| {
+        let x = cx.wrap_syntax(cx.intern_symbol("x"), Home::Nowhere);
+        cx.file_binder(&cx.with_scope(&x, rib), false, Value::FALSE);
+    });
+    kept.collect();
+    kept.mutate(|cx| {
+        for handle in &handles {
+            let syntax = cx.held_syntax(handle);
+            assert_eq!(binder(cx, &syntax), Some(TaggedValue::FALSE));
+        }
+        let list = cx.held_syntax(&handles[2]);
+        assert_eq!(
+            cx.syntax_spine(&list).map(|(parts, _)| parts.len()),
+            Some(1)
+        );
+    });
+    // Without one the binder is gone, which is what the handles kept.
+    drop(handles);
+    kept.collect();
+    assert_eq!(kept.tables().1, 0);
+}
+
 /// The elements of a list have the change that waited at its outside, and
 /// what is no list is its own end. A circular one is found out, however long.
 #[test]
